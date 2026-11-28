@@ -56,9 +56,11 @@
  * of admin pages and of pages drawn for a signed-in visitor (with their email
  * address in the menu), readable offline after signing out (fourth-round
  * review, Medium 2).
+ * v6: bumped so a precached copy that the old install step kept without
+ * checking its Cache-Control header is deleted (third Codex review).
  * @type {string}
  */
-var CACHE_VERSION = 'cuercode-v5';
+var CACHE_VERSION = 'cuercode-v6';
 
 /**
  * 📌 Static assets cache name.
@@ -169,9 +171,21 @@ self.addEventListener('install', function (event) {
 
     event.waitUntil(
         caches.open(STATIC_CACHE).then(function (cache) {
-            /* 📌 Precache all critical static assets */
-            /* addAll() fetches each URL and stores the response */
-            return cache.addAll(PRECACHE_ASSETS);
+            /* 📌 Precache all critical static assets. Each is fetched and
+               kept ONLY if mayKeepCopy() allows it (third Codex review):
+               cache.addAll() stores whatever comes back, even a response
+               marked "no-store" or "private". One asset that cannot be
+               fetched does not stop the others being kept. */
+            return Promise.all(PRECACHE_ASSETS.map(function (assetUrl) {
+                return fetch(assetUrl).then(function (networkResponse) {
+                    if (mayKeepCopy(networkResponse)) {
+                        return cache.put(assetUrl, networkResponse);
+                    }
+                    return undefined;
+                }).catch(function (error) {
+                    console.warn('[CueRCode SW] Precache skipped an asset:', assetUrl, error);
+                });
+            }));
         }).catch(function (error) {
             /* 📌 Log precache failures but don't block installation */
             console.warn('[CueRCode SW] Precache failed for some assets:', error);

@@ -25,6 +25,7 @@ Dynamic codes are still switched off by default, so none of these could reach a 
 ### Fixed - Third Codex review (2026-11-28)
 
 - **Sign-in is never let through without a human check while one provider's saved keys cannot be read** (Medium). If one configured provider's keys could not be decrypted and every readable one was down, the outage rule (decision 0037) concluded that "every configured provider is down" and let sign-in through, although the unreadable provider's health had never been tested. An unreadable configured provider now always refuses the let-through. Test: 2 new checks in `tests/test_human_check_fallbacks.php` failed on the old code (it answered `outage_signin`), plus a control that the normal 0037 let-through still works.
+- **The offline worker's install step no longer keeps a copy the server marked "no-store" or "private"** (Low). It used `cache.addAll()`, which stores whatever comes back; each precached file is now fetched and kept only if the same `mayKeepCopy()` check every other stored copy uses allows it, and one file that cannot be fetched no longer stops the others. The cache version moves to v6, so anything the old install step kept is deleted. The earlier test claim that every stored copy was checked was untrue (it counted `cache.put()` calls only); `tests/test_offline_worker_privacy.php` now also refuses `cache.addAll()`/`cache.add()` and checks the install step (3 new checks failed on the old worker). Not yet checked in a real browser.
 
 ### Added - The daily dynamic-code monitoring email (WP4g #170, 2026-11-28)
 
