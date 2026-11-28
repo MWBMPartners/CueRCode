@@ -368,6 +368,42 @@ assertEquals('outage_signin', fbRun(fbKeys(['turnstile', 'recaptcha']), ['cf-tur
     'health'  => fbHealth(['turnstile' => 'down', 'recaptcha' => 'down'], $fbAsked),
 ])['reason'], '0037: both configured providers down: sign-in is let through');
 
+// 🔐 Third Codex review: one provider's saved keys cannot be read, the other
+//    is down. The unreadable one's health cannot be tested, so it is NOT
+//    shown to be down: sign-in is never let through without a check.
+$fbAsked = [];
+$fbCalls = [];
+$fbMixed = fbRun(fbKeys(['recaptcha'], ['bot_protection_provider' => 'auto']), ['g-recaptcha-response' => 'rc'], fbTransport($fbTimeout, $fbCalls), [
+    'purpose'     => 'login',
+    'storedState' => static function (string $key): string {
+        if (str_starts_with($key, 'turnstile_')) {
+            return 'present';
+        }
+        return 'missing';
+    },
+    'health'      => fbHealth(['recaptcha' => 'down', 'turnstile' => 'down'], $fbAsked),
+]);
+assertTrue($fbMixed['ok'] === false && $fbMixed['reason'] !== 'outage_signin', 'Codex 3: Turnstile\'s saved keys unreadable and reCAPTCHA down: sign-in is NOT let through (got ' . $fbMixed['reason'] . ')');
+$fbAsked = [];
+$fbCalls = [];
+$fbMixedNoToken = fbRun(fbKeys(['recaptcha']), [], fbTransport($fbTimeout, $fbCalls), [
+    'purpose'     => 'login',
+    'storedState' => static function (string $key): string {
+        if (str_starts_with($key, 'turnstile_')) {
+            return 'present';
+        }
+        return 'missing';
+    },
+    'health'      => fbHealth(['recaptcha' => 'down'], $fbAsked),
+]);
+assertEquals('missing_token', $fbMixedNoToken['reason'], 'Codex 3: ...nor with no token at all (the script could not load)');
+$fbAsked = [];
+$fbCalls = [];
+assertEquals('outage_signin', fbRun(fbKeys(['recaptcha']), [], fbTransport($fbTimeout, $fbCalls), [
+    'purpose' => 'login',
+    'health'  => fbHealth(['recaptcha' => 'down'], $fbAsked),
+])['reason'], 'Codex 3: control - with every configured provider readable and down, the 0037 let-through still works');
+
 // 🧑‍💻 The visitor uses the fallback provider's token: checked with THAT provider.
 $fbCalls = [];
 $fbFallback = fbRun(fbKeys(['turnstile', 'recaptcha']), ['human_check_token' => 'rc-token', 'human_check_provider' => 'recaptcha'], fbTransport($fbPass, $fbCalls));

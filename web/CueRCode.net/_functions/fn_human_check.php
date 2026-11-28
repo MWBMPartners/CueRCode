@@ -1388,7 +1388,9 @@ function humanCheckDependencies(#[\SensitiveParameter] array $settings, array $o
  * 🚪 May this request go through without a passed check because EVERY
  *    configured provider is down? Only for sign-in (decision 0037, the only
  *    rule), and only when the server's own test says every configured
- *    provider is down (nothing the visitor sent is used).
+ *    provider is down (nothing the visitor sent is used). Never while a
+ *    configured provider's saved keys cannot be read (third Codex review):
+ *    its health cannot be tested, so it cannot be shown to be down.
  *
  * @param string $purpose
  * @param array  $settings
@@ -1399,6 +1401,15 @@ function humanCheckDependencies(#[\SensitiveParameter] array $settings, array $o
 function humanCheckOutageAllows(string $purpose, #[\SensitiveParameter] array $settings, array $plan, array $deps): bool
 {
     if ($purpose !== 'login') {
+        return false;
+    }
+
+    // 🔐 Third Codex review (2026-11-28): a provider whose saved keys cannot
+    //    be read is still a CONFIGURED provider, but its health cannot be
+    //    tested, so "every configured provider is down" can never be shown
+    //    while one is unreadable. No let-through: the keys must be entered
+    //    again (or the check switched off) first.
+    if (isset($plan['unreadable']) && is_array($plan['unreadable']) && $plan['unreadable'] !== []) {
         return false;
     }
 
