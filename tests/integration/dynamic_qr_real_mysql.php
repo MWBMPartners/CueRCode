@@ -171,6 +171,10 @@ function dqFakeTransport(array $dqRequest, int $dqTimeout): array
         if (in_array('lookupGivesUrl', $dqModes, true)) {
             $dqOut['short_url'] = 'https://QRmy.Link/' . $dqLink['code'];
         }
+        // 🆔 Go2My.Link issue #276 done in full: the look-up also gives the QR id.
+        if (in_array('lookupGivesQrId', $dqModes, true)) {
+            $dqOut['qr_code_external_uuid'] = $dqLink['uuid'];
+        }
         return $dqOut;
     };
 
@@ -750,11 +754,24 @@ dqFakeModes(['lookupDown']);
 $dqTidy = dynamicQrTidyPendingRows(dqOptions(['server' => ['CUERCODE_SITE_COPY' => 'live']]));
 dqCheck($dqTidy['looked'] === 2 && $dqTidy['waiting'] === 2 && dqStates($dqDee)['pending'] === 2, 'the look-up still cannot answer: both stay pending (still counted)');
 dqExec("UPDATE `tblQRRedirects` SET `updatedAt` = DATE_SUB(NOW(), INTERVAL 11 MINUTE) WHERE `syncState` = 'pending'");
-dqFakeModes(['lookupGivesUrl']);
+dqFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
 $dqTidy = dynamicQrTidyPendingRows(dqOptions(['server' => ['CUERCODE_SITE_COPY' => 'live']]));
 dqCheck($dqTidy['looked'] === 2 && $dqTidy['failed'] === 1 && $dqTidy['active'] === 1, 'settled: the one Go2My.Link never made is "failed", the one it made is "active" (' . json_encode($dqTidy) . ')');
 dqCheck(fetchRedirectRowByUuid((string) $dqWaiting['redirectUUID'])['syncState'] === 'active' && count(array_keys($GLOBALS['dqFake']['uuids'], (string) $dqWaiting['shortCode'], true)) === 1, '...without making a second link (the same code and QR id)');
 dqCheck(dynamicQrCountHeldCodes($dqDee) === 2, 'the code that was never made no longer counts');
+// 🆔 Third Codex review (lead triage): a found link the look-up cannot prove
+//    ours (no QR id, as today) is held for review - never claimed or changed,
+//    even when it points somewhere else.
+$dqJo = dqUser('jo');
+dqFakeModes(['loseCreate', 'lookupDown']);
+$dqOut = createDynamicRedirectForOwner($dqJo, 'https://example.com/jo', dqOptions());
+$dqJoRow = fetchRedirectRowByUuid((string) $dqOut['extra']['redirect_uuid']);
+$GLOBALS['dqFake']['links'][strtolower((string) $dqJoRow['shortCode'])]['destination'] = 'https://someone-else.example/';
+dqExec("UPDATE `tblQRRedirects` SET `updatedAt` = DATE_SUB(NOW(), INTERVAL 11 MINUTE) WHERE `redirectID` = ?", 'i', [(int) $dqJoRow['redirectID']]);
+dqFakeModes(['lookupGivesUrl']);
+dynamicQrTidyPendingRows(dqOptions(['server' => ['CUERCODE_SITE_COPY' => 'live']]));
+$dqJoRow = fetchRedirectRowById((int) $dqJoRow['redirectID']);
+dqCheck($dqJoRow['syncState'] === 'unconfirmed' && $dqJoRow['lastSyncError'] === 'link_not_proven' && !in_array('PUT urls/' . $dqJoRow['shortCode'], dqFakeSeen(), true) && $GLOBALS['dqFake']['links'][strtolower((string) $dqJoRow['shortCode'])]['destination'] === 'https://someone-else.example/', 'Codex 3: a found link with no QR id in the look-up: held (link_not_proven), not claimed, and NOT changed on Go2My.Link (' . json_encode(dqFakeSeen()) . ')');
 dqCheck(str_contains(implode(' ', dynamicQrTidyLines($dqTidy)), '1 working') && !str_contains(implode(' ', dynamicQrTidyLines($dqTidy)), 'example.com'), 'the cron line gives counts only, never an address');
 
 // ==============================================================================
@@ -1086,7 +1103,9 @@ if ($dqStandPort > 0) {
     $dqOut = createDynamicRedirectForOwner($dqFay, 'https://example.com/slow', $dqReal('slowcreate'));
     dqCheck(!$dqOut['ok'] && fetchRedirectRowByUuid((string) $dqOut['extra']['redirect_uuid'])['syncState'] === 'unconfirmed', 'HTTPS create answered too late: looked up, held as "unconfirmed" (domain not confirmable today)');
     $dqOut = createDynamicRedirectForOwner($dqFay, 'https://example.com/slowurl', $dqReal('slowurl'));
-    dqCheck($dqOut['ok'] && $dqOut['row']['syncState'] === 'active', 'HTTPS create answered too late, look-up WITH the short address (Go2My.Link #276): recovered, active');
+    dqCheck(!$dqOut['ok'] && fetchRedirectRowByUuid((string) $dqOut['extra']['redirect_uuid'])['syncState'] === 'unconfirmed', 'HTTPS create answered too late, look-up with the short address but no QR id: held (Codex 3: not proved ours)');
+    $dqOut = createDynamicRedirectForOwner($dqFay, 'https://example.com/slowproof', $dqReal('slowproof'));
+    dqCheck($dqOut['ok'] && $dqOut['row']['syncState'] === 'active', 'HTTPS create answered too late, look-up WITH the short address and the QR id (all of Go2My.Link #276): recovered, active');
     $dqOut = createDynamicRedirectForOwner($dqFay, 'https://example.com/wrong', $dqReal('wrongdomain'));
     dqCheck(!$dqOut['ok'] && fetchRedirectRowByUuid((string) $dqOut['extra']['redirect_uuid'])['syncState'] === 'unconfirmed', 'HTTPS link made on another short domain: held, never printed');
     dqCheck(!str_contains((string) file_get_contents($dqLog), $dqKeyReal), 'the key never appears in what the stand-in recorded');

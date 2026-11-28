@@ -22,8 +22,10 @@
  *   every case: https://127.0.0.1:<port>/<scenario>/api/v1/<route>
  *     ok          behaves like a working Go2My.Link (links are kept in memory)
  *     slowcreate  like ok, but a create is SAVED and the answer comes late
- *     slowurl     like slowcreate, but the look-up also gives short_url (what
- *                 Go2My.Link issue #276 asks for; the real look-up does not)
+ *     slowurl     like slowcreate, but the look-up also gives short_url (part
+ *                 of what Go2My.Link issue #276 asks for; the real look-up does not)
+ *     slowproof   like slowurl, and the look-up also gives the QR id the link
+ *                 was made for (qr_code_external_uuid: all of #276)
  *     notkept     like ok, but ignores the code CueRCode chose (the setting
  *                 cuercode.allow_external_shortcode switched off)
  *     wrongdomain like ok, but new links use another short domain
@@ -384,8 +386,11 @@ while (true) {
             continue;
         }
         $standinFound = standinRow($standinLinks[strtolower($standinCode)]);
-        if ($standinScenario === 'slowurl') {
+        if ($standinScenario === 'slowurl' || $standinScenario === 'slowproof') {
             $standinFound['short_url'] = 'https://QRmy.Link/' . $standinFound['short_code'];
+        }
+        if ($standinScenario === 'slowproof' && isset($standinLinks[strtolower($standinCode)]['qr_uuid'])) {
+            $standinFound['qr_code_external_uuid'] = $standinLinks[strtolower($standinCode)]['qr_uuid'];
         }
         standinSend($standinClient, 200, standinSuccess($standinFound));
         continue;
@@ -440,13 +445,13 @@ while (true) {
             standinSend($standinClient, 409, standinError(409, 'That alias is already taken. Please choose another.', 'custom_code'));
             continue;
         }
-        $standinLinks[strtolower($standinNewCode)] = ['short_code' => $standinNewCode, 'destination_url' => (string) $standinDecoded['destination_url'], 'click_count' => 41];
+        $standinLinks[strtolower($standinNewCode)] = ['short_code' => $standinNewCode, 'destination_url' => (string) $standinDecoded['destination_url'], 'click_count' => 41, 'qr_uuid' => (string) $standinDecoded['qr_external_uuid']];
         $standinUuids[$standinUuid] = $standinNewCode;
         $standinDomain = 'QRmy.Link';
         if ($standinScenario === 'wrongdomain') {
             $standinDomain = 'g2my.link';
         }
-        if ($standinScenario === 'slowcreate' || $standinScenario === 'slowurl') {
+        if ($standinScenario === 'slowcreate' || $standinScenario === 'slowurl' || $standinScenario === 'slowproof') {
             sleep(3);
         }
         standinSend($standinClient, 201, standinSuccess(['short_code' => $standinNewCode, 'short_url' => 'https://' . $standinDomain . '/' . $standinNewCode, 'qr_code_external_uuid' => (string) $standinDecoded['qr_external_uuid']]));

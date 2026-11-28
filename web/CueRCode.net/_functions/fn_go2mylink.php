@@ -637,6 +637,7 @@ function go2mylinkReasonFacts(string $reason): array
         'test_copy_live_domain' => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'This is an alpha or beta copy of the site, but its short-link address is the live https://QRmy.Link. Test codes are never printed there (decision 0030), so nothing was sent to Go2My.Link. Set "Short-link address printed in dynamic codes" to https://alpha.QRmy.Link (or the beta address) on the settings page.', 503],
         'wrong_short_domain' => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link made the link on a different short domain from the one this site prints in codes. The link exists on Go2My.Link, but it is not printed and is not tried again. Make the short-link address on the settings page the CueRCode organisation\'s default short domain on Go2My.Link (and verify that domain there), then deal with this code by hand.', 503],
         'domain_unconfirmed' => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link has a link with this code, but its look-up does not say which short domain the link is on, so CueRCode cannot confirm that the printed address would work. The code is held: it is not printed and is not tried again. Check the link on the Go2My.Link dashboard. (Go2My.Link has been asked to include the short address in its look-up: Go2My.Link issue #276.)', 503],
+        'link_not_proven'    => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link has a link with this short code, but its look-up does not say which QR code it belongs to, so CueRCode cannot prove it made that link (it may be another link that happens to use the code). Nothing was claimed or changed on it; the code is held, not printed and not tried again. Check the link on the Go2My.Link dashboard. (Go2My.Link has been asked to include the QR id in its look-up: Go2My.Link issue #276.)', 503],
         'code_mismatch'      => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link answered the look-up of this short code with a link whose code differs in capital letters, so it may be another link that CueRCode did not make. It was not changed, the code is not printed and is not tried again; check both links on the Go2My.Link dashboard.', 409],
         'code_not_kept'      => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link made the link under a short code of its own (its "CueRCode chooses the code" setting is off), and that code already belongs to another dynamic code here, so this one could not be saved as working. The link exists on Go2My.Link; the code is held, not printed and not tried again. Switch the setting on at Go2My.Link and deal with this code by hand.', 409],
         'link_switched_off'  => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link has a link with this code, but it is switched off there, so it is not printed. CueRCode cannot switch a link back on; look at it on the Go2My.Link dashboard.', 409],
@@ -1197,7 +1198,7 @@ function go2mylinkIsApiOffReply(array $decoded): bool
  *    cannot be confirmed (review H1).
  *
  * @param array<string, mixed> $data
- * @return array{shortCode: string, destinationUrl: string, isActive: bool, clickCount: int, shortUrl: string}|null
+ * @return array{shortCode: string, destinationUrl: string, isActive: bool, clickCount: int, shortUrl: string, qrUuid: string}|null
  */
 function go2mylinkLinkFromData(array $data): ?array
 {
@@ -1219,12 +1220,22 @@ function go2mylinkLinkFromData(array $data): ?array
         $shortUrl = $data['short_url'];
     }
 
+    // 🆔 Third Codex review: the QR id the link was made for, when the reply
+    //    carries it (the create reply's name, qr_code_external_uuid). The
+    //    look-up does not send it today (asked for on Go2My.Link issue
+    //    #276); without it a found link cannot be proved to be ours.
+    $qrUuid = '';
+    if (isset($data['qr_code_external_uuid']) && is_string($data['qr_code_external_uuid'])) {
+        $qrUuid = $data['qr_code_external_uuid'];
+    }
+
     return [
         'shortCode'      => $data['short_code'],
         'destinationUrl' => $data['destination_url'],
         'isActive'       => $data['is_active'],
         'clickCount'     => $data['click_count'],
         'shortUrl'       => $shortUrl,
+        'qrUuid'         => $qrUuid,
     ];
 }
 
@@ -1504,14 +1515,20 @@ function go2mylinkUpdateDestination(string $shortCode, string $destinationUrl, #
  *
  * A FOUND link (recovery) is a success only when ALL of these hold (review
  * H1 and L1); otherwise the result says why and remoteExists is true:
+ *   - its code is exactly ours (else code_mismatch);
+ *   - the look-up gives the QR id it was made for, and it is ours (else
+ *     link_not_proven: true of every look-up today, Go2My.Link issue #276;
+ *     third Codex review) - checked BEFORE anything below, so a link that
+ *     is not proved ours is never changed;
  *   - it is switched on (else link_switched_off);
  *   - the look-up gave its short address (else domain_unconfirmed: true of
  *     every look-up today, Go2My.Link issue #276) and that address is this
  *     site's short-link address plus the code (else wrong_short_domain);
  *   - it goes to our destination; if not, our destination is sent again
  *     (PUT) and only a confirmed change counts (destinationResent).
- * A found link is ours: the code is unique in tblQRRedirects and was stored
- * before it was sent.
+ * A code being unique in tblQRRedirects does NOT prove a found link is ours
+ * (third Codex review): the same code can exist on Go2My.Link for a link
+ * CueRCode never made. Only the QR id proves it.
  *
  * @param array{redirectID: int, redirectUUID: string, destinationUrl: string, shortCode: string} $link
  * @param array<string, mixed> $options
@@ -1551,6 +1568,15 @@ function go2mylinkCreateLinkSafely(array $link, #[\SensitiveParameter] array $op
             //    changed on any other link. (Go2My.Link issue #276 is asked to
             //    also return the QR id, which would prove it outright.)
             $reason = 'code_mismatch';
+        } elseif ($foundLink['qrUuid'] === '' || strcasecmp($foundLink['qrUuid'], (string) $link['redirectUUID']) !== 0) {
+            // 🆔 Third Codex review (lead triage): a code that is unique HERE
+            //    can still exist on Go2My.Link for another link (made outside
+            //    CueRCode, or for a row this database no longer has). Only
+            //    the QR id in the look-up proves the link is ours, and
+            //    Go2My.Link's look-up does not return it yet (issue #276).
+            //    Until it does, a found link is HELD for review: never
+            //    claimed, never changed (no PUT), never printed.
+            $reason = 'link_not_proven';
         } elseif ($foundLink['isActive'] !== true) {
             $reason = 'link_switched_off';
         } elseif ($foundLink['shortUrl'] === '') {
