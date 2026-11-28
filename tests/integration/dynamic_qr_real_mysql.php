@@ -251,6 +251,11 @@ function dqFakeTransport(array $dqRequest, int $dqTimeout): array
         if (in_array('loseUpdate', $dqModes, true)) {
             return $dqLost;
         }
+        // 🚦 Third Codex review: a gateway in front of Go2My.Link answers 503
+        //    AFTER passing the change on (it was made).
+        if (in_array('gateway503', $dqModes, true)) {
+            return ['ok' => true, 'status' => 503, 'body' => '<html><body>503 Service Unavailable</body></html>', 'retryAfter' => 0, 'errno' => 0, 'tooLarge' => false, 'sent' => true];
+        }
         return $dqOk($dqRow($dqFake['links'][strtolower($dqCode)]));
     }
 
@@ -825,6 +830,11 @@ dqCheck(!$dqOut['ok'] && $dqOut['errorCode'] === 'CHANGE_NOT_SAVED' && $dqAfter[
 require_once $dqSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_monitor.php';
 $dqMonitor = dynamicQrMonitorReport(['recheck' => ['ok' => true, 'skipped' => 'upgrade_waiting'], 'compare' => ['ok' => true, 'skipped' => '', 'compared' => 0, 'notCompared' => 0, 'stoppedEarly' => false, 'reason' => '', 'differences' => [], 'totals' => [], 'resent' => 0]]);
 dqCheck(str_contains((string) json_encode($dqMonitor['sections']), 'OUT OF STEP'), 'Low 4: the daily report lists the code marked out of step');
+// 🚦 Third Codex review: a gateway's 503 after the change was made is not
+//    taken as "nothing was done": the link is looked up and the change saved.
+dqFakeModes(['gateway503']);
+$dqOut = dynamicQrChangeForOwner($dqAmy, $dqUuid, ['destination_url' => 'https://example.com/behind-gateway'], dqOptions());
+dqCheck($dqOut['ok'] === true && $dqOut['row']['destinationURL'] === 'https://example.com/behind-gateway' && dqFakeSeen() === ['PUT urls/' . $dqCode['shortCode'], 'GET urls/' . $dqCode['shortCode']], 'Codex 3: a gateway 503 after Go2My.Link made the change: looked up, confirmed and saved (never left out of step)');
 // ↩️ Back in step for the rest of this script (Go2My.Link and the row agree on /newer).
 dynamicQrChangeForOwner($dqAmy, $dqUuid, ['destination_url' => 'https://example.com/newer2'], dqOptions());
 dqFakeModes([]);

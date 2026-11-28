@@ -194,6 +194,18 @@ if (!defined('CUERCODE_GO2MYLINK_NO_SUCH_LINK')) {
     define('CUERCODE_GO2MYLINK_NO_SUCH_LINK', 'No such short URL in this account.');
 }
 
+/**
+ * @var string Go2My.Link's own "API switched off" wording (its api/v1/index.php
+ *             step 6, api.public_enabled, read 2026-11-28). It is sent BEFORE
+ *             any request is handled, so ONLY a 503 carrying exactly this, in
+ *             Go2My.Link's error envelope, proves nothing was done (third
+ *             Codex review). Any other 503 - for example one from a gateway
+ *             in front of it, after it may have done the work - is not.
+ */
+if (!defined('CUERCODE_GO2MYLINK_API_OFF_MESSAGE')) {
+    define('CUERCODE_GO2MYLINK_API_OFF_MESSAGE', 'The public API is temporarily unavailable.');
+}
+
 /** @var string Shown to a member whenever the cause is on our side or Go2My.Link's set-up. */
 if (!defined('CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE')) {
     define('CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE', 'Dynamic codes are not available just now. Please try again later.');
@@ -1130,8 +1142,11 @@ function go2mylinkResultFromReply(array $reply, array $expected, bool $mayChange
         return go2mylinkFailure('rate_limited', false, $extra);
     }
     if ($status === 503) {
-        // Go2My.Link's own "API switched off" answer comes before any work.
-        return go2mylinkFailure('unavailable', false, $extra);
+        // 🚦 Third Codex review: only Go2My.Link's OWN "API switched off"
+        //    answer (exactly its envelope and wording) comes before any work.
+        //    Any other 503 - a gateway or proxy in front of it may answer 503
+        //    after passing the request on - may hide a change that was made.
+        return go2mylinkFailure('unavailable', ($mayChange && !go2mylinkIsApiOffReply($decoded)), $extra);
     }
     if ($status >= 500) {
         // 500 is its handler failing part-way; 502, 504 and 52x come from a
@@ -1148,6 +1163,28 @@ function go2mylinkResultFromReply(array $reply, array $expected, bool $mayChange
     }
 
     return go2mylinkFailure('bad_reply', false, $extra);
+}
+
+/**
+ * 🚦 Is this decoded reply body exactly Go2My.Link's "API switched off"
+ *    answer, which it sends before handling the request (so nothing was
+ *    done)? Its error envelope with code 503, no field, and its exact
+ *    wording (CUERCODE_GO2MYLINK_API_OFF_MESSAGE). PURE.
+ *
+ * @param array<string, mixed> $decoded The reply body, JSON-decoded
+ * @return bool
+ */
+function go2mylinkIsApiOffReply(array $decoded): bool
+{
+    if (!isset($decoded['status'], $decoded['error']) || $decoded['status'] !== 'error' || !is_array($decoded['error'])) {
+        return false;
+    }
+    $error = $decoded['error'];
+    if (!isset($error['code'], $error['message']) || $error['code'] !== 503 || $error['message'] !== CUERCODE_GO2MYLINK_API_OFF_MESSAGE) {
+        return false;
+    }
+
+    return !isset($error['field']);
 }
 
 /**

@@ -316,7 +316,13 @@ $g2Cases = [
     ['422 destination refused', $g2Reply(422, $g2Err(422, 'That destination is not permitted. Please enter a public HTTP or HTTPS URL.', 'destination_url')), 'rejected', false, 'could not accept'],
     ['429 rate limit',          $g2Reply(429, $g2Err(429, 'Rate limit exceeded.'), ['retryAfter' => 60]), 'rate_limited', false, 'busy'],
     ['500',                     $g2Reply(500, $g2Err(500, 'An unexpected error occurred.')), 'unavailable', true, 'could not be reached'],
-    ['503',                     $g2Reply(503, $g2Err(503, 'The public API is temporarily unavailable.')), 'unavailable', false, 'could not be reached'],
+    ['503 Go2My.Link API off',  $g2Reply(503, $g2Err(503, 'The public API is temporarily unavailable.')), 'unavailable', false, 'could not be reached'],
+    // 🚦 Third Codex review: any OTHER 503 may come from a gateway after the
+    //    request was passed on, so the work may have been done.
+    ['503 gateway page',        $g2Reply(503, '<html><body>503 Service Unavailable</body></html>'), 'unavailable', true, 'could not be reached'],
+    ['503 empty',               $g2Reply(503, ''), 'unavailable', true, 'could not be reached'],
+    ['503 other wording',       $g2Reply(503, $g2Err(503, 'Service temporarily overloaded.')), 'unavailable', true, 'could not be reached'],
+    ['503 with a field',        $g2Reply(503, $g2Err(503, 'The public API is temporarily unavailable.', 'destination_url')), 'unavailable', true, 'could not be reached'],
     ['302 redirect',            $g2Reply(302, ''), 'bad_reply', false, 'not available just now'],
     ['200 web page',            $g2Reply(200, '<!doctype html><title>Coming soon</title>'), 'bad_reply', true, 'not available just now'],
     ['201 wrong shape',         $g2Reply(201, $g2Ok(['unexpected' => true])), 'bad_reply', true, 'not available just now'],
