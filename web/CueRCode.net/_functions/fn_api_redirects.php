@@ -143,6 +143,11 @@ if (!defined('CUERCODE_DYNAMIC_LOCK_RETRY_AFTER_SECONDS')) {
     define('CUERCODE_DYNAMIC_LOCK_RETRY_AFTER_SECONDS', 2);
 }
 
+/** @var string lastSyncError for a change Go2My.Link made but this database did not save (round-seven Low 4). */
+if (!defined('CUERCODE_DYNAMIC_OUT_OF_STEP')) {
+    define('CUERCODE_DYNAMIC_OUT_OF_STEP', 'local_save_failed');
+}
+
 /** @var int Most short codes tried for one new code when Go2My.Link says a code is taken. */
 if (!defined('CUERCODE_DYNAMIC_MAX_CODE_ATTEMPTS')) {
     define('CUERCODE_DYNAMIC_MAX_CODE_ATTEMPTS', 3);
@@ -703,6 +708,56 @@ function dynamicQrNoteSafety(int $redirectId, string $verdict): void
 }
 
 /**
+ * 📝 Keep, in the activity log, where Go2My.Link may now send a code's scans
+ *    when CueRCode's own row does not say so (round-seven review, Low 4,
+ *    #182). Best effort; never throws.
+ *
+ * @param string               $activity dynamic_code_change_unconfirmed | dynamic_code_out_of_step
+ * @param array<string, mixed> $row      The code before the change
+ * @param string               $target   The address sent to Go2My.Link
+ * @param string               $reason   A reason word
+ * @return void
+ */
+function dynamicQrLogChangeTarget(string $activity, array $row, string $target, string $reason): void
+{
+    if (!function_exists('logActivity')) {
+        return;
+    }
+
+    try {
+        logActivity(
+            $activity,
+            'Dynamic code ' . (string) $row['redirectUUID'] . ': Go2My.Link may now point somewhere CueRCode has not saved',
+            'redirect',
+            (int) $row['redirectID'],
+            ['uuid' => (string) $row['redirectUUID'], 'remoteTarget' => $target, 'savedDestination' => (string) $row['destinationURL'], 'reason' => $reason]
+        );
+    } catch (\Throwable $e) {
+        // 📝 Logging must never break the answer.
+    }
+}
+
+/**
+ * 🧭 Go2My.Link confirmed a change but this database did not save it (round-
+ *    seven review, Low 4, #182): the row is marked out of step
+ *    (lastSyncError = CUERCODE_DYNAMIC_OUT_OF_STEP), the address Go2My.Link
+ *    now uses is kept in the activity log, and the member is told it was
+ *    NOT saved (503 CHANGE_NOT_SAVED) - never "updated". The daily report
+ *    (WP4g) lists marked codes. Called only while the owner's lock is held.
+ *
+ * @param array<string, mixed> $row    The code before the change
+ * @param string               $target The address Go2My.Link confirmed
+ * @return array Outcome
+ */
+function dynamicQrMarkOutOfStep(array $row, string $target): array
+{
+    dynamicQrNoteSyncError((int) $row['redirectID'], CUERCODE_DYNAMIC_OUT_OF_STEP);
+    dynamicQrLogChangeTarget('dynamic_code_out_of_step', $row, $target, CUERCODE_DYNAMIC_OUT_OF_STEP);
+
+    return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'CHANGE_NOT_SAVED', 'message' => 'The link service took the change, but it could not be saved here, so it has been flagged for our team to put right. Please check the code again later before changing it.']);
+}
+
+/**
  * 🚫 Rule 12: a code was suspended while its owner's change was on its way to
  *    Go2My.Link. Mark the takedown as not yet applied and send it again now.
  *    Called ONLY while the owner's lock is held (by dynamicQrApplyChange()).
@@ -1182,6 +1237,8 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
     }
 
     // 🌐 Go2My.Link FIRST, and only a confirmed change counts.
+    $remoteChanged = false;
+    $target        = '';
     if ($plan['remoteTarget'] !== null) {
         $settings = go2mylinkSettingsFromOptions($go2Options);
         if ($settings['problem'] !== '') {
@@ -1204,9 +1261,18 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
 
         if (!$confirmed) {
             dynamicQrNoteSyncError($redirectId, (string) $result['reason']);
+            if ($result['outcomeUnknown'] === true) {
+                // 📝 Round-seven review, Low 4 (#182): the answer and the
+                //    look-up were both lost, so this address MAY now be live
+                //    on Go2My.Link. It is kept in the activity log (the row
+                //    keeps what CueRCode knows), and the daily comparison
+                //    with Go2My.Link (WP4g) shows any difference.
+                dynamicQrLogChangeTarget('dynamic_code_change_unconfirmed', $row, $target, (string) $result['reason']);
+            }
             $facts = dynamicQrServiceErrorFacts($result, 'change');
             return dynamicQrOutcome(false, $facts, [], $facts['retryAfter']);
         }
+        $remoteChanged = true;
     }
 
     // 💾 Then the row here (previousDestinationURL before destinationURL:
@@ -1245,18 +1311,33 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
     $values[] = $redirectId;
     $values[] = $callerUserId;
 
-    $stmt = dbQuery(
-        'UPDATE `tblQRRedirects` SET ' . implode(', ', $setClauses)
-        . " WHERE `redirectID` = ? AND `ownerUserID` = ? AND `syncState` = 'active' AND `suspendedAt` IS NULL"
-        . " AND (`disabledReason` IS NULL OR `disabledReason` = 'owner')",
-        $types,
-        $values
-    );
-    $changedRows = (int) $stmt->affected_rows;
-    $stmt->close();
+    try {
+        $stmt = dbQuery(
+            'UPDATE `tblQRRedirects` SET ' . implode(', ', $setClauses)
+            . " WHERE `redirectID` = ? AND `ownerUserID` = ? AND `syncState` = 'active' AND `suspendedAt` IS NULL"
+            . " AND (`disabledReason` IS NULL OR `disabledReason` = 'owner')",
+            $types,
+            $values
+        );
+        $changedRows = (int) $stmt->affected_rows;
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (!$remoteChanged) {
+            throw $e;
+        }
+        // 🧭 Round-seven review, Low 4: Go2My.Link HAS the change, this
+        //    database refused it. Marked, never reported as done.
+        if (function_exists('logError')) {
+            logError('error', 'Dynamic code change confirmed by Go2My.Link but not saved here', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+        return dynamicQrMarkOutOfStep($row, $target);
+    }
 
     $fresh = fetchRedirectRowById($redirectId);
     if ($fresh === null) {
+        if ($remoteChanged) {
+            return dynamicQrMarkOutOfStep($row, $target);
+        }
         return dynamicQrOutcome(false, ['httpCode' => 500, 'errorCode' => 'UPDATE_FAILED', 'message' => 'The dynamic code could not be changed. Please try again.']);
     }
 
@@ -1270,6 +1351,12 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
                 dynamicQrTakedownAfterOwnerRace($redirectId, $go2Options);
             }
             return dynamicQrOutcome(false, ['httpCode' => 409, 'errorCode' => 'REDIRECT_SUSPENDED', 'message' => 'This dynamic code has been suspended and cannot be changed. Contact support if you believe this is a mistake.']);
+        }
+        if ($remoteChanged) {
+            // 🧭 Round-seven review, Low 4: the row changed under us (not a
+            //    suspension) after Go2My.Link took the change. Marked as out
+            //    of step, never reported as "updated".
+            return dynamicQrMarkOutOfStep($row, $target);
         }
         return dynamicQrOutcome(false, ['httpCode' => 500, 'errorCode' => 'UPDATE_FAILED', 'message' => 'The dynamic code could not be changed. Please try again.']);
     }

@@ -502,9 +502,11 @@ assertEquals(
 );
 
 assertEquals(
-    112,
+    113,
     count($xErrorCodes),
-    'ErrorResponse.x-error-codes has exactly 112 entries (the 13 dynamic-code codes of WP4c, #166: '
+    'ErrorResponse.x-error-codes has exactly 113 entries (CHANGE_NOT_SAVED - round-seven review Low 4, #182, '
+    . 'fn_api_redirects.php dynamicQrMarkOutOfStep(): the link service took a change this database could not save - '
+    . 'plus the 112 earlier codes: the 13 dynamic-code codes of WP4c, #166: '
     . 'EMAIL_NOT_CONFIRMED, DYNAMIC_QR_UNAVAILABLE, DYNAMIC_CODES_LIMIT_REACHED, DYNAMIC_LOCK_BUSY, '
     . 'DESTINATION_UNSAFE, LINK_SERVICE_UNAVAILABLE, LINK_SERVICE_BUSY, LINK_SERVICE_REJECTED, '
     . 'LINK_NOT_CONFIRMED, REDIRECT_NOT_READY, INVALID_ACTIVE, DYNAMIC_CODE_NOT_ACTIVE, '

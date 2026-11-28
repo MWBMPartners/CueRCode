@@ -436,6 +436,23 @@ function dynamicQrMonitorReport(array $runs): array
 
     // 🔍 6. Differences with Go2My.Link (L5).
     $lines = [];
+
+    // 🧭 Round-seven review, Low 4 (#182): codes whose change Go2My.Link
+    //    confirmed but this database did not save, whatever state they are in.
+    $outOfStep = dynamicQrMonitorRows(
+        'SELECT `shortCode`, `ownerUserID` FROM `tblQRRedirects` WHERE `lastSyncError` = ? ORDER BY `redirectID`',
+        's',
+        [CUERCODE_DYNAMIC_OUT_OF_STEP]
+    );
+    if ($outOfStep === null) {
+        $ok = false;
+        $lines[] = 'The codes marked out of step could not be read (see the error log).';
+    } else {
+        foreach ($outOfStep as $row) {
+            $lines[] = dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . '): OUT OF STEP - Go2My.Link took a change that CueRCode could not save (the address it now uses is in the activity log, "dynamic_code_out_of_step").';
+        }
+    }
+
     if ($compare['ok'] !== true) {
         $ok = false;
         $lines[] = 'The comparison could not read the codes (see the error log).';

@@ -228,7 +228,21 @@ function dqFakeTransport(array $dqRequest, int $dqTimeout): array
         if (!isset($dqFake['links'][strtolower($dqCode)])) {
             return $dqErr(404, 'No such short URL in this account.');
         }
+        // 🔀 Round-seven review, Low 5 (P16, P23): Go2My.Link answers 200 but
+        //    the link goes somewhere else (and a look-up says so too).
+        if (in_array('putElsewhere', $dqModes, true)) {
+            $dqFake['links'][strtolower($dqCode)]['destination'] = 'https://elsewhere.example/';
+            return $dqOk($dqRow($dqFake['links'][strtolower($dqCode)]));
+        }
         $dqFake['links'][strtolower($dqCode)]['destination'] = (string) $dqBody['destination_url'];
+        // 🧭 Round-seven review, Low 4 (P8): someone else changes the row here
+        //    while the change is on Go2My.Link (not a suspension).
+        if (in_array('putThenUnconfirm', $dqModes, true)) {
+            $dqStmt = getDB()->prepare("UPDATE `tblQRRedirects` SET `syncState` = 'unconfirmed' WHERE `shortCode` = ?");
+            $dqStmt->bind_param('s', $dqCode);
+            $dqStmt->execute();
+            $dqStmt->close();
+        }
         if (in_array('loseUpdate', $dqModes, true)) {
             return $dqLost;
         }
@@ -763,6 +777,40 @@ dqFakeModes(['loseUpdate', 'lookupDown']);
 $dqOut = dynamicQrChangeForOwner($dqAmy, $dqUuid, ['destination_url' => 'https://example.com/unsure'], dqOptions());
 dqCheck(!$dqOut['ok'] && $dqOut['errorCode'] === 'LINK_NOT_CONFIRMED' && fetchRedirectRowById((int) $dqC['redirectID'])['destinationURL'] === 'https://example.com/newer', 'answer and look-up both lost: 503 LINK_NOT_CONFIRMED, nothing changed here');
 dqCheck(fetchRedirectRowById((int) $dqC['redirectID'])['lastSyncError'] === 'timeout', '...and the reason is noted on the row');
+$dqMaybeLive = dqRows("SELECT `additionalData` FROM `tblActivityLog` WHERE `activityType` = 'dynamic_code_change_unconfirmed' AND `entityID` = ? ORDER BY `activityID` DESC LIMIT 1", 'i', [(int) $dqC['redirectID']]);
+dqCheck(count($dqMaybeLive) === 1 && str_contains((string) $dqMaybeLive[0]['additionalData'], 'example.com/unsure'), 'Low 4: the address that may now be live on Go2My.Link is kept in the activity log');
+
+// 🔒 Round-seven review, Low 5 (#182): protections no test covered before.
+dqSetting('dynamic_qr_enabled', '0');
+dqFakeModes([]);
+$dqOut = dynamicQrChangeForOwner($dqAmy, $dqUuid, ['destination_url' => 'https://example.com/while-switched-off'], dqOptions());
+dqSetting('dynamic_qr_enabled', '1');
+dqCheck(!$dqOut['ok'] && $dqOut['httpCode'] === 503 && $dqOut['errorCode'] === 'DYNAMIC_QR_UNAVAILABLE' && dqFakeSeen() === [] && fetchRedirectRowById((int) $dqC['redirectID'])['destinationURL'] === 'https://example.com/newer', 'P10: with dynamic codes switched off, a change is refused (503), nothing sent or saved');
+dqFakeModes(['putElsewhere']);
+$dqOut = dynamicQrChangeForOwner($dqAmy, $dqUuid, ['destination_url' => 'https://example.com/elsewhere-test'], dqOptions());
+$dqAfter = fetchRedirectRowById((int) $dqC['redirectID']);
+dqCheck(!$dqOut['ok'] && $dqOut['errorCode'] === 'LINK_NOT_CONFIRMED' && $dqAfter['destinationURL'] === 'https://example.com/newer', 'P16: a 200 answer pointing somewhere else is NOT saved as confirmed (503 LINK_NOT_CONFIRMED)');
+dqCheck($dqAfter['lastSyncError'] === 'bad_reply', 'P23: ...and the odd answer is noted as bad_reply (got ' . var_export($dqAfter['lastSyncError'], true) . ')');
+
+// 🧭 Round-seven review, Low 4 (#182): Go2My.Link took the change, this database did not.
+dqFakeModes(['putThenUnconfirm']);
+$dqOut = dynamicQrChangeForOwner($dqAmy, $dqUuid, ['destination_url' => 'https://example.com/raced'], dqOptions());
+$dqAfter = fetchRedirectRowById((int) $dqC['redirectID']);
+$dqOutLog = dqRows("SELECT `additionalData` FROM `tblActivityLog` WHERE `activityType` = 'dynamic_code_out_of_step' AND `entityID` = ? ORDER BY `activityID` DESC LIMIT 1", 'i', [(int) $dqC['redirectID']]);
+dqCheck(!$dqOut['ok'] && $dqOut['httpCode'] === 503 && $dqOut['errorCode'] === 'CHANGE_NOT_SAVED' && $dqAfter['destinationURL'] === 'https://example.com/newer', 'Low 4 (P8): the row changed under the change: 503 CHANGE_NOT_SAVED, never "updated"');
+dqCheck($dqAfter['lastSyncError'] === CUERCODE_DYNAMIC_OUT_OF_STEP && count($dqOutLog) === 1 && str_contains((string) $dqOutLog[0]['additionalData'], 'example.com/raced'), 'Low 4: ...the row is marked out of step and the address Go2My.Link now uses is in the activity log');
+dqExec("UPDATE `tblQRRedirects` SET `syncState` = 'active' WHERE `redirectID` = ?", 'i', [(int) $dqC['redirectID']]);
+getDB()->query("CREATE TRIGGER `trg_dq_boom` BEFORE UPDATE ON `tblQRRedirects` FOR EACH ROW BEGIN IF NEW.`destinationURL` = 'https://example.com/boom' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'test refusal'; END IF; END");
+dqFakeModes([]);
+$dqOut = dynamicQrChangeForOwner($dqAmy, $dqUuid, ['destination_url' => 'https://example.com/boom'], dqOptions());
+getDB()->query('DROP TRIGGER `trg_dq_boom`');
+$dqAfter = fetchRedirectRowById((int) $dqC['redirectID']);
+dqCheck(!$dqOut['ok'] && $dqOut['errorCode'] === 'CHANGE_NOT_SAVED' && $dqAfter['lastSyncError'] === CUERCODE_DYNAMIC_OUT_OF_STEP && $GLOBALS['dqFake']['links'][$dqKey]['destination'] === 'https://example.com/boom', 'Low 4: the database refuses the save after Go2My.Link took it: 503 CHANGE_NOT_SAVED and marked (not a bare 500)');
+require_once $dqSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_monitor.php';
+$dqMonitor = dynamicQrMonitorReport(['recheck' => ['ok' => true, 'skipped' => 'upgrade_waiting'], 'compare' => ['ok' => true, 'skipped' => '', 'compared' => 0, 'notCompared' => 0, 'stoppedEarly' => false, 'reason' => '', 'differences' => [], 'totals' => [], 'resent' => 0]]);
+dqCheck(str_contains((string) json_encode($dqMonitor['sections']), 'OUT OF STEP'), 'Low 4: the daily report lists the code marked out of step');
+// ↩️ Back in step for the rest of this script (Go2My.Link and the row agree on /newer).
+dynamicQrChangeForOwner($dqAmy, $dqUuid, ['destination_url' => 'https://example.com/newer2'], dqOptions());
 dqFakeModes([]);
 dynamicQrChangeForOwner($dqAmy, $dqUuid, ['destination_url' => 'https://example.com/newer'], dqOptions());
 $dqOut = dynamicQrChangeForOwner($dqAmy, $dqUuid, ['active' => false], dqOptions());
