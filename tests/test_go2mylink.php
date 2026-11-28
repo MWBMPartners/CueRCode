@@ -445,6 +445,20 @@ $g2Seen = [];
 $g2Result = go2mylinkCreateLinkSafely($g2Link, $g2Opts($g2Script([$g2Fail(28, 'timed out'), $g2Reply(404, $g2Err(404, 'No such short URL in this account.')), $g2Fail(28, 'timed out')], $g2Seen)));
 assertTrue(!$g2Result['ok'] && $g2Result['outcomeUnknown'] === true && count($g2Seen) === 3, 'safe create: the second try is also lost: still "not known yet", at most one retry');
 
+// ⏳ Third Codex review: "not found" does not prove the first request did
+//    nothing (it may still be running), so a refused second try never ends it.
+foreach ([
+    'code taken'  => $g2Reply(409, $g2Err(409, 'That alias is already taken. Please choose another.', 'custom_code')),
+    'rate limit'  => $g2Reply(429, $g2Err(429, 'Rate limit exceeded.'), ['retryAfter' => 60]),
+    'refused 422' => $g2Reply(422, $g2Err(422, 'x', 'destination_url')),
+    'API off 503' => $g2Reply(503, $g2Err(503, 'The public API is temporarily unavailable.')),
+] as $g2SecondLabel => $g2SecondReply) {
+    $g2Seen = [];
+    $g2Result = go2mylinkCreateLinkSafely($g2Link, $g2Opts($g2Script([$g2Fail(28, 'timed out'), $g2Reply(404, $g2Err(404, 'No such short URL in this account.')), $g2SecondReply], $g2Seen)));
+    assertTrue(!$g2Result['ok'] && $g2Result['outcomeUnknown'] === true && $g2Result['reason'] === 'timeout' && count($g2Seen) === 3, 'Codex 3: lost answer, not found, second try "' . $g2SecondLabel . '": still "not known yet" under the first request\'s reason (' . $g2Result['reason'] . ')');
+    assertEquals('pending', go2mylinkSyncStateFor($g2Result), 'Codex 3: ...so it stays "pending" for the tidy step, never "failed" (' . $g2SecondLabel . ')');
+}
+
 $g2Seen = [];
 $g2Result = go2mylinkCreateLinkSafely($g2Link, $g2Opts($g2Script([$g2Reply(409, $g2Err(409, 'That QR code is already linked to a short URL.', 'qr_external_uuid')), $g2Reply(200, $g2Ok($g2RowUrl))], $g2Seen)));
 assertTrue($g2Result['ok'] && $g2Result['data']['recovered'] === true && $g2Methods($g2Seen) === 'POST urls, GET urls/Ab3dE9x', 'safe create: "QR already linked" and our code exists on the confirmed domain: it is ours from an earlier try - success');

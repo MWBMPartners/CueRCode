@@ -348,6 +348,7 @@ $dqInOrder($dqCreate, [
     'state saved'             => 'go2mylinkSyncStateFor(',
 ], 'create');
 assertTrue(preg_match('/finally\s*\{\s*releaseDynamicCodeLimitLock\(/', $dqCreate) === 1, 'create: the lock is let go in a finally block');
+assertContains("\$result['outcomeUnknown'] === true || \$attempt === CUERCODE_DYNAMIC_MAX_CODE_ATTEMPTS", $dqCreate, 'Codex 3: a "code taken" whose outcome is not known never draws a new code');
 assertFalse(str_contains($dqCreate, 'errorResponse(') || str_contains($dqCreate, 'successResponse('), 'the create flow never calls a function that exits (its lock is always let go)');
 
 $dqReserve = $dqBody($dqCode, 'dynamicQrReserveRow');

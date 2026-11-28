@@ -940,7 +940,9 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
             'shortCode'      => $shortCode,
         ], $go2Options);
 
-        if ($result['ok'] === true || $result['reason'] !== 'code_taken' || $attempt === CUERCODE_DYNAMIC_MAX_CODE_ATTEMPTS) {
+        // 🎲 Only a DEFINITE "code taken" draws a new code: one whose outcome
+        //    is not known may still become live under the code already sent.
+        if ($result['ok'] === true || $result['reason'] !== 'code_taken' || $result['outcomeUnknown'] === true || $attempt === CUERCODE_DYNAMIC_MAX_CODE_ATTEMPTS) {
             break;
         }
 

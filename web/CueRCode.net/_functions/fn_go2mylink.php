@@ -1489,7 +1489,10 @@ function go2mylinkUpdateDestination(string $shortCode, string $destinationUrl, #
  *   - the answer was lost (time limit, dropped connection, a 500, an odd
  *     success reply)                  -> look the code up: found = see
  *                                        below; not found = try ONCE more
- *                                        with the same code and QR id;
+ *                                        with the same code and QR id
+ *                                        (made = success; refused for any
+ *                                        reason = still "not known yet", as
+ *                                        the first request may still land);
  *                                        look-up lost too = "not known yet"
  *                                        (outcomeUnknown), for the tidy step;
  *   - "this QR is already linked"     -> look the code up: found = see
@@ -1607,10 +1610,29 @@ function go2mylinkCreateLinkSafely(array $link, #[\SensitiveParameter] array $op
         return $first;
     }
 
-    // 🔁 Not there: nothing was made, so one more try, exactly the same.
+    // 🔁 Not there (yet): one more try, exactly the same - same code, same
+    //    QR id, so Go2My.Link can never hold two links for this code.
     $second = go2mylinkCreateLink($link, $options);
-    if ($second['ok'] || $second['reason'] !== 'already_linked') {
+    if ($second['ok']) {
         return $second;
+    }
+
+    if ($second['reason'] !== 'already_linked') {
+        // ⏳ Third Codex review: the look-up's "not found" does NOT prove the
+        //    first request did nothing - it may still be running on Go2My.Link
+        //    and make the link after this answer. So whatever the second try
+        //    says (code taken, busy, refused, ...), the first is still not
+        //    known: the result stays "not known yet" (pending) under the
+        //    FIRST request's reason, for the tidy step to look up later. It
+        //    is never handed back as a final answer (a "code taken" here
+        //    would make the caller store a new code while the old one may
+        //    become live; anything else would mark it "failed").
+        if ($second['outcomeUnknown'] === true) {
+            return $second;
+        }
+        $stillUnknown = go2mylinkFailure((string) $first['reason'], true, ['httpStatus' => $second['httpStatus']]);
+        go2mylinkLogFailure($options, 'create', $stillUnknown);
+        return $stillUnknown;
     }
 
     // ⏳ The first try landed after our look-up: look once more.

@@ -191,6 +191,13 @@ function dqFakeTransport(array $dqRequest, int $dqTimeout): array
         if (in_array('rejectCreate', $dqModes, true)) {
             return $dqErr(422, 'That destination is not permitted.', 'destination_url');
         }
+        // ⏳ Third Codex review: the first create's answer is lost and the
+        //    link is not visible YET (still being made); the second try is
+        //    then answered "code taken".
+        if (in_array('loseCreateNotYet', $dqModes, true)) {
+            $dqFake['modes'] = array_values(array_merge(array_diff($dqModes, ['loseCreateNotYet']), ['takenOnce']));
+            return $dqLost;
+        }
         if (in_array('takenOnce', $dqModes, true)) {
             $dqFake['modes'] = array_values(array_diff($dqModes, ['takenOnce']));
             return $dqErr(409, 'That alias is already taken. Please choose another.', 'custom_code');
@@ -760,6 +767,12 @@ $dqOut = createDynamicRedirectForOwner($dqEve, 'https://example.com/eve', dqOpti
 $dqSeenH = dqFakeSeen();
 dqCheck($dqOut['ok'] && count($dqSeenH) === 2 && $dqSeenH === ['POST urls', 'POST urls'], 'refused once as taken, a NEW code was stored and sent: made');
 dqCheck(dqStates($dqEve) === ['active' => 1], 'one row, active');
+// ⏳ Third Codex review: a lost first create, "not found", then "code taken".
+$dqIvy = dqUser('ivy');
+dqFakeModes(['loseCreateNotYet']);
+$dqOut = createDynamicRedirectForOwner($dqIvy, 'https://example.com/ivy', dqOptions());
+$dqIvyRow = fetchRedirectRowByUuid((string) ($dqOut['extra']['redirect_uuid'] ?? ''));
+dqCheck(!$dqOut['ok'] && $dqOut['errorCode'] === 'LINK_NOT_CONFIRMED' && is_array($dqIvyRow) && $dqIvyRow['syncState'] === 'pending' && dqFakeSeen() === ['POST urls', 'GET urls/' . $dqIvyRow['shortCode'], 'POST urls'], 'Codex 3: lost create, not found yet, second try "code taken": kept "pending" under the SAME code (no new code drawn), for the tidy step');
 // 🧩 Round-seven review, Info 6 (#182): Go2My.Link picks its own code, and it
 //    is one CueRCode already uses for another row (here: Eve's own code).
 $dqEveCode = (string) dqRows('SELECT `shortCode` FROM `tblQRRedirects` WHERE `ownerUserID` = ?', 'i', [$dqEve])[0]['shortCode'];
