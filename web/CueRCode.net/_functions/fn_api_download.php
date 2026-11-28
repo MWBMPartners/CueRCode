@@ -140,7 +140,8 @@ function handleDownload(string $uuid, array $auth = []): void
         $stmt = dbQuery(
             "SELECT `q`.`qrID`, `q`.`qrUUID`, `t`.`typeName`, "
             . "`q`.`qrOutputFormat`, `q`.`qrFilePath`, "
-            . "`q`.`userID`, `q`.`isPublic`, `q`.`deletedAt` "
+            . "`q`.`userID`, `q`.`isPublic`, `q`.`deletedAt`, "
+            . "(SELECT COUNT(*) FROM `tblQRRedirects` AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` "
             . "FROM `tblQRCodes` AS `q` "
             . "LEFT JOIN `tblQRCodeTypes` AS `t` ON `q`.`qrTypeID` = `t`.`typeID` "
             . "WHERE `q`.`qrUUID` = ? "
@@ -212,9 +213,13 @@ function handleDownload(string $uuid, array $auth = []): void
     // the picture: the same 404. Suspended, switched off or not ready: 409.
     // Checked before any file is opened. Without the gate (an older copy of
     // fn_api_redirects.php), a dynamic picture is never given out.
+    // Round-seven review, Info 5 (#182): a picture is a dynamic code's when
+    // its type says so OR a code is linked to it (linkedDynamicCodes), so a
+    // picture saved without its type name still meets the gate.
     // @see fn_api_redirects.php - dynamicQrImageGate()
+    // @see fn_redirects.php     - dynamicQrPictureNeedsGate()
     // ==================================================================
-    if (isset($row['typeName']) && strtolower((string) $row['typeName']) === 'dynamic_url') {
+    if (dynamicQrPictureNeedsGate($row)) {
         $dynamicCallerId = null;
         if (function_exists('resolveUserIdFromAuth')) {
             $dynamicCallerId = resolveUserIdFromAuth($auth);

@@ -393,6 +393,13 @@ $dqFilePos  = strpos($dqDownload, 'realpath($filePath)');
 assertTrue($dqGatePos !== false && $dqFilePos !== false && $dqGatePos < $dqFilePos, 'download: a dynamic code\'s picture passes the gate before any file is opened');
 
 $dqSave = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_qrcodes.php');
+// 🖼️ Round-seven review, Info 5 (#182): the gates go by the type OR a linked code.
+assertTrue(dynamicQrPictureNeedsGate(['typeName' => 'dynamic_url']) && dynamicQrPictureNeedsGate(['typeName' => 'DYNAMIC_URL']), 'Info 5: a dynamic_url picture meets the gate');
+assertTrue(dynamicQrPictureNeedsGate(['typeName' => 'url', 'linkedDynamicCodes' => '1']) && dynamicQrPictureNeedsGate(['typeName' => null, 'linkedDynamicCodes' => 2]), 'Info 5: ...and so does any picture a code is linked to, whatever its type says');
+assertFalse(dynamicQrPictureNeedsGate(['typeName' => 'url', 'linkedDynamicCodes' => '0']), 'Info 5: an ordinary picture with no linked code does not');
+assertContains('dynamicQrPictureNeedsGate($row)', $dqDownload, 'Info 5: the download route uses it');
+assertContains('dynamicQrPictureNeedsGate($row)', $dqSave, 'Info 5: the save route uses it');
+assertEquals(2, substr_count($dqDownload . $dqSave, 'AS `linkedDynamicCodes`'), 'Info 5: both look-ups count the linked codes');
 assertContains('DYNAMIC_CODE_NOT_SAVEABLE', $dqSave, 'saved codes: a dynamic code\'s picture cannot be claimed into saved codes (which would bypass the gate)');
 
 $dqCron = (string) file_get_contents(CUERCODE_INCLUDES_DIR . 'cron' . DIRECTORY_SEPARATOR . 'process_email_queue.php');

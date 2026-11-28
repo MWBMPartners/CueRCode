@@ -953,7 +953,8 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     }
 
     // 📝 7. The outcome becomes the row's state.
-    $state  = go2mylinkSyncStateFor($result);
+    $sentCode = $shortCode;
+    $state    = go2mylinkSyncStateFor($result);
     $reason = '';
     if ($result['ok'] !== true) {
         $reason = (string) $result['reason'];
@@ -968,6 +969,22 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     }
 
     $saved = dynamicQrSaveCreateState((int) $row['redirectID'], $state, $reason, $shortCode);
+
+    // 🧩 Round-seven review, Info 6 (#182): Go2My.Link chose its OWN code
+    //    (its "CueRCode chooses the code" setting is off) and that code is
+    //    already another row's here, so the save above failed. Left
+    //    "pending" with our code, the tidy step would find no link under it
+    //    and mark it "failed" (no longer counted) while a live link exists.
+    //    It is held for an admin instead, still counted, never printed.
+    if ($result['ok'] === true && !$saved && $shortCode !== $sentCode) {
+        $heldWord = 'no';
+        if (dynamicQrSaveCreateState((int) $row['redirectID'], 'unconfirmed', 'code_not_kept', $sentCode)) {
+            $heldWord = 'yes';
+        }
+        if (function_exists('logError')) {
+            logError('error', 'Go2My.Link made a link under a code CueRCode already uses for another row: held for an admin', 'redirectID: ' . (int) $row['redirectID'] . ' | held: ' . $heldWord);
+        }
+    }
 
     // 🛡️ What the link-safety check said, kept on the row (upgrade 0008).
     dynamicQrNoteSafety((int) $row['redirectID'], $safety['verdict']);

@@ -437,7 +437,8 @@ function fetchQrCodeRowByUuid(string $uuid): ?array
             'SELECT q.`qrID`, q.`qrUUID`, q.`qrTypeID`, t.`typeName`, q.`qrPayload`, '
             . 'q.`qrOptions`, q.`qrOutputFormat`, q.`qrFilePath`, q.`qrFileSize`, '
             . 'q.`userID`, q.`isPublic`, q.`qrLabel`, q.`downloadCount`, '
-            . 'q.`createdAt`, q.`updatedAt` '
+            . 'q.`createdAt`, q.`updatedAt`, '
+            . '(SELECT COUNT(*) FROM `tblQRRedirects` AS r WHERE r.`qrID` = q.`qrID`) AS `linkedDynamicCodes` '
             . 'FROM `tblQRCodes` AS q '
             . 'LEFT JOIN `tblQRCodeTypes` AS t ON q.`qrTypeID` = t.`typeID` '
             . 'WHERE q.`qrUUID` = ? AND q.`deletedAt` IS NULL '
@@ -870,7 +871,8 @@ function handleSaveQRCode(array $requestBody, array $auth): void
     // through the saved-codes routes whatever the code's state, which would
     // get round the rule that only an "active" code's picture is given out
     // (dynamicQrImageGate()). Not the code's owner: the same 404 as unknown.
-    if (isset($row['typeName']) && strtolower((string) $row['typeName']) === 'dynamic_url') {
+    // Round-seven review, Info 5 (#182): by its type OR a linked code.
+    if (dynamicQrPictureNeedsGate($row)) {
         $dynamicOwnerId = null;
         if (function_exists('dynamicQrImageGate')) {
             $dynamicOwnerId = dynamicQrImageGate((int) $row['qrID'], $currentUserId)['ownerUserID'];

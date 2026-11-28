@@ -110,7 +110,7 @@ function dqDefineDatabase(string $dqDbName): void
 // ==============================================================================
 // 🎭 A scripted Go2My.Link, in-process (answers in Go2My.Link's own shapes)
 // ==============================================================================
-$GLOBALS['dqFake'] = ['links' => [], 'uuids' => [], 'modes' => [], 'requests' => [], 'delayMs' => 0];
+$GLOBALS['dqFake'] = ['links' => [], 'uuids' => [], 'modes' => [], 'requests' => [], 'delayMs' => 0, 'forcedCode' => ''];
 
 /**
  * 🎭 Set the stand-in's behaviour (and optionally forget its links).
@@ -200,6 +200,11 @@ function dqFakeTransport(array $dqRequest, int $dqTimeout): array
             return $dqErr(409, 'That QR code is already linked to a short URL.', 'qr_external_uuid');
         }
         $dqNew = (string) $dqBody['custom_code'];
+        // 🧩 Round-seven review, Info 6: Go2My.Link ignores our code (its
+        //    "CueRCode chooses the code" setting off) and picks its own.
+        if (in_array('ignoreCode', $dqModes, true)) {
+            $dqNew = (string) $dqFake['forcedCode'];
+        }
         if (isset($dqFake['links'][strtolower($dqNew)])) {
             return $dqErr(409, 'That alias is already taken. Please choose another.', 'custom_code');
         }
@@ -750,6 +755,17 @@ $dqOut = createDynamicRedirectForOwner($dqEve, 'https://example.com/eve', dqOpti
 $dqSeenH = dqFakeSeen();
 dqCheck($dqOut['ok'] && count($dqSeenH) === 2 && $dqSeenH === ['POST urls', 'POST urls'], 'refused once as taken, a NEW code was stored and sent: made');
 dqCheck(dqStates($dqEve) === ['active' => 1], 'one row, active');
+// 🧩 Round-seven review, Info 6 (#182): Go2My.Link picks its own code, and it
+//    is one CueRCode already uses for another row (here: Eve's own code).
+$dqEveCode = (string) dqRows('SELECT `shortCode` FROM `tblQRRedirects` WHERE `ownerUserID` = ?', 'i', [$dqEve])[0]['shortCode'];
+$GLOBALS['dqFake']['forcedCode'] = $dqEveCode;
+unset($GLOBALS['dqFake']['links'][strtolower($dqEveCode)]);
+dqFakeModes(['ignoreCode']);
+$dqOut = createDynamicRedirectForOwner($dqEve, 'https://example.com/eve-two', dqOptions());
+$dqClash = fetchRedirectRowByUuid((string) ($dqOut['extra']['redirect_uuid'] ?? ''));
+dqCheck(!$dqOut['ok'] && is_array($dqClash) && $dqClash['syncState'] === 'unconfirmed' && $dqClash['lastSyncError'] === 'code_not_kept' && !dynamicQrRowIsPrintable($dqClash), 'Info 6: Go2My.Link\'s own code clashes with another row: held as "unconfirmed" (code_not_kept), never left pending to be marked "failed"');
+dqCheck(dynamicQrCountHeldCodes($dqEve) === 2, 'Info 6: ...and it still counts (a live link exists)');
+$GLOBALS['dqFake']['links'][strtolower($dqEveCode)] = ['code' => $dqEveCode, 'destination' => 'https://example.com/eve', 'uuid' => '', 'qrId' => 0];
 
 // ==============================================================================
 // I. Changes
@@ -1161,6 +1177,19 @@ if ($dqStandPort > 0) {
     $dqResp = $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqGusKey, ['active' => true]);
     $dqResp2 = $dqHttp('GET', '/api/v1/download/' . $dqPicUuid, $dqGusKey);
     dqCheck($dqResp['status'] === 200 && $dqResp2['status'] === 200, 'switched back on: the owner can download it again');
+    // 🖼️ Round-seven review, Info 5 (#182): a picture whose stored type does
+    //    not say dynamic_url (here: pointed at the plain "url" type) is still
+    //    a dynamic code's picture while a code is linked to it.
+    $dqPicType = dqRows('SELECT `qrTypeID` FROM `tblQRCodes` WHERE `qrUUID` = ?', 's', [$dqPicUuid])[0]['qrTypeID'];
+    dqExec("UPDATE `tblQRCodes` SET `qrTypeID` = (SELECT `typeID` FROM `tblQRCodeTypes` WHERE `typeName` = 'url') WHERE `qrUUID` = ?", 's', [$dqPicUuid]);
+    $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqGusKey, ['active' => false]);
+    $dqResp  = $dqHttp('GET', '/api/v1/download/' . $dqPicUuid, $dqHalKey);
+    $dqResp2 = $dqHttp('GET', '/api/v1/download/' . $dqPicUuid, $dqGusKey);
+    dqCheck($dqResp['status'] === 404 && $dqResp2['status'] === 409 && ($dqResp2['json']['error_code'] ?? '') === 'DYNAMIC_CODE_NOT_ACTIVE', 'Info 5: with another type stored, the linked picture still meets the gate (someone else 404, the owner 409 while switched off)');
+    $dqResp = $dqHttp('POST', '/api/v1/save', $dqHalKey, ['uuid' => $dqPicUuid]);
+    dqCheck($dqResp['status'] === 404, 'Info 5: ...and nobody else can claim it into saved codes');
+    dqExec('UPDATE `tblQRCodes` SET `qrTypeID` = ? WHERE `qrUUID` = ?', 'is', [(int) $dqPicType, $dqPicUuid]);
+    $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqGusKey, ['active' => true]);
     dqExec("UPDATE `tblUsers` SET `emailVerifiedAt` = NULL WHERE `userID` = ?", 'i', [$dqHal]);
     $dqResp = $dqHttp('POST', '/api/v1/generate', $dqHalKey, ['type' => 'dynamic_url', 'input' => ['destination_url' => 'https://example.com/hal']]);
     dqCheck($dqResp['status'] === 403 && ($dqResp['json']['error_code'] ?? '') === 'EMAIL_NOT_CONFIRMED' && dqStates($dqHal) === [], 'POST /generate by an account with no confirmed email: 403, nothing saved');

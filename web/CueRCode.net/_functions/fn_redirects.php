@@ -880,6 +880,25 @@ function dynamicQrAccountMayChangeCodes(?array $account): bool
 }
 
 /**
+ * 🖼️ Is this picture (a tblQRCodes row) a dynamic code's, so the download and
+ *    save gates must check it (round-seven review, Info 5, #182)? Yes when
+ *    its type is dynamic_url, OR when any tblQRRedirects row is linked to it
+ *    (linkedDynamicCodes, counted by the lookup), so a picture whose type
+ *    could not be stored is never treated as an ordinary one. PURE.
+ *
+ * @param array<string, mixed> $row The picture's row, with typeName and linkedDynamicCodes
+ * @return bool
+ */
+function dynamicQrPictureNeedsGate(array $row): bool
+{
+    if (isset($row['typeName']) && strtolower((string) $row['typeName']) === 'dynamic_url') {
+        return true;
+    }
+
+    return isset($row['linkedDynamicCodes']) && (int) $row['linkedDynamicCodes'] > 0;
+}
+
+/**
  * 📄 The address a switched-off code points at (lead choice L2): this site's
  *    /unavailable/ page with the code, for example
  *    https://cuercode.net/unavailable/?code=Ab3dE9x. Go2My.Link's own
