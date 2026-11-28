@@ -1209,13 +1209,19 @@ function adminSettingsValidateHttpsAddress(string $text): array
  *    PURE. Names that only ever point inside a network (localhost, local,
  *    internal, localdomain, home.arpa) and services that turn an address
  *    written into the name into that address (nip.io, sslip.io, xip.io).
- *    Hygiene only - see adminSettingsValidateHttpsAddress().
+ *    Hygiene only - see adminSettingsValidateHttpsAddress(). The ONE list is
+ *    CUERCODE_REDIRECT_PRIVATE_HOST_SUFFIXES (fn_redirects.php), which every
+ *    dynamic-code destination check uses too (round-seven review, Low 2).
  *
  * @return array<int, string> Lower-case endings, without the leading dot
  */
 function adminSettingsRefusedHostSuffixes(): array
 {
-    return ['localhost', 'local', 'internal', 'localdomain', 'home.arpa', 'nip.io', 'sslip.io', 'xip.io'];
+    if (!defined('CUERCODE_REDIRECT_PRIVATE_HOST_SUFFIXES')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_redirects.php';
+    }
+
+    return CUERCODE_REDIRECT_PRIVATE_HOST_SUFFIXES;
 }
 
 /**

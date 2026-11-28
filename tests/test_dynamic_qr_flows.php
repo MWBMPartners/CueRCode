@@ -125,6 +125,37 @@ foreach (['https://example.com/menu', 'https://notqrmy.link/x', 'https://qrmy.li
 assertTrue(validateRedirectDestination('https://short.example/x', ['short_link_hosts' => []])['valid'], 'the short-link list can be replaced by a caller (tests)');
 assertFalse(validateRedirectDestination('https://short.example/x', ['short_link_hosts' => ['short.example']])['valid'], '...and a host on the given list is refused');
 
+// 🔒 Round-seven review, Low 1 (#182): a trailing dot is the same website.
+foreach (['https://qrmy.link./Ab3dE9x', 'https://alpha.qrmy.link./x', 'https://g2my.link./abc', 'https://QRmy.Link./other', 'https://cuercode.net./r/abc'] as $dqDotted) {
+    assertFalse(validateRedirectDestination($dqDotted)['valid'], 'Low 1: a trailing dot does not get past the short-link and /r/ checks: ' . $dqDotted);
+}
+$dqCheck = validateRedirectDestination('https://example.com./menu');
+assertTrue($dqCheck['valid'] && $dqCheck['normalized'] === 'https://example.com/menu', 'Low 1: an ordinary name with a trailing dot is stored without it');
+foreach (['https://example..com/', 'https://.example.com/', 'https://example.com../'] as $dqEmptyPart) {
+    assertFalse(validateRedirectDestination($dqEmptyPart)['valid'], 'Low 1: a name with an empty part is refused: ' . $dqEmptyPart);
+}
+assertEquals('qrmy.link', go2mylinkHostOf('https://QRmy.Link./x'), 'Low 1: go2mylinkHostOf() removes a trailing dot (decision 0030\'s live-domain check compares it)');
+
+// 🔒 Round-seven review, Low 2 (#182): number-style and internal names.
+foreach ([
+    'https://2130706433/', 'https://0x7f000001/', 'https://127.1/', 'https://0177.0.0.1/', 'https://010.0.0.1/',
+    'https://localhost/', 'https://localhost./', 'https://intranet/', 'https://metadata.google.internal/', 'https://printer.local/',
+    'https://app.localhost/', 'https://router.home.arpa/', 'https://10.0.0.1.nip.io/', 'https://169.254.169.254./latest', 'https://127.0.0.1./',
+    'https://ex%41mple.com/', 'https://exa!mple.com/',
+] as $dqInternal) {
+    assertFalse(validateRedirectDestination($dqInternal)['valid'], 'Low 2: refused: ' . $dqInternal);
+}
+foreach (['https://8.8.8.8/', 'https://123.example.com/', 'https://example.co.uk/', 'https://localhost.example.com/'] as $dqPublic) {
+    assertTrue(validateRedirectDestination($dqPublic)['valid'], 'Low 2: still accepted: ' . $dqPublic);
+}
+requireFn('fn_admin_settings.php');
+assertEquals(CUERCODE_REDIRECT_PRIVATE_HOST_SUFFIXES, adminSettingsRefusedHostSuffixes(), 'Low 2: the admin address rule and the destination check use ONE list');
+
+// 🔗 Round-seven review, Info 8 (#182): the printed short-link host is refused even when it is not on the built-in list.
+assertFalse(validateRedirectDestination('https://links.example.org/x', ['extra_short_link_hosts' => ['links.example.org']])['valid'], 'Info 8: the configured short-link host is refused as a destination');
+assertFalse(validateRedirectDestination('https://links.example.org./x', ['extra_short_link_hosts' => ['links.example.org.']])['valid'], 'Info 8: ...with or without a trailing dot');
+assertTrue(validateRedirectDestination('https://links.example.org/x')['valid'], 'Info 8: ...and only because the caller added it');
+
 // ==============================================================================
 // ✅ Section 5: the switched-off page (L2)
 // ==============================================================================
@@ -346,6 +377,8 @@ if ($dqChange !== '') {
     assertFalse(str_contains($dqChange, 'errorResponse(') || str_contains($dqChange, 'successResponse('), 'the change flow never calls a function that exits');
 }
 assertEquals(2, substr_count($dqCode, 'dynamicQrCheckDestinationSafety('), 'the link-safety hook is called in exactly two places: create and change');
+assertContains("'extra_short_link_hosts' => dynamicQrPrintedShortHosts()", $dqCreate, 'Info 8: the create check refuses the printed short-link host');
+assertContains("'shortLinkHosts' => dynamicQrPrintedShortHosts()", $dqChange, 'Info 8: the change check refuses it too');
 assertTrue(substr_count($dqCode, "'httpCode' => 404, 'errorCode' => 'NOT_FOUND'") >= 3, 'other people\'s codes answer 404 NOT_FOUND (change flow, its re-read under the lock, and the image gate)');
 
 $dqGenerate = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_generate.php');

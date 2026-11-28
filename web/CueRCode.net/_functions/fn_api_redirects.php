@@ -247,6 +247,30 @@ function dynamicQrAllowHttp(): bool
 }
 
 /**
+ * 🔗 The short-link host this site prints in codes (dynamic_redirect_base_url,
+ *    for example qrmy.link or alpha.qrmy.link), as a list for
+ *    validateRedirectDestination()'s 'extra_short_link_hosts' (round-seven
+ *    review, Info 8, #182): a destination there is another short link, even
+ *    when an admin sets a host that is not on the built-in list. Empty when
+ *    the setting cannot be read.
+ *
+ * @return array<int, string>
+ */
+function dynamicQrPrintedShortHosts(): array
+{
+    if (!function_exists('getConfig')) {
+        return [];
+    }
+
+    $host = go2mylinkHostOf((string) getConfig('dynamic_redirect_base_url', CUERCODE_GO2MYLINK_DEFAULT_SHORT_LINK_BASE));
+    if ($host === '') {
+        return [];
+    }
+
+    return [$host];
+}
+
+/**
  * 🆔 A new random UUID v4 for a code (the generator every other record uses).
  *
  * @return string
@@ -814,7 +838,7 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     }
 
     // 🎯 3. The destination.
-    $checked = validateRedirectDestination(dynamicQrPrepareDestination($destinationUrl), ['allow_http' => dynamicQrAllowHttp()]);
+    $checked = validateRedirectDestination(dynamicQrPrepareDestination($destinationUrl), ['allow_http' => dynamicQrAllowHttp(), 'extra_short_link_hosts' => dynamicQrPrintedShortHosts()]);
     if (!$checked['valid']) {
         return dynamicQrOutcome(false, ['httpCode' => 400, 'errorCode' => 'INVALID_DESTINATION', 'message' => (string) $checked['error']]);
     }
@@ -1137,8 +1161,9 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
     }
 
     $plan = dynamicQrPlanChange($row, $body, [
-        'allowHttp'  => dynamicQrAllowHttp(),
-        'offPageUrl' => dynamicQrUnavailablePageUrl($siteUrl, $shortCode),
+        'allowHttp'      => dynamicQrAllowHttp(),
+        'offPageUrl'     => dynamicQrUnavailablePageUrl($siteUrl, $shortCode),
+        'shortLinkHosts' => dynamicQrPrintedShortHosts(),
     ]);
     if ($plan['ok'] !== true) {
         return dynamicQrOutcome(false, $plan);

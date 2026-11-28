@@ -318,7 +318,11 @@ function go2mylinkNormaliseApiBaseUrl(string $text): string
 }
 
 /**
- * 🏷️ The lower-case host name of an address, or '' when it has none. PURE.
+ * 🏷️ The lower-case host name of an address, or '' when it has none. One
+ *    trailing dot is removed (round-seven review, Low 1, #182): "qrmy.link."
+ *    is the same website as "qrmy.link" to every browser, so it must compare
+ *    equal (for example in decision 0030's "never the live short domain on
+ *    alpha" check). PURE.
  *
  * @param string $url
  * @return string
@@ -331,7 +335,12 @@ function go2mylinkHostOf(string $url): string
         return '';
     }
 
-    return strtolower($host);
+    $host = strtolower($host);
+    if (str_ends_with($host, '.')) {
+        $host = substr($host, 0, -1);
+    }
+
+    return $host;
 }
 
 /**

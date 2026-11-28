@@ -548,6 +548,15 @@ $dqOut = createDynamicRedirectForOwner($dqAmy, 'https://example.com/menu', dqOpt
 dqCheck(!$dqOut['ok'] && $dqOut['errorCode'] === 'DYNAMIC_QR_UNAVAILABLE' && dqStates($dqAmy) === [], 'Go2My.Link not set up: 503 DYNAMIC_QR_UNAVAILABLE before any place is taken');
 $dqOut = createDynamicRedirectForOwner($dqAmy, 'https://qrmy.link/Zz9yY8x', dqOptions());
 dqCheck(!$dqOut['ok'] && $dqOut['httpCode'] === 400 && $dqOut['errorCode'] === 'INVALID_DESTINATION' && dqFakeSeen() === [] && dqStates($dqAmy) === [], 'another short link as the destination: 400 INVALID_DESTINATION, nothing saved or sent');
+// 🔒 Round-seven review, Low 1, Low 2 and Info 8 (#182), end to end.
+foreach (['https://qrmy.link./Zz9yY8x', 'https://alpha.qrmy.link./x', 'https://2130706433/', 'https://metadata.google.internal/', 'https://169.254.169.254./latest'] as $dqRefusedHost) {
+    $dqOut = createDynamicRedirectForOwner($dqAmy, $dqRefusedHost, dqOptions());
+    dqCheck(!$dqOut['ok'] && $dqOut['errorCode'] === 'INVALID_DESTINATION' && dqFakeSeen() === [] && dqStates($dqAmy) === [], 'Low 1/2: ' . $dqRefusedHost . ' is refused (400), nothing saved or sent');
+}
+dqSetting('dynamic_redirect_base_url', 'https://links.example.org');
+$dqOut = createDynamicRedirectForOwner($dqAmy, 'https://links.example.org/Ab3dE9x', dqOptions());
+dqSetting('dynamic_redirect_base_url', 'https://QRmy.Link');
+dqCheck(!$dqOut['ok'] && $dqOut['errorCode'] === 'INVALID_DESTINATION' && dqFakeSeen() === [] && dqStates($dqAmy) === [], 'Info 8: a destination on the configured short-link host (not on the built-in list) is refused');
 
 // ==============================================================================
 // C. A working create

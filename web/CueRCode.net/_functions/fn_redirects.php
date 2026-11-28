@@ -113,6 +113,19 @@ if (!defined('CUERCODE_REDIRECT_SHORT_LINK_HOSTS')) {
     define('CUERCODE_REDIRECT_SHORT_LINK_HOSTS', ['qrmy.link', 'go2my.link', 'g2my.link', 'lnks.page']);
 }
 
+/**
+ * @var array Name endings a destination (and an admin's discovery or site
+ * address, adminSettingsRefusedHostSuffixes()) may never have (round-seven
+ * review, Low 2, #182; final review N-3): names that only ever point inside
+ * a network (localhost, local, internal, localdomain, home.arpa) and
+ * services that turn an address written into the name into that address
+ * (nip.io, sslip.io, xip.io: 10.0.0.1.nip.io means 10.0.0.1). Lower case,
+ * without the leading dot; the name itself and every name under it match.
+ */
+if (!defined('CUERCODE_REDIRECT_PRIVATE_HOST_SUFFIXES')) {
+    define('CUERCODE_REDIRECT_PRIVATE_HOST_SUFFIXES', ['localhost', 'local', 'internal', 'localdomain', 'home.arpa', 'nip.io', 'sslip.io', 'xip.io']);
+}
+
 /** @var string The page a switched-off code points at (lead choice L2; WP4f completes the page). */
 if (!defined('CUERCODE_DYNAMIC_QR_UNAVAILABLE_PATH')) {
     define('CUERCODE_DYNAMIC_QR_UNAVAILABLE_PATH', '/unavailable/');
@@ -294,6 +307,10 @@ function cuercodeIpInCidr(string $ip, string $cidr): bool
  *      setting through via $opts).
  *   c. Userinfo (`user:pass@host`) is rejected outright (phishing/URL-
  *      spoofing obfuscation).
+ *   c2. The website name and port are used exactly as typed, or refused
+ *      (round-seven review, Medium 1, #182).
+ *   c3. One trailing dot is removed before any host comparison; an empty
+ *      name part is refused (round-seven review, Low 1).
  *   d. If the host is an IP literal (v4 or v6), it must NOT fall within any
  *      loopback/private/link-local/reserved range (see
  *      CUERCODE_REDIRECT_DISALLOWED_IP_RANGES above) - this is the
@@ -314,6 +331,9 @@ function cuercodeIpInCidr(string $ip, string $cidr): bool
  *      self-referential-host string comparison in (e), which compares
  *      against a plain-ASCII list and would otherwise silently never match
  *      a Punycode-equivalent host.
+ *   d2. A website name must look public: not written as a number (its last
+ *      part all digits or 0x...), at least two parts, and not ending in a
+ *      name that only works inside a network (round-seven review, Low 2).
  *   e. Self-referential targets are rejected: a destination host matching
  *      cuercode.net / cuercode.me / qrmy.link (or a "www." prefix of any of
  *      them) WITH a path starting `/r/` would create a redirect loop or a
@@ -332,6 +352,11 @@ function cuercodeIpInCidr(string $ip, string $cidr): bool
  *                        - 'self_hosts'  (array) Override the self-
  *                          referential host list. Default
  *                          CUERCODE_REDIRECT_SELF_HOSTS.
+ *                        - 'short_link_hosts' (array) Replace the short-link
+ *                          host list (tests). Default
+ *                          CUERCODE_REDIRECT_SHORT_LINK_HOSTS.
+ *                        - 'extra_short_link_hosts' (array) Hosts ADDED to
+ *                          that list (the configured short-link address).
  *
  * @return array{valid: bool, normalized: string, error: ?string} `normalized`
  *         is the canonicalised (lower-cased scheme/host, Punycode host) form
@@ -367,6 +392,17 @@ function validateRedirectDestination(string $url, array $opts = []): array
         $shortLinkHosts = $opts['short_link_hosts'];
     } else {
         $shortLinkHosts = CUERCODE_REDIRECT_SHORT_LINK_HOSTS;
+    }
+
+    // 🔗 Round-seven review, Info 8 (#182): the short-link address this site
+    //    prints (dynamic_redirect_base_url) may be another host; the callers
+    //    add it here so it is refused as well.
+    if (isset($opts['extra_short_link_hosts']) && is_array($opts['extra_short_link_hosts'])) {
+        foreach ($opts['extra_short_link_hosts'] as $extraShortLinkHost) {
+            if (is_string($extraShortLinkHost) && $extraShortLinkHost !== '') {
+                $shortLinkHosts[] = rtrim($extraShortLinkHost, '.');
+            }
+        }
     }
 
     // ==================================================================
@@ -460,6 +496,22 @@ function validateRedirectDestination(string $url, array $opts = []): array
     $host = $parts['host'];
 
     // ==================================================================
+    // c3. (Round-seven review, Low 1 and Low 2, #182) ONE trailing dot is
+    //     removed before any other host check: "qrmy.link." and
+    //     "169.254.169.254." are the same places to a browser as
+    //     "qrmy.link" and "169.254.169.254", and the exact comparisons in
+    //     d, e and e2 below must see them that way. The stored form has no
+    //     trailing dot. A name with an empty part ("a..b", ".a", "a..")
+    //     is refused.
+    // ==================================================================
+    if (str_ends_with($host, '.') && !str_starts_with($host, '[')) {
+        $host = substr($host, 0, -1);
+    }
+    if ($host === '' || str_starts_with($host, '.') || str_contains($host, '..')) {
+        return $invalid('Destination website name is not a proper name (it has an empty part). Check the address and type it again.');
+    }
+
+    // ==================================================================
     // d. If the host is an IP literal, reject loopback/private/link-local/
     //    reserved ranges (structural SSRF defence - see the docblock above).
     //
@@ -527,6 +579,41 @@ function validateRedirectDestination(string $url, array $opts = []): array
     // 📌 Lower-case the (now guaranteed-ASCII) host for canonical comparison
     // and storage - DNS hostnames are case-insensitive.
     $host = strtolower($host);
+
+    // ==================================================================
+    // d2. (Round-seven review, Low 2, #182) A website NAME (not an IP
+    //     literal) must be a public-looking name. A browser reads
+    //     "2130706433", "0x7f000001", "127.1" and "0177.0.0.1" as
+    //     127.0.0.1, so a name whose last part is all digits or starts
+    //     with 0x is refused (a normal dotted IPv4 address was already
+    //     range-checked in d). Single-part names ("intranet", "localhost")
+    //     and names that only work inside a network or turn an address
+    //     into a name (CUERCODE_REDIRECT_PRIVATE_HOST_SUFFIXES: .local,
+    //     .internal, nip.io, ...) are refused too: a scan would send the
+    //     visitor's browser into their own network. The same list as the
+    //     admin address rule (adminSettingsRefusedHostSuffixes()).
+    // ==================================================================
+    if (filter_var($hostForIpCheck, FILTER_VALIDATE_IP) === false) {
+        if (strlen($host) > 253 || preg_match('/^[a-z0-9_-]+(?:\.[a-z0-9_-]+)*$/D', $host) !== 1) {
+            return $invalid('Destination website name may only use letters, numbers, dashes and dots. Check the address and type it again.');
+        }
+
+        $labels    = explode('.', $host);
+        $lastLabel = $labels[count($labels) - 1];
+        if (preg_match('/^(?:[0-9]+|0x[0-9a-f]*)$/D', $lastLabel) === 1) {
+            return $invalid('Destination host is written as a number, which browsers read as an IP address. Use the website\'s name, or a public IP address written as four numbers.');
+        }
+
+        if (count($labels) < 2) {
+            return $invalid('Destination website name must have at least two parts (such as example.com). Names that only work inside a network are not allowed.');
+        }
+
+        foreach (CUERCODE_REDIRECT_PRIVATE_HOST_SUFFIXES as $privateSuffix) {
+            if ($host === $privateSuffix || str_ends_with($host, '.' . $privateSuffix)) {
+                return $invalid('Destination website name ends in .' . $privateSuffix . ', which only works inside a network or turns an address into a name. Use a public website address.');
+            }
+        }
+    }
 
     // ==================================================================
     // e. Self-referential-target / redirect-loop rejection.
@@ -923,7 +1010,8 @@ function dynamicQrCheckDestinationSafety(string $destinationUrl, string $occasio
  *
  * @param array<string, mixed> $row     The code (tblQRRedirects)
  * @param array<string, mixed> $body    The request: destination_url and/or active
- * @param array<string, mixed> $context 'allowHttp' (bool, redirect_allow_http) and 'offPageUrl' (dynamicQrUnavailablePageUrl())
+ * @param array<string, mixed> $context 'allowHttp' (bool, redirect_allow_http), 'offPageUrl' (dynamicQrUnavailablePageUrl())
+ *                                      and 'shortLinkHosts' (the printed short-link host, refused as a destination)
  * @return array{ok: bool, httpCode: int, errorCode: string, message: string, nothing: bool, newDestination: string, newActive: bool, destinationChanged: bool, activeChanged: bool, remoteTarget: string|null, checkDestination: string}
  */
 function dynamicQrPlanChange(array $row, array $body, array $context): array
@@ -976,6 +1064,10 @@ function dynamicQrPlanChange(array $row, array $body, array $context): array
     if (isset($context['offPageUrl']) && is_string($context['offPageUrl'])) {
         $offPageUrl = $context['offPageUrl'];
     }
+    $extraShortLinkHosts = [];
+    if (isset($context['shortLinkHosts']) && is_array($context['shortLinkHosts'])) {
+        $extraShortLinkHosts = $context['shortLinkHosts'];
+    }
 
     $currentDestination = '';
     if (isset($row['destinationURL'])) {
@@ -989,7 +1081,7 @@ function dynamicQrPlanChange(array $row, array $body, array $context): array
         if (!is_string($body['destination_url'])) {
             return $refuse(['httpCode' => 400, 'errorCode' => 'INVALID_DESTINATION', 'message' => 'Field "destination_url" must be a string.']);
         }
-        $checked = validateRedirectDestination(dynamicQrPrepareDestination($body['destination_url']), ['allow_http' => $allowHttp]);
+        $checked = validateRedirectDestination(dynamicQrPrepareDestination($body['destination_url']), ['allow_http' => $allowHttp, 'extra_short_link_hosts' => $extraShortLinkHosts]);
         if (!$checked['valid']) {
             return $refuse(['httpCode' => 400, 'errorCode' => 'INVALID_DESTINATION', 'message' => (string) $checked['error']]);
         }
