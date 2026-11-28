@@ -118,8 +118,8 @@ Measured with `php tests/run.php` on PHP 8.5.12 (macOS), all passing. After roun
 | `test_admin_access.php` | 691 |
 | `test_admin_csp.php` | 51 |
 | `test_admin_plans.php` | 671 |
-| `test_admin_settings.php` | 1570 |
-| `test_api_keys.php` | 130 |
+| `test_admin_settings.php` | 1572 |
+| `test_api_keys.php` | 141 |
 | `test_api_parity.php` | 76 |
 | `test_auth.php` | 62 |
 | `test_barcode.php` | 120 |
@@ -131,24 +131,24 @@ Measured with `php tests/run.php` on PHP 8.5.12 (macOS), all passing. After roun
 | `test_credentials_template.php` | 9 |
 | `test_curl_content_decoding_guard.php` | 3 |
 | `test_deploy_test_gate.php` | 109 |
-| `test_dynamic_qr_flows.php` | 173 |
+| `test_dynamic_qr_flows.php` | 231 |
 | `test_dynamic_qr_monitor.php` | 20 |
 | `test_dynamic_qr_schema.php` | 117 |
 | `test_dynamic_qr_takedown.php` | 52 |
 | `test_dynamic_redirect_s0.php` | 96 |
-| `test_dynamic_redirect_s1.php` | 43 |
+| `test_dynamic_redirect_s1.php` | 44 |
 | `test_email.php` | 69 |
 | `test_email_exact_match.php` | 18 |
 | `test_email_log_privacy.php` | 15 |
 | `test_email_queue_runner.php` | 510 |
 | `test_emoji_logo.php` | 123 |
-| `test_error_catalogue.php` | 158 |
+| `test_error_catalogue.php` | 159 |
 | `test_expiry_clock.php` | 6 |
 | `test_features.php` | 91 |
 | `test_full_notation.php` | 38 |
-| `test_go2mylink.php` | 503 |
+| `test_go2mylink.php` | 564 |
 | `test_human_check.php` | 410 |
-| `test_human_check_fallbacks.php` | 129 |
+| `test_human_check_fallbacks.php` | 132 |
 | `test_human_check_review_fixes.php` | 84 |
 | `test_human_check_widget_script.php` | 9 |
 | `test_install_checks.php` | 101 |
@@ -161,8 +161,8 @@ Measured with `php tests/run.php` on PHP 8.5.12 (macOS), all passing. After roun
 | `test_money.php` | 709 |
 | `test_no_script_route_review_fixes.php` | 80 |
 | `test_oauth.php` | 136 |
-| `test_offline_worker_privacy.php` | 16 |
-| `test_openapi_render.php` | 115 |
+| `test_offline_worker_privacy.php` | 20 |
+| `test_openapi_render.php` | 116 |
 | `test_payloads.php` | 138 |
 | `test_php86_adoption.php` | 34 |
 | `test_php86_compat_scan.php` | 76 |
@@ -179,9 +179,11 @@ Measured with `php tests/run.php` on PHP 8.5.12 (macOS), all passing. After roun
 | `test_sessions_valid_from.php` | 83 |
 | `test_url_reputation.php` | 134 |
 | `test_vendored_libraries.php` | 15 |
-| **Total** | **10836** |
+| **Total** | **10978** |
 
 Run `php tests/run.php` at any time to reproduce this table live.
+
+**Round-seven review, third Codex review and decision 0047 (2026-11-28, #182, #166)** added checks to `test_dynamic_qr_flows.php` (now 231: a destination's website name is never changed, trailing dots, number-style and internal names, the printed short-link host, the picture gate by linked code), `test_go2mylink.php` (564: only Go2My.Link's own 503 proves nothing was done, a refused retry never settles a lost create, a found link is held until its QR id proves it ours, with the stand-in server's new `slowproof` scenario), `test_human_check_fallbacks.php` (132: no outage let-through while a provider's keys cannot be read), `test_offline_worker_privacy.php` (20: the precache goes through `mayKeepCopy()`), `test_api_keys.php` (141: the `dynamic` scope) and `test_error_catalogue.php` (`CHANGE_NOT_SAVED`). `dynamic_qr_real_mysql.php` grew to 160 checks (the switch-on race, an out-of-step change, the change-flow protections P8, P10, P16 and P23, a gateway 503, the held own-code clash, the linked-picture gate and the `dynamic` scope over real HTTP). Every new protection check was first run against the commit before its fix and failed there (the control checks, that ordinary use still works, passed both times). Suite: **10978** in 69 files on PHP 8.5.12.
 
 **Fourth-round review and second Codex review fixes (2026-11-28)** added three files: `test_email_exact_match.php` (18 checks: an email address is matched byte for byte, and no bare `email = ?` comparison is left in the site code), `test_offline_worker_privacy.php` (16: the offline worker never keeps a no-store or private page, `/admin` and `/install` are private, the cache version moved on) and `test_human_check_widget_script.php` (9: the real widget script under Node.js - a late provider answer cannot stop the fallback; skipped with a note where Node.js is missing). Checks were added to `test_admin_csp.php`, `test_log_mask.php`, `test_integration_web_server.php`, `test_human_check_fallbacks.php`, `test_human_check.php`, `test_pricing_page.php` and `test_migrations.php`, and old wording checks were updated in `test_account_recovery.php`, `test_admin_access.php`, `test_auth.php`, `test_admin_settings.php` and `test_human_check_review_fixes.php`. Real-database scripts gained scenario EX (`account_recovery`), 12d and the Low 3 check (`email_queue`), the look-alike spellings and eleven right sign-ins in R plus three outage checks in F (`human_check`), and P7-P9 (`migrations`). Each was shown failing on the code before its fix. Suite: **9470** in 62 files.
 
