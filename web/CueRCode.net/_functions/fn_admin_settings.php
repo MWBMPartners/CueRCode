@@ -1905,8 +1905,10 @@ function adminSettingsDynamicSwitchDecision(?array $lastTest, int $changedSince,
 /**
  * 🔗 WP4c (#166): the switch-on check, read from the admin change log: the
  *    latest finished Go2My.Link connection test (by any admin; refused and
- *    "started" rows do not count) must have passed in the last hour, and no
- *    watched setting may have been changed after it. Called by
+ *    "started" rows do not count) must have passed in the last hour, no
+ *    watched setting may have been changed after it, and the watched
+ *    settings must still match the fingerprint the test kept when it started
+ *    (round-seven review, Low 3: a save while the test ran). Called by
  *    adminSaveSetting() inside its transaction, so a change saved earlier in
  *    the same section save is seen.
  *
@@ -1920,7 +1922,7 @@ function adminSettingsDynamicSwitchOnProblem(): string
 
     try {
         $testStmt = dbQuery(
-            "SELECT `auditID`, `outcome`, TIMESTAMPDIFF(MINUTE, `createdAt`, NOW()) AS `ageMinutes` FROM `tblAdminAuditLog` "
+            "SELECT `auditID`, `outcome`, `changesJSON`, TIMESTAMPDIFF(MINUTE, `createdAt`, NOW()) AS `ageMinutes` FROM `tblAdminAuditLog` "
             . "WHERE `action` = 'setting.test_go2mylink' AND `outcome` IN ('success', 'failed') ORDER BY `auditID` DESC LIMIT 1",
             '',
             []
@@ -1933,6 +1935,22 @@ function adminSettingsDynamicSwitchOnProblem(): string
         if (is_array($testRow)) {
             $lastTest = ['outcome' => (string) $testRow['outcome'], 'ageMinutes' => (int) $testRow['ageMinutes']];
 
+            // 🧬 Round-seven review, Low 3 (#182): the settings must still be
+            //    the ones the test read when it STARTED. A setting saved while
+            //    the test was running is written before the result row, so the
+            //    "changed after" count below cannot see it; the fingerprint
+            //    can. No fingerprint (a row from before this check, or the
+            //    settings could not be read) counts as changed.
+            $tested = null;
+            $testedChanges = json_decode((string) $testRow['changesJSON'], true);
+            if (is_array($testedChanges) && isset($testedChanges['testedSettings']['new']) && is_string($testedChanges['testedSettings']['new'])) {
+                $tested = $testedChanges['testedSettings']['new'];
+            }
+            $currentFingerprint = adminSettingsDynamicWatchedFingerprint();
+            if ($tested === null || $tested === '' || $currentFingerprint === '' || !hash_equals($tested, $currentFingerprint)) {
+                $changed++;
+            }
+
             $watched      = CUERCODE_ADMIN_DYNAMIC_SWITCH_WATCHED_KEYS;
             $placeholders = implode(', ', array_fill(0, count($watched), '?'));
             $changeStmt   = dbQuery(
@@ -1944,7 +1962,7 @@ function adminSettingsDynamicSwitchOnProblem(): string
             );
             $changeRow = $changeStmt->get_result()->fetch_assoc();
             $changeStmt->close();
-            $changed = (int) $changeRow['changed'];
+            $changed += (int) $changeRow['changed'];
         }
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
@@ -2801,14 +2819,55 @@ function adminSettingsAttemptWithinLimit(array $admin, string $action, string $e
  * @param bool                 $success Did it work?
  * @return bool True when the row was written
  */
-function adminSettingsWriteTestResult(array $admin, string $action, string $entity, bool $success): bool
+function adminSettingsWriteTestResult(array $admin, string $action, string $entity, bool $success, array $changes = []): bool
 {
     $outcome = 'failed';
     if ($success) {
         $outcome = 'success';
     }
 
-    return adminAuditWrite(adminAuditEntryForAdmin($admin, $action, 'setting', $entity, $outcome, [], CUERCODE_ADMIN_TEST_RESULT_REASON));
+    return adminAuditWrite(adminAuditEntryForAdmin($admin, $action, 'setting', $entity, $outcome, $changes, CUERCODE_ADMIN_TEST_RESULT_REASON));
+}
+
+/**
+ * 🧬 A fingerprint of the saved settings the Go2My.Link connection test
+ *    vouches for (CUERCODE_ADMIN_DYNAMIC_SWITCH_WATCHED_KEYS), read straight
+ *    from tblSettings (round-seven review, Low 3, #182). The test result row
+ *    keeps the fingerprint taken just BEFORE the test read its settings, and
+ *    switching dynamic codes on needs the settings to still match it - so a
+ *    setting saved while a test was running (two admins, or two tabs) can
+ *    never ride on that test's pass. A SHA-256 of the stored text, which for
+ *    the API key is its encrypted form: nothing secret can be read from it.
+ *
+ * @return string 64 hex characters, or '' when the settings cannot be read
+ */
+function adminSettingsDynamicWatchedFingerprint(): string
+{
+    if (!function_exists('dbQuery')) {
+        return '';
+    }
+
+    $watched      = CUERCODE_ADMIN_DYNAMIC_SWITCH_WATCHED_KEYS;
+    $placeholders = implode(', ', array_fill(0, count($watched), '?'));
+
+    try {
+        $stmt = dbQuery(
+            'SELECT `settingKey`, `settingValue` FROM `tblSettings` WHERE `settingKey` IN (' . $placeholders . ') ORDER BY `settingKey`',
+            str_repeat('s', count($watched)),
+            $watched
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return '';
+    }
+
+    $values = [];
+    foreach ($rows as $row) {
+        $values[(string) $row['settingKey']] = $row['settingValue'];
+    }
+
+    return hash('sha256', (string) json_encode($values, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
 }
 
 /**
@@ -2942,6 +3001,10 @@ function adminSettingsTestGo2MyLink(array $admin, ?callable $tester = null, ?int
         return ['ok' => false, 'message' => 'Too many connection checks just now (the limit is ' . CUERCODE_ADMIN_TEST_GO2MYLINK_MAX . ' in 10 minutes). Try again in about ' . $minutes . ' minute(s).'];
     }
 
+    // 🧬 Round-seven review, Low 3: what is being tested, taken BEFORE the
+    //    test reads the settings (see adminSettingsDynamicWatchedFingerprint()).
+    $testedFingerprint = adminSettingsDynamicWatchedFingerprint();
+
     $passed = false;
     $lines  = [];
     try {
@@ -2965,7 +3028,7 @@ function adminSettingsTestGo2MyLink(array $admin, ?callable $tester = null, ?int
         }
     }
 
-    $recorded   = adminSettingsWriteTestResult($admin, 'setting.test_go2mylink', 'go2mylink_connection', $passed);
+    $recorded   = adminSettingsWriteTestResult($admin, 'setting.test_go2mylink', 'go2mylink_connection', $passed, ['testedSettings' => ['old' => null, 'new' => $testedFingerprint]]);
     $recordNote = '';
     if (!$recorded) {
         $recordNote = ' (The result could not be written to the admin change log.)';

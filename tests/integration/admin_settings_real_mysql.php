@@ -1260,7 +1260,12 @@ $asG2Tester = static function (): array {
 $asResult = adminSettingsTestGo2MyLink($asAdmin, $asG2Tester);
 asCheck('Q', $asResult['ok'] === true && str_contains($asResult['message'], 'Connected to Go2My.Link.'), 'a working Go2My.Link connection says Connected');
 $asAudit = asAuditRows($asServer, 'setting.test_go2mylink');
-asCheck('Q', count($asAudit) === 2 && $asAudit[0]['action'] === 'setting.test_go2mylink.started' && $asAudit[1]['action'] === 'setting.test_go2mylink' && $asAudit[1]['outcome'] === 'success' && $asAudit[1]['changesJSON'] === null, 'audited: a started row, then a success row, no details');
+// 🧬 Round-seven review, Low 3 (#182): the result row keeps ONLY a fingerprint
+//    of the tested settings (64 hex characters), never a setting or the key.
+$asTestedJson = json_decode((string) $asAudit[1]['changesJSON'], true);
+asCheck('Q', count($asAudit) === 2 && $asAudit[0]['action'] === 'setting.test_go2mylink.started' && $asAudit[1]['action'] === 'setting.test_go2mylink' && $asAudit[1]['outcome'] === 'success'
+    && is_array($asTestedJson) && array_keys($asTestedJson) === ['testedSettings'] && preg_match('/^[0-9a-f]{64}$/', (string) ($asTestedJson['testedSettings']['new'] ?? '')) === 1
+    && !str_contains((string) $asAudit[1]['changesJSON'], $asSecrets['go2mylink']), 'audited: a started row, then a success row whose only detail is the tested-settings fingerprint (no setting, no key)');
 $asG2Throwing = static function () use ($asSecrets): array {
     throw new \RuntimeException('transport said ' . $asSecrets['go2mylink']);
 };

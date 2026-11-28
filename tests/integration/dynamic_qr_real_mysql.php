@@ -872,6 +872,19 @@ adminSettingsTestGo2MyLink($dqAdmin, $dqPassing);
 dqExec("UPDATE `tblAdminAuditLog` SET `createdAt` = DATE_SUB(`createdAt`, INTERVAL 61 MINUTE) WHERE `action` LIKE 'setting.test_go2mylink%'");
 $dqSave = adminSaveSetting(['key' => 'dynamic_qr_enabled'], '1', $dqAdmin);
 dqCheck($dqSave['ok'] === false && str_contains($dqSave['message'], 'more than 60 minutes'), 'a passing test 61 minutes old: refused');
+// 🏁 Round-seven review, Low 3 (#182): a setting saved WHILE the test runs
+//    (another admin, or another tab) is written before the result row.
+$dqRacing = static function () use ($dqAdmin): array {
+    adminSaveSetting(['key' => 'go2mylink_timeout_seconds'], '9', $dqAdmin);
+    return ['ok' => true, 'reason' => '', 'lines' => ['Connected.']];
+};
+adminSettingsTestGo2MyLink($dqAdmin, $dqRacing);
+$dqOrder = dqRows("SELECT `action`, `entityKey`, `outcome` FROM `tblAdminAuditLog` WHERE `action` LIKE 'setting.test_go2mylink%' OR `entityKey` = 'go2mylink_timeout_seconds' ORDER BY `auditID` DESC LIMIT 3");
+dqCheck(count($dqOrder) === 3 && $dqOrder[2]['action'] === 'setting.test_go2mylink.started' && $dqOrder[1]['entityKey'] === 'go2mylink_timeout_seconds' && $dqOrder[0]['outcome'] === 'success', 'Low 3: the rows are in the race\'s order: test started, setting saved, test passed');
+$dqSave = adminSaveSetting(['key' => 'dynamic_qr_enabled'], '1', $dqAdmin);
+clearConfigCache();
+dqCheck($dqSave['ok'] === false && str_contains($dqSave['message'], 'changed after') && dynamicQrMasterSwitchOn() === false, 'Low 3: a setting saved while "Test connection" was running: switching on is refused');
+adminSaveSetting(['key' => 'go2mylink_timeout_seconds'], '7', $dqAdmin);
 adminSettingsTestGo2MyLink($dqAdmin, $dqPassing);
 $dqCurrent = adminSettingsLoadRows(array_keys(adminSettingsFieldsForSection('dynamic')));
 $dqProcessed = adminSettingsProcessSection('dynamic', ['f' => ['dynamic_qr_enabled' => '1', 'go2mylink_timeout_seconds' => '8'], 'confirm' => ['dynamic_qr_enabled' => '1']], $dqCurrent);
