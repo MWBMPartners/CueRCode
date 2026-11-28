@@ -346,16 +346,19 @@ if ($destinationRoutePos !== false) {
         'router: GET qrcodes/{uuid}/destination reuses the EXISTING qrcodes:read scope (no new scope minted)'
     );
     assertContains(
-        "'PATCH' => 'qrcodes:write',",
+        "'PATCH' => 'dynamic',",
         $routeEntryText,
-        'router: PATCH qrcodes/{uuid}/destination reuses the EXISTING qrcodes:write scope (no new scope minted)'
+        'router: PATCH qrcodes/{uuid}/destination needs the separate "dynamic" scope (decision 0047 replaced the earlier reuse of qrcodes:write)'
+    );
+    assertFalse(
+        str_contains($routeEntryText, "'PATCH' => 'qrcodes:write',"),
+        'router: decision 0047 - qrcodes:write alone can no longer change or switch off a dynamic code'
     );
 }
 
-// 📌 The scope allowlist itself is UNCHANGED at 7 entries - confirms this
-// stage genuinely added zero new scopes (mirrors the equivalent assertion in
-// tests/test_openapi_render.php, re-affirmed here for this file's own
-// self-containment).
+// 📌 The scope allowlist: the 7 earlier entries plus "dynamic" (decision
+// 0047, which replaced this stage's "no new scope" choice). Mirrors the
+// equivalent assertion in tests/test_openapi_render.php.
 requireFn('fn_api_keys.php');
 
 assertTrue(
@@ -363,9 +366,9 @@ assertTrue(
     'fn_api_keys.php defines CUERCODE_API_KEY_SCOPE_ALLOWLIST'
 );
 assertEquals(
-    7,
+    8,
     count(defined('CUERCODE_API_KEY_SCOPE_ALLOWLIST') ? CUERCODE_API_KEY_SCOPE_ALLOWLIST : []),
-    'the API-key scope allowlist stays at exactly 7 entries - Epic E1a Stage S1 (#27) added NO new scope, riding the existing qrcodes:read/qrcodes:write pair'
+    'the API-key scope allowlist has exactly 8 entries - the 7 earlier ones plus "dynamic" (decision 0047)'
 );
 
 // ==============================================================================

@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Dynamic codes need their own API key permission (decision 0047, #166, 2026-11-28)
+
+- **A new API key scope, `dynamic`**, is needed to make a dynamic code with an API key (`POST /api/v1/generate` with type `dynamic_url` needs `dynamic` as well as `generate`) and to change, switch off or switch on one (`PATCH /api/v1/qrcodes/{uuid}/destination` now needs `dynamic` instead of `qrcodes:write`). Without it the answer is 403 `INSUFFICIENT_SCOPE` with `required_scope` `dynamic`, before anything is saved or sent. Reading a code (`GET .../destination`) still needs only `qrcodes:read`.
+- **Existing keys do not gain it**: a key keeps exactly the scopes it was made with, and `dynamic` is never granted unless asked for. A signed-in website session is not limited (as before, scopes apply to API-key requests only).
+- **The account screen** shows the permission on its own, under the other scopes, with plain words about what it allows (using up dynamic-code places, sending printed codes elsewhere, switching them off); it is never ticked in advance. **`openapi.json`** (the scope list, the key-create request, `/generate` and `PATCH .../destination`) and the developer portal's authentication page say the same.
+- Tests: `tests/test_api_keys.php` (the scope, the rule for sessions and keys, the order in the create flow, the account screen) and `dynamic_qr_real_mysql.php` over real HTTP: a key with every other scope cannot make, re-point or switch off a dynamic code (it made one at 5beeddf), but still makes ordinary codes and can read its code. Tests that recorded the old "no new scope" choice now follow decision 0047.
+
 ### Fixed - Dynamic QR codes: round-seven review and third Codex review (#182, #166, 2026-11-28)
 
 Dynamic codes are still switched off by default, so none of these could reach a visitor yet.

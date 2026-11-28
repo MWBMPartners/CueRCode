@@ -230,11 +230,21 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <p>
                             Each key is granted <strong>zero or more</strong> scopes from a fixed
                             allowlist: <code>generate</code>, <code>preview</code>, <code>download</code>,
-                            <code>bulk</code>, <code>qrcodes:read</code>, <code>qrcodes:write</code>, and
-                            <code>save</code>. A request made with a key that lacks the scope an endpoint
+                            <code>bulk</code>, <code>qrcodes:read</code>, <code>qrcodes:write</code>,
+                            <code>save</code>, and <code>dynamic</code>. A request made with a key that lacks the scope an endpoint
                             needs is rejected with <code>403 INSUFFICIENT_SCOPE</code>, naming the missing
                             scope. Scope checks only apply to <code>X-API-Key</code> requests - a signed-in
                             session (Mode B) is never scope-limited.
+                        </p>
+                        <p>
+                            <strong>Dynamic codes need their own scope.</strong> Making a dynamic code
+                            (<code>POST /generate</code> with type <code>dynamic_url</code>) needs
+                            <code>dynamic</code> as well as <code>generate</code>, and changing or switching one
+                            off (<code>PATCH /qrcodes/{uuid}/destination</code>) needs <code>dynamic</code>.
+                            Neither <code>generate</code> nor <code>qrcodes:write</code> includes it, and keys
+                            made before it existed do not have it. Only give it to a program you trust to
+                            manage your printed codes: with it, a key can use up your dynamic-code places
+                            and send every printed copy of a code to a different website.
                         </p>
                         <div class="alert alert-warning" role="note">
                             <strong>A key needs at least one scope to do anything useful.</strong> A key

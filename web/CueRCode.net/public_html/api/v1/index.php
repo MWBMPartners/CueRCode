@@ -508,9 +508,10 @@ $routes = [
     // that is Stage S2, gated on owner sign-off G-007 (see
     // .dev-team/dynamic_dualfn_design.md + LAUNCH_DECISIONS.md). {uuid} here
     // is a tblQRRedirects.redirectUUID, NOT a tblQRCodes.qrUUID - a distinct
-    // identifier namespace (fn_redirects.php's docblock explains why). Rides
-    // the SAME qrcodes:read/qrcodes:write scopes as qrcodes/{uuid} above (no
-    // new scope needed - fn_api_keys.php's 7-scope allowlist is unchanged).
+    // identifier namespace (fn_redirects.php's docblock explains why). GET
+    // needs qrcodes:read; PATCH (change, switch off, switch on) needs the
+    // separate "dynamic" scope (decision 0047), which qrcodes:write never
+    // included and keys made before it do not have.
     // ==========================================================================
 
     // 📌 GET/PATCH /api/v1/qrcodes/{uuid}/destination - a dynamic redirect's destination
@@ -523,7 +524,9 @@ $routes = [
         'requiredFeature' => null,
         'requiredScope'   => [
             'GET'   => 'qrcodes:read',
-            'PATCH' => 'qrcodes:write',
+            // 🔗 Decision 0047: changing or switching off a dynamic code is
+            //    its own permission, never part of qrcodes:write.
+            'PATCH' => 'dynamic',
         ],
     ],
 

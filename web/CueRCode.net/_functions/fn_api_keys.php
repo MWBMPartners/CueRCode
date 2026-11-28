@@ -113,6 +113,19 @@ if (basename($scriptFilename) === basename(__FILE__)) {
  * one-line change here (plus wiring the corresponding route's
  * 'requiredScope' in public_html/api/v1/index.php).
  */
+/**
+ * @var string The scope a key needs to make, change or switch off DYNAMIC
+ * codes (decision 0047, #166). Its own permission, chosen deliberately: a
+ * dynamic code uses up a place that never comes back and prints a QRmy.Link
+ * address, and re-pointing one changes where every printed copy sends
+ * people. "generate" and "qrcodes:write" never include it, and keys made
+ * before it existed do not have it (a key keeps exactly the scopes it was
+ * made with). A signed-in website session is never scope-limited.
+ */
+if (!defined('CUERCODE_API_KEY_DYNAMIC_SCOPE')) {
+    define('CUERCODE_API_KEY_DYNAMIC_SCOPE', 'dynamic');
+}
+
 if (!defined('CUERCODE_API_KEY_SCOPE_ALLOWLIST')) {
     define('CUERCODE_API_KEY_SCOPE_ALLOWLIST', [
         'generate',
@@ -122,6 +135,7 @@ if (!defined('CUERCODE_API_KEY_SCOPE_ALLOWLIST')) {
         'qrcodes:read',
         'qrcodes:write',
         'save',
+        CUERCODE_API_KEY_DYNAMIC_SCOPE,
     ]);
 }
 
@@ -341,6 +355,7 @@ function apiKeyScopeLabel(string $scope): string
         'qrcodes:read'  => 'View your saved QR code library',
         'qrcodes:write' => 'Edit or delete your saved QR codes',
         'save'          => 'Save a generated QR code to your library',
+        'dynamic'       => 'Make, change and switch off dynamic QR codes (printed as QRmy.Link short addresses)',
     ];
 
     if (isset($labels[$scope])) {
@@ -348,6 +363,33 @@ function apiKeyScopeLabel(string $scope): string
     }
 
     return $scope;
+}
+
+// ------------------------------------------------------------------------
+// 🔗 apiKeyAllowsDynamicCodes() - decision 0047's separate permission
+// ------------------------------------------------------------------------
+
+/**
+ * 🔗 May this request make, change or switch off a dynamic code? A signed-in
+ *    website session (or any request not made with an API key): yes, as
+ *    before. A request made with an API key: only when the key was given the
+ *    separate "dynamic" scope (decision 0047). Fail-closed: a key whose scope
+ *    list cannot be read has no scopes. PURE.
+ *
+ * @param array $auth The router's authentication context
+ * @return bool
+ */
+function apiKeyAllowsDynamicCodes(array $auth): bool
+{
+    if (!isset($auth['method']) || $auth['method'] !== 'api_key') {
+        return true;
+    }
+
+    if (!isset($auth['scopes']) || !is_array($auth['scopes'])) {
+        return false;
+    }
+
+    return in_array(CUERCODE_API_KEY_DYNAMIC_SCOPE, $auth['scopes'], true);
 }
 
 // ------------------------------------------------------------------------

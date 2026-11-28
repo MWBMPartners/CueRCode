@@ -252,16 +252,32 @@ assertEquals([], $emptyArray['value'], 'validateApiKeyScopesInput(): an explicit
 // ==============================================================================
 
 assertTrue(
-    is_array(CUERCODE_API_KEY_SCOPE_ALLOWLIST) && count(CUERCODE_API_KEY_SCOPE_ALLOWLIST) === 7,
-    'CUERCODE_API_KEY_SCOPE_ALLOWLIST defines exactly the 7 scopes from PROJECT_ROADMAP.md / the E7 stage 1 task scope'
+    is_array(CUERCODE_API_KEY_SCOPE_ALLOWLIST) && count(CUERCODE_API_KEY_SCOPE_ALLOWLIST) === 8,
+    'CUERCODE_API_KEY_SCOPE_ALLOWLIST defines exactly 8 scopes: the 7 from PROJECT_ROADMAP.md / the E7 stage 1 task scope, plus "dynamic" (decision 0047)'
 );
 
-foreach (['generate', 'preview', 'download', 'bulk', 'qrcodes:read', 'qrcodes:write', 'save'] as $expectedScope) {
+foreach (['generate', 'preview', 'download', 'bulk', 'qrcodes:read', 'qrcodes:write', 'save', 'dynamic'] as $expectedScope) {
     assertTrue(
         in_array($expectedScope, CUERCODE_API_KEY_SCOPE_ALLOWLIST, true),
         'CUERCODE_API_KEY_SCOPE_ALLOWLIST includes "' . $expectedScope . '"'
     );
 }
+
+// 🔗 Decision 0047: the separate permission for dynamic codes.
+assertTrue(defined('CUERCODE_API_KEY_DYNAMIC_SCOPE') && CUERCODE_API_KEY_DYNAMIC_SCOPE === 'dynamic', 'decision 0047: the dynamic-code scope is "dynamic"');
+assertTrue(apiKeyAllowsDynamicCodes(['method' => 'csrf', 'scopes' => []]), 'decision 0047: a signed-in website session is not scope-limited');
+assertTrue(apiKeyAllowsDynamicCodes(['method' => 'api_key', 'scopes' => ['generate', 'dynamic']]), 'decision 0047: a key given "dynamic" may');
+assertFalse(apiKeyAllowsDynamicCodes(['method' => 'api_key', 'scopes' => ['generate', 'preview', 'download', 'bulk', 'qrcodes:read', 'qrcodes:write', 'save']]), 'decision 0047: a key with every OTHER scope (as every key made before it) may not');
+assertFalse(apiKeyAllowsDynamicCodes(['method' => 'api_key']), 'decision 0047: a key whose scopes cannot be read may not');
+assertFalse(apiKeyAllowsDynamicCodes(['method' => 'api_key', 'scopes' => ['DYNAMIC', 'dynamic ']]), 'decision 0047: only the exact scope counts');
+$akGenerateSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_generate.php');
+$akDynamicBody    = substr($akGenerateSource, (int) strpos($akGenerateSource, 'function handleGenerateDynamic('));
+$akScopeAt        = strpos($akDynamicBody, 'apiKeyAllowsDynamicCodes($auth)');
+$akCreateAt       = strpos($akDynamicBody, 'createDynamicRedirectForOwner(');
+assertTrue($akScopeAt !== false && $akCreateAt !== false && $akScopeAt < $akCreateAt, 'decision 0047: making a dynamic code checks the "dynamic" scope before anything is reserved');
+$akAccountPage = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'account' . DIRECTORY_SEPARATOR . 'index.php');
+assertTrue(str_contains($akAccountPage, 'if ($scopeOption === CUERCODE_API_KEY_DYNAMIC_SCOPE) {') && str_contains($akAccountPage, 'value="<?php echo htmlspecialchars(CUERCODE_API_KEY_DYNAMIC_SCOPE'), 'decision 0047: the account screen shows the dynamic permission on its own, with what it allows');
+assertFalse(preg_match('/api-key-scope-[^"]*"[^>]*\bchecked\b/', $akAccountPage) === 1, 'decision 0047: ...and no scope box (the dynamic one included) is ticked in advance');
 
 foreach (CUERCODE_API_KEY_SCOPE_ALLOWLIST as $allowlistedScope) {
     assertTrue(

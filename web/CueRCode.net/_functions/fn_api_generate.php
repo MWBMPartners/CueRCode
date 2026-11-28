@@ -504,6 +504,8 @@ function handleGenerate(array $requestData, array $auth = []): void
  *
  *   1. The caller must be signed in (session or API key); the account is
  *      resolved from the sign-in, never from the request (401 otherwise).
+ *   1b. An API key must also have the separate "dynamic" scope (decision
+ *      0047; 403 INSUFFICIENT_SCOPE). A website session is not limited.
  *   2. input.destination_url is required (400 MISSING_FIELD).
  *   3. createDynamicRedirectForOwner() (fn_api_redirects.php) does the
  *      checks, the per-person lock and the Go2My.Link call; any refusal is
@@ -530,6 +532,23 @@ function handleGenerateDynamic(array $inputData, array $customization, array $au
     }
     if ($ownerUserId === null) {
         errorResponse('Dynamic codes need a signed-in account. Sign in, or use an API key that belongs to your account.', 401, 'AUTH_REQUIRED');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    // 🔗 Decision 0047: an API key needs the separate "dynamic" scope as
+    //    well as "generate" (which opened this route). A website session is
+    //    not scope-limited. Checked before anything is read or reserved.
+    $dynamicAllowed = false;
+    if (function_exists('apiKeyAllowsDynamicCodes')) {
+        $dynamicAllowed = apiKeyAllowsDynamicCodes($auth);
+    }
+    if (!$dynamicAllowed) {
+        errorResponse(
+            'This API key does not have the required scope: "dynamic". Making, changing or switching off dynamic codes is a separate permission: create a key with it in your account dashboard.',
+            403,
+            'INSUFFICIENT_SCOPE',
+            ['required_scope' => 'dynamic']
+        );
         return; // @codeCoverageIgnore - errorResponse exits
     }
 

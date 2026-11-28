@@ -1118,10 +1118,13 @@ if ($dqStandPort > 0) {
     require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATOR . 'web_server.php';
     $dqGus = dqUser('gus');
     $dqHal = dqUser('hal');
-    $dqScopes = ['generate', 'preview', 'download', 'save', 'qrcodes:read', 'qrcodes:write'];
+    $dqScopes = ['generate', 'preview', 'download', 'save', 'qrcodes:read', 'qrcodes:write', 'dynamic'];
     // 🔑 Keys are stored the way createApiKeyForUser() stores them (that
     //    function needs a signed-in browser session, which this script has not).
-    $dqMakeKey = static function (int $dqUserID) use ($dqScopes): string {
+    $dqMakeKey = static function (int $dqUserID, ?array $dqKeyScopes = null) use ($dqScopes): string {
+        if ($dqKeyScopes !== null) {
+            $dqScopes = $dqKeyScopes;
+        }
         $dqRawKey = generateAPIKey();
         dqExec(
             'INSERT INTO `tblAPIKeys` (`apiKeyHash`, `apiKeyPrefix`, `apiKeyName`, `userID`, `permissions`, `rateLimitPerMin`, `rateLimitPerDay`, `isActive`) VALUES (?, ?, ?, ?, ?, 1000, 100000, 1)',
@@ -1183,6 +1186,15 @@ if ($dqStandPort > 0) {
         return ['status' => $dqStatus, 'json' => $dqJson, 'raw' => (string) $dqRaw];
     };
 
+    // 🔗 Decision 0047: a key with every OTHER scope (as every key made before
+    //    the "dynamic" scope existed) cannot make, change or switch off a
+    //    dynamic code; it can still make ordinary codes.
+    $dqGusOldKey = $dqMakeKey($dqGus, ['generate', 'preview', 'download', 'bulk', 'save', 'qrcodes:read', 'qrcodes:write']);
+    $dqResp = $dqHttp('POST', '/api/v1/generate', $dqGusOldKey, ['type' => 'dynamic_url', 'input' => ['destination_url' => 'https://example.com/old-key'], 'customization' => ['format' => 'png']]);
+    dqCheck($dqResp['status'] === 403 && ($dqResp['json']['error_code'] ?? '') === 'INSUFFICIENT_SCOPE' && ($dqResp['json']['required_scope'] ?? '') === 'dynamic' && dqStates($dqGus) === [], 'decision 0047: a key without "dynamic" cannot make a dynamic code (403 INSUFFICIENT_SCOPE, required_scope dynamic), nothing saved (' . $dqResp['status'] . ' ' . substr($dqResp['raw'], 0, 200) . ')');
+    $dqResp = $dqHttp('POST', '/api/v1/generate', $dqGusOldKey, ['type' => 'url', 'input' => ['url' => 'https://example.com/still'], 'customization' => ['format' => 'png']]);
+    dqCheck($dqResp['status'] === 200, 'decision 0047: ...the same key still makes ordinary codes (' . $dqResp['status'] . ')');
+
     $dqResp = $dqHttp('POST', '/api/v1/generate', $dqGusKey, ['type' => 'dynamic_url', 'input' => ['destination_url' => 'https://example.com/http'], 'customization' => ['format' => 'png']]);
     $dqDyn = [];
     if (isset($dqResp['json']['data']['dynamic'])) {
@@ -1206,6 +1218,11 @@ if ($dqStandPort > 0) {
     dqCheck($dqResp['status'] === 404, 'GET destination: someone else gets 404');
     $dqResp = $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqHalKey, ['active' => false]);
     dqCheck($dqResp['status'] === 404 && ($dqResp['json']['error_code'] ?? '') === 'NOT_FOUND', 'PATCH destination: someone else gets 404');
+    $dqResp = $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqGusOldKey, ['destination_url' => 'https://evil.example/']);
+    $dqResp2 = $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqGusOldKey, ['active' => false]);
+    dqCheck($dqResp['status'] === 403 && ($dqResp['json']['required_scope'] ?? '') === 'dynamic' && $dqResp2['status'] === 403 && fetchRedirectRowByUuid($dqCodeUuid)['destinationURL'] === 'https://example.com/http' && (int) fetchRedirectRowByUuid($dqCodeUuid)['isActive'] === 1, 'decision 0047: the owner\'s own key with qrcodes:write but not "dynamic" cannot re-point or switch off the code (403), nothing changed');
+    $dqResp = $dqHttp('GET', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqGusOldKey);
+    dqCheck($dqResp['status'] === 200, 'decision 0047: ...reading it still only needs qrcodes:read');
     $dqResp = $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqGusKey, ['destination_url' => 'https://example.com/http-new']);
     dqCheck($dqResp['status'] === 200 && ($dqResp['json']['data']['destination_url'] ?? '') === 'https://example.com/http-new', 'PATCH destination: the owner changes it (Go2My.Link first, over HTTPS)');
     $dqResp = $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqGusKey, ['active' => false]);

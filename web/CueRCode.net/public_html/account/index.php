@@ -1095,6 +1095,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <fieldset>
                                 <legend class="form-label h6">Scopes</legend>
                                 <?php foreach (CUERCODE_API_KEY_SCOPE_ALLOWLIST as $scopeOption) { ?>
+                                <?php
+                                // 🔗 Decision 0047: the dynamic-code permission is drawn on its own below,
+                                //    with what it allows, so it is only ever chosen deliberately.
+                                if ($scopeOption === CUERCODE_API_KEY_DYNAMIC_SCOPE) {
+                                    continue;
+                                }
+                                ?>
                                 <?php $scopeCheckboxId = 'api-key-scope-' . str_replace(':', '-', $scopeOption); ?>
                                 <div class="form-check form-check-inline">
                                     <input class="form-check-input" type="checkbox" name="api_key_scopes[]"
@@ -1106,6 +1113,17 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 </div>
                                 <?php } ?>
                                 <div class="form-text">Tick at least one. A key with no scopes ticked cannot call any scoped endpoint (403 INSUFFICIENT_SCOPE); open endpoints such as /types, /formats, /health and /auth/* still work. For a simple integration that makes QR codes, tick Generate (and Download to fetch the image). Scopes cannot be changed later; to change them, revoke the key and create a new one.</div>
+                                <?php $dynamicScopeId = 'api-key-scope-' . CUERCODE_API_KEY_DYNAMIC_SCOPE; ?>
+                                <div class="form-check mt-3">
+                                    <input class="form-check-input" type="checkbox" name="api_key_scopes[]"
+                                           id="<?php echo htmlspecialchars($dynamicScopeId, ENT_QUOTES, 'UTF-8'); ?>"
+                                           value="<?php echo htmlspecialchars(CUERCODE_API_KEY_DYNAMIC_SCOPE, ENT_QUOTES, 'UTF-8'); ?>"
+                                           aria-describedby="<?php echo htmlspecialchars($dynamicScopeId . '-help', ENT_QUOTES, 'UTF-8'); ?>">
+                                    <label class="form-check-label fw-semibold" for="<?php echo htmlspecialchars($dynamicScopeId, ENT_QUOTES, 'UTF-8'); ?>">
+                                        <?php echo htmlspecialchars(apiKeyScopeLabel(CUERCODE_API_KEY_DYNAMIC_SCOPE), ENT_QUOTES, 'UTF-8'); ?>
+                                    </label>
+                                    <div class="form-text" id="<?php echo htmlspecialchars($dynamicScopeId . '-help', ENT_QUOTES, 'UTF-8'); ?>">Only tick this if the program using the key should manage your dynamic codes. With it, the key can make dynamic codes (each one uses up a place in your limit for good), send any of your printed dynamic codes to a different website, and switch them off. Without it, the key cannot touch your dynamic codes at all. Keys you made before this option existed do not have it.</div>
+                                </div>
                             </fieldset>
                         </div>
                         <div class="col-12">

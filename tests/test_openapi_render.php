@@ -589,10 +589,10 @@ assertEquals(
 );
 
 assertEquals(
-    7,
+    8,
     count($codeScopeAllowlist),
-    'the API-key scope allowlist has exactly 7 entries (generate, preview, download, bulk, '
-    . 'qrcodes:read, qrcodes:write, save)'
+    'the API-key scope allowlist has exactly 8 entries (generate, preview, download, bulk, '
+    . 'qrcodes:read, qrcodes:write, save, and dynamic - decision 0047)'
 );
 
 foreach ($codeScopeAllowlist as $expectedScope) {
