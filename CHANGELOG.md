@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Dynamic QR codes: round-seven review and third Codex review (#182, #166, 2026-11-28)
+
+Dynamic codes are still switched off by default, so none of these could reach a visitor yet.
+
+- **A destination's website name is never changed** (round-seven Medium 1). The step that puts a destination in Go2My.Link's stored form used to delete every non-English letter and space from the whole address, so `https://bücher.de/` was saved and sent as `https://bcher.de/`, somebody else's website. Now only the part after the website name is encoded; a non-English website name becomes its `xn--` form (`https://xn--bcher-kva.de/`), and a space in the name, a port that is not a number, or any name the address reader would quietly change is refused with 400 `INVALID_DESTINATION` instead of being "repaired". Tests: 12 new checks in `tests/test_dynamic_qr_flows.php` and 2 in `dynamic_qr_real_mysql.php` failed on the old code and pass now.
+
 ### Added - The daily dynamic-code monitoring email (WP4g #170, 2026-11-28)
 
 - **Every day the daily job (`dynamic_qr_daily.php`) emails every Global Admin and the abuse mailbox** about the last 24 hours: new codes and changed destinations (with account numbers), the busiest codes by their total scans on Go2My.Link, destinations the link-safety check found harmful and codes it could not check, new reports (counted and not), the most reported codes and how many are still open, suspensions and takedowns not yet confirmed, and **the differences between CueRCode and Go2My.Link** (lead choice L5: a link pointing elsewhere, switched off or missing there).

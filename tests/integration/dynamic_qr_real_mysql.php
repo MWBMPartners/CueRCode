@@ -568,6 +568,19 @@ dqCheck($dqFakeLink['uuid'] === $dqC['redirectUUID'] && $dqFakeLink['qrId'] === 
 dqCheck((int) $dqC['ownerUserID'] === $dqAmy && $dqC['lastSyncError'] === null, 'owned by Amy, no error noted');
 $dqView = dynamicQrPublicView($dqC);
 dqCheck($dqView['state'] === 'active' && $dqView['short_url'] === 'https://QRmy.Link/' . $dqC['shortCode'], 'what Amy sees: active, https://QRmy.Link/' . $dqC['shortCode']);
+// 🔒 Round-seven review, Medium 1 (#182): a non-English website name keeps
+//    its letters (as its xn-- form) all the way to Go2My.Link.
+$dqIdn = dqUser('idn');
+dqFakeModes([]);
+$dqOut = createDynamicRedirectForOwner($dqIdn, 'https://bücher.de/menü', dqOptions());
+$dqIdnLink = [];
+if ($dqOut['ok'] === true) {
+    $dqIdnLink = $GLOBALS['dqFake']['links'][strtolower((string) $dqOut['row']['shortCode'])];
+}
+dqCheck($dqOut['ok'] === true && $dqOut['row']['destinationURL'] === 'https://xn--bcher-kva.de/men%C3%BC' && $dqIdnLink['destination'] === 'https://xn--bcher-kva.de/men%C3%BC', 'Medium 1: https://bücher.de/menü is stored and sent as https://xn--bcher-kva.de/men%C3%BC, never bcher.de');
+dqFakeModes([]);
+$dqOut = createDynamicRedirectForOwner($dqIdn, 'https://ex ample.com/', dqOptions());
+dqCheck(!$dqOut['ok'] && $dqOut['errorCode'] === 'INVALID_DESTINATION' && dqFakeSeen() === [], 'Medium 1: a space in the website name is refused (400), never joined up, nothing sent');
 
 // ==============================================================================
 // D. The limit

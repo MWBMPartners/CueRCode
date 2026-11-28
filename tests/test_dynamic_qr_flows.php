@@ -374,3 +374,26 @@ assertEquals("https://example.com/\r\nx", dynamicQrPrepareDestination("https://e
 assertFalse(validateRedirectDestination(dynamicQrPrepareDestination("https://example.com/\r\nx"))['valid'], '...so the check still refuses it (nothing is silently removed)');
 $dqPlan = dynamicQrPlanChange($dqRow(), ['destination_url' => 'https://example.com/a b'], $dqContext);
 assertTrue($dqPlan['ok'] && $dqPlan['newDestination'] === 'https://example.com/a%20b' && $dqPlan['remoteTarget'] === 'https://example.com/a%20b', 'the change planner stores and sends the same encoded form');
+
+// ------------------------------------------------------------------------------
+// 🔒 Round-seven review, Medium 1 (#182): the website name is never changed.
+//    The encoding used to delete every non-English letter and space from the
+//    WHOLE address, so "bücher.de" became "bcher.de" - another website.
+// ------------------------------------------------------------------------------
+$dqReady = static function (string $dqTyped): array {
+    return validateRedirectDestination(dynamicQrPrepareDestination($dqTyped));
+};
+$dqCheck = $dqReady('https://bücher.de/menü');
+assertTrue($dqCheck['valid'] && $dqCheck['normalized'] === 'https://xn--bcher-kva.de/men%C3%BC', 'Medium 1: https://bücher.de/menü is stored as https://xn--bcher-kva.de/men%C3%BC (got ' . $dqCheck['normalized'] . ')');
+assertEquals('https://xn--bcher-kva.de/', $dqReady('https://bücher.de/')['normalized'], 'Medium 1: https://bücher.de/ becomes https://xn--bcher-kva.de/');
+foreach (['https://exämple.com/' => 'exmple.com', 'https://pаypal.com/login' => 'pypal.com', 'https://bücher.de/menü' => 'bcher.de'] as $dqTyped => $dqOtherSite) {
+    $dqCheck = $dqReady($dqTyped);
+    assertFalse(str_contains($dqCheck['normalized'], '//' . $dqOtherSite), 'Medium 1: ' . $dqTyped . ' is never stored as ' . $dqOtherSite . ' (got "' . $dqCheck['normalized'] . '")');
+}
+foreach (['https://ex ample.com/', 'https://example .com/x', 'https://ex.com:8ä0/', 'https://ex.com:/x', 'https://qrmy。link/x'] as $dqRefused) {
+    assertFalse($dqReady($dqRefused)['valid'], 'Medium 1: refused, never "repaired": ' . $dqRefused);
+}
+assertEquals('https://exämple.com/a%20b', go2mylinkEncodeDestination('https://exämple.com/a b'), 'Medium 1: the encoding leaves the website name exactly as typed (only the part after it changes)');
+assertEquals("https://example.com/a\x7Fb", go2mylinkEncodeDestination("https://example.com/a\x7Fb"), 'Medium 1: text the filter would shorten is handed back unchanged, never shortened');
+assertTrue($dqReady('https://example.com:8443/x')['valid'], 'Medium 1: an ordinary port is still accepted');
+assertTrue($dqReady('https://[2606:4700:4700::1111]:8443/x')['valid'], 'Medium 1: a public IPv6 address with a port is still accepted');

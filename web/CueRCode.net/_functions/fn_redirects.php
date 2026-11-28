@@ -428,6 +428,35 @@ function validateRedirectDestination(string $url, array $opts = []): array
         return $invalid('Destination URL must not contain embedded credentials (user:pass@host).');
     }
 
+    // ==================================================================
+    // c2. (Round-seven review, Medium 1, #182) The website name and port
+    //     are used EXACTLY as typed, or the address is refused - never
+    //     "repaired". parse_url() quietly reads "ex.com:8ä0" as port 8, and
+    //     a space in a website name would otherwise be joined up, so the
+    //     typed text between "://" and the first / ? # or \ must be the
+    //     host parse_url() found, plus an optional port of digits only.
+    // ==================================================================
+    $authorityMatch = [];
+    if (preg_match('~^[A-Za-z][A-Za-z0-9+.\-]*://([^/?#\\\\]*)~', $trimmedUrl, $authorityMatch) !== 1) {
+        return $invalid('Destination URL could not be parsed - a scheme (https://) and host are required.');
+    }
+    $authority = $authorityMatch[1];
+
+    if (str_contains($authority, ' ')) {
+        return $invalid('Destination website name contains a space, which is not allowed. Check the address and type it again.');
+    }
+
+    $authorityParts = [];
+    if (preg_match('~^(\[[^\]]*\]|[^:\[\]]*)(?::(.*))?$~s', $authority, $authorityParts) !== 1) {
+        return $invalid('Destination website name or port could not be read exactly. Check the address and type it again.');
+    }
+    if (isset($authorityParts[2]) && preg_match('/^[0-9]{1,5}$/D', $authorityParts[2]) !== 1) {
+        return $invalid('Destination port must be a number. Check the address and type it again.');
+    }
+    if ($authorityParts[1] !== $parts['host']) {
+        return $invalid('Destination website name could not be read exactly. Check the address and type it again.');
+    }
+
     $host = $parts['host'];
 
     // ==================================================================

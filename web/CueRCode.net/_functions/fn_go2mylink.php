@@ -342,10 +342,21 @@ function go2mylinkHostOf(string $url): string
  *    space into %20, then applies FILTER_SANITIZE_URL. CueRCode does the same
  *    BEFORE it stores or sends a destination, so the two sides hold the same
  *    text and a look-up or a confirmed change can be compared exactly.
- *    (validateRedirectDestination() has already turned a non-English host
- *    into its xn-- form.) Doing it twice changes nothing. PURE.
+ *    Doing it twice changes nothing. PURE.
  *
- * @param string $url A destination that passed validateRedirectDestination()
+ * 🔒 Round-seven review, Medium 1 (#182): ONLY the part after the website
+ *    name is touched. The scheme and the website name (with any user name or
+ *    port) are passed on exactly as they came: FILTER_SANITIZE_URL deletes
+ *    every non-English letter and every space, so running it over the name
+ *    turned "bücher.de" into "bcher.de" - somebody else's website. A
+ *    non-English website name is left for validateRedirectDestination(),
+ *    which turns it into its xn-- form (idn_to_ascii()) or refuses it, and a
+ *    space in the name is refused there too. Nothing is ever deleted: if the
+ *    filter would still remove anything after the encoding (only a control
+ *    character can be removed then), the text is handed back UNCHANGED, so
+ *    the validator refuses it rather than a "repaired" address being used.
+ *
+ * @param string $url A destination as typed, or one that passed validateRedirectDestination()
  * @return string
  */
 function go2mylinkEncodeDestination(string $url): string
@@ -357,6 +368,8 @@ function go2mylinkEncodeDestination(string $url): string
         return $url;
     }
 
+    // 🔤 After the website name only: non-English bytes become %XX codes
+    //    (capital hex) and spaces %20, as Go2My.Link stores them.
     $rest = preg_replace_callback(
         '/[\x80-\xFF]+/',
         static function (array $match): string {
@@ -369,12 +382,15 @@ function go2mylinkEncodeDestination(string $url): string
     }
     $rest = str_replace(' ', '%20', $rest);
 
-    $sanitised = filter_var($parts[1] . $parts[2] . $rest, FILTER_SANITIZE_URL);
-    if (!is_string($sanitised)) {
+    // 🧹 Go2My.Link's last step, on the same part only. Anything it would
+    //    still remove means the text is not a usable address: hand it back
+    //    as it came (never silently shortened).
+    $sanitisedRest = filter_var($rest, FILTER_SANITIZE_URL);
+    if (!is_string($sanitisedRest) || $sanitisedRest !== $rest) {
         return $url;
     }
 
-    return $sanitised;
+    return $parts[1] . $parts[2] . $rest;
 }
 
 /**
