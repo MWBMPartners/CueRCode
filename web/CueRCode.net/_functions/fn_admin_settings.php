@@ -759,7 +759,7 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_LINK_ALLOWANCE_TRUSTED, 'section' => 'dynamic', 'subgroup' => 'Limits on one member (decisions 0057, 0059)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
         'label' => 'Link-safety checks a trusted member may use a day',
-        'help' => 'Whole number, 1 to 100000. The default is ' . CUERCODE_LINK_ALLOWANCE_TRUSTED_DEFAULT . ' (decision 0057; "verified" members are the ones a Global Admin trusts on /admin/trust/). Counted per day in UTC, for the member\'s own new and changed links (including those checked from the queue). Past it their links wait for the next day, like everyone\'s. Links already live are always checked.',
+        'help' => 'Whole number, 1 to 100000. The default is ' . CUERCODE_LINK_ALLOWANCE_TRUSTED_DEFAULT . ' (decision 0057; "verified" members are the ones a Global Admin trusts on /admin/trust/). Counted per day in UTC, for the member\'s own new and changed links (including those checked from the queue). Past it their new and changed links go live first and are checked later, as when the day\'s shared checks are used up (decision 0061), within the "live and still waiting" limit below. Links already live are always checked.',
         'min' => 1, 'max' => 100000, 'rowOptional' => true, 'default' => CUERCODE_LINK_ALLOWANCE_TRUSTED_DEFAULT,
         'description' => 'Link-safety checks a trusted member may use a day (decision 0057)',
     ]);

@@ -34,6 +34,12 @@
  *   L4  The logo note no longer promises every logo reads; the #194
  *       changelog entry no longer says older styles are drawn as before.
  *
+ *   0061 A trusted member past their OWN daily allowance goes live first and
+ *       is checked later (decision 0061), bounded by the "live and waiting"
+ *       limit, decided under the member's lock (the race is proved with six
+ *       processes in link_checks section Z4); the terms, privacy notice,
+ *       member page, admin screens and openapi.json say so.
+ *
  *   NO DATABASE IS OPENED.
  *
  * @package     CueRCode
@@ -169,3 +175,12 @@ assertTrue(function_exists('linkCheckUncountCodeChange') || str_contains(r14Sour
 assertTrue(str_contains(CUERCODE_QR_LOGO_ADJUSTED_NOTE, 'A busy or detailed logo can still make a code harder to read') && !str_contains(CUERCODE_QR_LOGO_ADJUSTED_NOTE, 'so phones can still read the code'), 'L4: the generator page no longer promises that every logo reads');
 $r14Changelog = (string) file_get_contents(CUERCODE_TEST_REPO_ROOT . 'CHANGELOG.md');
 assertTrue(!str_contains($r14Changelog, 'Styles that already worked are drawn exactly as before.') && !str_contains($r14Changelog, '### Fixed - Every style the generator offers draws a readable QR code'), 'L4: the #194 changelog entry no longer over-states');
+
+// ==============================================================================
+// Decision 0061
+// ==============================================================================
+
+assertTrue(!str_contains($r14Api, "'member_allowance'") && str_contains($r14Api, '$liveFirst    = linkTrustMayGoLiveFirst($ownerUserId);') && str_contains($r14Api, 'if (!$makesLive || !linkTrustMayGoLiveFirst($callerUserId)) {'), '0061: neither the create nor the change makes a trusted member wait only because their own allowance is used up; the live-and-waiting limit still decides');
+assertTrue(str_contains(r14Source('public_html/terms.php'), 'your account\'s own share of them') && str_contains(r14Source('public_html/privacy.php'), 'their own share of the day&rsquo;s checks'), '0061: the terms and the privacy notice say so');
+$r14OpenApi = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'openapi.json');
+assertTrue(substr_count($r14OpenApi, 'also past their own daily allowance (decision 0061)') === 2 && !str_contains($r14OpenApi, 'not past their own daily allowance'), '0061: openapi.json says so for making and changing a code');

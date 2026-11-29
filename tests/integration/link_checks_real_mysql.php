@@ -1178,7 +1178,8 @@ lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200, '...and his code\'s ad
 lcSetting('dynamic_code_changes_per_day', '10');
 
 // 👤 Decision 0057: a TRUSTED member has their own, larger allowance; past it
-//    their links wait too (the lead's reading, reported as an open point).
+//    their links go live first and are checked later (decision 0061, the
+//    owner; it was the lead's reading that they wait).
 //    Decision 0058: when the checking service is down, a trusted member's
 //    link goes live first and is checked later.
 lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
@@ -1197,7 +1198,7 @@ lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && (int) lcQueue((int) 
 lcSetUsage(0, 0);
 createDynamicRedirectForOwner($lcVera, 'https://example.com/v-7th', lcOptions());
 $lcOut = createDynamicRedirectForOwner($lcVera, 'https://example.com/v-over-own', lcOptions());
-lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202 && lcCode((int) $lcOut['row']['redirectID'])['syncState'] === 'unlinked' && str_contains($lcOut['message'], 'your account'), 'past her OWN daily allowance, even a trusted member\'s link waits (not live first)');
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && lcCode((int) $lcOut['row']['redirectID'])['syncState'] === 'active' && (int) lcQueue((int) $lcOut['row']['redirectID'])[0]['wentLive'] === 1, 'decision 0061: past her OWN daily allowance, a trusted member\'s link goes live first and is checked later');
 $GLOBALS['lcRisk']['down'] = true;
 lcExec('DELETE FROM `tblLinkCheckMemberUsage` WHERE `userID` = ?', 'i', [$lcVera]);
 $lcOut = createDynamicRedirectForOwner($lcVera, 'https://example.com/v-outage', lcOptions());
@@ -1767,6 +1768,37 @@ lcCheck($lcRefused === ['DESTINATION_UNSAFE', 'DESTINATION_UNSAFE'] && (int) $lc
 $lcOut = dynamicQrChangeForOwner($lcLiz, $lcZ8Uuid, ['destination_url' => 'https://example.com/z3-good'], lcOptions());
 lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && lcRemote(lcCode($lcZ8)) === 'https://example.com/z3-good', '...so the member\'s next, good change is made (it was refused with 429 before)');
 lcSetting('dynamic_code_changes_per_day', '10');
+
+// ==============================================================================
+// Z4. Decision 0061 (#196): a trusted member past their OWN daily allowance
+//     goes live first and is checked later - and the number of their links
+//     live but not yet checked never passes the "live and waiting" limit,
+//     also for requests at the same moment and for changes
+// ==============================================================================
+echo PHP_EOL . 'Z4. Trusted, past their own allowance: live first, bounded by the limit (decision 0061)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+$lcOla = lcUser('ola');
+adminLinkTrustChange($lcAdminRow, $lcOla, 'grant', 'Test: decision 0061');
+lcSetting('link_check_allowance_trusted_per_day', '1');
+lcSetting('link_trust_waiting_max', '3');
+lcSetUsage(0, 0);
+$lcZ9 = (int) createDynamicRedirectForOwner($lcOla, 'https://example.com/z4-checked', lcOptions())['row']['redirectID'];
+lcCheck(lcCode($lcZ9)['safetyVerdict'] === 'safe' && lcQueue($lcZ9) === [], 'setup: her one check of the day is used (the code was checked at once)');
+$GLOBALS['lcRisk']['requests'] = 0;
+$lcOut = dynamicQrChangeForOwner($lcOla, (string) lcCode($lcZ9)['redirectUUID'], ['destination_url' => 'https://example.com/z4-changed'], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && lcRemote(lcCode($lcZ9)) === 'https://example.com/z4-changed' && (int) lcQueue($lcZ9)[0]['wentLive'] === 1 && $GLOBALS['lcRisk']['requests'] === 0 && lcUsage()['newChecks'] === 1, 'a CHANGE past her own allowance goes live first (no check spent, the shared checks untouched) and waits for its check');
+$lcRaced = lcChildren('--create', 6, $lcDbName, $lcKey, [(string) $lcOla]);
+$lcHttp = array_column($lcRaced, 'http');
+sort($lcHttp);
+$lcLive = (int) lcRows("SELECT COUNT(*) AS `c` FROM `tblLinkCheckQueue` WHERE `requestedByUserID` = ? AND `status` = 'waiting' AND `wentLive` = 1", 'i', [$lcOla])[0]['c'];
+$lcUnchecked = (int) lcRows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `syncState` = 'active' AND (`safetyVerdict` IS NULL OR `safetyVerdict` <> 'safe')", 'i', [$lcOla])[0]['c'];
+lcCheck($lcLive === 3 && $lcUnchecked === 3 && $lcHttp === [200, 200, 202, 202, 202, 202], '6 new codes at the SAME moment (separate processes), limit 3 with 1 already live and waiting: exactly 2 more go live, 4 wait - never more than 3 unchecked and live (' . json_encode($lcRaced) . ')');
+lcSetUsage(0, 0);
+lcExec('DELETE FROM `tblLinkCheckMemberUsage` WHERE `userID` = ?', 'i', [$lcOla]);
+linkCheckProcessQueue(lcOptions());
+lcCheck((int) lcRows("SELECT COUNT(*) AS `c` FROM `tblLinkCheckQueue` WHERE `requestedByUserID` = ? AND `status` = 'waiting' AND `wentLive` = 1", 'i', [$lcOla])[0]['c'] === 0, '...and every one that went live is checked by the queue job as soon as checks are available');
+lcSetting('link_check_allowance_trusted_per_day', '100');
+lcSetting('link_trust_waiting_max', '20');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

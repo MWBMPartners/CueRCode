@@ -1958,12 +1958,14 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, ?string $def
         return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'SERVICE_UNAVAILABLE', 'message' => 'The dynamic-code service is temporarily unavailable. Please try again later.']);
     }
 
-    // 🚦 #193 L2: wait, or (a trusted member within their limit, and not
-    //    past their own daily allowance, #193 M2) go live first.
+    // 🚦 #193 L2: wait, or (a trusted member within their "live and
+    //    waiting" limit) go live first. Decision 0061: also when it is only
+    //    their OWN daily allowance that is used up - the live-and-waiting
+    //    limit, decided here under the lock, still bounds it.
     $waitForCheck = false;
     $liveFirst    = false;
     if ($deferredReason !== null) {
-        $liveFirst    = ($deferredReason !== 'member_allowance' && linkTrustMayGoLiveFirst($ownerUserId));
+        $liveFirst    = linkTrustMayGoLiveFirst($ownerUserId);
         $waitForCheck = !$liveFirst;
     }
 
@@ -2357,13 +2359,15 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
             if (isset($safety['deferred']) && $safety['deferred'] === true) {
                 // ⏳ #185, decisions 0052 and 0053: it cannot be checked now. A
                 //    trusted member's destination that this change makes LIVE
-                //    goes live first and is checked later; anything else waits,
-                //    and the code keeps its checked destination meanwhile.
+                //    goes live first and is checked later (decision 0061: also
+                //    past their own daily allowance, within their live-and-
+                //    waiting limit, read under this lock); anything else
+                //    waits, and the code keeps its checked destination meanwhile.
                 if (!function_exists('linkTrustMayGoLiveFirst')) {
                     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
                 }
                 $makesLive = ($plan['remoteTarget'] !== null && $plan['remoteTarget'] === $plan['checkDestination']);
-                if (!$makesLive || $safety['reason'] === 'member_allowance' || !linkTrustMayGoLiveFirst($callerUserId)) {
+                if (!$makesLive || !linkTrustMayGoLiveFirst($callerUserId)) {
                     $waits = dynamicQrQueueChangeForCheck($callerUserId, $redirectId, $plan, $body, (string) $safety['reason'], $go2Options, $options, $undo);
                     // ⏳ Accepted to wait: it stays counted (decision 0059).
                     $progress['made'] = ($waits['ok'] === true);

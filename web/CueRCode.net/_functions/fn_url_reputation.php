@@ -533,7 +533,7 @@ function urlReputationReasonText(string $reason): string
         'unavailable'    => 'it answered that it is not working just now',
         'bad_reply'      => 'it gave an answer CueRCode could not read (not the usual shape, too large, or a redirect)',
         'cap_reached'    => 'today\'s share of link-safety checks is used up (decision 0052), so the destination waits for the next check',
-        'member_allowance' => 'the member has used their own daily number of link-safety checks (#193), so the destination waits for the next day',
+        'member_allowance' => 'the member has used their own daily number of link-safety checks (#193), so the destination waits for the next day (a trusted member\'s goes live first, within their live-and-waiting limit, decision 0061)',
     ];
 
     if (isset($texts[$reason])) {

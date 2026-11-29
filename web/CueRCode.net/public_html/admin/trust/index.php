@@ -209,9 +209,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <h1 class="h2 fw-bold mb-3">Trusted members</h1>
                     <p class="text-body-secondary mb-4">
                         Every new or changed destination of a dynamic code is checked for safety before it goes live.
-                        When the check cannot be made at once (the day's number of checks is used up, or the checking
-                        service is not answering), it waits. A trusted member's link goes live first and is checked as soon
-                        as it can be; everyone else's waits. <?php echo (int) $trustSettings['failureLimit']; ?> failed link(s)
+                        When the check cannot be made at once (the day's number of checks is used up, the member has used
+                        their own daily allowance, or the checking service is not answering), it waits. A trusted member's
+                        link goes live first and is checked as soon as it can be (decision 0061: also past their own
+                        allowance), up to <?php echo (int) $trustSettings['waitingMax']; ?> live and waiting at a time;
+                        everyone else's waits. <?php echo (int) $trustSettings['failureLimit']; ?> failed link(s)
                         within <?php echo (int) $trustSettings['failureWindowDays']; ?> days pause a member's trust until you review it.
                         Every change needs your password and a reason, and is kept in the admin change log.
                     </p>

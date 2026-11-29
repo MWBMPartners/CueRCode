@@ -233,8 +233,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 within a day, but it can take longer when many addresses are waiting) and, until it has
                                 passed, your code keeps its earlier address or, if it is new, cannot be scanned yet. If we
                                 have chosen to trust your account, a new address is checked at once when it can be, and
-                                when it cannot (the day's checks are used up, or the checking service is not working) it
-                                is used at once and checked as soon as possible; we may stop trusting an account whose
+                                when it cannot (the day's checks, or your account's own share of them, are used up, or
+                                the checking service is not working) it is used at once and checked as soon as possible
+                                - up to a limited number of your addresses at a time; past that they wait like
+                                everyone's. We may stop trusting an account whose
                                 addresses fail the check, and an address that fails after you have already replaced it
                                 leads to a review of your account by our team (your code keeps its newer address).
                             </li>
