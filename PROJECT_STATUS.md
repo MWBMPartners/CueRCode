@@ -1,6 +1,6 @@
 # 📊 CueRCode - Project Status
 
-**📅 Last Updated:** 2026-11-29 (dynamic QR member screens #167, account-deletion choice #184, documents #171; earlier 2026-11-26: plans, prices and currencies, task 7n Phase 2, #31; admin settings editor, task 7n Phase 1C, #31; earlier admin area: Global Admin access, task 7n Phase 1B, #31; database upgrades, Phase 1A, #113; earlier: PHP 8.6 readiness guard rails, #151)
+**📅 Last Updated:** 2026-11-29 (round-twelve findings, per-person check allowances and undo limits #193, decisions 0056-0059; readable QR drawing for every offered style #194; dynamic QR member screens #167, account-deletion choice #184, documents #171; earlier 2026-11-26: plans, prices and currencies, task 7n Phase 2, #31; admin settings editor, task 7n Phase 1C, #31; earlier admin area: Global Admin access, task 7n Phase 1B, #31; database upgrades, Phase 1A, #113; earlier: PHP 8.6 readiness guard rails, #151)
 **🔄 Current Phase:** Phase 1.5 - Live Server Testing & Verification (Phase 2 stage 1 code-complete, pending live-server verification)
 **📈 Overall Status:** In Development
 **🌿 Branch cadence:** `work-in-progress → alpha → beta → release-candidate → main` (four-tier; scanning + Dependabot + security-fix propagation cover all four branches, #64)

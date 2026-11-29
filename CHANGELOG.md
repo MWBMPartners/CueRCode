@@ -7,6 +7,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Every style the generator offers draws a readable QR code (#194, 2026-11-29)
+
+- **Round or dotted modules with rounded corner markers** were drawn with the markers broken into separate dots, so phones could not find the code (PNG, SVG and PDF). The markers are now drawn as solid shapes. Circle and extra-rounded borders are drawn rounded, and a diamond centre as a rounded square, because the fully round and diamond shapes measured unreadable by one of two readers; the generator page says so.
+- **SVG with round or dotted modules** now has a solid background (the gaps showed whatever page it sat on). **Framed SVGs** draw the code at the size asked for (it had shrunk to two fifths of the frame).
+- **Logos of 35% and 40%** made PNGs unreadable: a logo is now drawn at most 35% wide, and above 30% the white space round it is smaller (logos up to 30% are unchanged); the generator page says so.
+- Measured with zxing-cpp and OpenCV at 8 picture sizes: before, 115 of 213 styles were read by both; after, 213 of 213 (and 243 of 243 in JPEG, GIF and WebP). Styles that already worked are drawn exactly as before. Dynamic codes may now use rounded corner markers. New `tests/test_qr_drawing.php` (50 checks).
+
+### Added - Trusted members: a replaced link that fails keeps the safe one, and the member is flagged for a review (decision 0056; also 0058, #185, 2026-11-29)
+
+- When a trusted member's earlier address that went live before its check is found harmful after they had already changed the code, the code keeps working with the newer address; the member's account is flagged and they are warned (email and My dynamic codes); every Global Admin and the abuse mailbox are emailed and see it on `/admin/trust/` ("Members flagged for a review", "Mark as reviewed"). Still the code's own address (also when switched off) means a suspension, as before; a waiting change back to it is refused. Three failed links still pause trust automatically.
+- Confirmed and tested: a trusted member's link is checked at once when checks are free, and goes live first only when the day's checks are used up or the checking service is down (decision 0058).
+- Database upgrade **0018** (`tblLinkReviewFlags`). "Download my data" includes the flags.
+
+### Fixed - Round-twelve check findings, and limits on one account (decisions 0057, 0059, #193, 2026-11-29)
+
+Dynamic codes stay switched off by default. Database upgrades **0016** and **0017** add four small tables.
+
+- **M1:** a change waiting for its safety check was applied over a later direct change (an older address put back, or a switched-off code switched on). A direct change now replaces the waiting ones, and the member is told.
+- **M2 and decision 0057:** one member could use up the day's shared checks. Each person has a daily allowance (Global Admin settings: trusted members 100, other members 25, signed-out visitors 10 - stored, not used today); part of the day's checks (20%) is kept for links already waiting.
+- **Decision 0059:** a code may be changed at most 10 times a day; going back to an address used in the last 24 hours (or switching off and on again) once a day; the third such undo within 30 days starts a 7-day cooling-off in which the code keeps working but cannot be changed or switched on (switching off still works). A Global Admin can end one early on `/admin/trust/`. New API answers: 429 `DAILY_CHANGES_LIMIT_REACHED`, 429 `UNDO_LIMIT_REACHED`, 409 `CODE_COOLING_OFF`; `changes_locked_until` on each code.
+- **L1:** one address the checker never answers no longer blocks the queue. **L2:** a trusted member's "live and waiting" limit holds for codes made at the same moment. **L3:** a never-made code that is suspended then lifted waits for its check again. **L4:** the waiting list keeps an address only until checked plus 7 days (a setting), and nothing of a deleted account. **L5:** no more "by the next day at the latest" promises (terms, privacy, member messages, INSTALL.md).
+- **I1:** a lift's waiting check never counts against the admin (or the owner). **I2:** a waiting change dropped because the account is suspended is now told to the member. **I5:** `/admin/abuse/` reads owners' codes once and lists only working codes as working. Not changed: I3 (a slow queue run - bounded by 25 a run) and I4 (report limits per address and network only - decision 0055 item 8).
+- Tests: sections Q-Y of `tests/integration/link_checks_real_mysql.php` (each failed on the old code first), migration scenario W, source checks.
+
 ### Added - A dynamic code made on the generator page keeps the chosen colours, logo and frame (decision 0054, #167, 2026-11-29)
 
 Dynamic codes stay switched off by default. Database upgrade **0015** adds one empty column (`tblQRRedirects.styleJSON`); existing codes keep the plain style.
