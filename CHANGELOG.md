@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-fourteen check findings: one address however it is spelt, replacements checked first, decision 0061 (#196, 2026-11-29)
+
+Dynamic codes stay switched off by default. Database upgrade **0020** adds one column (and its index) to the record of harmful answers.
+
+- **M2:** the back-and-forth limit (decision 0059) could be dodged by spelling the same address differently ("/page/", ":443", "#part", "%61", "/./", capitals). Every place addresses are compared now uses one canonical form: the undo limit, "was the harmful address replaced?", the record of harmful answers (older answers too), the waiting list and the failed-link count. A different query (after "?") is a different address (decision 0063). Adding "#menu" to the address a code uses now is not an undo. Go2My.Link still gets exactly the address the member typed.
+- **M3:** a harmful page stayed live when the member "replaced" it with another spelling of itself, and a replacement that had never been checked was treated as safe. A replacement that has not passed its own check is now checked first; harmful means a suspension; when it cannot be checked at once it stays live (as a trusted member's link may), first in line for its check, and the administrators are told it is not checked yet.
+- **L1:** a never-made code lifted by an admin could be queued as "checked safe" with no check and then made; now only a real "safe" from the lift counts. **L2:** a change that was not made (refused as harmful, refused by the link service, a database problem) no longer uses one of the code's 10 changes a day. **L4:** the generator page no longer promises that every large logo reads (a busy logo can still make a code harder to read), and the #194 entry below is corrected.
+- **Decision 0061 (L3):** a trusted member who has used their own daily checks now goes live first and is checked later, like the site-wide run-out, within their "live and still waiting" limit (20 by default; tested with six requests at the same moment). Terms 4.1, privacy notice 5.2, My dynamic codes, `/admin/trust/` and `openapi.json` say so.
+- Tests: new `tests/test_round14_review_fixes.php`; sections Y2 (rewritten), Z1-Z4 of `tests/integration/link_checks_real_mysql.php` (each part failed on the commit before its fix); migration scenarios know upgrade 0020.
+
 ### Fixed - Round-thirteen check findings: stored logos, never-made codes, real PDFs, colours, limits (#195, 2026-11-29)
 
 Dynamic codes stay switched off by default. Database upgrade **0019** cleans older picture records.
