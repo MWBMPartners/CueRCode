@@ -672,14 +672,14 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => 'link_safety_providers', 'section' => 'dynamic', 'subgroup' => 'Link-safety check (Google Web Risk)', 'kind' => 'provider_list', 'group' => 'link_safety', 'type' => 'string',
         'label' => 'Link-safety providers to ask, in order',
-        'help' => 'Known so far: webrisk (Google Web Risk). A second paid provider is to be added later (decision 0035); names are separated by commas. A provider without a key is skipped. Every destination is checked when a code is made, changed or switched back on, and every code in use is checked again each day: one that is listed as harmful is refused, or suspended. When no provider can answer, the destination is let through, the problem is logged, and the daily check tries again.',
+        'help' => 'Known so far: webrisk (Google Web Risk). A second paid provider is to be added later (decision 0035); names are separated by commas. A provider without a key is skipped. Every destination is checked when a code is made, changed or switched back on, and every code in use is checked again each day: one that is listed as harmful is refused, or suspended. When the provider cannot answer just now, the destination is let through, the problem is logged, and the daily check tries again. With no working key (none saved, one that cannot be read, or one Google refuses), or for an address Google refuses as not valid, new and changed destinations are refused (decision 0029).',
         'allowEmpty' => false, 'maxLength' => 100,
         'description' => 'Link-safety check: the providers asked about a destination, in order, separated by commas. Known so far: webrisk (Google Web Risk). A second paid provider is to be added later (decisions 0029 and 0035). A provider with no key is skipped.',
     ]);
     $fields[] = adminSettingsField([
         'key' => 'link_safety_webrisk_api_key', 'section' => 'dynamic', 'subgroup' => 'Link-safety check (Google Web Risk)', 'kind' => 'secret', 'group' => 'link_safety', 'type' => 'string',
         'label' => 'Google Web Risk API key',
-        'help' => 'From a Google Cloud project with billing and the Web Risk API switched on; restrict the key to that API. Only the web address of each destination is sent to Google, never anything about the visitor. Stored encrypted, sent only in a request header, and never shown again. Dynamic codes cannot be switched on without it (decision 0029).',
+        'help' => 'From a Google Cloud project with billing and the Web Risk API switched on; restrict the key to that API. Only the web address of each destination is sent to Google, never anything about the visitor. Stored encrypted, sent only in a request header, and never shown again. Dynamic codes cannot be switched on without it, and it cannot be removed while they are on (decision 0029).',
         'description' => 'Google Web Risk API key (restricted to the Web Risk API) - stored encrypted and never shown back',
     ]);
     $fields[] = adminSettingsField([
@@ -1741,6 +1741,15 @@ function adminSettingsProcessSection(string $sectionId, #[\SensitiveParameter] a
         }
     }
 
+    // 🛡️ #183 Medium 3 (decision 0029): the link-safety key cannot be
+    //    removed while dynamic codes stay on.
+    if ($sectionId === 'dynamic' && !isset($outcome['errors']['link_safety_webrisk_api_key'])) {
+        $safetyKeyProblem = adminSettingsLinkSafetyKeyRemovalProblem($outcome['changes'], $current);
+        if ($safetyKeyProblem !== '') {
+            $outcome['errors']['link_safety_webrisk_api_key'] = $safetyKeyProblem;
+        }
+    }
+
     // 🔑 Review M2 (#165): the saved Go2My.Link key is never sent to a
     //    website it was not entered for. Moving the API address to another
     //    website while a key is saved needs the key typed again (or removed)
@@ -1842,6 +1851,40 @@ function adminSettingsGo2MyLinkKeyMustBeRetyped(#[\SensitiveParameter] array $ch
     }
 
     return 'The API address now points at a different website (' . $newHost . '). So that the saved key is never sent there, type the API key for that website here, or tick "Remove", in the same save.';
+}
+
+/**
+ * 🛡️ Eighth-round review, Medium 3 (#183; decision 0029 rules out dynamic
+ *    codes with no automatic check): does this save remove the Google Web
+ *    Risk key while dynamic codes stay switched on? Then it is refused, so
+ *    one wrong tick cannot turn the check off with codes running. Switching
+ *    dynamic codes off in the same save, or removing it while they are off,
+ *    is fine. (A key that stops working later refuses new and changed
+ *    destinations instead: fn_url_reputation.php.) PURE.
+ *
+ * @param array<int, array<string, mixed>>    $changes From adminSettingsProcessSection()
+ * @param array<string, array<string, mixed>> $current The saved states
+ * @return string '' when fine, otherwise the message for the key box
+ */
+function adminSettingsLinkSafetyKeyRemovalProblem(#[\SensitiveParameter] array $changes, array $current): string
+{
+    $removing    = false;
+    $switchedOff = false;
+    foreach ($changes as $change) {
+        if ($change['key'] === 'link_safety_webrisk_api_key' && $change['action'] === 'clear') {
+            $removing = true;
+        }
+        if ($change['key'] === 'dynamic_qr_enabled' && $change['action'] === 'update' && $change['value'] === '0') {
+            $switchedOff = true;
+        }
+    }
+
+    $onNow = (isset($current['dynamic_qr_enabled']['value']) && adminSettingsCanonicalCurrent(['kind' => 'bool'], (string) $current['dynamic_qr_enabled']['value']) === '1');
+    if (!$removing || $switchedOff || !$onNow) {
+        return '';
+    }
+
+    return 'Dynamic codes are switched on, and they may not run without the link-safety check (decision 0029). Switch dynamic codes off in the same save (or first), then remove the key. To change the key, type the new one instead.';
 }
 
 /**

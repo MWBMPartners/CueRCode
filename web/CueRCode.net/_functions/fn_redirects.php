@@ -334,6 +334,8 @@ function cuercodeIpInCidr(string $ip, string $cidr): bool
  *   d2. A website name must look public: not written as a number (its last
  *      part all digits or 0x...), at least two parts, and not ending in a
  *      name that only works inside a network (round-seven review, Low 2).
+ *   b3. After the website name only RFC 3986 characters and %XX codes
+ *      (eighth-round review, Medium 4, #183).
  *   e. Self-referential targets are rejected: a destination host matching
  *      cuercode.net / cuercode.me / qrmy.link (or a "www." prefix of any of
  *      them) WITH a path starting `/r/` would create a redirect loop or a
@@ -674,6 +676,22 @@ function validateRedirectDestination(string $url, array $opts = []): array
         $normalized .= '#' . $parts['fragment'];
     }
 
+    // ==================================================================
+    // b (part 3). (Eighth-round review, Medium 4, #183) After the website
+    //    name, only characters a web address may hold (RFC 3986): letters,
+    //    digits, - . _ ~ ! $ & ' ( ) * + , ; = : @ / ? [ ] and %XX codes.
+    //    A space, { } | \ ^ ` " < > or a % not followed by two hex digits
+    //    is refused: Google Web Risk asks for a valid address, and one it
+    //    refuses could otherwise never be checked. (A browser also reads
+    //    a \ as a /.) dynamicQrPrepareDestination() has already turned
+    //    spaces and non-English letters into %XX codes.
+    // ==================================================================
+    foreach (['path', 'query', 'fragment'] as $urlPart) {
+        if (isset($parts[$urlPart]) && preg_match('~^(?:[A-Za-z0-9\-._\~!$&\'()*+,;=:@/?\[\]]|%[0-9A-Fa-f]{2})*$~D', (string) $parts[$urlPart]) !== 1) {
+            return $invalid('Destination address contains characters a web address may not hold (such as a space, { } | \\ ^ ` " < > or a % not followed by two of 0-9 and A-F). Write them as %XX codes, or check the address.');
+        }
+    }
+
     if (filter_var($normalized, FILTER_VALIDATE_URL) === false) {
         return $invalid('Destination URL is not a well-formed URL.');
     }
@@ -964,12 +982,19 @@ function dynamicQrPrepareDestination(string $typed): string
  *      - 'recheck' : the daily job checks every code in use again
  *                    (dynamicQrRecheckSafety()).
  *
- *    The answer, from urlReputationCheck() (fn_url_reputation.php):
- *      - allowed false, verdict "unsafe": a provider lists the address. The
- *        callers refuse with 422 DESTINATION_UNSAFE (the daily job suspends);
+ *    The answer, from urlReputationCheck() (fn_url_reputation.php), with the
+ *    httpCode and errorCode a caller refuses with:
+ *      - allowed false, verdict "unsafe": a provider lists the address
+ *        (422 DESTINATION_UNSAFE; the daily job suspends);
+ *      - allowed false, reason bad_request: the provider refused the address
+ *        as not valid, so it cannot be checked (422 DESTINATION_NOT_CHECKABLE,
+ *        eighth-round review #183 Medium 4);
+ *      - allowed false, reason not_configured, key_unreadable or key_refused:
+ *        there is no working check at all (503 LINK_SAFETY_UNAVAILABLE;
+ *        decision 0029 rules out dynamic codes with no check, #183 Medium 3);
  *      - allowed true, verdict "safe": every provider asked said it is not listed;
- *      - allowed true, verdict "unchecked": a provider could not answer, or
- *        none is set up - let through and logged (bounded), design section
+ *      - allowed true, verdict "unchecked": a provider could not answer just
+ *        now (an outage) - let through and logged (bounded), design section
  *        2.3 ("fail-open"); the daily job checks it again.
  *
  *    ⚠️ The ONE function in this file that is not pure: it asks the provider
@@ -980,7 +1005,7 @@ function dynamicQrPrepareDestination(string $typed): string
  * @param string               $occasion       'create', 'change', 'restore' or 'recheck'
  * @param array<string, mixed> $options        Passed to urlReputationCheck(): 'redirectID' and 'userID'
  *                                             (recorded with a hit), and the tests' stand-ins
- * @return array{allowed: bool, verdict: string, reason: string, message: string, provider: string, threatTypes: array<int, string>}
+ * @return array{allowed: bool, verdict: string, reason: string, message: string, httpCode: int, errorCode: string, provider: string, threatTypes: array<int, string>}
  */
 function dynamicQrCheckDestinationSafety(string $destinationUrl, string $occasion, #[\SensitiveParameter] array $options = []): array
 {
@@ -990,21 +1015,31 @@ function dynamicQrCheckDestinationSafety(string $destinationUrl, string $occasio
 
     $check = urlReputationCheck($destinationUrl, $occasion, $options);
 
-    $message = '';
+    // 📌 Each refusal is written as 'errorCode' => 'X', so
+    //    tests/test_error_catalogue.php finds every code this can give.
+    $refusal = ['httpCode' => 200, 'errorCode' => '', 'message' => ''];
     if ($check['allowed'] !== true) {
         $providerName = 'a link-safety service';
         $providers    = urlReputationProviders();
         if (isset($providers[$check['provider']])) {
             $providerName = $providers[$check['provider']]['name'];
         }
-        $message = 'This destination is listed as harmful (for example phishing or malware) by ' . $providerName . ', so it cannot be used for a dynamic code.';
+        if ($check['verdict'] === 'unsafe') {
+            $refusal = ['httpCode' => 422, 'errorCode' => 'DESTINATION_UNSAFE', 'message' => 'This destination is listed as harmful (for example phishing or malware) by ' . $providerName . ', so it cannot be used for a dynamic code.'];
+        } elseif ($check['reason'] === 'bad_request') {
+            $refusal = ['httpCode' => 422, 'errorCode' => 'DESTINATION_NOT_CHECKABLE', 'message' => 'The link-safety service could not check this address (it may contain characters it does not accept), so it cannot be used for a dynamic code. Check the address and try again.'];
+        } else {
+            $refusal = ['httpCode' => 503, 'errorCode' => 'LINK_SAFETY_UNAVAILABLE', 'message' => 'The link-safety check is not working just now, so no destination can be checked. Please try again later.'];
+        }
     }
 
     return [
         'allowed'     => ($check['allowed'] === true),
         'verdict'     => (string) $check['verdict'],
         'reason'      => (string) $check['reason'],
-        'message'     => $message,
+        'message'     => $refusal['message'],
+        'httpCode'    => $refusal['httpCode'],
+        'errorCode'   => $refusal['errorCode'],
         'provider'    => (string) $check['provider'],
         'threatTypes' => $check['threatTypes'],
     ];

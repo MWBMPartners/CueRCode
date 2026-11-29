@@ -25,13 +25,23 @@
  *                   SUSPENDS the code (fn_dynamic_qr_takedown.php). Each such
  *                   answer is written to tblLinkSafetyHits.
  *   - "safe"      : every provider asked said it is not listed.
- *   - "unchecked" : a provider could not answer (unreachable, too slow, its
- *                   quota used up, the key refused, an odd reply) or none is
- *                   set up. The destination is LET THROUGH ("fail-open",
- *                   design section 2.3), the reason is logged - at most once
- *                   every 10 minutes per provider and reason, so a long
- *                   outage cannot fill the error log - and the daily job
- *                   checks the code again.
+ *   - "unchecked" : no answer about the address. What happens depends on why
+ *                   (urlReputationReasonRefuses(), eighth-round review #183):
+ *                   - an OUTAGE (unreachable, too slow, its quota used up,
+ *                     not working, an odd reply): the destination is LET
+ *                     THROUGH ("fail-open", design section 2.3) and the daily
+ *                     job checks the code again;
+ *                   - NO CHECK AT ALL (no usable key saved, a key that cannot
+ *                     be read, or a key Google refuses - billing stopped, the
+ *                     API switched off): REFUSED. Decision 0029 rules out
+ *                     dynamic codes with no automatic check, so this is never
+ *                     a let-through (Medium 3);
+ *                   - THE ADDRESS REFUSED (Google answers 400 or another 4xx
+ *                     for it, "not valid"): REFUSED, so an address the check
+ *                     cannot read can never get in for ever (Medium 4).
+ *                   The reason is logged - at most once every 10 minutes per
+ *                   provider and reason, so a long outage cannot fill the
+ *                   error log.
  *
  * GOOGLE WEB RISK, AS ITS OWN PAGES DESCRIBE IT (read 2026-11-28, ordinary
  * page reads only; nothing was sent to the API itself):
@@ -392,8 +402,10 @@ function urlReputationExpiry(mixed $expireTime, int $now): int
  *   verdict: safe | unsafe | unknown
  *   reason (unknown only): unreachable, timeout, tls_failed, key_refused
  *     (401/403: a wrong key, the API not switched on, billing), quota_exceeded
- *     (429), bad_request (400), unavailable (5xx), bad_reply (anything else,
- *     including a redirect, which is never followed, and a reply too large)
+ *     (429), bad_request (400 and every other 4xx, for example 414 for an
+ *     address too long: Google refusing THIS request, #183 Medium 4),
+ *     unavailable (5xx), bad_reply (anything else, including a redirect,
+ *     which is never followed, and a reply too large)
  *
  * @param array $reply A transport reply, already through go2mylinkNormaliseReply()
  * @param int   $now   Unix time
@@ -432,6 +444,11 @@ function urlReputationWebRiskVerdict(array $reply, int $now): array
     }
     if ($status >= 500 && $status <= 599) {
         return $unknown('unavailable');
+    }
+    if ($status >= 400 && $status < 500) {
+        // 🧾 #183 Medium 4: Google refused this request (404, 413, 414, 422,
+        //    ...), as with 400: treated as "this address cannot be checked".
+        return $unknown('bad_request');
     }
     if ($status !== 200) {
         return $unknown('bad_reply');
@@ -495,7 +512,7 @@ function urlReputationWebRiskVerdict(array $reply, int $now): array
 function urlReputationReasonText(string $reason): string
 {
     $texts = [
-        'not_configured' => 'no link-safety provider has a key saved, so destinations are not being checked',
+        'not_configured' => 'no link-safety provider has a key saved, so no destination can be checked and new or changed ones are refused',
         'key_unreadable' => 'the saved key cannot be read (the site\'s encryption key may have changed); enter it again',
         'list_unreadable'=> 'the list of providers could not be read, so Google Web Risk alone was used',
         'unreachable'    => 'it could not be reached',
@@ -513,6 +530,37 @@ function urlReputationReasonText(string $reason): string
     }
 
     return 'it could not answer';
+}
+
+/**
+ * 🚫 Does this reason REFUSE the destination, instead of letting it through?
+ *    (Eighth-round review, #183.) Yes when there is no check at all - no
+ *    usable key, a key that cannot be read, a key the provider refuses
+ *    (decision 0029 rules out dynamic codes with no automatic check, Medium
+ *    3) - and when the provider refuses THIS address as not valid (Medium 4).
+ *    An outage (unreachable, too slow, quota, not working, an odd reply)
+ *    lets it through (design section 2.3). PURE.
+ *
+ * @param string $reason
+ * @return bool
+ */
+function urlReputationReasonRefuses(string $reason): bool
+{
+    return in_array($reason, ['not_configured', 'key_unreadable', 'key_refused', 'bad_request'], true);
+}
+
+/**
+ * 🩺 Does this reason mean the PROVIDER is not working (so the daily re-check
+ *    stops after three in a row)? A refusal of one address (bad_request) is
+ *    not: three such codes could otherwise stop every daily run (#183 Medium
+ *    4). PURE.
+ *
+ * @param string $reason
+ * @return bool
+ */
+function urlReputationReasonIsOutage(string $reason): bool
+{
+    return in_array($reason, ['unreachable', 'timeout', 'tls_failed', 'quota_exceeded', 'unavailable', 'key_refused', 'bad_reply'], true);
 }
 
 // ==============================================================================
@@ -635,7 +683,9 @@ function urlReputationCheck(string $url, string $occasion, #[\SensitiveParameter
     }
 
     if ($usable === []) {
-        $result['reason'] = 'not_configured';
+        // 🚫 #183 Medium 3: no check at all is never a let-through (0029).
+        $result['allowed'] = false;
+        $result['reason']  = 'not_configured';
         if ($unreadable) {
             $result['reason'] = 'key_unreadable';
         }
@@ -673,6 +723,14 @@ function urlReputationCheck(string $url, string $occasion, #[\SensitiveParameter
 
     $result['provider'] = (string) array_key_first($problems);
     $result['reason']   = (string) $problems[$result['provider']];
+    foreach ($problems as $name => $reason) {
+        // 🚫 #183: a refused key or a refused address refuses the destination.
+        if (urlReputationReasonRefuses($reason)) {
+            $result['allowed']  = false;
+            $result['provider'] = $name;
+            $result['reason']   = $reason;
+        }
+    }
     foreach ($problems as $name => $reason) {
         urlReputationLogBounded($options, $name, $reason, $occasion);
     }
@@ -714,8 +772,12 @@ function urlReputationLogBounded(#[\SensitiveParameter] array $options, string $
         $name = $known[$provider]['name'];
     }
 
+    $outcome = 'The destination was let through unchecked; the daily job checks every active code again.';
+    if (urlReputationReasonRefuses($reason)) {
+        $outcome = 'The destination was refused (decision 0029: no dynamic code without a working check).';
+    }
     $line = 'Link-safety check (' . $occasion . '): ' . $name . ' - ' . urlReputationReasonText($reason)
-        . '. The destination was let through unchecked; the daily job checks every active code again. (Written at most once every 10 minutes.)';
+        . '. ' . $outcome . ' (Written at most once every 10 minutes.)';
 
     if (isset($options['logger']) && is_callable($options['logger'])) {
         $options['logger']($line);

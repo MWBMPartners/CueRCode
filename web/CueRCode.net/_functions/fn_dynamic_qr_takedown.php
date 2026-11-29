@@ -1110,15 +1110,18 @@ function dynamicQrApplyPendingLines(array $summary): array
  * 🔁 Check every code in use again (active, switched on, not suspended), the
  *    oldest check first, at most 200 a run; a destination now listed as
  *    unsafe is suspended automatically. Stops early after three unanswered
- *    checks in a row (the provider is down).
+ *    checks in a row that show the provider is down (an outage reason,
+ *    urlReputationReasonIsOutage(); a refusal of one address never counts,
+ *    #183 Medium 4).
  *
  * @param array<string, mixed> $options 'linkSafety' and 'go2mylink' (tests), 'batch',
  *                                      'afterHours', 'server', 'commandLine'
- * @return array{ok: bool, skipped: string, checked: int, safe: int, unsafe: int, unchecked: int, suspended: int, stoppedEarly: bool, left: int, reason: string}
+ * @return array{ok: bool, skipped: string, checked: int, safe: int, unsafe: int, unchecked: int, notCheckable: int, suspended: int, stoppedEarly: bool, left: int, reason: string}
+ *         notCheckable: of the unchecked, those the provider refused as not valid addresses (#183)
  */
 function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): array
 {
-    $summary = ['ok' => false, 'skipped' => '', 'checked' => 0, 'safe' => 0, 'unsafe' => 0, 'unchecked' => 0, 'suspended' => 0, 'stoppedEarly' => false, 'left' => 0, 'reason' => ''];
+    $summary = ['ok' => false, 'skipped' => '', 'checked' => 0, 'safe' => 0, 'unsafe' => 0, 'unchecked' => 0, 'notCheckable' => 0, 'suspended' => 0, 'stoppedEarly' => false, 'left' => 0, 'reason' => ''];
 
     if (!function_exists('dbQuery')) {
         return $summary;
@@ -1222,6 +1225,16 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
         }
 
         $summary['unchecked']++;
+        if (!urlReputationReasonIsOutage((string) $safety['reason'])) {
+            // 🧾 #183 Medium 4: the provider refused THIS address (or the
+            //    check said something else about it alone). Not a sign the
+            //    provider is down, so it never counts towards stopping early:
+            //    a few such codes cannot stop every daily run. Counted and
+            //    shown in the daily email.
+            $summary['notCheckable']++;
+            $unansweredInARow = 0;
+            continue;
+        }
         $summary['reason'] = $safety['reason'];
         $unansweredInARow++;
         if ($unansweredInARow >= CUERCODE_TAKEDOWN_RECHECK_STOP_AFTER) {
@@ -1283,6 +1296,9 @@ function dynamicQrRecheckLines(array $summary): array
     $lines = ['Link-safety re-check: checked ' . (int) $summary['checked'] . ' code(s): ' . (int) $summary['safe'] . ' safe, '
         . (int) $summary['unsafe'] . ' listed as unsafe (' . (int) $summary['suspended'] . ' suspended), ' . (int) $summary['unchecked'] . ' could not be checked. '
         . (int) $summary['left'] . ' still due.'];
+    if (isset($summary['notCheckable']) && (int) $summary['notCheckable'] > 0) {
+        $lines[] = 'Link-safety re-check: ' . (int) $summary['notCheckable'] . ' code(s) have a destination the link-safety service refused as not a valid address, so they could not be checked (new and changed destinations like that are refused; these are older).';
+    }
     if ($summary['stoppedEarly'] === true) {
         $lines[] = 'Link-safety re-check: stopped early - the provider could not answer ' . CUERCODE_TAKEDOWN_RECHECK_STOP_AFTER . ' times in a row (' . urlReputationReasonText((string) $summary['reason']) . ').';
     }

@@ -173,11 +173,12 @@ if (function_exists('dynamicQrUnavailablePageUrl')) {
 // ==============================================================================
 assertTrue(function_exists('dynamicQrCheckDestinationSafety'), 'dynamicQrCheckDestinationSafety() exists (the single hook #168 fills in)');
 if (function_exists('dynamicQrCheckDestinationSafety')) {
-    // 🛡️ #168: with no Web Risk key saved (as in every test), the hook lets
-    //    the destination through, says why, and sends nothing to Google.
-    //    (tests/test_url_reputation.php proves the check itself.)
+    // 🛡️ #168, #183 Medium 3: with no Web Risk key saved (as in every test),
+    //    the hook REFUSES the destination (decision 0029 rules out dynamic
+    //    codes with no automatic check), says why, and sends nothing to
+    //    Google. (tests/test_url_reputation.php proves the check itself.)
     $dqSafe = dynamicQrCheckDestinationSafety('https://example.com/menu', 'create');
-    assertTrue($dqSafe['allowed'] === true && $dqSafe['verdict'] === 'unchecked' && $dqSafe['reason'] === 'not_configured' && $dqSafe['message'] === '', '#168: with no key saved the hook lets the destination through, "unchecked" (not_configured)');
+    assertTrue($dqSafe['allowed'] === false && $dqSafe['verdict'] === 'unchecked' && $dqSafe['reason'] === 'not_configured' && $dqSafe['httpCode'] === 503 && $dqSafe['errorCode'] === 'LINK_SAFETY_UNAVAILABLE', '#183: with no key saved the hook refuses the destination: 503 LINK_SAFETY_UNAVAILABLE (not_configured)');
 }
 
 // ==============================================================================

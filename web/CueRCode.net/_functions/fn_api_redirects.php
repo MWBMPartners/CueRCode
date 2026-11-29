@@ -61,8 +61,10 @@
  *  11. The link-safety check is ONE hook, dynamicQrCheckDestinationSafety()
  *      (fn_redirects.php), called on create and on every change of where a
  *      code sends people (WP4e, #168): "unsafe" refuses with 422
- *      DESTINATION_UNSAFE; a provider that cannot answer lets it through,
- *      logged, and the daily job checks it again. The answer is kept on the
+ *      DESTINATION_UNSAFE, an address it cannot check with 422
+ *      DESTINATION_NOT_CHECKABLE and no working check with 503
+ *      LINK_SAFETY_UNAVAILABLE (#183); a provider that cannot answer just now
+ *      lets it through, logged, and the daily job checks it again. The answer is kept on the
  *      row (safetyVerdict, safetyCheckedAt, upgrade 0008).
  *  12. A code suspended WHILE its owner's change was being sent to
  *      Go2My.Link (the owner's change may have landed after the takedown):
@@ -891,7 +893,8 @@ function dynamicQrPublicView(array $row): array
  *   1. the account is active with a confirmed email (403 EMAIL_NOT_CONFIRMED);
  *   2. the master switch is on and Go2My.Link is set up (503 DYNAMIC_QR_UNAVAILABLE);
  *   3. the destination passes validateRedirectDestination() (400 INVALID_DESTINATION);
- *   4. the link-safety hook (422 DESTINATION_UNSAFE; #168 fills it in);
+ *   4. the link-safety hook (422 DESTINATION_UNSAFE, 422
+ *      DESTINATION_NOT_CHECKABLE, 503 LINK_SAFETY_UNAVAILABLE; #168, #183);
  *   5. UNDER THE PER-PERSON LOCK: the plan feature dynamic_qr (402
  *      FEATURE_NOT_AVAILABLE), the limit dynamic_codes with the person's own
  *      number (402 DYNAMIC_CODES_LIMIT_REACHED), the count of codes held
@@ -939,11 +942,12 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     // 🔤 Stored and sent in the form Go2My.Link stores (#181 Low 3).
     $destination = go2mylinkEncodeDestination($checked['normalized']);
 
-    // 🛡️ 4. The link-safety hook (WP4e, #168): "unsafe" refuses; a provider
-    //    that cannot answer lets it through (logged; checked again daily).
+    // 🛡️ 4. The link-safety hook (WP4e, #168): "unsafe" refuses, and so do no
+    //    working check and an address it cannot check (#183); a provider
+    //    that cannot answer just now lets it through (logged; checked again daily).
     $safety = dynamicQrCheckDestinationSafety($destination, 'create', dynamicQrSafetyOptions($options, $ownerUserId, null));
     if ($safety['allowed'] !== true) {
-        return dynamicQrOutcome(false, ['httpCode' => 422, 'errorCode' => 'DESTINATION_UNSAFE', 'message' => $safety['message'] . ' No dynamic code was made.']);
+        return dynamicQrOutcome(false, ['httpCode' => $safety['httpCode'], 'errorCode' => $safety['errorCode'], 'message' => $safety['message'] . ' No dynamic code was made.']);
     }
 
     // 🔒 5. Feature, limit, count and the new "pending" row, under the lock.
@@ -1290,7 +1294,7 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
     if ($plan['checkDestination'] !== '') {
         $safety = dynamicQrCheckDestinationSafety($plan['checkDestination'], 'change', dynamicQrSafetyOptions($options, $callerUserId, $redirectId));
         if ($safety['allowed'] !== true) {
-            return dynamicQrOutcome(false, ['httpCode' => 422, 'errorCode' => 'DESTINATION_UNSAFE', 'message' => $safety['message'] . ' Nothing was changed.']);
+            return dynamicQrOutcome(false, ['httpCode' => $safety['httpCode'], 'errorCode' => $safety['errorCode'], 'message' => $safety['message'] . ' Nothing was changed.']);
         }
     }
 

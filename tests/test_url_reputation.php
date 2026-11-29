@@ -138,7 +138,8 @@ foreach (['[]', '"x"', '{"threat": "x"}', '{"threat": {"threatTypes": "MALWARE"}
     $urVerdict = urlReputationWebRiskVerdict($urReply(200, $urOdd), $urNow);
     assertTrue($urVerdict['verdict'] === 'unknown' && $urVerdict['reason'] === 'bad_reply', 'an unexpected 200 reply is "unknown", never safe: ' . var_export($urOdd, true));
 }
-foreach ([400 => 'bad_request', 401 => 'key_refused', 403 => 'key_refused', 429 => 'quota_exceeded', 500 => 'unavailable', 503 => 'unavailable', 302 => 'bad_reply', 404 => 'bad_reply'] as $urStatus => $urReason) {
+// 🧾 #183 Medium 4: every other 4xx (404, 413, 414, 422) is Google refusing THIS request, like 400.
+foreach ([400 => 'bad_request', 401 => 'key_refused', 403 => 'key_refused', 429 => 'quota_exceeded', 500 => 'unavailable', 503 => 'unavailable', 302 => 'bad_reply', 404 => 'bad_request', 413 => 'bad_request', 414 => 'bad_request', 422 => 'bad_request'] as $urStatus => $urReason) {
     $urVerdict = urlReputationWebRiskVerdict($urReply($urStatus, '{"error": {"code": ' . $urStatus . ', "status": "X"}}'), $urNow);
     assertTrue($urVerdict['verdict'] === 'unknown' && $urVerdict['reason'] === $urReason, 'status ' . $urStatus . ' is "unknown" (' . $urReason . ')');
 }
@@ -210,7 +211,7 @@ assertTrue($urCheck['allowed'] === false && $urCheck['verdict'] === 'unsafe' && 
 assertTrue(count($urRecords) === 1 && $urRecords[0]['url'] === 'https://evil.example/login' && $urRecords[0]['occasion'] === 'change' && $urRecords[0]['context'] === ['redirectID' => 42, 'userID' => 7], 'unsafe: recorded once, with the occasion, the code and the person');
 assertEquals([], $urLogged, 'unsafe: nothing is logged as a problem (it is a hit, recorded instead)');
 
-foreach ([['down', $urDown, 'unreachable'], ['quota', $urAnswer(429, '{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}'), 'quota_exceeded'], ['denied', $urAnswer(403, '{}'), 'key_refused'], ['broken', $urAnswer(500, '{}'), 'unavailable'], ['odd', $urAnswer(200, '<html>'), 'bad_reply']] as $urCase) {
+foreach ([['down', $urDown, 'unreachable'], ['quota', $urAnswer(429, '{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}'), 'quota_exceeded'], ['broken', $urAnswer(500, '{}'), 'unavailable'], ['odd', $urAnswer(200, '<html>'), 'bad_reply']] as $urCase) {
     $urLogged = [];
     $urCheck = urlReputationCheck('https://example.com/menu', 'create', $urCheckOptions($urCase[1]));
     assertTrue($urCheck['allowed'] === true && $urCheck['verdict'] === 'unchecked' && $urCheck['reason'] === $urCase[2], $urCase[0] . ': LET THROUGH unchecked (design 2.3, fail-open): ' . $urCheck['reason']);
@@ -221,13 +222,32 @@ foreach ([['down', $urDown, 'unreachable'], ['quota', $urAnswer(429, '{"error": 
 }
 assertTrue(in_array(CUERCODE_URL_REPUTATION_LOG_INTERVAL_SECONDS, $urDueKeys, true) && isset($urDueKeys['log:linksafety:webrisk:unreachable']), 'the bound is asked for per provider and reason, for 10 minutes');
 
+// 🚫 #183 Medium 3 and 4 (decision 0029 rules out running with no check): a
+//    key Google refuses, and an address Google refuses as not valid, are
+//    REFUSED, never let through - only an outage is.
+foreach ([['denied', $urAnswer(403, '{}'), 'key_refused'], ['badrequest', $urAnswer(400, '{"error": {"code": 400, "status": "INVALID_ARGUMENT"}}'), 'bad_request'], ['toolong', $urAnswer(414, ''), 'bad_request']] as $urCase) {
+    $urLogged  = [];
+    $urDueKeys = [];
+    $urCheck = urlReputationCheck('https://example.com/menu', 'create', $urCheckOptions($urCase[1]));
+    assertTrue($urCheck['allowed'] === false && $urCheck['verdict'] === 'unchecked' && $urCheck['reason'] === $urCase[2], $urCase[0] . ': REFUSED (decision 0029), never let through: ' . $urCheck['reason']);
+    assertTrue(count($urLogged) === 1 && str_contains($urLogged[0], 'was refused') && !str_contains($urLogged[0], 'let through'), $urCase[0] . ': logged once, saying it was refused');
+}
+assertTrue(urlReputationReasonRefuses('key_refused') && urlReputationReasonRefuses('bad_request') && urlReputationReasonRefuses('not_configured') && urlReputationReasonRefuses('key_unreadable'), 'the reasons that refuse: no usable key, a key refused, an address refused');
+foreach (['unreachable', 'timeout', 'tls_failed', 'quota_exceeded', 'unavailable', 'bad_reply', 'list_unreadable'] as $urOutage) {
+    assertFalse(urlReputationReasonRefuses($urOutage), 'an outage (' . $urOutage . ') lets the destination through, logged (design 2.3)');
+}
+foreach (['unreachable', 'timeout', 'tls_failed', 'quota_exceeded', 'unavailable', 'key_refused', 'bad_reply'] as $urOutage) {
+    assertTrue(urlReputationReasonIsOutage($urOutage), 'the daily re-check counts ' . $urOutage . ' towards "the provider is down"');
+}
+assertFalse(urlReputationReasonIsOutage('bad_request'), '...but never a refusal of one address (bad_request): three such codes cannot stop the run (#183 Medium 4)');
+
 $urLogged = [];
 $urSent   = [];
 $urCheck = urlReputationCheck('https://example.com/menu', 'create', $urCheckOptions($urAnswer(200, '{}'), ['settings' => ['providers' => ['webrisk' => ['key' => '', 'unreadable' => false]], 'timeout' => 2, 'listProblem' => '']]));
-assertTrue($urCheck['allowed'] === true && $urCheck['verdict'] === 'unchecked' && $urCheck['reason'] === 'not_configured' && $urSent === [], 'no key: let through unchecked, nothing sent');
-assertTrue(count($urLogged) === 1 && str_contains($urLogged[0], 'no link-safety provider has a key'), 'no key: logged (bounded) so an admin sees destinations are not checked');
+assertTrue($urCheck['allowed'] === false && $urCheck['verdict'] === 'unchecked' && $urCheck['reason'] === 'not_configured' && $urSent === [], 'no key: REFUSED (decision 0029 rules out running with no check, #183 Medium 3), nothing sent');
+assertTrue(count($urLogged) === 1 && str_contains($urLogged[0], 'no link-safety provider has a key') && str_contains($urLogged[0], 'was refused'), 'no key: logged (bounded) so an admin sees destinations are being refused');
 $urCheck = urlReputationCheck('https://example.com/menu', 'create', $urCheckOptions($urAnswer(200, '{}'), ['settings' => ['providers' => ['webrisk' => ['key' => '', 'unreadable' => true]], 'timeout' => 2, 'listProblem' => '']]));
-assertTrue($urCheck['allowed'] === true && $urCheck['reason'] === 'key_unreadable' && $urSent === [], 'a key that cannot be read: let through, nothing sent, reason key_unreadable');
+assertTrue($urCheck['allowed'] === false && $urCheck['reason'] === 'key_unreadable' && $urSent === [], 'a key that cannot be read: REFUSED, nothing sent, reason key_unreadable (#183 Medium 3)');
 
 $urSent = [];
 $urCheck = urlReputationCheck('https://evil.example/login', 'create', $urCheckOptions($urAnswer(200, '{}'), ['cache' => static function (string $urUrl): ?array {
@@ -252,8 +272,15 @@ $urHook = dynamicQrCheckDestinationSafety('https://evil.example/login', 'create'
 assertTrue($urHook['allowed'] === false && $urHook['verdict'] === 'unsafe' && str_contains($urHook['message'], 'Google Web Risk'), 'the hook: unsafe is not allowed, and says which service listed it');
 $urHook = dynamicQrCheckDestinationSafety('https://example.com/menu', 'change', $urCheckOptions($urDown));
 assertTrue($urHook['allowed'] === true && $urHook['verdict'] === 'unchecked' && $urHook['message'] === '', 'the hook: a provider that cannot answer lets it through');
+assertTrue($urHook['httpCode'] === 200 && $urHook['errorCode'] === '', '...with no error for the caller');
+$urHook = dynamicQrCheckDestinationSafety('https://evil.example/login', 'create', $urCheckOptions($urAnswer(200, '{"threat": {"threatTypes": ["MALWARE"]}}')));
+assertTrue($urHook['httpCode'] === 422 && $urHook['errorCode'] === 'DESTINATION_UNSAFE', 'the hook: a listed address is 422 DESTINATION_UNSAFE');
+$urHook = dynamicQrCheckDestinationSafety('https://example.com/a{b}', 'create', $urCheckOptions($urAnswer(400, '{}')));
+assertTrue($urHook['allowed'] === false && $urHook['httpCode'] === 422 && $urHook['errorCode'] === 'DESTINATION_NOT_CHECKABLE' && str_contains($urHook['message'], 'could not check this address'), 'the hook: an address the service refuses is 422 DESTINATION_NOT_CHECKABLE (#183 Medium 4)');
+$urHook = dynamicQrCheckDestinationSafety('https://example.com/menu', 'create', $urCheckOptions($urAnswer(403, '{}')));
+assertTrue($urHook['allowed'] === false && $urHook['httpCode'] === 503 && $urHook['errorCode'] === 'LINK_SAFETY_UNAVAILABLE' && !str_contains($urHook['message'], 'harmful'), 'the hook: a refused key is 503 LINK_SAFETY_UNAVAILABLE, and never calls the destination harmful');
 $urHook = dynamicQrCheckDestinationSafety('https://example.com/menu', 'create');
-assertTrue($urHook['allowed'] === true && $urHook['reason'] === 'not_configured', 'the hook with the site\'s own settings and no key saved: let through, "not_configured" (never a call to Google from a test)');
+assertTrue($urHook['allowed'] === false && $urHook['reason'] === 'not_configured' && $urHook['errorCode'] === 'LINK_SAFETY_UNAVAILABLE', 'the hook with the site\'s own settings and no key saved: REFUSED, "not_configured" (never a call to Google from a test)');
 
 // ==============================================================================
 // ✅ Section 9: REAL HTTPS against the stand-in server

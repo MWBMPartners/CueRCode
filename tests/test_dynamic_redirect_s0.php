@@ -209,6 +209,15 @@ assertFalse($crlfResult['valid'], 'validateRedirectDestination(): rejects a dest
 $nullByteResult = validateRedirectDestination("https://example.com/\x00hidden");
 assertFalse($nullByteResult['valid'], 'validateRedirectDestination(): rejects a destination containing a NUL byte');
 
+// --- (#183 Medium 4) Only RFC 3986 characters after the website name --------
+foreach (['https://a.example/x{y}', 'https://a.example/x|z', 'https://a.example/x^z', 'https://a.example/x`z', 'https://a.example/%zz', 'https://a.example/%4', 'https://a.example/x\\y', 'https://a.example/a"b', 'https://a.example/a<b>', 'https://a.example/?q=a b', 'https://a.example/#a#b'] as $notRfc3986) {
+    $result = validateRedirectDestination($notRfc3986);
+    assertTrue(!$result['valid'] && str_contains((string) $result['error'], '%XX'), 'validateRedirectDestination(): refuses a character a web address may not hold, so the link-safety check can always read it (#183): ' . $notRfc3986);
+}
+foreach (['https://a.example/ok?a[]=1&b=%20#frag', 'https://a.example/caf%C3%A9', "https://a.example/~u/p;x=1,y=2?k=v&t='q'(1)*!\$@:/"] as $rfc3986) {
+    assertTrue(validateRedirectDestination($rfc3986)['valid'], 'validateRedirectDestination(): RFC 3986 characters and %XX codes are kept: ' . $rfc3986);
+}
+
 // --- Length cap ---------------------------------------------------------
 $tooLongResult = validateRedirectDestination('https://' . str_repeat('a', 2100) . '.com/');
 assertFalse($tooLongResult['valid'], 'validateRedirectDestination(): rejects a destination exceeding the 2048-character cap');

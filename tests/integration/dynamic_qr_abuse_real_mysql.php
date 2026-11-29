@@ -115,7 +115,7 @@ function daDefineDatabase(string $daDbName): void
 // 🎭 A scripted Go2My.Link and a scripted Google Web Risk, in-process
 // ==============================================================================
 $GLOBALS['daGo2'] = ['links' => [], 'modes' => [], 'requests' => [], 'onPut' => null];
-$GLOBALS['daRisk'] = ['listed' => [], 'down' => false, 'requests' => 0];
+$GLOBALS['daRisk'] = ['listed' => [], 'bad' => [], 'keyRefused' => false, 'down' => false, 'requests' => 0];
 
 /**
  * 🎭 The transport fn_go2mylink.php calls instead of the network.
@@ -196,6 +196,12 @@ function daRiskTransport(array $daRequest, int $daTimeout): array
     $daUri = '';
     if (preg_match('/[?&]uri=([^&]*)/', (string) $daRequest['url'], $daMatch) === 1) {
         $daUri = rawurldecode($daMatch[1]);
+    }
+    if ($GLOBALS['daRisk']['keyRefused'] === true) {
+        return ['ok' => true, 'status' => 403, 'body' => '{"error": {"code": 403, "status": "PERMISSION_DENIED"}}', 'errno' => 0, 'sent' => true];
+    }
+    if (in_array($daUri, $GLOBALS['daRisk']['bad'], true)) {
+        return ['ok' => true, 'status' => 400, 'body' => '{"error": {"code": 400, "status": "INVALID_ARGUMENT"}}', 'errno' => 0, 'sent' => true];
     }
     if (in_array($daUri, $GLOBALS['daRisk']['listed'], true)) {
         return ['ok' => true, 'status' => 200, 'body' => (string) json_encode(['threat' => ['threatTypes' => ['SOCIAL_ENGINEERING'], 'expireTime' => gmdate('Y-m-d\TH:i:s\Z', time() + 600)]]), 'errno' => 0, 'sent' => true];
@@ -539,6 +545,26 @@ createDynamicRedirectForOwner($daBob, 'https://example.com/bob-while-down', daOp
 daCheck($daLogLines === 1 && count($GLOBALS['daLogged']) === 1 && str_contains($GLOBALS['daLogged'][0], 'did not answer in time'), '...logged once in plain words; the second time within 10 minutes is not logged again (bounded, through tblHumanCheckState)');
 $GLOBALS['daRisk']['down'] = false;
 
+// 🚫 #183 Mediums 3 and 4: no working check, or an address Google refuses, is never let through.
+$daAmyCodes = static function () use ($daAmy): int {
+    return (int) daRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `ownerUserID` = ?', 'i', [$daAmy])[0]['c'];
+};
+$daAmyBefore = $daAmyCodes();
+$GLOBALS['daRisk']['requests'] = 0;
+$GLOBALS['daGo2']['requests']  = [];
+foreach (['no key saved' => ['key' => '', 'unreadable' => false], 'a key that cannot be read' => ['key' => '', 'unreadable' => true]] as $daNoCheckCase => $daNoCheckKey) {
+    $daOut = createDynamicRedirectForOwner($daAmy, 'https://example.com/no-check', daOptions(['linkSafety' => ['settings' => ['providers' => ['webrisk' => $daNoCheckKey]]]]));
+    daCheck(!$daOut['ok'] && $daOut['httpCode'] === 503 && $daOut['errorCode'] === 'LINK_SAFETY_UNAVAILABLE', $daNoCheckCase . ': the code is REFUSED (503 LINK_SAFETY_UNAVAILABLE; decision 0029 rules out running with no check)');
+}
+$GLOBALS['daRisk']['keyRefused'] = true;
+$daOut = createDynamicRedirectForOwner($daAmy, 'https://example.com/no-check', daOptions());
+$GLOBALS['daRisk']['keyRefused'] = false;
+daCheck(!$daOut['ok'] && $daOut['httpCode'] === 503 && $daOut['errorCode'] === 'LINK_SAFETY_UNAVAILABLE', 'a key Google refuses (billing stopped, API off): refused too, never let through');
+$GLOBALS['daRisk']['bad'] = ['https://example.com/odd-address'];
+$daOut = createDynamicRedirectForOwner($daAmy, 'https://example.com/odd-address', daOptions());
+daCheck(!$daOut['ok'] && $daOut['httpCode'] === 422 && $daOut['errorCode'] === 'DESTINATION_NOT_CHECKABLE', 'an address Google answers 400 for: refused (422 DESTINATION_NOT_CHECKABLE), never "unchecked" for ever');
+daCheck($daAmyCodes() === $daAmyBefore && $GLOBALS['daGo2']['requests'] === [] && $GLOBALS['daRisk']['requests'] === 2, '...none of these four saved a code or reached Go2My.Link; only the two with a key asked Google');
+
 // ==============================================================================
 // C. The check at a change
 // ==============================================================================
@@ -557,6 +583,11 @@ $GLOBALS['daRisk']['listed'] = ['https://evil.example/login'];
 daExec('DELETE FROM `tblLinkSafetyHits` WHERE `destinationURL` = ?', 's', ['https://example.com/menu']);
 $daOut = dynamicQrChangeForOwner($daAmy, (string) $daRow['redirectUUID'], ['active' => true, 'destination_url' => 'https://example.com/menu-2'], daOptions());
 daCheck($daOut['ok'] && daRemote($daRow) === 'https://example.com/menu-2' && daCode($daMenu)['safetyVerdict'] === 'safe', 'a safe new destination: changed, Go2My.Link points at it, "safe" kept');
+$GLOBALS['daGo2']['requests'] = [];
+$daOut = dynamicQrChangeForOwner($daAmy, (string) $daRow['redirectUUID'], ['destination_url' => 'https://example.com/odd-address'], daOptions());
+daCheck(!$daOut['ok'] && $daOut['errorCode'] === 'DESTINATION_NOT_CHECKABLE' && $GLOBALS['daGo2']['requests'] === [] && daCode($daMenu)['destinationURL'] === 'https://example.com/menu-2', '#183: changing to an address Google refuses: 422, nothing sent, nothing changed');
+$daOut = dynamicQrChangeForOwner($daAmy, (string) $daRow['redirectUUID'], ['destination_url' => 'https://example.com/menu-3'], daOptions(['linkSafety' => ['settings' => ['providers' => ['webrisk' => ['key' => '', 'unreadable' => false]]]]]));
+daCheck(!$daOut['ok'] && $daOut['errorCode'] === 'LINK_SAFETY_UNAVAILABLE' && $GLOBALS['daGo2']['requests'] === [] && daCode($daMenu)['destinationURL'] === 'https://example.com/menu-2', '#183: changing with no key saved: 503, nothing sent, nothing changed');
 
 // ==============================================================================
 // D. The daily re-check
@@ -606,6 +637,22 @@ $daStopped = dynamicQrRecheckSafety(daOptions());
 daCheck($daStopped['ok'] && $daStopped['stoppedEarly'] === true && $daStopped['unchecked'] === 3 && $GLOBALS['daRisk']['requests'] === 3 && $daStopped['left'] > 0, 'Web Risk does not answer: the run stops after 3 in a row, and says how many are still due');
 $GLOBALS['daRisk']['down'] = false;
 daExec('UPDATE `tblQRRedirects` SET `safetyCheckedAt` = UTC_TIMESTAMP()');
+
+// 🧾 #183 Medium 4: three codes whose address Google refuses come first in the
+//    queue; they no longer stop the run, so the listed code behind them is reached.
+$daBadIds = [];
+for ($daI = 0; $daI < 3; $daI++) {
+    $daBadIds[] = (int) createDynamicRedirectForOwner($daBob, 'https://example.com/bob-odd-' . $daI, daOptions())['row']['redirectID'];
+    $GLOBALS['daRisk']['bad'][] = 'https://example.com/bob-odd-' . $daI;
+}
+$daBehind = (int) createDynamicRedirectForOwner($daBob, 'https://example.com/bob-behind', daOptions())['row']['redirectID'];
+$GLOBALS['daRisk']['listed'][] = 'https://example.com/bob-behind';
+daExec('UPDATE `tblQRRedirects` SET `safetyCheckedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 3 DAY) WHERE `redirectID` IN (?, ?, ?)', 'iii', $daBadIds);
+daExec('UPDATE `tblQRRedirects` SET `safetyCheckedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 DAY) WHERE `redirectID` = ?', 'i', [$daBehind]);
+$daOdd = dynamicQrRecheckSafety(daOptions(['notify' => false]));
+daCheck($daOdd['ok'] && $daOdd['stoppedEarly'] === false && $daOdd['notCheckable'] === 3 && $daOdd['suspended'] === 1 && daCode($daBehind)['suspendedAt'] !== null, 'three refused addresses first: the run does NOT stop, and the listed code behind them is suspended (' . json_encode($daOdd) . ')');
+daCheck(str_contains(implode(' ', dynamicQrRecheckLines($daOdd)), 'refused as not a valid address'), '...and the run says how many could not be checked, and why');
+$GLOBALS['daRisk']['bad'] = [];
 
 // ==============================================================================
 // E. A takedown Go2My.Link could not take is sent again

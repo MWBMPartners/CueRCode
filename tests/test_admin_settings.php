@@ -506,6 +506,18 @@ assertTrue($asG2SameSite['errors'] === [] && count($asG2SameSite['changes']) ===
 $asG2NoKey = adminSettingsProcessSection('dynamic', ['f' => ['go2mylink_api_base_url' => 'https://alpha.go2my.link/api/v1']], ['go2mylink_api_base_url' => $asState(['value' => 'https://go2my.link/api/v1']), 'go2mylink_api_key' => $asState(['hasValue' => false])]);
 assertTrue($asG2NoKey['errors'] === [] && count($asG2NoKey['changes']) === 1, 'M2: with no saved key the address may change freely');
 
+// 🛡️ #183 Medium 3 (decision 0029): the Web Risk key cannot be removed while
+//    dynamic codes are switched on, unless they are switched off in the
+//    same save; with them off it may be removed freely.
+$asWrOn = ['dynamic_qr_enabled' => $asState(['value' => '1']), 'link_safety_webrisk_api_key' => $asState(['hasValue' => true])];
+$asWrRemove = adminSettingsProcessSection('dynamic', ['rm' => ['link_safety_webrisk_api_key' => '1']], $asWrOn);
+assertTrue(isset($asWrRemove['errors']['link_safety_webrisk_api_key']) && str_contains($asWrRemove['errors']['link_safety_webrisk_api_key'], '0029'), '#183: removing the Web Risk key while dynamic codes are on is refused (the page saves nothing)');
+$asWrRemoveOff = adminSettingsProcessSection('dynamic', ['f' => ['dynamic_qr_enabled' => '0'], 'rm' => ['link_safety_webrisk_api_key' => '1']], $asWrOn);
+assertTrue($asWrRemoveOff['errors'] === [] && count($asWrRemoveOff['changes']) === 2, '#183: ...but allowed when dynamic codes are switched off in the same save');
+$asWrRemoveWhileOff = adminSettingsProcessSection('dynamic', ['rm' => ['link_safety_webrisk_api_key' => '1']], ['dynamic_qr_enabled' => $asState(['value' => '0']), 'link_safety_webrisk_api_key' => $asState(['hasValue' => true])]);
+assertTrue($asWrRemoveWhileOff['errors'] === [] && count($asWrRemoveWhileOff['changes']) === 1, '#183: ...and allowed while dynamic codes are off');
+assertEquals('', adminSettingsLinkSafetyKeyRemovalProblem([['key' => 'link_safety_webrisk_api_key', 'action' => 'set', 'value' => 'x']], $asWrOn), '#183: replacing the key while on is fine');
+
 // ✋ The email switch needs its tick when turning it ON.
 $asNoTick = adminSettingsProcessSection('email', ['f' => ['email_enabled' => '1']], ['email_enabled' => $asState(['value' => '0'])]);
 assertTrue(isset($asNoTick['errors']['email_enabled']), 'turning email on without the tick is refused');
