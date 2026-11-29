@@ -30,6 +30,9 @@
  *       codes as "could not tell" (never "none"), so a member with codes is
  *       not deleted as if they had none; a really missing column still
  *       reads as none
+ *   L6  the tidy step, run by a database account that cannot read the
+ *       accounts table, leaves a waiting code waiting (never "switched off
+ *       by its owner"); with the account readable it settles it as usual
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process, and the link-safety check is a stand-in too.
@@ -316,6 +319,27 @@ if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-limited') {
     $r13Count = dynamicQrCountHeldCodes((int) $r13Arguments[2]);
     $r13Erase = eraseUserAccount((int) $r13Arguments[2], 'R13-pass-' . $r13Arguments[3], true, 'switch_off', r13Options(['go2mylink' => ['settings' => ['problem' => 'not_configured']]]));
     echo '@@RESULT@@' . json_encode(['count' => $r13Count, 'ok' => $r13Erase['success'], 'errorCode' => $r13Erase['errorCode']]) . PHP_EOL;
+    exit(0);
+}
+
+// ==============================================================================
+// 👶 CHILD: the every-minute tidy step, as a database account that cannot
+//    read the accounts table (L6)
+// php <this file> --child-tidy <db> <short code> <code uuid> <destination>
+//   The stand-in Go2My.Link holds that link (made, its answer lost).
+// ==============================================================================
+if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-tidy') {
+    if (!isset($r13Arguments[1], $r13Arguments[2], $r13Arguments[3], $r13Arguments[4]) || preg_match('/^cuercode_it_[a-z0-9_]+$/', $r13Arguments[1]) !== 1 || preg_match('/^[A-Za-z0-9]{7}$/', $r13Arguments[2]) !== 1) {
+        exit(9);
+    }
+    r13DefineDatabase($r13Arguments[1], 'r13nousers', 'R13-nousers-pass');
+    require_once $r13SiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+    require_once $r13SiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
+    restore_error_handler();
+    restore_exception_handler();
+    $GLOBALS['r13Fake']['links'][strtolower($r13Arguments[2])] = ['code' => $r13Arguments[2], 'destination' => $r13Arguments[4], 'uuid' => strtolower($r13Arguments[3])];
+    $r13Tidy = dynamicQrTidyPendingRows(r13Options(['staleMinutes' => 0]));
+    echo '@@RESULT@@' . json_encode(['ok' => $r13Tidy['ok'], 'waiting' => $r13Tidy['waiting'], 'active' => $r13Tidy['active'], 'sent' => $GLOBALS['r13Fake']['requests']]) . PHP_EOL;
     exit(0);
 }
 
@@ -780,6 +804,39 @@ try {
     $r13MissingError = $r13Caught;
 }
 r13Check($r13MissingError !== null && dynamicQrErrorMeansMissing($r13MissingError), 'an unknown column (error ' . ($r13MissingError === null ? '-' : (string) $r13MissingError->getCode()) . ') means "upgrade not applied": none held');
+
+// ==============================================================================
+// L6. The tidy step after a failed read of the account
+// ==============================================================================
+echo PHP_EOL . 'L6. The tidy step after a failed read of the account' . PHP_EOL;
+$r13Sid     = r13User('sid');
+$r13SidUuid = generateUUIDv4();
+r13Exec(
+    "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `updatedAt`) VALUES (?, 'Tidy6Ab', 'pending', ?, 'https://example.com/l6', 1, DATE_SUB(NOW(), INTERVAL 1 HOUR))",
+    'si',
+    [$r13SidUuid, $r13Sid]
+);
+// 🔐 An account with every right on every table except tblUsers.
+$r13Server->query("DROP USER IF EXISTS 'r13nousers'@'%'");
+$r13Server->query("CREATE USER 'r13nousers'@'%' IDENTIFIED BY 'R13-nousers-pass'");
+foreach (r13Rows('SHOW TABLES') as $r13TableRow) {
+    $r13Table = (string) array_values($r13TableRow)[0];
+    if ($r13Table !== 'tblUsers' && preg_match('/^[A-Za-z0-9_]+$/', $r13Table) === 1) {
+        $r13Server->query('GRANT SELECT, INSERT, UPDATE, DELETE ON `' . $r13DbName . '`.`' . $r13Table . "` TO 'r13nousers'@'%'");
+    }
+}
+$r13TidyChild = r13Child(['--child-tidy', $r13DbName, 'Tidy6Ab', $r13SidUuid, 'https://example.com/l6']);
+$r13SidRow    = r13Rows('SELECT `syncState`, `isActive`, `disabledReason`, `lastSyncError` FROM `tblQRRedirects` WHERE `redirectUUID` = ?', 's', [$r13SidUuid])[0];
+r13Check(is_array($r13TidyChild) && $r13TidyChild['ok'] === true && $r13TidyChild['waiting'] === 1, 'the tidy step ran and left the code waiting (' . json_encode($r13TidyChild) . ')');
+r13Check($r13SidRow['syncState'] === 'pending' && (int) $r13SidRow['isActive'] === 1 && $r13SidRow['disabledReason'] === null && $r13SidRow['lastSyncError'] === 'account_unreadable', 'the code was NOT switched off "by its owner"; it waits, noted "account_unreadable" (' . json_encode($r13SidRow) . ')');
+r13Check(is_array($r13TidyChild) && !in_array('POST urls', $r13TidyChild['sent'], true), 'and nothing was settled on Go2My.Link');
+$r13Server->query("DROP USER IF EXISTS 'r13nousers'@'%'");
+// ✅ With the account readable, the next run settles it as usual.
+$GLOBALS['r13Fake']['links']['tidy6ab'] = ['code' => 'Tidy6Ab', 'destination' => 'https://example.com/l6', 'uuid' => strtolower($r13SidUuid)];
+r13Exec("UPDATE `tblQRRedirects` SET `updatedAt` = DATE_SUB(NOW(), INTERVAL 1 HOUR) WHERE `redirectUUID` = ?", 's', [$r13SidUuid]);
+dynamicQrTidyPendingRows(r13Options(['staleMinutes' => 0]));
+$r13SidRow = r13Rows('SELECT `syncState`, `isActive`, `disabledReason` FROM `tblQRRedirects` WHERE `redirectUUID` = ?', 's', [$r13SidUuid])[0];
+r13Check($r13SidRow['syncState'] !== 'pending' && (int) $r13SidRow['isActive'] === 1 && $r13SidRow['disabledReason'] === null, 'with the account readable, the next run settles it, still switched on (' . json_encode($r13SidRow) . ')');
 
 // ==============================================================================
 // 🏁 The end

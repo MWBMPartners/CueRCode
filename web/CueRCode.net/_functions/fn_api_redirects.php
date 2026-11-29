@@ -581,8 +581,21 @@ function fetchRedirectRowById(int $redirectId): ?array
  */
 function dynamicQrLoadAccount(int $userId): ?array
 {
+    return dynamicQrReadAccount($userId)['row'];
+}
+
+/**
+ * 👤 The account's status and email confirmation time, read fresh, telling
+ *    "could not be read" (a database failure) from "not there" (#195 L6:
+ *    the tidy step must not switch a code off because a read failed).
+ *
+ * @param int $userId
+ * @return array{readable: bool, row: array{status: string, emailVerifiedAt: string|null}|null}
+ */
+function dynamicQrReadAccount(int $userId): array
+{
     if (!function_exists('dbQuery')) {
-        return null;
+        return ['readable' => false, 'row' => null];
     }
 
     try {
@@ -590,14 +603,14 @@ function dynamicQrLoadAccount(int $userId): ?array
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {
-        return null;
+        return ['readable' => false, 'row' => null];
     }
 
     if (!is_array($row)) {
-        return null;
+        return ['readable' => true, 'row' => null];
     }
 
-    return $row;
+    return ['readable' => true, 'row' => $row];
 }
 
 /**
@@ -2813,9 +2826,20 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
         $offAfter = false;
         $ownerId  = dynamicQrOwnerOf($row);
         $erasure  = dynamicQrErasureStateOf($redirectId);
-        if (!dynamicQrRowIsSuspended($row)
-            && ($erasure === 'due' || ($erasure === 'none' && $ownerId !== null && !dynamicQrOwnerMayActNow($ownerId)))
-        ) {
+        // 👤 #195 L6: an account that could not be READ is not an account
+        //    that may not act: the code waits for a later run, rather than
+        //    being settled switched off "by its owner" after a failed read.
+        $ownerMayAct = true;
+        if ($erasure === 'none' && $ownerId !== null) {
+            $account = dynamicQrReadAccount($ownerId);
+            if (!$account['readable']) {
+                dynamicQrNoteSyncError($redirectId, 'account_unreadable');
+                $summary['waiting']++;
+                continue;
+            }
+            $ownerMayAct = dynamicQrAccountMayChangeCodes($account['row']);
+        }
+        if (!dynamicQrRowIsSuspended($row) && ($erasure === 'due' || !$ownerMayAct)) {
             $offAfter = true;
         }
         if (dynamicQrRowIsSuspended($row) || $offAfter) {

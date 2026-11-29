@@ -52,6 +52,9 @@
  *       or marker colour under 4.5 to 1 against the background (it was 3),
  *       and round or dotted modules with a logo under 150 pixels.
  *
+ *   L6  The tidy step leaves a waiting code waiting when its owner's account
+ *       could not be read (it used to settle it "switched off by owner").
+ *
  *   NO DATABASE IS OPENED: the record is caught by a stand-in dbQuery() in a
  *   child process.
  *
@@ -350,3 +353,9 @@ assertTrue($r13SmallRound['ok'] === false && $r13SmallRound['errorCode'] === 'ST
 foreach ([['pattern' => 'dot', 'size' => 150, 'logo' => 'upload', 'logo_data' => $r13LogoUri, 'logo_size_pct' => 25], ['pattern' => 'round', 'size' => 100], ['pattern' => 'square', 'size' => 100, 'logo' => 'upload', 'logo_data' => $r13LogoUri, 'logo_size_pct' => 25], ['fg_color' => '#767676', 'frame_style' => 'banner-bottom', 'frame_label' => 'SCAN ME', 'frame_color' => '#000000']] as $r13Readable) {
     assertTrue(dynamicQrStyleCheck($r13Readable, 'png')['ok'] === true, 'L5: still allowed (read by both readers): ' . json_encode(array_diff_key($r13Readable, ['logo_data' => 1])));
 }
+
+// ==============================================================================
+// L6. The tidy step never switches a code off after a failed account read
+// ==============================================================================
+$r13TidyBody = substr($r13Redirects, (int) strpos($r13Redirects, 'function dynamicQrTidyPendingRows('), 9000);
+assertTrue(str_contains($r13TidyBody, "if (!\$account['readable']) {") && str_contains($r13TidyBody, "dynamicQrNoteSyncError(\$redirectId, 'account_unreadable');") && !str_contains($r13TidyBody, '!dynamicQrOwnerMayActNow($ownerId)'), 'L6: an account that could not be read leaves the code waiting (noted "account_unreadable"), never settled switched off (the real-database script proves it with an account that cannot read tblUsers)');
