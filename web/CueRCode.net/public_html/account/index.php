@@ -434,6 +434,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $eraseTypedPhrase  = isset($_POST['erase_confirm_phrase']) ? trim((string) $_POST['erase_confirm_phrase']) : '';
             $erasePassword     = isset($_POST['erase_current_password']) ? (string) $_POST['erase_current_password'] : '';
 
+            // 🔗 Decision 0050: what happens to the member's dynamic codes. The
+            //    choice is offered only to a member who has codes; without the
+            //    field the default (switched off) applies. eraseUserAccount()
+            //    refuses anything that is not one of its five words.
+            $eraseDynamicChoice = 'switch_off';
+            if (isset($_POST['erase_dynamic_codes'])) {
+                $eraseDynamicChoice = (string) $_POST['erase_dynamic_codes'];
+            }
+
             if (!$eraseAcknowledged || $eraseTypedPhrase !== 'DELETE') {
                 $eraseMessage = [
                     'success' => false,
@@ -442,7 +451,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } elseif ($erasePassword === '') {
                 $eraseMessage = ['success' => false, 'text' => 'Your current password is required to erase your account.'];
             } else {
-                $eraseResult = eraseUserAccount($currentUserId, $erasePassword, true);
+                $eraseResult = eraseUserAccount($currentUserId, $erasePassword, true, $eraseDynamicChoice);
 
                 if ($eraseResult['success']) {
                     if (function_exists('logoutCurrentUser')) {
@@ -1288,6 +1297,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             (detached from your identity) for the legally-required financial/audit retention
                             period - see <a href="/privacy#retention">Section&nbsp;7 of our Privacy Policy</a>.
                         </p>
+                        <?php if ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0) { ?>
+                        <p class="mb-0 mt-2">
+                            Your dynamic codes are dealt with as you choose below.
+                        </p>
+                        <?php } ?>
                     </div>
 
                     <form method="POST" action="/account/#data-section" id="erase-account-form">
@@ -1299,6 +1313,39 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <input type="password" class="form-control" id="erase-current-password"
                                    name="erase_current_password" autocomplete="current-password" required maxlength="256">
                         </div>
+
+                        <?php if ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0) { ?>
+                        <?php /* 🔗 Decision 0050: one choice for ALL the member's dynamic codes,
+                                 "switch off" ticked by default. */ ?>
+                        <fieldset class="mb-3" id="erase-dynamic-codes" aria-describedby="erase-dynamic-codes-help">
+                            <legend class="form-label h6">
+                                What should happen to your <?php echo (int) $dynamicCodesHeld; ?> dynamic code<?php if ($dynamicCodesHeld !== 1) { ?>s<?php } ?>?
+                            </legend>
+                            <?php foreach (dynamicQrErasureChoiceLabels() as $eraseChoiceKey => $eraseChoiceText) { ?>
+                            <?php $eraseChoiceId = 'erase-dynamic-' . str_replace('_', '-', $eraseChoiceKey); ?>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="erase_dynamic_codes"
+                                       id="<?php echo htmlspecialchars($eraseChoiceId, ENT_QUOTES, 'UTF-8'); ?>"
+                                       value="<?php echo htmlspecialchars($eraseChoiceKey, ENT_QUOTES, 'UTF-8'); ?>"
+                                       aria-describedby="<?php echo htmlspecialchars($eraseChoiceId . '-help', ENT_QUOTES, 'UTF-8'); ?>"
+                                       <?php if ($eraseChoiceKey === CUERCODE_ERASURE_DYNAMIC_DEFAULT) { ?>checked<?php } ?>>
+                                <label class="form-check-label" for="<?php echo htmlspecialchars($eraseChoiceId, ENT_QUOTES, 'UTF-8'); ?>">
+                                    <?php echo htmlspecialchars($eraseChoiceText['label'], ENT_QUOTES, 'UTF-8'); ?>
+                                </label>
+                                <div class="form-text mt-0" id="<?php echo htmlspecialchars($eraseChoiceId . '-help', ENT_QUOTES, 'UTF-8'); ?>">
+                                    <?php echo htmlspecialchars($eraseChoiceText['help'], ENT_QUOTES, 'UTF-8'); ?>
+                                </div>
+                            </div>
+                            <?php } ?>
+                            <div class="form-text" id="erase-dynamic-codes-help">
+                                Codes we have suspended stay suspended whatever you choose. Codes kept working can still be
+                                reported, we keep checking their destinations for harmful pages, and we may suspend them.
+                                We keep only what is needed to send people on: the short address and the destination. When a
+                                code is switched off, its destination is removed. See
+                                <a href="/privacy#dynamic-codes-deleted">our Privacy Policy</a>.
+                            </div>
+                        </fieldset>
+                        <?php } ?>
 
                         <div class="form-check mb-3">
                             <input class="form-check-input" type="checkbox" id="erase-acknowledge"

@@ -452,6 +452,7 @@ The browser UI over stage 1 (accounts) and stage 2a (saved codes) - `public_html
 | `tblAPIKeys` | Deactivate ALL (`isActive = 0`) | Matches `revokeApiKeyForUser()`'s own soft-revoke convention exactly - a future admin audit can still see how many keys the account had |
 | `tblUserOAuth` | `DELETE` all rows | These rows carry no independent audit value once the local account they point at is anonymized - nothing legitimate references them afterwards |
 | `tblQRCodes` | Soft-delete ALL (`deletedAt = NOW()`) | The SAME mechanism `DELETE /api/v1/qrcodes/{uuid}` already uses - no new state model |
+| `tblQRRedirects` (dynamic codes, decision 0050) | Mark ALL: `ownerErasedAt`, `erasureChoice`, `erasureSwitchOffDueAt` (upgrade 0011); `previousDestinationURL` → NULL; the codes' pictures soft-deleted. Switched off at once or when the chosen time is up (by the cron job), and the destination then removed | The member chooses (switched off, or kept 30 days / 90 days / 1 year / for ever); a kept code must keep forwarding, so the row stays. Go2My.Link is never called inside the transaction |
 | `tblSubscriptions` / `tblPayments` | **UNTOUCHED** | Financial/audit retention requirement (see above) - these rows carry no PII of their own beyond the (now-anonymized) `userID` FK, so nothing further needs to change on them |
 | `tblActivityLog` | New `account_erased`/`account_data_exported` rows, PII-FREE | `logActivity()` is called with `entityID = userID` only - never the email/display name that was just cleared, so the audit trail itself never leaks the erased PII |
 
@@ -472,11 +473,17 @@ WHERE status = 'deleted'
 --    tblSubscriptions.userID is ON DELETE CASCADE, so if a purged account DID
 --    have subscriptions, review those independently first - most anonymized
 --    accounts erased under this endpoint will have none.
+--    NEVER purge an account that still has dynamic codes (decision 0050):
+--    tblQRRedirects.ownerUserID is ON DELETE CASCADE, so the purge would
+--    delete CueRCode's record of codes that may still forward people (a code
+--    kept "for ever", or one not yet switched off) while Go2My.Link keeps
+--    forwarding them, and nothing could ever switch them off again.
 DELETE u FROM tblUsers u
 LEFT JOIN tblSubscriptions s ON s.userID = u.userID
 WHERE u.status = 'deleted'
   AND u.erasedAt < DATE_SUB(NOW(), INTERVAL 90 DAY)
-  AND s.subscriptionID IS NULL;
+  AND s.subscriptionID IS NULL
+  AND NOT EXISTS (SELECT 1 FROM tblQRRedirects r WHERE r.ownerUserID = u.userID);
 ```
 
 This is intentionally a runbook, not code, for this stage - if a future stage automates it (e.g. mirroring the email queue runner (`_includes/cron/process_email_queue.php`, #112): a command-line script run by DreamHost's panel cron, protected by a named database lock), it must reuse this exact eligibility predicate (`status = 'deleted' AND erasedAt < <retention window> AND no remaining tblSubscriptions/tblPayments dependency`) and must itself be logged to `tblActivityLog` before any row is removed.
@@ -1516,6 +1523,20 @@ Codex (OpenAI) reviewed the new-install work read-only (29 findings). Each was r
 The connection sets `time_zone = '+00:00'`, so every `DATETIME` the database writes is UTC. PHP's clock follows the `site_timezone` setting. **Never** read a stored time with `strtotime()` and compare it with `time()`: ask the database (`(`expiresAt` > NOW()) AS `isLive``, `(`lockedUntil` IS NOT NULL AND `lockedUntil` > NOW()) AS `isLocked``) and write future times with `DATE_ADD(NOW(), ...)`. If PHP really must compare (the pricing page does), use a UTC string from `gmdate()`. `tests/test_expiry_clock.php` guards `_functions/`; `tests/integration/site_timezone_real_mysql.php` proves the behaviour in five zones. Session values that PHP both writes and reads (`time()` numbers) are not affected.
 
 **Showing a stored time (#178, 2026-11-28):** use `siteFormatDatabaseTime($stored, 'j M Y')` (`fn_auth.php`, beside the rule above): it reads the value as UTC and writes it in the site's zone (PHP's, set from `site_timezone`; an unknown zone falls back to UTC; anything that is not a real stored date-time shows nothing). The "Saved", "Linked", "Created" and "Last used" dates on `/account/` use it; before, `date(..., strtotime(...))` showed the UTC wall time (with a Tokyo site, 23:30 UTC on 28 November read "28 Nov" instead of "29 Nov"). The admin screens have their own zone setting (`admin_display_timezone`, `adminFormatUtcForDisplay()`). `tests/test_account_ui.php` fails if the account page uses `strtotime()` again.
+
+## 🗑️ Dynamic QR: deleting an account (2026-11-29, decision 0050, #184)
+
+**What the member chooses.** One choice for all their codes: `switch_off` (default), `keep_30_days`, `keep_90_days`, `keep_1_year` (a calendar year), `keep_forever` (`CUERCODE_ERASURE_DYNAMIC_CHOICES`, `fn_dynamic_qr_member.php`). The account page shows it as radio buttons only when the member has codes; `POST /api/v1/account/erase` takes it as the optional `dynamic_codes` field (400 `INVALID_DYNAMIC_CODES_CHOICE` for anything else, checked before the password).
+
+**Order in `eraseUserAccount()`** (a source test checks it): choice → password → count the codes (`dynamicQrCountHeldCodes()`; unreadable = refuse) → with codes, upgrade 0011 must be applied (503 `UPGRADE_WAITING`) and the member's per-person lock is taken (429 `DYNAMIC_LOCK_BUSY`; held until the transaction ends, in a `finally`, so a change of theirs in flight cannot land after) → in the ONE transaction, `dynamicQrMarkOwnerErased()` (times, choice, earlier destination removed, pictures set aside) → after commit, for `switch_off`, `dynamicQrApplyErasureSwitchOffs()` for at most 3 codes, stopping at the first failure, inside its own try (it can never fail the erasure).
+
+**Switching off** (`dynamicQrApplyErasureSwitchOffs()`, also Step 11 of `_includes/cron/process_email_queue.php`): due codes, 25 a run, each under its owner's lock (`dynamicQrErasureActionFor()`): working or held-and-proved → Go2My.Link points at `/unavailable/` FIRST (confirmed by the answer or a look-up; "no such link" counts as done), then `isActive = 0`, `disabledReason = 'owner'` (an `abuse`/`admin` reason is kept), `erasureSwitchedOffAt`, and the destination removed; suspended → nothing sent (the takedown already points it at the neutral page), marked off so a later lift keeps it off, destination kept with the abuse record; never made → marked off; being set up → not picked (the tidy step settles it first, then the next run switches it off); held and not proved ours → never sent, counted for an admin. A command-line run calls Go2My.Link only with `CUERCODE_SITE_COPY` declared; codes that need no call are still done.
+
+**Kept codes.** Nothing changes for scans: the daily link-safety re-check and the comparison still cover them, they can be reported (`/report/` finds them by short code) and suspended. `dynamicQrAccountEmail()` returns '' for a deleted account, so no notice goes to the `@deleted.invalid` placeholder. Nobody can change them (the account has no sessions or keys).
+
+**What is kept.** On a kept code: the short address and the destination (needed to forward). On a switched-off code: nothing beyond the row's dates and the owner's anonymous number. On a suspended code: its destination, with the suspension. Activity-log entries about earlier changes (which can hold old destinations) follow the log's own rules (decision 0043). The hand-run purge must skip accounts that still have dynamic codes (runbook above).
+
+**Tests.** `tests/test_account_erasure_dynamic.php`; section P of `tests/integration/dynamic_qr_real_mysql.php`.
 
 ## 🔗 Dynamic QR: the member screens (2026-11-29, WP4d #167)
 

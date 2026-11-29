@@ -129,10 +129,11 @@ assertTrue($dmOwnerAt !== false && $dmEmailAt !== false && $dmSwitchAt !== false
 assertTrue($dmOwnerAt < $dmEmailAt && $dmEmailAt < $dmSwitchAt && $dmSwitchAt < $dmPrintAt && $dmPrintAt < $dmDrawAt, 'the picture step: owner first, then email, switch and working state, and only then the drawing');
 
 $dmAction = substr($dmMember, (int) strpos($dmMember, 'function dynamicQrMemberAction('));
+$dmAction = substr($dmAction, 0, (int) strpos($dmAction, "\n}\n"));
 assertContains('createDynamicRedirectForOwner($userId, $destination, $options)', $dmAction, 'the page makes codes through the API\'s own create flow');
 assertContains('dynamicQrChangeForOwner($userId, $uuid, $body, $options)', $dmAction, 'the page changes and switches codes through the API\'s own change flow');
 assertFalse(str_contains($dmAction, 'UPDATE `tblQRRedirects`') || str_contains($dmAction, 'INSERT INTO'), 'the dispatcher never writes a code itself (so it can never skip a check the API makes)');
-assertEquals(1, substr_count($dmMember, 'UPDATE `tblQRRedirects`'), 'the only write to codes in this file is the scan total');
+assertEquals(3, substr_count($dmMember, 'UPDATE `tblQRRedirects`'), 'the only writes to codes in this file are the scan total and, for decision 0050, the deletion mark and the switch-off mark');
 $dmMemberCode = '';
 foreach (token_get_all($dmMember) as $dmToken) {
     if (is_array($dmToken) && in_array($dmToken[0], [T_COMMENT, T_DOC_COMMENT], true)) {

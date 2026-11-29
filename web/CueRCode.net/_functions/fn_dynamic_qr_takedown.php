@@ -325,7 +325,10 @@ function dynamicQrPrintedAddress(array $row): string
 }
 
 /**
- * 👤 An account's email address, or '' when it cannot be read.
+ * 👤 An account's email address, or '' when it cannot be read - and '' for an
+ *    account its owner has deleted (decision 0050: a code kept working after
+ *    the deletion can still be reported and suspended, but nobody is emailed
+ *    about it; the stored address is only a placeholder).
  *
  * @param int|null $userId
  * @return string
@@ -337,7 +340,7 @@ function dynamicQrAccountEmail(?int $userId): string
     }
 
     try {
-        $stmt = dbQuery('SELECT `email` FROM `tblUsers` WHERE `userID` = ? LIMIT 1', 'i', [$userId]);
+        $stmt = dbQuery("SELECT `email` FROM `tblUsers` WHERE `userID` = ? AND `status` <> 'deleted' LIMIT 1", 'i', [$userId]);
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {

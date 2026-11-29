@@ -171,7 +171,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <li><a href="#cookies">4. Cookies, localStorage &amp; similar technologies</a></li>
                                 <li><a href="#sharing">5. How we share information</a> (including <a href="#human-check">5.1 the human check</a>, <a href="#link-safety">5.2 checking where dynamic QR codes lead</a> and <a href="#abuse-reports">5.3 reports about dynamic QR codes</a>)</li>
                                 <li><a href="#transfers">6. International data transfers</a></li>
-                                <li><a href="#retention">7. Data retention</a></li>
+                                <li><a href="#retention">7. Data retention</a> (including <a href="#dynamic-codes-deleted">7.2 dynamic QR codes when you erase your account</a>)</li>
                                 <li><a href="#security">8. Data security</a></li>
                                 <li><a href="#breach">9. Breach notification</a></li>
                                 <li><a href="#children">10. Children&rsquo;s data</a></li>
@@ -545,6 +545,38 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             per counsel and applicable financial-record-keeping law.]</em>
                         </p>
 
+                        <?php /* 🔗 7.2 Dynamic QR codes when an account is erased (decision 0050, #184).
+                             Factual wording only; the legal review (#38) checks it. */ ?>
+                        <h3 id="dynamic-codes-deleted" class="h6 mt-3 mb-2">7.2 Dynamic QR Codes When You Erase Your Account</h3>
+                        <p>
+                            If you have dynamic QR codes, you choose when you erase your account what happens to all of
+                            them: switched off straight away (chosen for you unless you pick another option), or kept
+                            working for 30&nbsp;days, 90&nbsp;days, 1&nbsp;year or for ever.
+                        </p>
+                        <ul>
+                            <li>
+                                A code that is switched off sends the people who scan it to a page saying the code is not
+                                in use, and we then remove its destination. If the link service cannot be reached at that
+                                moment, we keep trying every minute until the code is switched off.
+                            </li>
+                            <li>
+                                For a code kept working, we keep only what is needed to send people on: its short address
+                                and its destination. Its earlier destination and its pictures are removed straight away,
+                                and it stays linked only to the anonymized record described in Section&nbsp;7.1. When its
+                                time is up it is switched off as above.
+                            </li>
+                            <li>
+                                A kept code can still be reported (<a href="#abuse-reports">section 5.3</a>), we keep
+                                checking where it leads (<a href="#link-safety">section 5.2</a>), and we may suspend it.
+                                Nobody is emailed about it, because your email address is gone. Nobody can change where it
+                                leads.
+                            </li>
+                            <li>
+                                A code we have suspended stays suspended whatever you choose. We keep its destination
+                                with the record of the reports or the safety check that led to the suspension.
+                            </li>
+                        </ul>
+
                         <?php /* ============================================================
                              8. Security
                              ============================================================ */ ?>
@@ -650,9 +682,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 display name, permanently clear your password, sign you out of every device,
                                 deactivate every API key, unlink every SSO sign-in provider, and remove every
                                 saved QR code from your library &mdash; see Section&nbsp;7.1 above for what is
-                                retained (anonymized) afterwards and why. Available to API/developer callers
+                                retained (anonymized) afterwards and why. If you have dynamic QR codes, you also
+                                choose what happens to them (Section&nbsp;7.2). Available to API/developer callers
                                 as <code>POST /api/v1/account/erase</code> (requires your current password and
-                                an explicit confirmation flag in the request).
+                                an explicit confirmation flag in the request; the dynamic-code choice is the
+                                optional <code>dynamic_codes</code> field).
                             </li>
                         </ul>
                         <p>

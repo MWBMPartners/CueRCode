@@ -502,9 +502,9 @@ assertEquals(
 );
 
 assertEquals(
-    116,
+    118,
     count($xErrorCodes),
-    'ErrorResponse.x-error-codes has exactly 116 entries (DESTINATION_ON_SUSPENDED_CODE - eighth-round review Low 1, #183, fn_api_redirects.php dynamicQrSuspendedWebsiteRefusal(): the owner has a suspended code on the same website - '
+    'ErrorResponse.x-error-codes has exactly 118 entries (INVALID_DYNAMIC_CODES_CHOICE and UPGRADE_WAITING - decision 0050, #184, fn_api_account.php eraseUserAccount()/handleAccountErase(): a dynamic_codes value that is not one of the five, and an account with dynamic codes while upgrade 0011 is waiting - plus the 116 earlier codes: DESTINATION_ON_SUSPENDED_CODE - eighth-round review Low 1, #183, fn_api_redirects.php dynamicQrSuspendedWebsiteRefusal(): the owner has a suspended code on the same website - '
     . 'plus DESTINATION_NOT_CHECKABLE and LINK_SAFETY_UNAVAILABLE - eighth-round review Mediums 3 and 4, #183, '
     . 'fn_redirects.php dynamicQrCheckDestinationSafety(): an address the link-safety service refuses, and no working check at all - '
     . 'plus the 113 earlier codes: CHANGE_NOT_SAVED - round-seven review Low 4, #182, '

@@ -212,12 +212,25 @@ assertFalse($noDbResult['success'], 'eraseUserAccount(): confirm=true with no DB
 assertEquals(503, $noDbResult['httpCode'], 'eraseUserAccount(): confirm=true with no DB returns 503');
 assertEquals('SERVICE_UNAVAILABLE', $noDbResult['errorCode'], 'eraseUserAccount(): confirm=true with no DB uses SERVICE_UNAVAILABLE');
 
-// 📌 Own-account-only by construction: exactly 3 parameters
-// (userID, currentPassword, confirm) - no "target user" parameter exists
-// anywhere in this function's signature.
-assertTrue(
-    (new \ReflectionFunction('eraseUserAccount'))->getNumberOfParameters() === 3,
-    'eraseUserAccount() takes exactly 3 parameters (userID, currentPassword, confirm) - there is no 4th "target user" parameter'
+// 📌 Own-account-only by construction: no "target user" parameter exists
+// anywhere in this function's signature. Decision 0050 (#184) added two
+// OPTIONAL parameters - the dynamic-code choice (a word) and test options -
+// neither of which can name an account: userID stays the only number, and
+// the switch-off after the transaction always uses the caller's own userID
+// (it is merged in LAST, so nothing in the options can replace it).
+$eraseParameters = [];
+foreach ((new \ReflectionFunction('eraseUserAccount'))->getParameters() as $eraseParameter) {
+    $eraseParameters[] = $eraseParameter->getName() . ':' . (string) $eraseParameter->getType() . ':' . ($eraseParameter->isOptional() ? 'optional' : 'required');
+}
+assertEquals(
+    ['userID:int:required', 'currentPassword:string:required', 'confirm:bool:required', 'dynamicCodesChoice:string:optional', 'options:array:optional'],
+    $eraseParameters,
+    'eraseUserAccount() parameters: userID is the only account number; the decision 0050 choice and the options are optional and name no account - there is no "target user" parameter'
+);
+assertContains(
+    "array_merge(\$options, ['userId' => \$userID,",
+    (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php'),
+    'eraseUserAccount(): the switch-off after the transaction is for the caller\'s own userID, merged last so the options cannot replace it'
 );
 
 $eraseParams = (new \ReflectionFunction('eraseUserAccount'))->getParameters();

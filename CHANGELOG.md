@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Deleting an account: the member chooses what happens to their dynamic codes (decision 0050, #184, 2026-11-29)
+
+Database upgrade **0011** is needed (four columns and an index on `tblQRRedirects`). Until it is applied, a member who has dynamic codes cannot delete their account (503 `UPGRADE_WAITING`, nothing changed); members without codes are not affected.
+
+- **The delete-account screen asks** a member who has dynamic codes what should happen to all of them: switched off now (ticked by default), or kept working for 30 days, 90 days, 1 year, or for ever, with plain words about each. **`POST /api/v1/account/erase`** takes the same choice as the optional `dynamic_codes` field (`switch_off`, `keep_30_days`, `keep_90_days`, `keep_1_year`, `keep_forever`; anything else 400 `INVALID_DYNAMIC_CODES_CHOICE`), and its answer says how many codes there were and when they are switched off. `openapi.json` describes both.
+- **Go2My.Link down at the moment of deletion does not matter**: the deletion never calls it inside its transaction; a few codes are switched off straight after, and the every-minute cron job (new Step 11, the same `CUERCODE_SITE_COPY` rule as the takedowns) keeps trying until each one is confirmed. Kept codes are switched off the same way when their time is up.
+- **A suspended code stays suspended** whatever is chosen, and lifting the suspension later keeps it switched off. **Codes still being set up** are settled by the tidy step first; **held codes not proved CueRCode's** are never sent anything and are counted for an admin.
+- **Kept codes** keep working, can still be reported, keep being checked by the daily link-safety re-check, and can be suspended; nobody is emailed at the deleted account's placeholder address (that address was also used before for reports, suspensions and lifts about such a code).
+- **Personal data**: at deletion each code's earlier destination and its pictures are removed; when a code is switched off its destination is removed too (kept only for a suspended code, with the abuse record). The privacy page has a new section 7.2. The hand-run purge in `DEV_NOTES.md` now skips accounts that still have dynamic codes (the codes' rows would otherwise be deleted with the account while Go2My.Link kept forwarding them).
+- A change of the member's own still being sent when they delete: the deletion waits for the member's lock (429 `DYNAMIC_LOCK_BUSY` after 5 seconds, nothing changed), so the change cannot land afterwards.
+- Tests: `tests/test_account_erasure_dynamic.php` (95) and section P of `tests/integration/dynamic_qr_real_mysql.php` (34 checks, including the real account page). Seven protections were removed one at a time in throwaway copies; each was caught (see the task issue).
+
 ### Added - Member screens for dynamic codes: "My dynamic codes" and the generator option (WP4d, #167, 2026-11-29)
 
 Dynamic codes stay switched off by default and Go2My.Link is not live, so no visitor can see these yet. Database upgrade **0010** is needed (two columns on `tblQRRedirects`: `scanTotal`, `scanTotalAt`).

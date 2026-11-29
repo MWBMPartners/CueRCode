@@ -1839,11 +1839,27 @@ function buildErasedAccountEmail(int $userID): string
  *     never be left with nobody able to run it. Checked before the password,
  *     so the answer is the same whatever password was typed.
  *
- * @param int    $userID          The caller's own tblUsers.userID (already
- *                                resolved server-side - never client-supplied).
- * @param string $currentPassword The candidate CURRENT plaintext password.
- * @param bool   $confirm         Must be true (the caller already enforces
- *                                this at the request-shape level too).
+ * 🔗 DYNAMIC CODES (decision 0050, #184): the member chooses what happens to
+ * ALL their dynamic codes - "switch_off" (the default), "keep_30_days",
+ * "keep_90_days", "keep_1_year" or "keep_forever". Anything else is refused
+ * (400 INVALID_DYNAMIC_CODES_CHOICE) before anything is changed. When the
+ * member has codes: the database upgrade 0011 must be applied (503
+ * UPGRADE_WAITING otherwise), and their per-person dynamic-code lock is held
+ * across the transaction (429 DYNAMIC_LOCK_BUSY when a change of theirs is
+ * being sent), so no change of theirs can land after the deletion. Inside the
+ * transaction each code records the deletion and the choice
+ * (dynamicQrMarkOwnerErased()); Go2My.Link is never called inside it. Straight
+ * after, for "switch_off", a few codes are switched off at once; the rest,
+ * and kept codes when their time comes, are switched off by the every-minute
+ * cron job (fn_dynamic_qr_member.php). A suspended code stays suspended.
+ *
+ * @param int                  $userID             The caller's own tblUsers.userID (already
+ *                                                 resolved server-side - never client-supplied).
+ * @param string               $currentPassword    The candidate CURRENT plaintext password.
+ * @param bool                 $confirm            Must be true (the caller already enforces
+ *                                                 this at the request-shape level too).
+ * @param string               $dynamicCodesChoice What happens to the member's dynamic codes (decision 0050)
+ * @param array<string, mixed> $options            'go2mylink' (tests only)
  *
  * @return array{success: bool, httpCode: int, errorCode: string|null, message: string, data: array}
  *
@@ -1852,7 +1868,7 @@ function buildErasedAccountEmail(int $userID): string
  * @see deleteUserAvatarFiles() - the avatar-file removal helper (this file, above)
  * @see https://www.php.net/manual/en/mysqli.begin-transaction.php
  */
-function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPassword, bool $confirm): array
+function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPassword, bool $confirm, string $dynamicCodesChoice = 'switch_off', #[\SensitiveParameter] array $options = []): array
 {
     if (!$confirm) {
         return [
@@ -1870,6 +1886,19 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
             'httpCode'  => 503,
             'errorCode' => 'SERVICE_UNAVAILABLE',
             'message'   => 'Account erasure is temporarily unavailable. Please try again later.',
+            'data'      => [],
+        ];
+    }
+
+    // 🔗 Decision 0050: what happens to the member's dynamic codes. Checked
+    //    before anything else is read or changed.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+    if (dynamicQrErasureChoiceFrom($dynamicCodesChoice) === null) {
+        return [
+            'success'   => false,
+            'httpCode'  => 400,
+            'errorCode' => 'INVALID_DYNAMIC_CODES_CHOICE',
+            'message'   => 'Choose what happens to your dynamic codes: switch_off, keep_30_days, keep_90_days, keep_1_year or keep_forever.',
             'data'      => [],
         ];
     }
@@ -1984,6 +2013,47 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
             'data'      => [],
         ];
     }
+
+    // ------------------------------------------------------------------
+    // 🔗 Step 1c (decision 0050): the member's dynamic codes. With codes,
+    // upgrade 0011 must be in place (the choice is kept on each code) and
+    // their per-person lock is held until the transaction has finished, so
+    // a change of theirs that is still being sent cannot land afterwards.
+    // ------------------------------------------------------------------
+    $dynamicCodesHeld = dynamicQrCountHeldCodes($userID);
+    if ($dynamicCodesHeld === null) {
+        return [
+            'success'   => false,
+            'httpCode'  => 503,
+            'errorCode' => 'SERVICE_UNAVAILABLE',
+            'message'   => 'Your dynamic codes could not be read, so your account was NOT erased. Please try again later.',
+            'data'      => [],
+        ];
+    }
+    $dynamicReady = dynamicQrUpgrade0011Ready();
+    if ($dynamicCodesHeld > 0 && !$dynamicReady) {
+        return [
+            'success'   => false,
+            'httpCode'  => 503,
+            'errorCode' => 'UPGRADE_WAITING',
+            'message'   => 'Your account cannot be erased until a site update is finished, because you have dynamic codes. Nothing was changed. Please try again later.',
+            'data'      => [],
+        ];
+    }
+    $dynamicLockHeld = false;
+    if ($dynamicCodesHeld > 0) {
+        if (!acquireDynamicCodeLimitLock($userID)) {
+            return [
+                'success'   => false,
+                'httpCode'  => 429,
+                'errorCode' => 'DYNAMIC_LOCK_BUSY',
+                'message'   => 'A change to one of your dynamic codes is being dealt with. Nothing was changed. Please try again in a moment.',
+                'data'      => [],
+            ];
+        }
+        $dynamicLockHeld = true;
+    }
+    $erasedAtTime = time();
 
     $db                  = getDB();
     $transactionStarted  = false;
@@ -2151,6 +2221,13 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         );
         $qrCodesStmt->close();
 
+        // 🔗 Decision 0050: every dynamic code records the deletion and the
+        // member's choice (and loses its earlier destination copy and its
+        // pictures). In this same transaction: all of it, or none.
+        if ($dynamicReady) {
+            dynamicQrMarkOwnerErased($userID, $dynamicCodesChoice, $erasedAtTime);
+        }
+
         $db->commit();
     } catch (\Throwable $e) {
         if ($transactionStarted) {
@@ -2203,6 +2280,26 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
             'message'   => 'Your account could not be erased. No changes were made - please try again or contact support.',
             'data'      => [],
         ];
+    } finally {
+        // 🔓 Let the member's dynamic-code lock go, whatever happened.
+        if ($dynamicLockHeld) {
+            releaseDynamicCodeLimitLock($userID);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 🔗 Step 2b (decision 0050): "switch off" - switch a few codes off at
+    // once (stopping at the first Go2My.Link cannot take). The every-minute
+    // cron job does the rest, so this can never undo or block the erasure.
+    // ------------------------------------------------------------------
+    if ($dynamicReady && $dynamicCodesHeld > 0 && $dynamicCodesChoice === CUERCODE_ERASURE_DYNAMIC_DEFAULT) {
+        try {
+            dynamicQrApplyErasureSwitchOffs(array_merge($options, ['userId' => $userID, 'batch' => CUERCODE_ERASURE_SWITCH_OFF_AT_ONCE, 'stopAtFirstFailure' => true]));
+        } catch (\Throwable $e) {
+            if (function_exists('logError')) {
+                logError('warning', 'Account erasure: switching dynamic codes off at once failed; the cron job will do it', 'userID: ' . $userID . ' | ' . get_class($e));
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -2217,7 +2314,12 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     // the email/name that was just anonymized.
     // ------------------------------------------------------------------
     if (function_exists('logActivity')) {
-        logActivity('account_erased', 'User erased their own account (anonymization)', 'user', $userID, []);
+        logActivity('account_erased', 'User erased their own account (anonymization)', 'user', $userID, ['dynamicCodes' => $dynamicCodesHeld, 'dynamicCodesChoice' => $dynamicCodesChoice]);
+    }
+
+    $dynamicSwitchOffAt = null;
+    if ($dynamicCodesHeld > 0) {
+        $dynamicSwitchOffAt = dynamicQrErasureDueAt($dynamicCodesChoice, $erasedAtTime);
     }
 
     return [
@@ -2226,7 +2328,12 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         'errorCode' => null,
         'message'   => 'Your account has been erased. You have been signed out.',
         'data'      => [
-            'erased_at' => gmdate('Y-m-d H:i:s'),
+            'erased_at'     => gmdate('Y-m-d H:i:s', $erasedAtTime),
+            'dynamic_codes' => [
+                'count'         => $dynamicCodesHeld,
+                'choice'        => $dynamicCodesChoice,
+                'switch_off_at' => $dynamicSwitchOffAt,
+            ],
         ],
     ];
 }
@@ -2243,7 +2350,8 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
  * confirmation-gated (`"confirm": true` required in the body on top of the
  * password). Ends the session on success via logoutCurrentUser().
  *
- * Request body: {"current_password": "...", "confirm": true}
+ * Request body: {"current_password": "...", "confirm": true, "dynamic_codes": "switch_off"}
+ * ("dynamic_codes" is optional; decision 0050 - see eraseUserAccount())
  *
  * @param array $requestBody The parsed JSON request body.
  * @param array $auth        The router's authentication context.
@@ -2299,7 +2407,19 @@ function handleAccountErase(array $requestBody, array $auth): void
         return;
     }
 
-    $result = eraseUserAccount($currentUserId, $currentPassword, $confirm);
+    // 🔗 Decision 0050: "dynamic_codes" - what happens to the member's dynamic
+    // codes. Absent means "switch_off" (the default); anything else that is
+    // not one of the five words is refused before anything is changed.
+    $dynamicCodesChoice = 'switch_off';
+    if (array_key_exists('dynamic_codes', $requestBody)) {
+        $dynamicCodesChoice = $requestBody['dynamic_codes'];
+        if (!is_string($dynamicCodesChoice)) {
+            errorResponse('Field "dynamic_codes" must be one of: switch_off, keep_30_days, keep_90_days, keep_1_year, keep_forever.', 400, 'INVALID_DYNAMIC_CODES_CHOICE');
+            return;
+        }
+    }
+
+    $result = eraseUserAccount($currentUserId, $currentPassword, $confirm, $dynamicCodesChoice);
 
     if (!$result['success']) {
         errorResponse($result['message'], $result['httpCode'], (string) $result['errorCode']);

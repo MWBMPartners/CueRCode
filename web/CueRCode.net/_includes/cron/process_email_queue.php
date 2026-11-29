@@ -67,6 +67,8 @@
  * has not confirmed yet (WP4e, #168, Step 10 below), under the same
  * CUERCODE_SITE_COPY rule.
  *
+ * It also switches off the dynamic codes of deleted accounts when their time
+ * comes (decision 0050, #184, Step 11 below), under the same rule.
  * It also runs the queue clean-up (#122/#123) - see fn_email.php
  * runEmailQueueHousekeeping(): one-time links are removed once an email is
  * sent, emails whose link has expired are skipped, and old records are
@@ -296,6 +298,43 @@ if ($parsedArguments['check'] !== true) {
         fwrite(STDERR, 'CueRCode takedowns: the step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
         if (function_exists('logError')) {
             logError('error', 'Takedown step crashed', get_class($exception));
+        }
+        if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    }
+}
+
+// ==============================================================================
+// 🗑️ Step 11 (decision 0050, #184): codes of deleted accounts, when due
+// ==============================================================================
+// A member deleting their account chose what happens to their dynamic codes:
+// switched off now, or kept working for 30 days, 90 days, 1 year or for ever.
+// This step switches off every code whose time has come, including those
+// Go2My.Link could not take at the moment of deletion (at most 25 a run;
+// dynamicQrApplyErasureSwitchOffs(), fn_dynamic_qr_member.php). Not on
+// --check. Like Steps 9 and 10 it only calls Go2My.Link when this run declares
+// its copy (CUERCODE_SITE_COPY). A database problem can turn a clean exit into
+// 3; it never hides an email problem.
+// ==============================================================================
+if ($parsedArguments['check'] !== true) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php';
+        $erasureStep = dynamicQrApplyErasureSwitchOffs();
+        foreach (dynamicQrApplyErasureSwitchOffLines($erasureStep) as $erasureLine) {
+            if ($erasureStep['ok'] !== true || $erasureStep['skipped'] === 'copy_unknown') {
+                fwrite(STDERR, $erasureLine . PHP_EOL);
+            } elseif ($parsedArguments['quiet'] !== true) {
+                fwrite(STDOUT, $erasureLine . PHP_EOL);
+            }
+        }
+        if ($erasureStep['ok'] !== true && $exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    } catch (\Throwable $exception) {
+        fwrite(STDERR, 'CueRCode deleted accounts: the switch-off step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
+        if (function_exists('logError')) {
+            logError('error', 'Deleted-account switch-off step crashed', get_class($exception));
         }
         if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
             $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;

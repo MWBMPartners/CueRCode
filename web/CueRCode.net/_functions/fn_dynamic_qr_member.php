@@ -644,3 +644,509 @@ function dynamicQrMemberAction(int $userId, array $post, #[\SensitiveParameter] 
 
     return $answer(false, 'That request was not recognised. Please reload the page and try again.', '', 'INVALID_REQUEST');
 }
+
+// ==============================================================================
+// 🗑️ Deleting the account: what happens to the member's dynamic codes (decision 0050, #184)
+// ==============================================================================
+//
+// The member chooses, for ALL their codes at once: switched off now (the
+// default), or kept working for 30 days, 90 days, 1 year, or for ever. In
+// order:
+//   1. eraseUserAccount() (fn_api_account.php) checks the choice, holds the
+//      member's per-person dynamic-code lock (so a change of theirs still on
+//      its way cannot land after the deletion), and inside its ONE
+//      transaction calls dynamicQrMarkOwnerErased(): each code keeps when its
+//      owner left, the choice, and when it is to be switched off; the earlier
+//      destination copy is removed and the code's pictures are set aside.
+//      Go2My.Link is never called inside the transaction.
+//   2. Straight after, for "switch off", a few codes are switched off at once
+//      (dynamicQrApplyErasureSwitchOffs(), stopping at the first that
+//      Go2My.Link cannot take); every other one, and every kept code when its
+//      time comes, is switched off by the every-minute cron job - so a
+//      Go2My.Link that cannot be reached at deletion only delays it.
+//   3. Switching off = Go2My.Link points the short address at CueRCode's
+//      neutral /unavailable/ page (lead choice L2), then the code is marked
+//      off here and its destination is removed (it can never be switched on
+//      again: nobody owns it). A code suspended for abuse stays suspended:
+//      nothing is sent (the takedown already points it at the neutral page),
+//      it is marked off so lifting the suspension later keeps it off, and its
+//      destination is kept as part of the abuse record. A code still being
+//      set up waits for the tidy step; a held code whose link is not proved
+//      ours waits for an admin (nothing is ever sent to a link that may be
+//      someone else's).
+//   4. A kept code keeps working as it was: it can be reported, the daily
+//      link-safety re-check keeps checking it, and it can be suspended.
+//      Nobody is emailed about it (the account's address is gone).
+// ==============================================================================
+
+/** @var array<string, string> The choices, each with the date step after which the code is switched off ('' = at once, 'never' = for ever). */
+if (!defined('CUERCODE_ERASURE_DYNAMIC_CHOICES')) {
+    define('CUERCODE_ERASURE_DYNAMIC_CHOICES', [
+        'switch_off'   => '',
+        'keep_30_days' => '+30 days',
+        'keep_90_days' => '+90 days',
+        'keep_1_year'  => '+1 year',
+        'keep_forever' => 'never',
+    ]);
+}
+
+/** @var string The choice when none is given (decision 0050: switched off). */
+if (!defined('CUERCODE_ERASURE_DYNAMIC_DEFAULT')) {
+    define('CUERCODE_ERASURE_DYNAMIC_DEFAULT', 'switch_off');
+}
+
+/** @var int Most codes the cron step switches off in one run (bounds the calls to Go2My.Link). */
+if (!defined('CUERCODE_ERASURE_SWITCH_OFF_BATCH')) {
+    define('CUERCODE_ERASURE_SWITCH_OFF_BATCH', 25);
+}
+
+/** @var int Most codes switched off at once while the member waits for the deletion to finish (the rest go to the cron step). */
+if (!defined('CUERCODE_ERASURE_SWITCH_OFF_AT_ONCE')) {
+    define('CUERCODE_ERASURE_SWITCH_OFF_AT_ONCE', 3);
+}
+
+/**
+ * 🔎 Has upgrade 0011 (the deletion choice on each code) been applied?
+ *
+ * @param bool $forget
+ * @return bool
+ */
+function dynamicQrUpgrade0011Ready(bool $forget = false): bool
+{
+    return dynamicQrUpgradeColumnsReady('0011', ['ownerErasedAt', 'erasureChoice', 'erasureSwitchOffDueAt', 'erasureSwitchedOffAt'], $forget);
+}
+
+/**
+ * 🗳️ Each choice in the words the deletion screen shows. PURE.
+ *
+ * @return array<string, array{label: string, help: string}>
+ */
+function dynamicQrErasureChoiceLabels(): array
+{
+    return [
+        'switch_off'   => ['label' => 'Switch them off now', 'help' => 'People who scan them see a page saying the code is not in use.'],
+        'keep_30_days' => ['label' => 'Keep them working for 30 days, then switch them off', 'help' => 'They keep sending people to their destinations until then.'],
+        'keep_90_days' => ['label' => 'Keep them working for 90 days, then switch them off', 'help' => 'They keep sending people to their destinations until then.'],
+        'keep_1_year'  => ['label' => 'Keep them working for 1 year, then switch them off', 'help' => 'They keep sending people to their destinations until then.'],
+        'keep_forever' => ['label' => 'Keep them working for ever', 'help' => 'Nobody will be able to change where they go or switch them off, because your account will be gone.'],
+    ];
+}
+
+/**
+ * 🗳️ The choice from a form field or a JSON value: one of the five words
+ *    exactly, or null when it is anything else. PURE.
+ *
+ * @param mixed $value
+ * @return string|null
+ */
+function dynamicQrErasureChoiceFrom(mixed $value): ?string
+{
+    if (!is_string($value) || !array_key_exists($value, CUERCODE_ERASURE_DYNAMIC_CHOICES)) {
+        return null;
+    }
+
+    return $value;
+}
+
+/**
+ * ⏰ When codes are to be switched off for a choice made at $now (UTC,
+ *    "Y-m-d H:i:s"), or null for "for ever". "1 year" is a calendar year.
+ *    PURE.
+ *
+ * @param string $choice A word from CUERCODE_ERASURE_DYNAMIC_CHOICES
+ * @param int    $now    Unix time of the deletion
+ * @return string|null
+ */
+function dynamicQrErasureDueAt(string $choice, int $now): ?string
+{
+    $step = CUERCODE_ERASURE_DYNAMIC_DEFAULT;
+    if (array_key_exists($choice, CUERCODE_ERASURE_DYNAMIC_CHOICES)) {
+        $step = CUERCODE_ERASURE_DYNAMIC_CHOICES[$choice];
+    } else {
+        $step = CUERCODE_ERASURE_DYNAMIC_CHOICES[CUERCODE_ERASURE_DYNAMIC_DEFAULT];
+    }
+
+    if ($step === 'never') {
+        return null;
+    }
+
+    $moment = (new \DateTimeImmutable('@' . $now))->setTimezone(new \DateTimeZone('UTC'));
+    if ($step !== '') {
+        $moment = $moment->modify($step);
+    }
+
+    return $moment->format('Y-m-d H:i:s');
+}
+
+/**
+ * 🗑️ Record the owner's deletion on every one of their codes. Called ONLY
+ *    inside eraseUserAccount()'s transaction, while the member's per-person
+ *    lock is held. Throws on a database problem (the transaction is then
+ *    rolled back and nothing is deleted).
+ *
+ *   - ownerErasedAt, erasureChoice and erasureSwitchOffDueAt are set;
+ *   - the earlier destination copy (previousDestinationURL) is removed - only
+ *     the destination in use is needed to forward scans;
+ *   - every picture of these codes is set aside (nobody can download it now).
+ *
+ * @param int    $userId
+ * @param string $choice A word from CUERCODE_ERASURE_DYNAMIC_CHOICES
+ * @param int    $now    Unix time of the deletion
+ * @return int The number of codes marked
+ */
+function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
+{
+    $due = dynamicQrErasureDueAt($choice, $now);
+
+    $stmt = dbQuery(
+        'UPDATE `tblQRRedirects` SET `ownerErasedAt` = ?, `erasureChoice` = ?, `erasureSwitchOffDueAt` = ?, `previousDestinationURL` = NULL '
+        . 'WHERE `ownerUserID` = ? AND `ownerErasedAt` IS NULL',
+        'sssi',
+        [gmdate('Y-m-d H:i:s', $now), $choice, $due, $userId]
+    );
+    $marked = (int) $stmt->affected_rows;
+    $stmt->close();
+
+    $pictures = dbQuery(
+        'UPDATE `tblQRCodes` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`qrID` = `q`.`qrID` '
+        . 'SET `q`.`deletedAt` = NOW() WHERE `r`.`ownerUserID` = ? AND `q`.`deletedAt` IS NULL',
+        'i',
+        [$userId]
+    );
+    $pictures->close();
+
+    return $marked;
+}
+
+/**
+ * 🧭 What the switch-off step does with one due code. PURE.
+ *
+ *   done      - nothing on Go2My.Link sends people anywhere (never made, or
+ *               "failed"): marked switched off here;
+ *   suspended - suspended: nothing is sent (the takedown handles Go2My.Link);
+ *               marked off here, so a later lift keeps it off;
+ *   wait      - still being set up: the tidy step settles it first;
+ *   admin     - held, and its link is not proved ours: an admin deals with it;
+ *   send      - Go2My.Link holds it: point it at the neutral page.
+ *
+ * @param array<string, mixed> $row
+ * @return string
+ */
+function dynamicQrErasureActionFor(array $row): string
+{
+    if (dynamicQrRowIsSuspended($row)) {
+        return 'suspended';
+    }
+
+    $state = '';
+    if (isset($row['syncState']) && is_string($row['syncState'])) {
+        $state = $row['syncState'];
+    }
+    if ($state === 'pending') {
+        return 'wait';
+    }
+    if ($state === CUERCODE_DYNAMIC_QR_STATE_ACTIVE) {
+        return 'send';
+    }
+    if ($state === 'unconfirmed') {
+        if (dynamicQrRemoteLinkIsOurs($row)) {
+            return 'send';
+        }
+        return 'admin';
+    }
+
+    return 'done';
+}
+
+/**
+ * ✅ Mark one code switched off for its owner's deletion. The switched-off
+ *    reason "owner" is set unless it already has one (abuse or admin stay).
+ *
+ * @param int  $redirectId
+ * @param bool $removeDestination True to remove the destination too (not for a suspended code)
+ * @param bool $clearSyncNote     True after a confirmed answer from Go2My.Link about an "active" code
+ * @return bool True when the row was changed
+ */
+function dynamicQrErasureMarkSwitchedOff(int $redirectId, bool $removeDestination, bool $clearSyncNote): bool
+{
+    $extra = '';
+    if ($removeDestination) {
+        $extra .= ", `destinationURL` = '', `previousDestinationURL` = NULL";
+    }
+    if ($clearSyncNote) {
+        $extra .= ", `lastSyncError` = NULL";
+    }
+
+    $stmt = dbQuery(
+        "UPDATE `tblQRRedirects` SET `isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner'), `erasureSwitchedOffAt` = UTC_TIMESTAMP()" . $extra . ' '
+        . 'WHERE `redirectID` = ? AND `erasureSwitchedOffAt` IS NULL',
+        'i',
+        [$redirectId]
+    );
+    $changed = ($stmt->affected_rows === 1);
+    $stmt->close();
+
+    return $changed;
+}
+
+/**
+ * 🔎 One code with the deletion columns (upgrade 0011), or null.
+ *
+ * @param int $redirectId
+ * @return array<string, mixed>|null
+ */
+function dynamicQrLoadErasureRow(int $redirectId): ?array
+{
+    $stmt = dbQuery(
+        'SELECT ' . CUERCODE_DYNAMIC_ROW_COLUMNS . ', `ownerErasedAt`, `erasureChoice`, `erasureSwitchOffDueAt`, `erasureSwitchedOffAt`, '
+        . '(`erasureSwitchOffDueAt` IS NOT NULL AND `erasureSwitchOffDueAt` <= UTC_TIMESTAMP()) AS `erasureDue` '
+        . 'FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1',
+        'i',
+        [$redirectId]
+    );
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return $row;
+}
+
+/**
+ * 🔌 Switch off one due code, called ONLY while its owner's per-person lock
+ *    is held (so a lift or a takedown cannot be sent at the same moment).
+ *
+ * @param int                  $redirectId
+ * @param array<string, mixed> $go2Options
+ * @param string               $go2Problem '' when Go2My.Link may be called; otherwise why not
+ * @return array{outcome: string, reason: string} outcome: off | waiting | admin | failed | not_due
+ */
+function dynamicQrApplyErasureSwitchOffLocked(int $redirectId, #[\SensitiveParameter] array $go2Options, string $go2Problem): array
+{
+    $row = dynamicQrLoadErasureRow($redirectId);
+    if ($row === null || $row['erasureSwitchedOffAt'] !== null || (int) $row['erasureDue'] !== 1) {
+        return ['outcome' => 'not_due', 'reason' => ''];
+    }
+
+    $action = dynamicQrErasureActionFor($row);
+    if ($action === 'wait') {
+        return ['outcome' => 'waiting', 'reason' => 'pending'];
+    }
+    if ($action === 'admin') {
+        return ['outcome' => 'admin', 'reason' => (string) $row['lastSyncError']];
+    }
+    if ($action === 'suspended') {
+        dynamicQrErasureMarkSwitchedOff($redirectId, false, false);
+        return ['outcome' => 'off', 'reason' => 'suspended'];
+    }
+    if ($action === 'done') {
+        dynamicQrErasureMarkSwitchedOff($redirectId, true, false);
+        return ['outcome' => 'off', 'reason' => 'nothing_on_go2mylink'];
+    }
+
+    // 🌐 send: Go2My.Link holds it, so point it at the neutral page FIRST.
+    if ($go2Problem !== '') {
+        return ['outcome' => 'waiting', 'reason' => $go2Problem];
+    }
+    $shortCode = (string) $row['shortCode'];
+    $siteUrl   = '';
+    if (function_exists('getConfig')) {
+        $siteUrl = (string) getConfig('site_url', '');
+    }
+    $target = dynamicQrUnavailablePageUrl($siteUrl, $shortCode);
+    if ($target === '') {
+        return ['outcome' => 'failed', 'reason' => 'no_site_url'];
+    }
+
+    $result    = go2mylinkUpdateDestination($shortCode, $target, $go2Options);
+    $confirmed = ($result['ok'] === true && $result['data']['destinationUrl'] === $target);
+
+    if (!$confirmed && $result['ok'] !== true && $result['reason'] === 'not_found') {
+        // 🤷 Go2My.Link has no such link: nothing sends people anywhere.
+        dynamicQrErasureMarkSwitchedOff($redirectId, true, false);
+        return ['outcome' => 'off', 'reason' => 'not_found'];
+    }
+    if (!$confirmed && ($result['ok'] === true || $result['outcomeUnknown'] === true)) {
+        // 🤷 The answer was lost or odd: look the link up.
+        $lookup = go2mylinkLookupLink($shortCode, $go2Options);
+        if ($lookup['ok'] === true && $lookup['data']['destinationUrl'] === $target) {
+            $confirmed = true;
+        }
+    }
+    if (!$confirmed) {
+        if ((string) $row['syncState'] === CUERCODE_DYNAMIC_QR_STATE_ACTIVE) {
+            dynamicQrNoteSyncError($redirectId, (string) $result['reason']);
+        }
+        return ['outcome' => 'failed', 'reason' => (string) $result['reason']];
+    }
+
+    dynamicQrErasureMarkSwitchedOff($redirectId, true, ((string) $row['syncState'] === CUERCODE_DYNAMIC_QR_STATE_ACTIVE));
+
+    return ['outcome' => 'off', 'reason' => ''];
+}
+
+/**
+ * 🔁 Switch off every code whose owner deleted their account and whose time
+ *    has come (the every-minute cron job's step, and the deletion itself for
+ *    "switch off"). At most 25 a run, the longest-due first. Codes still being
+ *    set up, and held codes not proved ours, are not picked (they cannot
+ *    move on by themselves, so they never block the others); they are counted.
+ *    Go2My.Link is only called when a command-line run declares its copy of
+ *    the site (CUERCODE_SITE_COPY, #181) and Go2My.Link is set up; codes that
+ *    need no call are still switched off here.
+ *
+ * @param array<string, mixed> $options 'userId' (only this owner's codes), 'batch', 'stopAtFirstFailure' (bool),
+ *                                      'go2mylink', 'server', 'commandLine' (tests)
+ * @return array{ok: bool, skipped: string, looked: int, off: int, waiting: int, admin: int, failed: int, stuck: int}
+ *         stuck: due codes left for the tidy step or an admin
+ */
+function dynamicQrApplyErasureSwitchOffs(#[\SensitiveParameter] array $options = []): array
+{
+    $summary = ['ok' => false, 'skipped' => '', 'looked' => 0, 'off' => 0, 'waiting' => 0, 'admin' => 0, 'failed' => 0, 'stuck' => 0];
+
+    if (!function_exists('dbQuery')) {
+        return $summary;
+    }
+    if (!dynamicQrUpgrade0011Ready()) {
+        $summary['ok']      = true;
+        $summary['skipped'] = 'upgrade_waiting';
+        return $summary;
+    }
+    if (!function_exists('dynamicQrCronCopyProblem')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
+    }
+
+    $batch = CUERCODE_ERASURE_SWITCH_OFF_BATCH;
+    if (isset($options['batch']) && is_int($options['batch']) && $options['batch'] > 0) {
+        $batch = $options['batch'];
+    }
+    $ownerSql   = '';
+    $types      = '';
+    $parameters = [];
+    if (isset($options['userId']) && is_int($options['userId'])) {
+        $ownerSql     = ' AND `ownerUserID` = ?';
+        $types       .= 'i';
+        $parameters[] = $options['userId'];
+    }
+
+    // 🧑‍🔧 Not picked: still being set up, or held and not proved ours.
+    $proved       = CUERCODE_DYNAMIC_QR_PROVED_HELD_REASONS;
+    $placeholders = implode(', ', array_fill(0, count($proved), '?'));
+    $dueSql = '`erasureSwitchOffDueAt` IS NOT NULL AND `erasureSwitchOffDueAt` <= UTC_TIMESTAMP() AND `erasureSwitchedOffAt` IS NULL' . $ownerSql;
+    $movableSql = " AND (`suspendedAt` IS NOT NULL OR COALESCE(`disabledReason`, '') IN ('abuse', 'admin') OR (`syncState` <> 'pending' "
+        . "AND NOT (`syncState` = 'unconfirmed' AND COALESCE(`lastSyncError`, '') NOT IN (" . $placeholders . '))))';
+
+    try {
+        $stmt = dbQuery(
+            'SELECT `redirectID`, `ownerUserID` FROM `tblQRRedirects` WHERE ' . $dueSql . $movableSql . ' ORDER BY `erasureSwitchOffDueAt`, `redirectID` LIMIT ?',
+            $types . str_repeat('s', count($proved)) . 'i',
+            array_merge($parameters, $proved, [$batch])
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+
+        $countStmt = dbQuery('SELECT COUNT(*) AS `due` FROM `tblQRRedirects` WHERE ' . $dueSql, $types, $parameters);
+        $dueCount  = (int) $countStmt->get_result()->fetch_assoc()['due'];
+        $countStmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Codes of deleted accounts could not be read', get_class($e));
+        }
+        return $summary;
+    }
+
+    $summary['ok']    = true;
+    $summary['stuck'] = max(0, $dueCount - count($rows));
+    if ($rows === []) {
+        return $summary;
+    }
+
+    // 🏷️ May Go2My.Link be called by this run at all?
+    $go2Options = dynamicQrGo2Options($options);
+    $go2Problem = dynamicQrCronCopyProblem($options);
+    if ($go2Problem === '') {
+        $go2Problem = (string) go2mylinkSettingsFromOptions($go2Options)['problem'];
+    }
+    if ($go2Problem !== '') {
+        $summary['skipped'] = $go2Problem;
+    }
+
+    $stopAtFirstFailure = (isset($options['stopAtFirstFailure']) && $options['stopAtFirstFailure'] === true);
+
+    foreach ($rows as $row) {
+        $summary['looked']++;
+        $redirectId = (int) $row['redirectID'];
+        $ownerId    = null;
+        if ($row['ownerUserID'] !== null) {
+            $ownerId = (int) $row['ownerUserID'];
+        }
+
+        if ($ownerId !== null && !acquireDynamicCodeLimitLock($ownerId)) {
+            $summary['waiting']++;
+            continue;
+        }
+        try {
+            $step = dynamicQrApplyErasureSwitchOffLocked($redirectId, $go2Options, $go2Problem);
+        } catch (\Throwable $e) {
+            if (function_exists('logError')) {
+                logError('error', 'A code of a deleted account could not be switched off', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+            }
+            $step = ['outcome' => 'failed', 'reason' => 'crashed'];
+        } finally {
+            if ($ownerId !== null) {
+                releaseDynamicCodeLimitLock($ownerId);
+            }
+        }
+
+        if ($step['outcome'] === 'off') {
+            $summary['off']++;
+            if (function_exists('logActivity')) {
+                logActivity('dynamic_code_owner_gone_off', 'Switched off a dynamic code of a deleted account (decision 0050)', 'redirect', $redirectId, ['reason' => $step['reason']]);
+            }
+        } elseif ($step['outcome'] === 'waiting' || $step['outcome'] === 'not_due') {
+            $summary['waiting']++;
+        } elseif ($step['outcome'] === 'admin') {
+            $summary['admin']++;
+        } else {
+            $summary['failed']++;
+            if ($stopAtFirstFailure) {
+                break;
+            }
+        }
+    }
+
+    return $summary;
+}
+
+/**
+ * 🗒️ The switch-off step's summary as plain lines for the cron output
+ *    (counts and reason words only - never a code, an address or a
+ *    destination). PURE.
+ *
+ * @param array<string, mixed> $summary From dynamicQrApplyErasureSwitchOffs()
+ * @return array<int, string>
+ */
+function dynamicQrApplyErasureSwitchOffLines(array $summary): array
+{
+    if ($summary['ok'] !== true) {
+        return ['CueRCode deleted accounts: the codes to switch off could not be read (database problem, see the error log).'];
+    }
+
+    $lines = [];
+    if ($summary['skipped'] === 'copy_unknown' && ($summary['waiting'] > 0 || $summary['failed'] > 0)) {
+        $lines[] = 'CueRCode deleted accounts: ' . (int) $summary['waiting'] . ' code(s) still send people to their destinations and were NOT switched off, because this run did not say which copy of the site it is. Add CUERCODE_SITE_COPY=live (or alpha, or beta) in front of the cron command.';
+    } elseif ($summary['skipped'] !== '' && $summary['skipped'] !== 'upgrade_waiting' && ($summary['waiting'] > 0 || $summary['failed'] > 0)) {
+        $lines[] = 'CueRCode deleted accounts: ' . (int) $summary['waiting'] . ' code(s) were not switched off on Go2My.Link (' . $summary['skipped'] . ').';
+    }
+    if ($summary['looked'] > 0) {
+        $lines[] = 'CueRCode deleted accounts: looked at ' . (int) $summary['looked'] . ' code(s) due to be switched off: ' . (int) $summary['off'] . ' switched off, '
+            . (int) $summary['waiting'] . ' still waiting, ' . (int) $summary['admin'] . ' need an admin, ' . (int) $summary['failed'] . ' failed (tried again next run).';
+    }
+    if ($summary['stuck'] > 0) {
+        $lines[] = 'CueRCode deleted accounts: ' . (int) $summary['stuck'] . ' code(s) due to be switched off are waiting for the tidy step or an admin (see /admin/abuse/ and the daily email).';
+    }
+
+    return $lines;
+}
