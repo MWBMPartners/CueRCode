@@ -1295,7 +1295,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             API key; unlinks every SSO provider (Microsoft&nbsp;365, Google); and removes every
                             saved QR code from your library. Subscription and payment records are kept
                             (detached from your identity) for the legally-required financial/audit retention
-                            period - see <a href="/privacy#retention">Section&nbsp;7 of our Privacy Policy</a>.
+                            period - see <a href="/privacy#retention" class="alert-link">Section&nbsp;7 of our Privacy Policy</a>.
                         </p>
                         <?php if ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0) { ?>
                         <p class="mb-0 mt-2">

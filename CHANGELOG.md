@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Links and red text in dark mode, and the delete-warning link, meet WCAG 2.1 AA (#189, 2026-11-29)
+
+- **The cause was site-wide, not two links:** every link took the brand colour, 5.1:1 to 6.4:1 on white but only 3.1:1 on the dark background (2.0:1 to 2.6:1 in the colour-blind palettes). Links now use one link colour per theme and palette: the brand colour in light mode (unchanged) and a lighter tint of the same hue in dark mode - teal `#4fd1c5` (the brand accent), protanopia `#6cb6ff`, deuteranopia `#6cb4e8`, tritanopia `#f490d0` - each at least 5.3:1 on every dark page, card and alert background; hover goes lighter, never darker. Buttons and navigation keep their own colours.
+- The cookie notice link (forced to the brand colour) follows the dark link colour, and is underlined. Red text (`.text-danger`, for example the "Delete my account" heading, 3.4:1) uses Bootstrap's lighter "emphasis" red in dark mode (6.4:1). The "Section 7" link in the delete warning uses the alert's own link colour (7.2:1 light, 10.8:1 dark; it was 4.1:1).
+- Checked in headless Microsoft Edge with every outside address blocked: My dynamic codes, the account page, privacy, terms, the home page, `/admin/trust/` (two members), `/admin/abuse/` and `/admin/settings/`, at 320, 375, 768, 1024, 1366 and 1920 px in light and dark, and in the three colour-blind palettes at 1366 px in both (162 page views): every visible piece of text at 4.5:1 or more (3:1 for large text), no page wider than the screen, no broken pictures, no script errors. Guarded by `tests/test_accessibility.php`.
+
 ### Fixed - "Download my data" includes dynamic QR codes (#188, 2026-11-29)
 
 - The account data download (`GET /api/v1/account/export`, "Download my data" on the account page) now has `dynamic_qr_codes`: every dynamic code the member owns, including ones never made, each as the API shows it to its owner (state, short address, destination and the earlier one, switched on or off, any change still waiting for its safety check), with when it was suspended, its total scans and any account-deletion choice. Never included: internal notes and counters, an administrator's suspension wording, or anything about the people who scanned or reported a code.

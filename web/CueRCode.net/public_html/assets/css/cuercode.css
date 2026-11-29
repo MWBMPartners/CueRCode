@@ -96,15 +96,21 @@ main {
 }
 
 /**
- * 🔗 Links inherit the brand primary colour by default.
+ * 🔗 Links use the brand colour (--cuercode-link-color), which is the brand
+ * primary on light backgrounds (5.1:1 to 6.4:1 on white in the normal and
+ * the three colour-blind palettes). #189: on the DARK background the primary
+ * is too dark (2.0:1 to 3.1:1), so dark mode sets a lighter tint of the same
+ * hue for each palette (section 15 and the dark block below), every one at
+ * least 5.3:1 on the dark page, card and alert backgrounds. Kept as a
+ * variable so buttons and navigation links keep their own colours.
  */
 a {
-    color: var(--cuercode-primary);
+    color: var(--cuercode-link-color, var(--cuercode-primary));
     transition: var(--cuercode-transition);
 }
 
 a:hover {
-    color: var(--cuercode-primary-dark);
+    color: var(--cuercode-link-hover-color, var(--cuercode-primary-dark));
 }
 
 /**
@@ -1097,6 +1103,11 @@ footer a:hover {
  * @see https://getbootstrap.com/docs/5.3/customize/color-modes/
  */
 [data-bs-theme="dark"] {
+    /* 🔗 #189: links on the dark background - the brand accent (8.3:1 on
+       #212529, 7.1:1 on the card colour); hover goes lighter, never darker. */
+    --cuercode-link-color: var(--cuercode-accent);
+    --cuercode-link-hover-color: var(--bs-body-color, #dee2e6);
+
     /* 🖼️ Checkerboard pattern colours for dark mode */
     --cuercode-checker-light: #2a2a2a;
     --cuercode-checker-dark: #222222;
@@ -1351,6 +1362,24 @@ footer a:hover {
  * the original teal. The hue variables above are inherited unchanged.
  */
 [data-bs-theme="dark"][data-cuercode-cvd="protanopia"],
+[data-cuercode-cvd="protanopia"] [data-bs-theme="dark"] {
+    /* 🔗 #189: a light blue link (7.2:1 on #212529); the accent here is orange. */
+    --cuercode-link-color: #6cb6ff;
+}
+
+[data-bs-theme="dark"][data-cuercode-cvd="deuteranopia"],
+[data-cuercode-cvd="deuteranopia"] [data-bs-theme="dark"] {
+    /* 🔗 #189: a light blue link (6.9:1 on #212529). */
+    --cuercode-link-color: #6cb4e8;
+}
+
+[data-bs-theme="dark"][data-cuercode-cvd="tritanopia"],
+[data-cuercode-cvd="tritanopia"] [data-bs-theme="dark"] {
+    /* 🔗 #189: a light magenta link (7.2:1 on #212529); the accent here is teal. */
+    --cuercode-link-color: #f490d0;
+}
+
+[data-bs-theme="dark"][data-cuercode-cvd="protanopia"],
 [data-bs-theme="dark"][data-cuercode-cvd="deuteranopia"] {
     --cuercode-btn-hover-bg: rgba(0, 114, 224, 0.1);
     --cuercode-btn-active-bg: rgba(0, 114, 224, 0.16);
@@ -1466,6 +1495,31 @@ footer a:hover {
     background-color: var(--cuercode-primary-dark);
     border-color: var(--cuercode-primary-dark);
     color: #fff;
+}
+
+/**
+ * 🔗 #189: the banner's link is marked .text-cuercode-primary (the brand
+ * colour, forced), which on the dark background is only 2.0:1 to 3.1:1. In
+ * dark mode it takes the site's link colour instead (5.3:1 or more in every
+ * palette, see the "a" rule). It is always underlined, so it is never told
+ * apart from the text by colour alone.
+ */
+#cuercode-cookie-banner a {
+    text-decoration: underline;
+}
+
+[data-bs-theme="dark"] #cuercode-cookie-banner a.text-cuercode-primary {
+    color: var(--cuercode-link-color) !important;
+}
+
+/**
+ * 🔴 #189: Bootstrap's .text-danger keeps its strong red in dark mode, only
+ * 3.4:1 on the dark background (the "Delete my account" heading). Dark mode
+ * uses Bootstrap's own lighter "emphasis" red (6.4:1), as the outline
+ * buttons do.
+ */
+[data-bs-theme="dark"] .text-danger {
+    color: var(--bs-danger-text-emphasis) !important;
 }
 
 /**
