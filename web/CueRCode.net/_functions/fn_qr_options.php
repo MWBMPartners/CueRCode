@@ -450,12 +450,19 @@ function buildQROptions(array $customization): QROptions
         $options = new $optionsClass($optionsArray);
     } catch (\Throwable $e) {
         // ❌ QROptions creation failed - log and rethrow
+        // 🖼️ #195 M1: never an uploaded logo's picture in the error log.
+        $loggedCustomization = $customization;
+        if (function_exists('qrOptionsForStorage')) {
+            $loggedCustomization = qrOptionsForStorage($customization);
+        } else {
+            unset($loggedCustomization['logo'], $loggedCustomization['logo_data']);
+        }
         if (function_exists('logError')) {
             logError(
                 'error',
                 'QROptions creation failed',
                 $e->getMessage(),
-                ['customization' => $customization]
+                ['customization' => $loggedCustomization]
             );
         }
         throw new \RuntimeException('Failed to create QR code options: ' . $e->getMessage(), 0, $e);

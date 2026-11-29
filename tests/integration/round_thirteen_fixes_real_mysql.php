@@ -1,0 +1,516 @@
+<?php
+/**
+ * ==============================================================================
+ * 🧪 CueRCode - Real-database check: the round-thirteen check findings, fixed (#195)
+ * ==============================================================================
+ *
+ * Path: tests/integration/round_thirteen_fixes_real_mysql.php
+ *
+ * Proves, against a real MySQL or MariaDB server, the parts of the #195 fixes
+ * that need one (tests/test_round13_review_fixes.php has the rest):
+ *
+ *   A   set-up: install.sql, seed_data.sql and every upgrade (0019 included)
+ *   M1  upgrade 0019 cleans records made before (on this database engine),
+ *       and changes nothing the second time; a dynamic code drawn with an
+ *       uploaded logo leaves no copy of the logo's picture in the picture
+ *       records, before or after the account is deleted
+ *
+ * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
+ * stand-in answers in-process, and the link-safety check is a stand-in too.
+ *
+ * ⚠️ SAFETY: it creates and DROPS a whole database. It refuses to run (exit 2)
+ *    unless the database name starts with "cuercode_it_". Connection details
+ *    come only from CUERCODE_IT_DB_* environment variables.
+ *
+ * Run (see tests/README.md):
+ *     CUERCODE_IT_DB_HOST=127.0.0.1 CUERCODE_IT_DB_PORT=3306 \
+ *     CUERCODE_IT_DB_NAME=cuercode_it_round13 CUERCODE_IT_DB_USER=root CUERCODE_IT_DB_PASS= \
+ *       php tests/integration/round_thirteen_fixes_real_mysql.php
+ *
+ * Exit codes: 0 all passed | 1 a check failed or crashed | 2 refused.
+ *
+ * @package     CueRCode
+ * @subpackage  Tests
+ * @copyright   2025–2026 MWBM Partners Ltd
+ * @version     1.0.0
+ * @since       2026-11-29 (#195)
+ */
+
+if (PHP_SAPI !== 'cli') {
+    if (!headers_sent()) {
+        header('HTTP/1.1 403 Forbidden');
+    }
+    exit('Access denied.');
+}
+
+$r13SiteRoot = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'web' . DIRECTORY_SEPARATOR . 'CueRCode.net' . DIRECTORY_SEPARATOR;
+
+/**
+ * 🌍 One CUERCODE_IT_DB_* value ('' when unset).
+ *
+ * @param string $r13Key
+ * @return string
+ */
+function r13Env(string $r13Key): string
+{
+    $r13Value = getenv('CUERCODE_IT_DB_' . $r13Key);
+    if ($r13Value === false) {
+        return '';
+    }
+    return $r13Value;
+}
+
+/**
+ * 🔌 Define the database constants the site's start-up reads.
+ *
+ * @param string $r13DbName
+ * @param string $r13User   '' = the CUERCODE_IT_DB_USER account
+ * @param string $r13Pass
+ * @return void
+ */
+function r13DefineDatabase(string $r13DbName, string $r13User = '', string $r13Pass = ''): void
+{
+    $r13Port = r13Env('PORT');
+    if ($r13Port === '') {
+        $r13Port = '3306';
+    }
+    if ($r13User === '') {
+        $r13User = r13Env('USER');
+        $r13Pass = r13Env('PASS');
+    }
+    define('DB_HOST', r13Env('HOST'));
+    define('DB_PORT', (int) $r13Port);
+    define('DB_USER', $r13User);
+    define('DB_PASS', $r13Pass);
+    define('DB_NAME', $r13DbName);
+    $r13EncryptionKey = getenv('CUERCODE_IT_ENCRYPTION_KEY');
+    if ($r13EncryptionKey === false || $r13EncryptionKey === '') {
+        $r13EncryptionKey = str_repeat('ab', 16);
+    }
+    define('ENCRYPTION_KEY', $r13EncryptionKey);
+}
+
+// ==============================================================================
+// 🎭 A scripted Go2My.Link, in-process (answers in Go2My.Link's own shapes)
+// ==============================================================================
+$GLOBALS['r13Fake'] = ['links' => [], 'modes' => [], 'requests' => [], 'onCreate' => null];
+
+/**
+ * 🎭 The transport fn_go2mylink.php calls instead of the network.
+ *
+ * @param array $r13Request From go2mylinkBuildRequest()
+ * @param int   $r13Timeout
+ * @return array A transport reply
+ */
+function r13FakeTransport(array $r13Request, int $r13Timeout): array
+{
+    $r13Fake   = &$GLOBALS['r13Fake'];
+    $r13Route  = substr((string) $r13Request['url'], strlen('https://go2my.test/api/v1/'));
+    $r13Method = (string) $r13Request['method'];
+    $r13Fake['requests'][] = $r13Method . ' ' . $r13Route;
+
+    $r13Json = static function (int $r13Status, array $r13Body): array {
+        return ['ok' => true, 'status' => $r13Status, 'body' => (string) json_encode($r13Body), 'retryAfter' => 0, 'errno' => 0, 'tooLarge' => false, 'sent' => true];
+    };
+    $r13Err = static function (int $r13Status, string $r13Message) use ($r13Json): array {
+        return $r13Json($r13Status, ['status' => 'error', 'error' => ['code' => $r13Status, 'message' => $r13Message, 'field' => null]]);
+    };
+    $r13Row = static function (array $r13Link): array {
+        return ['short_code' => $r13Link['code'], 'destination_url' => $r13Link['destination'], 'title' => null, 'is_active' => true, 'click_count' => 0,
+                'created_at' => '2026-11-29 10:00:00', 'updated_at' => '2026-11-29 10:00:00', 'start_date' => null, 'end_date' => null, 'qr_code_external_uuid' => $r13Link['uuid']];
+    };
+
+    $r13Body = json_decode((string) $r13Request['body'], true);
+    $r13Code = '';
+    if (preg_match('#^urls/([A-Za-z0-9_-]+)$#', $r13Route, $r13Match) === 1) {
+        $r13Code = strtolower($r13Match[1]);
+    }
+
+    if ($r13Method === 'POST' && $r13Route === 'urls') {
+        if (in_array('rejectCreate', $r13Fake['modes'], true)) {
+            return $r13Err(422, 'That destination is not permitted.');
+        }
+        $r13New = (string) $r13Body['custom_code'];
+        $r13Fake['links'][strtolower($r13New)] = ['code' => $r13New, 'destination' => (string) $r13Body['destination_url'], 'uuid' => strtolower((string) $r13Body['qr_external_uuid'])];
+        // ⏱️ Something that happens while the create is with Go2My.Link (L1).
+        if (is_callable($r13Fake['onCreate'])) {
+            ($r13Fake['onCreate'])();
+            $r13Fake['onCreate'] = null;
+        }
+        return $r13Json(201, ['status' => 'success', 'data' => ['short_code' => $r13New, 'short_url' => 'https://QRmy.Link/' . $r13New, 'qr_code_external_uuid' => strtolower((string) $r13Body['qr_external_uuid'])]]);
+    }
+    if ($r13Method === 'GET' && $r13Code !== '') {
+        if (!isset($r13Fake['links'][$r13Code])) {
+            return $r13Err(404, 'No such short URL in this account.');
+        }
+        return $r13Json(200, ['status' => 'success', 'data' => $r13Row($r13Fake['links'][$r13Code])]);
+    }
+    if ($r13Method === 'PUT' && $r13Code !== '') {
+        if (!isset($r13Fake['links'][$r13Code])) {
+            return $r13Err(404, 'No such short URL in this account.');
+        }
+        $r13Fake['links'][$r13Code]['destination'] = (string) $r13Body['destination_url'];
+        return $r13Json(200, ['status' => 'success', 'data' => $r13Row($r13Fake['links'][$r13Code])]);
+    }
+
+    return $r13Err(404, 'The requested endpoint does not exist.');
+}
+
+/**
+ * ⚙️ The options every flow is given here: the stand-ins' settings.
+ *
+ * @param array<string, mixed> $r13Extra
+ * @return array<string, mixed>
+ */
+function r13Options(array $r13Extra = []): array
+{
+    return array_merge([
+        'go2mylink' => [
+            'settings'  => [
+                'apiBaseUrl'    => 'https://go2my.test/api/v1',
+                'apiKey'        => 'g2ml_ItTestAb_' . str_repeat('k', 43),
+                'keyUnreadable' => false,
+                'timeout'       => 2,
+                'shortLinkBase' => 'https://QRmy.Link',
+                'problem'       => '',
+            ],
+            'transport' => 'r13FakeTransport',
+            'logger'    => static function (string $r13Line): void {
+            },
+        ],
+        'linkSafety' => [
+            'settings'  => ['providers' => ['webrisk' => ['key' => 'AIzaItTestKey' . str_repeat('s', 26), 'unreadable' => false]], 'timeout' => 2, 'listProblem' => ''],
+            'transport' => static function (array $r13Request, int $r13Timeout): array {
+                return ['ok' => true, 'status' => 200, 'body' => '{}', 'errno' => 0, 'sent' => true];
+            },
+            'cache'     => static function (string $r13Url): ?array {
+                return null;
+            },
+        ],
+        'commandLine' => false,
+    ], $r13Extra);
+}
+
+$r13Arguments = array_slice($argv, 1);
+
+// ==============================================================================
+// 👶 CHILD: delete an account (the choice is "switch_off")
+// php <this file> --child-erase <db> <userID> <name>
+// ==============================================================================
+if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-erase') {
+    if (!isset($r13Arguments[1], $r13Arguments[2], $r13Arguments[3]) || preg_match('/^cuercode_it_[a-z0-9_]+$/', $r13Arguments[1]) !== 1 || preg_match('/^[a-z0-9]+$/', $r13Arguments[3]) !== 1) {
+        exit(9);
+    }
+    r13DefineDatabase($r13Arguments[1]);
+    require_once $r13SiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+    require_once $r13SiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_account.php';
+    restore_error_handler();
+    restore_exception_handler();
+    $r13Child = eraseUserAccount((int) $r13Arguments[2], 'R13-pass-' . $r13Arguments[3], true, 'switch_off', r13Options(['go2mylink' => ['settings' => ['problem' => 'not_configured']]]));
+    echo '@@RESULT@@' . json_encode(['ok' => $r13Child['success'], 'errorCode' => $r13Child['errorCode']]) . PHP_EOL;
+    exit(0);
+}
+
+// ==============================================================================
+// 🛡️ Safety, then a fresh database
+// ==============================================================================
+$r13DbName = r13Env('NAME');
+if (preg_match('/^cuercode_it_[a-z0-9_]+$/', $r13DbName) !== 1 || strlen($r13DbName) > 56) {
+    fwrite(STDERR, 'Refusing to run: CUERCODE_IT_DB_NAME must start with "cuercode_it_" and be at most 56 characters (this script creates and drops a whole database).' . PHP_EOL);
+    exit(2);
+}
+if (r13Env('HOST') === '' || r13Env('USER') === '') {
+    fwrite(STDERR, 'Refusing to run: set CUERCODE_IT_DB_HOST and CUERCODE_IT_DB_USER.' . PHP_EOL);
+    exit(2);
+}
+$r13Port = r13Env('PORT');
+if ($r13Port === '') {
+    $r13Port = '3306';
+}
+
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+$r13Server   = null;
+$r13Deadline = microtime(true) + 120;
+$r13LastErr  = '';
+while ($r13Server === null && microtime(true) < $r13Deadline) {
+    try {
+        $r13Server = new \mysqli(r13Env('HOST'), r13Env('USER'), r13Env('PASS'), '', (int) $r13Port);
+    } catch (\Throwable $r13Error) {
+        $r13LastErr = $r13Error->getMessage();
+        usleep(500000);
+    }
+}
+if ($r13Server === null) {
+    fwrite(STDERR, 'Refusing: the test database server could not be reached (' . $r13LastErr . ').' . PHP_EOL);
+    exit(2);
+}
+echo 'Server: ' . $r13Server->server_info . PHP_EOL;
+
+$r13Server->query('DROP DATABASE IF EXISTS `' . $r13DbName . '`');
+$r13Server->query('CREATE DATABASE `' . $r13DbName . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+$r13Server->select_db($r13DbName);
+foreach (['install.sql', 'seed_data.sql'] as $r13SqlFile) {
+    $r13Server->multi_query((string) file_get_contents($r13SiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . $r13SqlFile));
+    do {
+        $r13Stored = $r13Server->store_result();
+        if ($r13Stored instanceof \mysqli_result) {
+            $r13Stored->free();
+        }
+    } while ($r13Server->more_results() && $r13Server->next_result());
+}
+
+$r13ErrorLog = tempnam(sys_get_temp_dir(), 'cuercode_it_r13_');
+ini_set('log_errors', '1');
+ini_set('error_log', (string) $r13ErrorLog);
+
+r13DefineDatabase($r13DbName);
+require_once $r13SiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+require_once $r13SiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_migrations.php';
+require_once $r13SiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_account.php';
+require_once $r13SiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+restore_error_handler();
+ini_set('display_errors', 'stderr');
+set_exception_handler(static function (\Throwable $r13Error): void {
+    fwrite(STDERR, 'Integration check crashed: ' . get_class($r13Error) . ': ' . $r13Error->getMessage() . ' at ' . $r13Error->getFile() . ':' . $r13Error->getLine() . PHP_EOL);
+    exit(1);
+});
+$_SERVER['REMOTE_ADDR']     = '203.0.113.61';
+$_SERVER['HTTP_USER_AGENT'] = 'integration-check';
+
+// ==============================================================================
+// 🧰 Helpers
+// ==============================================================================
+$GLOBALS['r13Failures'] = 0;
+$GLOBALS['r13Checks']   = 0;
+
+/**
+ * ✅ One check.
+ *
+ * @param bool   $r13Passed
+ * @param string $r13What
+ * @return void
+ */
+function r13Check(bool $r13Passed, string $r13What): void
+{
+    $GLOBALS['r13Checks']++;
+    if (!$r13Passed) {
+        $GLOBALS['r13Failures']++;
+        echo '    FAIL ' . $r13What . PHP_EOL;
+        return;
+    }
+    echo '    ok   ' . $r13What . PHP_EOL;
+}
+
+/**
+ * 🗄️ Rows from a query.
+ *
+ * @param string $r13Sql
+ * @param string $r13Types
+ * @param array  $r13Params
+ * @return array<int, array<string, mixed>>
+ */
+function r13Rows(string $r13Sql, string $r13Types = '', array $r13Params = []): array
+{
+    $r13Stmt = dbQuery($r13Sql, $r13Types, $r13Params);
+    $r13Out  = $r13Stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $r13Stmt->close();
+    return $r13Out;
+}
+
+/**
+ * 🗄️ Run a statement; the rows it changed.
+ *
+ * @param string $r13Sql
+ * @param string $r13Types
+ * @param array  $r13Params
+ * @return int
+ */
+function r13Exec(string $r13Sql, string $r13Types = '', array $r13Params = []): int
+{
+    $r13Stmt    = dbQuery($r13Sql, $r13Types, $r13Params);
+    $r13Changed = (int) $r13Stmt->affected_rows;
+    $r13Stmt->close();
+    return $r13Changed;
+}
+
+/**
+ * 👤 A new account with a confirmed email; returns its number.
+ *
+ * @param string $r13Name
+ * @return int
+ */
+function r13User(string $r13Name): int
+{
+    $r13Email = 'r13-' . $r13Name . '@r13.cuercode.invalid';
+    r13Exec(
+        "INSERT INTO `tblUsers` (`email`, `passwordHash`, `status`, `emailVerifiedAt`, `roleID`, `displayName`) VALUES (?, ?, 'active', '2026-11-01 09:00:00', 3, ?)",
+        'sss',
+        [$r13Email, password_hash('R13-pass-' . $r13Name, PASSWORD_DEFAULT), 'R13 ' . $r13Name]
+    );
+    return (int) r13Rows('SELECT `userID` FROM `tblUsers` WHERE `email` = ?', 's', [$r13Email])[0]['userID'];
+}
+
+/**
+ * 🔢 A setting, straight into the table (made when missing), and the cache forgotten.
+ *
+ * @param string $r13Key
+ * @param string $r13Value
+ * @return void
+ */
+function r13Setting(string $r13Key, string $r13Value): void
+{
+    r13Exec(
+        "INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settingType`, `isSensitive`, `isEditable`, `description`) VALUES ('general', ?, ?, 'string', 0, 1, 'integration test') "
+        . 'ON DUPLICATE KEY UPDATE `settingValue` = VALUES(`settingValue`)',
+        'ss',
+        [$r13Key, $r13Value]
+    );
+    clearConfigCache();
+}
+
+/**
+ * 🧾 Run a child of this script; what it answered after @@RESULT@@ (null when it crashed).
+ *
+ * @param array<int, string> $r13Args
+ * @return array<string, mixed>|null
+ */
+function r13Child(array $r13Args): ?array
+{
+    $r13Pipes = [];
+    $r13Proc  = proc_open(array_merge([PHP_BINARY, __FILE__], $r13Args), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $r13Pipes, null, getenv());
+    fclose($r13Pipes[0]);
+    $r13Out = (string) stream_get_contents($r13Pipes[1]);
+    $r13Err = (string) stream_get_contents($r13Pipes[2]);
+    fclose($r13Pipes[1]);
+    fclose($r13Pipes[2]);
+    proc_close($r13Proc);
+    $r13At = strrpos($r13Out, '@@RESULT@@');
+    if ($r13At === false) {
+        echo '    (child output: ' . substr(trim($r13Err . ' ' . $r13Out), 0, 400) . ')' . PHP_EOL;
+        return null;
+    }
+    $r13Answer = json_decode(trim(substr($r13Out, $r13At + 10)), true);
+    if (!is_array($r13Answer)) {
+        return null;
+    }
+    return $r13Answer;
+}
+
+/** @var string A small real PNG (16 x 16, red) as an uploaded logo's data address. */
+$r13LogoImage = imagecreatetruecolor(16, 16);
+imagefill($r13LogoImage, 0, 0, imagecolorallocate($r13LogoImage, 200, 20, 20));
+ob_start();
+imagepng($r13LogoImage);
+$r13LogoUri = 'data:image/png;base64,' . base64_encode((string) ob_get_clean());
+
+echo 'Connected. Nothing is sent to the real Go2My.Link or to Google.' . PHP_EOL;
+
+// ==============================================================================
+// A. Set-up
+// ==============================================================================
+echo PHP_EOL . 'A. Set-up' . PHP_EOL;
+$r13Upgrade = migrationRun(getDB(), 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+r13Check($r13Upgrade['status'] === 'ok', 'every database upgrade applied, 0019 included (' . (string) $r13Upgrade['status'] . ')');
+r13Check(dynamicQrMasterSwitchOn() === false, 'dynamic codes are switched OFF on a new install');
+r13Setting('site_url', 'https://cuercode.net');
+r13Setting('dynamic_redirect_base_url', 'https://QRmy.Link');
+r13Setting('dynamic_qr_enabled', '1');
+loadQRGenerationFunctions();
+
+// ==============================================================================
+// M1. Uploaded logos are not kept in the picture records
+// ==============================================================================
+echo PHP_EOL . 'M1. Uploaded logos are not kept in the picture records' . PHP_EOL;
+
+// 🧱 Records made before the fix, then upgrade 0019's own steps on this engine.
+$r13UrlType = (int) r13Rows("SELECT `typeID` FROM `tblQRCodeTypes` WHERE `typeName` = 'url' LIMIT 1")[0]['typeID'];
+$r13Before  = [
+    'upload'      => ['logo' => $r13LogoUri, 'logo_data' => $r13LogoUri, 'logo_mime' => 'image/png', 'fg_color' => '#112233'],
+    'markerCopy'  => ['logo' => 'upload', 'logo_data' => $r13LogoUri],
+    'siteLogo'    => ['logo' => 5, 'fg_color' => '#000000'],
+    'emoji'       => ['logo' => 'emoji:1f600'],
+    'none'        => ['fg_color' => '#000000'],
+];
+$r13BeforeIds = [];
+foreach ($r13Before as $r13Label => $r13Options) {
+    r13Exec(
+        "INSERT INTO `tblQRCodes` (`qrUUID`, `qrTypeID`, `qrPayload`, `qrOptions`, `qrOutputFormat`) VALUES (?, ?, 'https://example.com/old', ?, 'png')",
+        'sis',
+        [generateUUIDv4(), $r13UrlType, (string) json_encode($r13Options, JSON_UNESCAPED_SLASHES)]
+    );
+    $r13BeforeIds[$r13Label] = (int) getDB()->insert_id;
+}
+$r13UpgradeFile = $r13SiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . 'migrations' . DIRECTORY_SEPARATOR . '0019_forget_uploaded_logo_pictures.php';
+$r13Steps       = [];
+if (is_file($r13UpgradeFile)) {
+    $r13Steps = (require $r13UpgradeFile)['steps'];
+}
+$r13Changed = [];
+foreach ($r13Steps as $r13Step) {
+    $r13Changed[] = r13Exec((string) $r13Step['sql']);
+}
+r13Check($r13Changed === [1, 1], 'upgrade 0019: step 1 changed the record whose logo was a picture, step 2 the one with only a second copy (' . json_encode($r13Changed) . ')');
+$r13After = [];
+foreach ($r13BeforeIds as $r13Label => $r13Id) {
+    // 🔤 MySQL keeps JSON keys in its own order; compare them sorted.
+    $r13After[$r13Label] = json_decode((string) r13Rows('SELECT `qrOptions` FROM `tblQRCodes` WHERE `qrID` = ?', 'i', [$r13Id])[0]['qrOptions'], true);
+    ksort($r13After[$r13Label]);
+    ksort($r13Before[$r13Label]);
+}
+r13Check($r13After['upload'] === ['fg_color' => '#112233', 'logo' => 'upload', 'logo_mime' => 'image/png'], 'upgrade 0019: the picture became the word "upload", the second copy went, the rest is unchanged');
+r13Check($r13After['markerCopy'] === ['logo' => 'upload'], 'upgrade 0019: a second copy beside the word "upload" went');
+r13Check($r13After['siteLogo'] === $r13Before['siteLogo'] && $r13After['emoji'] === $r13Before['emoji'] && $r13After['none'] === $r13Before['none'], 'upgrade 0019: the site\'s own logo, an emoji and no logo are untouched');
+$r13Again = [];
+foreach ($r13Steps as $r13Step) {
+    $r13Again[] = r13Exec((string) $r13Step['sql']);
+}
+r13Check($r13Again === [0, 0], 'upgrade 0019 run again changes nothing (' . json_encode($r13Again) . ')');
+
+// 🔗 A dynamic code drawn with an uploaded logo, then the account deleted.
+$r13Mia   = r13User('mia');
+$r13Style = dynamicQrStyleCheck(['logo' => 'upload', 'logo_data' => $r13LogoUri, 'logo_mime' => 'image/png', 'logo_size_pct' => 20, 'fg_color' => '#1a1a6e'], 'png');
+r13Check($r13Style['ok'] === true, 'a style with an uploaded logo passes the dynamic-code checks');
+$r13Made = createDynamicRedirectForOwner($r13Mia, 'https://example.com/m1', r13Options(['style' => $r13Style['style']]));
+r13Check($r13Made['ok'] === true, 'the dynamic code is made (' . (string) $r13Made['errorCode'] . ')');
+$r13Picture = ['success' => false];
+if ($r13Made['ok'] === true) {
+    $r13Picture = dynamicQrDrawPicture($r13Made['row'], $r13Style['customization']);
+}
+r13Check($r13Picture['success'] === true, 'its picture is drawn, with the logo');
+$r13Held = r13Rows("SELECT COUNT(*) AS `c` FROM `tblQRCodes` WHERE `qrOptions` LIKE '%data:image%' AND `qrID` NOT IN (" . implode(', ', $r13BeforeIds) . ')');
+r13Check((int) $r13Held[0]['c'] === 0, 'no picture record holds a copy of the uploaded logo\'s picture');
+$r13PictureRow = r13Rows('SELECT `q`.`qrOptions` FROM `tblQRCodes` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`qrID` = `q`.`qrID` WHERE `r`.`ownerUserID` = ?', 'i', [$r13Mia]);
+$r13PictureOptions = [];
+if (count($r13PictureRow) === 1) {
+    $r13PictureOptions = json_decode((string) $r13PictureRow[0]['qrOptions'], true);
+}
+r13Check(is_array($r13PictureOptions) && isset($r13PictureOptions['logo']) && $r13PictureOptions['logo'] === 'upload' && !isset($r13PictureOptions['logo_data']), 'the picture record says an uploaded logo was used, and holds no copy of it');
+$r13Erased = r13Child(['--child-erase', $r13DbName, (string) $r13Mia, 'mia']);
+r13Check(is_array($r13Erased) && $r13Erased['ok'] === true, 'Mia deletes her account');
+$r13Left = r13Rows(
+    "SELECT (SELECT COUNT(*) FROM `tblQRCodes` WHERE `qrOptions` LIKE '%data:image%' AND `qrID` NOT IN (" . implode(', ', $r13BeforeIds) . ")) AS `pictures`, "
+    . "(SELECT COUNT(*) FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `styleJSON` IS NOT NULL) AS `styles`",
+    'i',
+    [$r13Mia]
+);
+r13Check((int) $r13Left[0]['pictures'] === 0 && (int) $r13Left[0]['styles'] === 0, 'after the deletion no copy of her logo is left anywhere (pictures ' . $r13Left[0]['pictures'] . ', styles ' . $r13Left[0]['styles'] . ')');
+
+// ==============================================================================
+// 🏁 The end
+// ==============================================================================
+$r13Server->query('DROP DATABASE IF EXISTS `' . $r13DbName . '`');
+$r13Server->close();
+$r13Logged = '';
+if (is_string($r13ErrorLog) && is_file($r13ErrorLog)) {
+    $r13Logged = (string) file_get_contents($r13ErrorLog);
+    @unlink($r13ErrorLog);
+}
+r13Check(!str_contains($r13Logged, 'Deprecated') && !str_contains($r13Logged, 'Fatal'), 'nothing deprecated or fatal reached the PHP error log');
+
+echo PHP_EOL . $GLOBALS['r13Checks'] . ' checks. ';
+if ($GLOBALS['r13Failures'] === 0) {
+    echo 'ALL CHECKS PASSED' . PHP_EOL;
+    exit(0);
+}
+echo $GLOBALS['r13Failures'] . ' CHECK(S) FAILED' . PHP_EOL;
+exit(1);

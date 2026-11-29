@@ -610,6 +610,30 @@ function releaseSaveLimitLock(int $userId): void
 }
 
 // ------------------------------------------------------------------------
+// 🖼️ qrPatchNeedsLogoAgain() - a restyle of a code made with an uploaded
+//    logo, without the logo (#195 M1)
+// ------------------------------------------------------------------------
+
+/**
+ * 🖼️ Does this merged PATCH customisation (the kept choices with the new
+ *    ones on top) still ask for the uploaded logo the record no longer holds
+ *    (#195 M1: a kept record says only "upload", qrOptionsForStorage())? Then
+ *    the new picture cannot be drawn as asked, and the PATCH is refused
+ *    (400 LOGO_NOT_KEPT) instead of silently leaving the logo out. PURE.
+ *
+ * @param array<string, mixed> $mergedRaw
+ * @return bool
+ */
+function qrPatchNeedsLogoAgain(array $mergedRaw): bool
+{
+    if (!isset($mergedRaw['logo']) || !is_string($mergedRaw['logo']) || strtolower(trim($mergedRaw['logo'])) !== 'upload') {
+        return false;
+    }
+
+    return !isset($mergedRaw['logo_data']) || !is_string($mergedRaw['logo_data']) || trim($mergedRaw['logo_data']) === '';
+}
+
+// ------------------------------------------------------------------------
 // 🎨 regenerateQrOutputForPatch() - Re-render an existing payload with new
 //    customisation (PATCH /qrcodes/{uuid} when "customization" is supplied)
 // ------------------------------------------------------------------------
@@ -1430,6 +1454,20 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         // object inherit the STORED value; only explicitly-supplied fields
         // change. Raw patch values take precedence over the stored ones.
         $mergedRaw     = array_merge($storedOptions, $requestBody['customization']);
+
+        // 🖼️ #195 M1: an uploaded logo's picture is not kept (the record says
+        //    only "upload"), so a new style for a code that had one needs the
+        //    logo sent again, or another logo, or none. Refused rather than
+        //    silently drawn without it.
+        if (qrPatchNeedsLogoAgain($mergedRaw)) {
+            errorResponse(
+                'This code was made with a logo you uploaded, and we do not keep uploaded logos. To change its style, send the logo again (logo "upload" with logo_data), choose another logo, or send logo as an empty value to draw it without one.',
+                400,
+                'LOGO_NOT_KEPT'
+            );
+            return;
+        }
+
         $customization = buildCustomizationFromRequest($mergedRaw);
 
         if (function_exists('applyAccessiblePreset')) {
@@ -1503,7 +1541,8 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             @unlink($oldPath);
         }
 
-        $newQrOptionsJson = json_encode($customization, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        // 🖼️ #195 M1: kept without an uploaded logo's picture.
+        $newQrOptionsJson = json_encode(qrOptionsForStorage($customization), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $newFormat        = $renderResult['fileExtension'];
         $newFilePath      = $savedPath;
         $newFileSize      = strlen($renderResult['output']);

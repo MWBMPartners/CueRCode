@@ -851,6 +851,42 @@ function generateUUIDv4(): string
 }
 
 // ==============================================================================
+// 🖼️ qrOptionsForStorage() - the customisation as it may be kept (#195 M1)
+// ==============================================================================
+
+/** @var string What a kept record says in place of an uploaded logo's picture (#195 M1). */
+if (!defined('CUERCODE_QR_UPLOADED_LOGO_MARKER')) {
+    define('CUERCODE_QR_UPLOADED_LOGO_MARKER', 'upload');
+}
+
+/**
+ * 🖼️ The customisation as it may be kept in a record (tblQRCodes.qrOptions,
+ *    or a log), WITHOUT the picture of an uploaded logo (#195 M1). An upload
+ *    arrives as a data address (data:image/...;base64,...) twice - as the
+ *    logo itself and as logo_data - and each copy can be about 2.7 MB. The
+ *    privacy notice (sections 2.3 and 7.2) promises an uploaded logo is not
+ *    kept beyond making the picture, so a kept record says only that an
+ *    uploaded logo was used ('logo' => 'upload'); its type (logo_mime) and
+ *    size stay. A logo of the site's own (a number) or an emoji is kept as it
+ *    is. PURE.
+ *
+ * @param array<string, mixed> $customization
+ * @return array<string, mixed>
+ */
+function qrOptionsForStorage(array $customization): array
+{
+    // 🧹 The second copy always goes.
+    unset($customization['logo_data']);
+
+    // 🏷️ The logo itself, when it is the picture, becomes the marker.
+    if (isset($customization['logo']) && is_string($customization['logo']) && str_starts_with(ltrim($customization['logo']), 'data:')) {
+        $customization['logo'] = CUERCODE_QR_UPLOADED_LOGO_MARKER;
+    }
+
+    return $customization;
+}
+
+// ==============================================================================
 // 🗄️ saveQRCodeRecord() - Save QR code record to database
 // ==============================================================================
 
@@ -885,9 +921,11 @@ function saveQRCodeRecord(
 
     try {
         // 📌 Encode customization as JSON for storage
+        // 🖼️ #195 M1: never with an uploaded logo's picture in it
+        //    (qrOptionsForStorage(), privacy notice 2.3 and 7.2).
         // @see https://www.php.net/manual/en/function.json-encode.php
         $customizationJson = json_encode(
-            $customization,
+            qrOptionsForStorage($customization),
             JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
         );
 
