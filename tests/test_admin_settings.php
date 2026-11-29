@@ -335,13 +335,13 @@ assertEquals(
         'link_safety_hits_retention_days',
         'no_script_route_password_per_day',
         'link_safety_timeout_seconds',
-        'abuse_report_ip_per_hour', 'abuse_report_emails_per_hour',
+        'abuse_report_ip_per_hour', 'abuse_report_emails_per_hour', 'abuse_report_network_per_hour', 'abuse_report_uncounted_per_hour',
         'trusted_proxy_ips',
         'verification_resend_min_gap_seconds', 'verification_resend_daily_cap', 'verification_resend_ip_per_hour',
         'password_reset_request_min_gap_seconds', 'password_reset_request_daily_cap', 'password_reset_request_ip_per_hour',
     ],
     $asOptionalKeys,
-    'only the two #179 log periods, the abuse-report period (decision 0046), the link-safety record period and waiting time (#168), the two abuse-report limits (#169), trusted_proxy_ips, the no-JavaScript route\'s per-account password checks (third-round review, Medium 1) and the six emailed-link limits may lack a seeded row'
+    'only the two #179 log periods, the abuse-report period (decision 0046), the link-safety record period and waiting time (#168), the four abuse-report limits (#169, #183), trusted_proxy_ips, the no-JavaScript route\'s per-account password checks (third-round review, Medium 1) and the six emailed-link limits may lack a seeded row'
 );
 assertEquals(11, count(adminSettingsSections()), 'there are eleven sections (plan §7.2, plus the website address section, #113 B9, dynamic QR codes, #165, and abuse reports, #169)');
 

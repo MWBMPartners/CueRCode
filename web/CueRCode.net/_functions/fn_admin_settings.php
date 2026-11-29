@@ -728,10 +728,24 @@ function adminSettingsRegistry(): array
     ]);
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_ABUSE_REPORT_EMAILS_PER_HOUR, 'section' => 'abuse', 'kind' => 'int', 'group' => 'abuse', 'type' => 'integer',
-        'label' => 'Most report emails to the abuse mailbox in an hour',
-        'help' => 'Whole number, 1 to 1000. The default is 30. A flood of reports cannot bury the mailbox: past this number reports are still kept, listed on /admin/abuse/ and counted in the daily email, but not emailed one by one.',
+        'label' => 'Most emails an hour about reports that do not count',
+        'help' => 'Whole number, 1 to 1000. The default is 30. Every report that passed the human check about a real code is always emailed. Reports that did not pass it, or name no code here, are emailed one by one only up to this number an hour; past it they are still kept, listed on /admin/abuse/ and counted in the daily email (#183), so a flood of them cannot bury the real ones.',
         'min' => 1, 'max' => 1000, 'rowOptional' => true, 'default' => 30,
         'description' => 'Abuse reports: the most report emails sent to the abuse mailbox in an hour (#169)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => 'abuse_report_network_per_hour', 'section' => 'abuse', 'kind' => 'int', 'group' => 'abuse', 'type' => 'integer',
+        'label' => 'Most reports from one network in an hour',
+        'help' => 'Whole number, 1 to 1000. The default is 10. A network is an IPv4 /24 or an IPv6 /48 (one person on one connection can hold thousands of IPv6 /64s), counted before the human check is asked (#183).',
+        'min' => 1, 'max' => 1000, 'rowOptional' => true, 'default' => 10,
+        'description' => 'Abuse reports: the most stored from one wider network (IPv4 /24, IPv6 /48) in an hour (#183)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => 'abuse_report_uncounted_per_hour', 'section' => 'abuse', 'kind' => 'int', 'group' => 'abuse', 'type' => 'integer',
+        'label' => 'Most reports that do not count, for the whole site, in an hour',
+        'help' => 'Whole number, 1 to 1000. The default is 30. Reports that did not pass the human check, or name no code here, are kept only up to this number an hour for the whole site; past it the reporter sees the same thank-you but the report is not kept (#183). Reports that passed the check about a real code are always kept.',
+        'min' => 1, 'max' => 1000, 'rowOptional' => true, 'default' => 30,
+        'description' => 'Abuse reports: the most kept site-wide in an hour that did not pass the human check or name no code here (#183)',
     ]);
 
     // ----------------------------------------------------------------- 5. PayPal

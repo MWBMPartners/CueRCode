@@ -71,6 +71,12 @@ $arOther = abuseReportCheckInput(['code' => 'Ab3dE9x', 'category' => 'other', 'd
 assertTrue(!$arOther['ok'] && isset($arOther['errors']['details']), '"Something else" needs a few words');
 $arCtrl = abuseReportCheckInput(['code' => 'Ab3dE9x', 'category' => 'scam', 'details' => "bad\x07bell"]);
 assertTrue(!$arCtrl['ok'] && isset($arCtrl['errors']['details']), 'control characters are refused');
+foreach (["\u{202E}gnp.exe" => 'right-to-left override', "a\u{200B}b" => 'zero-width space', "line\u{2028}sep" => 'line separator', "\u{2066}isolate" => 'isolate'] as $arInvisible => $arWhat) {
+    $arBidi = abuseReportCheckInput(['code' => 'Ab3dE9x', 'category' => 'scam', 'details' => $arInvisible]);
+    assertTrue(!$arBidi['ok'] && isset($arBidi['errors']['details']), '#183 Info 1: a description with an invisible or text-reversing character (' . $arWhat . ') is refused, as in suspension notes');
+}
+assertTrue(abuseReportCheckInput(['code' => 'Ab3dE9x', 'category' => 'scam', 'details' => "Two lines\nand émojis 🙂"])['ok'], '...while line breaks, accents and emoji are fine');
+assertEquals('It sent me to https[:]//evil[.]example/login and www[.]bad-site[.]co[.]uk, e.g. 3.5 times', abuseReportDefangText('It sent me to https://evil.example/login and www.bad-site.co.uk, e.g. 3.5 times'), '#183 Info 2: addresses in what a reporter wrote are written so a mail program does not turn them into links');
 $arArray = abuseReportCheckInput(['code' => ['x'], 'category' => ['phishing']]);
 assertTrue(!$arArray['ok'] && isset($arArray['errors']['code'], $arArray['errors']['category']), 'a field sent as a list is refused, never an error');
 
@@ -95,9 +101,9 @@ $arConfig = static function (array $arValues): callable {
         return $arDefault;
     };
 };
-assertEquals(['autoSuspendReports' => 3, 'windowHours' => 24, 'ipPerHour' => 5, 'emailsPerHour' => 30], abuseReportSettings($arConfig([])), 'defaults: 3 people in 24 hours (decision 0034), 5 reports an hour per address, 30 emails an hour');
-assertEquals(['autoSuspendReports' => 3, 'windowHours' => 24, 'ipPerHour' => 5, 'emailsPerHour' => 30], abuseReportSettings($arConfig(['abuse_auto_suspend_reports' => '0', 'abuse_auto_suspend_window_hours' => '721', 'abuse_report_ip_per_hour' => 'x', 'abuse_report_emails_per_hour' => '-1'])), 'a number outside its bounds means the default (0 can never switch the rule off or make it fire on nothing)');
-assertEquals(['autoSuspendReports' => 5, 'windowHours' => 48, 'ipPerHour' => 2, 'emailsPerHour' => 100], abuseReportSettings($arConfig(['abuse_auto_suspend_reports' => '5', 'abuse_auto_suspend_window_hours' => '48', 'abuse_report_ip_per_hour' => '2', 'abuse_report_emails_per_hour' => '100'])), 'an admin\'s numbers are used');
+assertEquals(['autoSuspendReports' => 3, 'windowHours' => 24, 'ipPerHour' => 5, 'emailsPerHour' => 30, 'networkPerHour' => 10, 'uncountedPerHour' => 30], abuseReportSettings($arConfig([])), 'defaults: 3 people in 24 hours (decision 0034), 5 reports an hour per address, 30 emails an hour, 10 reports an hour per network and 30 uncounted reports an hour site-wide (#183)');
+assertEquals(['autoSuspendReports' => 3, 'windowHours' => 24, 'ipPerHour' => 5, 'emailsPerHour' => 30, 'networkPerHour' => 10, 'uncountedPerHour' => 30], abuseReportSettings($arConfig(['abuse_auto_suspend_reports' => '0', 'abuse_auto_suspend_window_hours' => '721', 'abuse_report_ip_per_hour' => 'x', 'abuse_report_emails_per_hour' => '-1', 'abuse_report_network_per_hour' => '0', 'abuse_report_uncounted_per_hour' => '1001'])), 'a number outside its bounds means the default (0 can never switch the rule off or make it fire on nothing)');
+assertEquals(['autoSuspendReports' => 5, 'windowHours' => 48, 'ipPerHour' => 2, 'emailsPerHour' => 100, 'networkPerHour' => 20, 'uncountedPerHour' => 60], abuseReportSettings($arConfig(['abuse_auto_suspend_reports' => '5', 'abuse_auto_suspend_window_hours' => '48', 'abuse_report_ip_per_hour' => '2', 'abuse_report_emails_per_hour' => '100', 'abuse_report_network_per_hour' => '20', 'abuse_report_uncounted_per_hour' => '60'])), 'an admin\'s numbers are used');
 
 // ==============================================================================
 // ✅ Section 6: the human check's wording for the report form
@@ -116,7 +122,9 @@ $arPage = substr($arPageFile, (int) strpos($arPageFile, '$reportStarted  = hrtim
 $arCsrf  = strpos($arPage, 'validateCSRFToken(');
 $arShape = strpos($arPage, 'abuseReportCheckInput($_POST)');
 $arRate  = strpos($arPage, 'abuseReportRateAllowed(');
+$arNet   = strpos($arPage, 'abuseReportNetworkRateAllowed(');
 $arHuman = strpos($arPage, 'humanCheckVerifyRequest(');
+assertTrue($arNet !== false && $arRate < $arNet && $arNet < $arHuman, '/report/: #183 Medium 6: the per-network limit (IPv4 /24, IPv6 /48) comes after the per-address one and before the human check');
 $arStore = strpos($arPage, 'abuseReportSubmit(');
 assertTrue($arCsrf !== false && $arShape !== false && $arRate !== false && $arHuman !== false && $arStore !== false && $arCsrf < $arRate && $arShape < $arRate && $arRate < $arHuman && $arHuman < $arStore, '/report/: the form token and the shapes, then the per-address limit, then the human check, and only then the report is stored');
 assertEquals(1, substr_count($arPage, 'Thank you. Your report has been received'), '/report/: there is ONE thank-you, whatever happened to the report');

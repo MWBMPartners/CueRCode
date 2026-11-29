@@ -752,6 +752,22 @@ foreach (['2001:db8:9:1::1', '2001:db8:9:1::2', '2001:db8:9:1::3', '2001:db8:9:1
 }
 daCheck($daH === [true, true, true, false, true], 'a limit of 3: three from one /64 pass, a 4th address in the SAME /64 is refused, another /64 passes (' . json_encode($daH) . ')');
 
+// 🌊 #183 Medium 6: one person cannot flood the reports.
+daCheck(abuseReportNetworkRateAllowed('198.51.100.99', 5) === true && abuseReportNetworkRateAllowed('198.51.100.99', 2) === false, 'the per-network limit counts the reports stored from the same /24 in the last hour (two from 198.51.100.0/24 so far: a limit of 2 refuses the next)');
+daCheck(abuseReportNetworkRateAllowed('2001:db8:5:ffff::1', 1) === false && abuseReportNetworkRateAllowed('2001:db8:99:1::1', 1) === true, '...and an IPv6 address counts as its /48: another /64 in a /48 that already sent one is refused at a limit of 1, a new /48 is not');
+$daJunkBefore = (int) daRows('SELECT COUNT(*) AS `c` FROM `tblAbuseReports` WHERE (`countedForSuspension` = 0 OR `redirectID` IS NULL) AND `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR)')[0]['c'];
+$daCapSettings = ['uncountedPerHour' => $daJunkBefore + 2, 'emailsPerHour' => $daJunkBefore + 1];
+$daBefore = daLastEmailId();
+$daFlood = [];
+for ($daI = 0; $daI < 4; $daI++) {
+    $daFlood[] = abuseReportSubmit(['code' => 'Fl' . $daI . 'Od9x', 'category' => 'scam', 'details' => 'Flood ' . $daI, 'email' => ''], ['ip' => '2001:db8:f' . $daI . ':1::1', 'counted' => false, 'settings' => $daCapSettings]);
+}
+daCheck($daFlood[0]['stored'] && $daFlood[1]['stored'] && !$daFlood[2]['stored'] && !$daFlood[3]['stored'], 'a site-wide hourly cap on reports that did not pass the human check or name no code here: past it they are not stored (' . ($daJunkBefore + 2) . ' an hour in this test)');
+$daFloodMail = daEmails('abuse@cuercode.net', $daBefore);
+daCheck(count($daFloodMail) === 1 && str_contains((string) $daFloodMail[0]['paramsJSON'], 'Flood 0'), '...and past the email limit (' . ($daJunkBefore + 1) . ') such reports are not emailed one by one (Low 7: the mailbox limit is tested)');
+$daReal = abuseReportSubmit(['code' => (string) daCode($daMenu)['shortCode'], 'category' => 'phishing', 'details' => 'A real one during the flood.', 'email' => ''], ['ip' => '2001:db8:fa:1::1', 'counted' => true, 'settings' => $daCapSettings]);
+daCheck($daReal['stored'] && count(daEmails('abuse@cuercode.net', $daBefore)) === 2, '...but a report that passed the human check about a real code is always stored AND emailed, so a flood cannot silence the mailbox');
+
 // ==============================================================================
 // I. Lifting a suspension
 // ==============================================================================
@@ -924,6 +940,43 @@ daCheck(str_contains($daPage['html'], 'Fake shop.') && str_contains($daPage['htm
 daCheck(!str_contains($daPage['html'], '<script>') && preg_match('/\son[a-z]+="/', $daPage['html']) === 0, '...no inline script or handler');
 $daLastJ = (int) daRows('SELECT COALESCE(MAX(`reportID`), 0) AS `m` FROM `tblAbuseReports` WHERE `redirectID` = ?', 'i', [(int) $daRowJ['redirectID']])[0]['m'];
 daCheck($daLastJ > 0 && str_contains($daPage['html'], 'name="seen_report" value="' . $daLastJ . '"'), '#183 Medium 2: each lift form sends the newest report the screen showed for that code (' . $daLastJ . ')');
+// 🌊 #183 Medium 6: the open reports, real codes first and grouped by code, then those about no code here.
+$daOpenList = abuseReportList(true, 500);
+$daKnownSeen = false;
+$daUnknownSeen = false;
+$daOrderOk = true;
+$daGroupsSeen = [];
+$daLastGroup = null;
+foreach ($daOpenList as $daOpenRow) {
+    $daGroup = $daOpenRow['redirectID'];
+    if ($daGroup === null) {
+        $daUnknownSeen = true;
+    } else {
+        $daKnownSeen = true;
+        if ($daUnknownSeen) {
+            $daOrderOk = false;
+        }
+    }
+    if ($daGroup !== $daLastGroup) {
+        if ($daGroup !== null && isset($daGroupsSeen[$daGroup])) {
+            $daOrderOk = false;
+        }
+        $daGroupsSeen[(string) $daGroup] = true;
+        $daLastGroup = $daGroup;
+    }
+}
+daCheck($daKnownSeen && $daUnknownSeen && $daOrderOk, 'the open reports list real codes first, each code\'s reports together, then reports about no code here');
+$daCounts = abuseReportOpenCounts();
+$daUnknownOpen = (int) daRows("SELECT COUNT(*) AS `c` FROM `tblAbuseReports` WHERE `status` IN ('new', 'reviewing') AND `redirectID` IS NULL")[0]['c'];
+daCheck(is_array($daCounts) && $daCounts['total'] === count($daOpenList) && $daCounts['unknown'] === $daUnknownOpen && $daUnknownOpen > 0, '...with the counts the screen pages by (' . json_encode($daCounts) . ')');
+daCheck(str_contains($daPage['html'], 'name="abuse_action" value="dismiss_unknown"') && str_contains($daPage['html'], 'Reports about codes that do not exist here'), '/admin/abuse/ shows the reports about unknown codes under their own heading, with a button to dismiss them all');
+$daPageTwo = $daRender(array_merge($daAdminReq, ['get' => ['page' => '2']]));
+daCheck($daPageTwo['exit'] === 0 && str_contains($daPageTwo['html'], 'Reports still open'), '...and takes a page number (paging)');
+$daBulkPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => ['csrf_token' => $daCsrf, 'abuse_action' => 'dismiss_unknown']]));
+$daUnknownLeft = (int) daRows("SELECT COUNT(*) AS `c` FROM `tblAbuseReports` WHERE `status` IN ('new', 'reviewing') AND `redirectID` IS NULL")[0]['c'];
+$daBulkAudit = daRows("SELECT `actorUserID`, `changesJSON` FROM `tblAdminAuditLog` WHERE `action` = 'abuse.report_bulk_dismiss'");
+daCheck($daUnknownLeft === 0 && count($daBulkAudit) === 1 && (int) $daBulkAudit[0]['actorUserID'] === $daAdmin && str_contains((string) $daBulkAudit[0]['changesJSON'], (string) $daUnknownOpen), 'one press (with a fresh password) dismisses every open report about an unknown code, recorded once in the admin change log with the number');
+daCheck((int) daRows("SELECT COUNT(*) AS `c` FROM `tblAbuseReports` WHERE `redirectID` IS NULL AND `status` = 'dismissed' AND (`handledAt` IS NULL OR `handledByUserID` IS NULL)")[0]['c'] === 0, '...each with its handled date and who (decision 0046: the 12 months start)');
 $daSuspendPost = ['csrf_token' => $daCsrf, 'abuse_action' => 'suspend', 'code' => 'QRmy.Link/' . $daCodeJ, 'reason' => 'Admin test: suspended from the screen'];
 $daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'reauth' => false, 'post' => $daSuspendPost]));
 daCheck(daCode($daCodeG)['suspendedAt'] === null && str_contains($daPage['html'], 'confirm your password'), 'suspending without a fresh password confirmation: nothing happens');

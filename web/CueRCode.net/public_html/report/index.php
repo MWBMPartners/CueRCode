@@ -15,8 +15,9 @@
  *     whether or not the code exists, wherever it leads and whatever happened
  *     to it: this page never reveals a code's existence or its destination.
  *   - Each visitor address may send only a few reports an hour (a Global
- *     Admin setting, 5 by default; an IPv6 address counts as its /64),
- *     counted BEFORE the human check is asked.
+ *     Admin setting, 5 by default; an IPv6 address counts as its /64), and
+ *     each wider network (an IPv4 /24, an IPv6 /48; 10 by default, #183)
+ *     only a few more, counted BEFORE the human check is asked.
  *   - The human check (#163, decision 0024) protects the form. A report that
  *     passed it counts towards the automatic suspension (3 different people in
  *     24 hours, decision 0034). WITHOUT JavaScript the check cannot run, so
@@ -83,6 +84,9 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST' &
         $reportProblem = 'Please check the highlighted answers.';
     } elseif (!abuseReportRateAllowed(getClientIP(), abuseReportSettings()['ipPerHour'])) {
         $reportProblem = 'Too many reports from your connection in the last hour. Please try again later, or email us instead (the address is below).';
+    } elseif (!abuseReportNetworkRateAllowed(getClientIP(), abuseReportSettings()['networkPerHour'])) {
+        // 🌐 #183 Medium 6: the wider network too (IPv4 /24, IPv6 /48).
+        $reportProblem = 'Too many reports from your network in the last hour. Please try again later, or email us instead (the address is below).';
     } else {
         // 🤖 The human check decides whether the report COUNTS automatically:
         //    only a real pass does (decision 0048, abuseReportCheckOutcome()).

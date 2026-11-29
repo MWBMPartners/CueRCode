@@ -161,6 +161,16 @@ if (!defined('CUERCODE_SETTING_ABUSE_REPORT_EMAILS_PER_HOUR')) {
     define('CUERCODE_SETTING_ABUSE_REPORT_EMAILS_PER_HOUR', 'abuse_report_emails_per_hour');
 }
 
+/** @var string tblSettings key - reports stored from one wider network (IPv4 /24, IPv6 /48) in an hour (no seeded row; #183 Medium 6). */
+if (!defined('CUERCODE_SETTING_ABUSE_REPORT_NETWORK_PER_HOUR')) {
+    define('CUERCODE_SETTING_ABUSE_REPORT_NETWORK_PER_HOUR', 'abuse_report_network_per_hour');
+}
+
+/** @var string tblSettings key - reports stored site-wide in an hour that did not pass the human check or name no code here (no seeded row; #183 Medium 6). */
+if (!defined('CUERCODE_SETTING_ABUSE_REPORT_UNCOUNTED_PER_HOUR')) {
+    define('CUERCODE_SETTING_ABUSE_REPORT_UNCOUNTED_PER_HOUR', 'abuse_report_uncounted_per_hour');
+}
+
 /** @var array<int, string> The words tblAbuseReports.status may hold. */
 if (!defined('CUERCODE_ABUSE_STATUSES')) {
     define('CUERCODE_ABUSE_STATUSES', ['new', 'reviewing', 'actioned', 'dismissed']);
@@ -238,6 +248,28 @@ function abuseReporterNetworkHash(string $ip, #[\SensitiveParameter] string $key
 }
 
 /**
+ * 🧯 What a reporter wrote, with every web address in it written so a mail
+ *    program does not turn it into a link ("defanged", #183 Info 2):
+ *    https[:]//evil[.]example/login, www[.]bad-site[.]co[.]uk. For the
+ *    abuse-mailbox email only; the stored text is unchanged. PURE.
+ *
+ * @param string $text
+ * @return string
+ */
+function abuseReportDefangText(string $text): string
+{
+    $text = (string) preg_replace('~\b([a-z][a-z0-9+.\-]*)://~i', '$1[:]//', $text);
+
+    return (string) preg_replace_callback(
+        '~\b(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\b~i',
+        static function (array $match): string {
+            return str_replace('.', '[.]', $match[0]);
+        },
+        $text
+    );
+}
+
+/**
  * 🔤 The short code in what a reporter typed: the code alone ("Ab3dE9x"),
  *    or the printed address ("QRmy.Link/Ab3dE9x", "https://alpha.qrmy.link/Ab3dE9x").
  *    '' when it is neither. PURE.
@@ -308,7 +340,10 @@ function abuseReportCheckInput(array $post): array
     }
 
     $details = trim(str_replace("\r\n", "\n", $text('details')));
-    if (preg_match('//u', $details) !== 1 || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $details) === 1) {
+    // 🔤 #183 Info 1: as for suspension notes, no invisible or text-reversing
+    //    characters (for example U+202E), which could make what an admin
+    //    reads differ from what was written. Line breaks are fine.
+    if (preg_match('//u', $details) !== 1 || preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $details) === 1 || preg_match('/[\p{Cf}\x{2028}\x{2029}]/u', $details) === 1) {
         $errors['details'] = 'The description contains characters that are not plain text.';
         $details = '';
     } elseif (mb_strlen($details, 'UTF-8') > CUERCODE_ABUSE_DETAILS_MAX) {
@@ -412,7 +447,7 @@ function abuseReportNumberSetting(callable $configGetter, string $key, int $defa
  *    reports and takedowns"), each within its bounds or its default.
  *
  * @param callable|null $configGetter Stand-in for getConfig() (tests)
- * @return array{autoSuspendReports: int, windowHours: int, ipPerHour: int, emailsPerHour: int}
+ * @return array{autoSuspendReports: int, windowHours: int, ipPerHour: int, emailsPerHour: int, networkPerHour: int, uncountedPerHour: int}
  */
 function abuseReportSettings(?callable $configGetter = null): array
 {
@@ -425,6 +460,8 @@ function abuseReportSettings(?callable $configGetter = null): array
         'windowHours'        => abuseReportNumberSetting($configGetter, 'abuse_auto_suspend_window_hours', 24, 1, 720),
         'ipPerHour'          => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_ABUSE_REPORT_IP_PER_HOUR, 5, 1, 100),
         'emailsPerHour'      => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_ABUSE_REPORT_EMAILS_PER_HOUR, 30, 1, 1000),
+        'networkPerHour'     => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_ABUSE_REPORT_NETWORK_PER_HOUR, 10, 1, 1000),
+        'uncountedPerHour'   => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_ABUSE_REPORT_UNCOUNTED_PER_HOUR, 30, 1, 1000),
     ];
 }
 
@@ -452,6 +489,69 @@ function abuseReportRateAllowed(string $ip, int $limit): bool
     }
 
     return authRecordThenCountLinkRequest($ip, CUERCODE_ABUSE_REPORT_ENDPOINT) <= $limit;
+}
+
+/**
+ * 🌐 May one more report be stored from this visitor's WIDER network (an
+ *    IPv4 /24, an IPv6 /48) this hour? Eighth-round review, Medium 6 (#183):
+ *    the per-address limit counts an IPv6 address as its /64, and one
+ *    ordinary /48 holds 65,536 of them, so the reports already stored from
+ *    the network in the last hour are counted too (by the keyed network
+ *    fingerprint; the address itself is never kept). Asked before the human
+ *    check. A count that cannot be read refuses (the safe direction).
+ *
+ * @param string $ip
+ * @param int    $limit abuse_report_network_per_hour (10 by default)
+ * @return bool
+ */
+function abuseReportNetworkRateAllowed(string $ip, int $limit): bool
+{
+    if (!function_exists('dbQuery')) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `recent` FROM `tblAbuseReports` WHERE `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR) AND `reporterNetworkHash` = ?',
+            's',
+            [abuseReporterNetworkHash($ip)]
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    return is_array($row) && (int) $row['recent'] < $limit;
+}
+
+/**
+ * 🧮 Reports stored site-wide in the last hour that did not pass the human
+ *    check or name no code here ("uncounted"), or PHP_INT_MAX when that
+ *    cannot be read (so the caps below then hold). Uses the createdAt index
+ *    (upgrade 0009).
+ *
+ * @return int
+ */
+function abuseReportUncountedLastHour(): int
+{
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `recent` FROM `tblAbuseReports` WHERE `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR) AND (`countedForSuspension` = 0 OR `redirectID` IS NULL)',
+            '',
+            []
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return PHP_INT_MAX;
+    }
+
+    if (!is_array($row)) {
+        return PHP_INT_MAX;
+    }
+
+    return (int) $row['recent'];
 }
 
 /**
@@ -502,6 +602,17 @@ function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context)
         $row = null;
     }
     $result['known'] = ($row !== null);
+
+    // 🌊 #183 Medium 6: a report that did not pass the human check, or names
+    //    no code here, is stored only within a site-wide hourly number, so a
+    //    flood of them cannot bury the real ones (or keep personal details
+    //    without end). A counted report about a real code is always stored.
+    if ((!$counted || $row === null) && abuseReportUncountedLastHour() >= (int) $settings['uncountedPerHour']) {
+        if (function_exists('humanCheckLogBounded') && function_exists('humanCheckStateLogDue')) {
+            humanCheckLogBounded(['logDue' => 'humanCheckStateLogDue'], 'log:abuse:uncounted_cap', 'warning', 'Abuse reports: the hourly number of reports without a passed human check (or about no code here) was reached; more are not stored this hour', 'limit: ' . (int) $settings['uncountedPerHour']);
+        }
+        return $result;
+    }
 
     // 💾 The report: the email encrypted, the address only as two keyed hashes.
     try {
@@ -628,9 +739,7 @@ function abuseReportEvaluate(int $redirectId, bool $mayCount, array $settings, #
 }
 
 /**
- * ✉️ The emails about one report: to the abuse mailbox (at most
- *    abuse_report_emails_per_hour an hour, so a flood cannot bury it; every
- *    report is still on /admin/abuse/ and in the daily email), and to the
+ * ✉️ The emails about one report: to the abuse mailbox, and to the
  *    code's owner for the FIRST report in the window only (never who sent it
  *    or what they wrote). Nothing is sent to the reporter, so the form can
  *    never be used to send email to someone else.
@@ -640,6 +749,14 @@ function abuseReportEvaluate(int $redirectId, bool $mayCount, array $settings, #
  * @param array      $result          From abuseReportSubmit()
  * @param bool       $counted
  * @param int        $reportsInWindow Reports about the code in the window, this one included
+ *
+ * The abuse mailbox gets EVERY report that passed the human check about a
+ * real code. Reports that did not pass it, or name no code here, are emailed
+ * only while fewer than abuse_report_emails_per_hour of them came in the
+ * last hour (eighth-round review, Medium 6, #183: a flood of them can no
+ * longer silence the real ones); every stored report is still on
+ * /admin/abuse/ and in the daily email.
+ *
  * @param array      $settings
  * @return void
  */
@@ -652,19 +769,15 @@ function abuseReportNotify(array $report, ?array $row, array $result, bool $coun
     $categories = abuseReportCategories();
     $categoryText = $categories[$report['category']];
 
-    // 📮 The abuse mailbox, within its hourly number.
-    $recent = 0;
-    try {
-        $recentStmt = dbQuery('SELECT COUNT(*) AS `recent` FROM `tblAbuseReports` WHERE `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR)', '', []);
-        $recentRow  = $recentStmt->get_result()->fetch_assoc();
-        $recentStmt->close();
-        $recent = (int) $recentRow['recent'];
-    } catch (\Throwable $e) {
-        $recent = PHP_INT_MAX;
+    // 📮 The abuse mailbox: every counted report about a real code; the
+    //    others within their hourly number (this one included).
+    $mayEmail = ($counted && $row !== null);
+    if (!$mayEmail) {
+        $mayEmail = (abuseReportUncountedLastHour() <= (int) $settings['emailsPerHour']);
     }
 
     $mailbox = dynamicQrAbuseMailbox();
-    if ($mailbox !== '' && $recent <= (int) $settings['emailsPerHour']) {
+    if ($mailbox !== '' && $mayEmail) {
         $lines = ['A report about the code "' . $report['code'] . '": ' . $categoryText . '.'];
         if ($row !== null) {
             $lines[] = 'It matches dynamic code ' . dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . '). Destination (written so it is not a link): ' . dynamicQrDefangUrl((string) $row['destinationURL']) . '.';
@@ -680,7 +793,8 @@ function abuseReportNotify(array $report, ?array $row, array $result, bool $coun
             $lines[] = 'With this report the code reached the limit for automatic suspension and has been suspended.';
         }
         if ($report['details'] !== '') {
-            $lines[] = 'What they wrote: ' . $report['details'];
+            // 🧯 #183 Info 2: any address in it is written so it is not a link.
+            $lines[] = 'What they wrote (addresses written so they are not links): ' . abuseReportDefangText($report['details']);
         }
         if ($report['email'] !== '') {
             $lines[] = 'Their email address, if you need to reply: ' . $report['email'];
@@ -708,31 +822,46 @@ function abuseReportNotify(array $report, ?array $row, array $result, bool $coun
 // ==============================================================================
 
 /**
- * 📋 Reports for the admin screen, newest first: those still open ("new" or
- *    "reviewing"), or those dealt with. The reporter's email is decrypted for
- *    the admin (it may be needed to reply); a removed one is empty.
+ * 📋 Reports for the admin screen: those still open ("new" or "reviewing"),
+ *    or those dealt with (newest first). Eighth-round review, Medium 6
+ *    (#183): the OPEN ones list reports about real codes first, each code's
+ *    reports together (the code with most open reports first, openForCode),
+ *    newest first within a code, and reports about no code here last, so a
+ *    flood of junk can never push a real report out of sight; with paging.
+ *    The reporter's email is decrypted for the admin (it may be needed to
+ *    reply); a removed one is empty.
  *
- * @param bool $open  True = still open; false = dealt with
+ * @param bool $open   True = still open; false = dealt with
  * @param int  $limit
+ * @param int  $offset For paging (open reports)
  * @return array<int, array<string, mixed>>|null Null when it cannot be read
  */
-function abuseReportList(bool $open, int $limit): ?array
+function abuseReportList(bool $open, int $limit, int $offset = 0): ?array
 {
     $statusSql = "`a`.`status` IN ('new', 'reviewing')";
+    $groupSql  = '';
+    $orderSql  = '`a`.`createdAt` DESC, `a`.`reportID` DESC';
     if (!$open) {
         $statusSql = "`a`.`status` IN ('actioned', 'dismissed')";
+    } else {
+        $groupSql = "LEFT JOIN (SELECT `redirectID`, COUNT(*) AS `openForCode` FROM `tblAbuseReports` WHERE `status` IN ('new', 'reviewing') AND `redirectID` IS NOT NULL GROUP BY `redirectID`) AS `g` ON `g`.`redirectID` = `a`.`redirectID` ";
+        $orderSql = '`a`.`redirectID` IS NULL, `g`.`openForCode` DESC, `a`.`redirectID`, `a`.`createdAt` DESC, `a`.`reportID` DESC';
+    }
+    $openForCodeSql = '0 AS `openForCode`';
+    if ($open) {
+        $openForCodeSql = 'COALESCE(`g`.`openForCode`, 0) AS `openForCode`';
     }
 
     try {
         $stmt = dbQuery(
             'SELECT `a`.`reportID`, `a`.`redirectID`, `a`.`shortCode`, `a`.`category`, `a`.`details`, `a`.`reporterEmailEncrypted`, `a`.`countedForSuspension`, '
             . '`a`.`status`, `a`.`handledAt`, `a`.`personalDetailsRemovedAt`, `a`.`createdAt`, `h`.`email` AS `handledByEmail`, '
-            . '`r`.`redirectUUID`, `r`.`shortCode` AS `matchedCode`, `r`.`ownerUserID`, `r`.`destinationURL`, `r`.`suspendedAt` '
+            . '`r`.`redirectUUID`, `r`.`shortCode` AS `matchedCode`, `r`.`ownerUserID`, `r`.`destinationURL`, `r`.`suspendedAt`, ' . $openForCodeSql . ' '
             . 'FROM `tblAbuseReports` AS `a` LEFT JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `a`.`redirectID` '
-            . 'LEFT JOIN `tblUsers` AS `h` ON `h`.`userID` = `a`.`handledByUserID` '
-            . 'WHERE ' . $statusSql . ' ORDER BY `a`.`createdAt` DESC, `a`.`reportID` DESC LIMIT ?',
-            'i',
-            [$limit]
+            . 'LEFT JOIN `tblUsers` AS `h` ON `h`.`userID` = `a`.`handledByUserID` ' . $groupSql
+            . 'WHERE ' . $statusSql . ' ORDER BY ' . $orderSql . ' LIMIT ? OFFSET ?',
+            'ii',
+            [$limit, max(0, $offset)]
         );
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
@@ -754,6 +883,88 @@ function abuseReportList(bool $open, int $limit): ?array
     }
 
     return $rows;
+}
+
+/**
+ * 🔢 How many reports are open, and how many of those name no code here
+ *    (for the admin screen's paging and its "dismiss them all" button).
+ *
+ * @return array{total: int, unknown: int}|null Null when it cannot be read
+ */
+function abuseReportOpenCounts(): ?array
+{
+    try {
+        $stmt = dbQuery(
+            "SELECT COUNT(*) AS `total`, COALESCE(SUM(CASE WHEN `redirectID` IS NULL THEN 1 ELSE 0 END), 0) AS `unknown` FROM `tblAbuseReports` WHERE `status` IN ('new', 'reviewing')",
+            '',
+            []
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return ['total' => (int) $row['total'], 'unknown' => (int) $row['unknown']];
+}
+
+/**
+ * 🧹 Dismiss EVERY open report that names no code here, in one go (an
+ *    admin, with a fresh password, checked by the page; eighth-round review,
+ *    Medium 6, #183): a flood of junk is cleared with one press. Each gets
+ *    its handled date (decision 0046: its personal details go 12 months
+ *    later). One row in the admin change log, with the number, in the same
+ *    transaction.
+ *
+ * @param array<string, mixed> $admin From requireGlobalAdminPage()
+ * @return array{ok: bool, message: string, count: int}
+ */
+function abuseReportDismissUnknown(array $admin): array
+{
+    if (!adminTableExists('tblAbuseReports') || !adminTableExists('tblAdminAuditLog')) {
+        return ['ok' => false, 'message' => 'Database upgrades are waiting, so nothing was changed.', 'count' => 0];
+    }
+
+    $adminUserId = 0;
+    if (isset($admin['userID']) && is_int($admin['userID'])) {
+        $adminUserId = $admin['userID'];
+    }
+    if (adminAccessDecision(['userID' => $adminUserId], adminLoadAccessRow($adminUserId)) !== 'admin') {
+        return ['ok' => false, 'message' => 'Only a Global Admin can change reports, so nothing was changed.', 'count' => 0];
+    }
+
+    try {
+        getDB()->begin_transaction();
+        $update = dbQuery(
+            "UPDATE `tblAbuseReports` SET `status` = 'dismissed', `handledByUserID` = ?, `handledAt` = UTC_TIMESTAMP() WHERE `redirectID` IS NULL AND `status` IN ('new', 'reviewing')",
+            'i',
+            [$adminUserId]
+        );
+        $count = (int) $update->affected_rows;
+        $update->close();
+
+        if ($count === 0) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => true, 'message' => 'There were no open reports about unknown codes, so nothing was changed.', 'count' => 0];
+        }
+        if (!adminAuditWrite(adminAuditEntryForAdmin($admin, 'abuse.report_bulk_dismiss', 'abuse_report', 'unknown_codes', 'success', ['dismissed' => ['old' => 0, 'new' => $count]]))) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => false, 'message' => 'This could not be recorded in the admin change log, so nothing was changed.', 'count' => 0];
+        }
+        getDB()->commit();
+    } catch (\Throwable $e) {
+        adminRollbackQuietly(getDB());
+        if (function_exists('logError')) {
+            logError('error', 'Reports about unknown codes could not be dismissed', get_class($e));
+        }
+        return ['ok' => false, 'message' => 'Not changed. Please try again.', 'count' => 0];
+    }
+
+    return ['ok' => true, 'message' => $count . ' open report(s) about codes that do not exist here were dismissed.', 'count' => $count];
 }
 
 /**

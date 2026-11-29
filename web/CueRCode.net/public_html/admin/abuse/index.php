@@ -8,7 +8,8 @@
  *
  * WHAT IT IS (plain English, WP4f #169):
  *   Anyone can report a dynamic QR code on /report/. Here a Global Admin can:
- *     - READ the reports still open (newest first): which code, what kind of
+ *     - READ the reports still open (real codes first, each code's reports
+ *       together, 50 a page; #183 Medium 6): which code, what kind of
  *       harm, what the reporter wrote, their email if they gave one, and
  *       whether they passed the human check (only those count towards the
  *       automatic suspension);
@@ -16,6 +17,8 @@
  *       dismissed - "actioned" and "dismissed" set its handled date, which
  *       starts the 12 months after which its personal details are removed
  *       (decision 0046);
+ *     - DISMISS, in one press, every open report about a code that does not
+ *       exist here (a flood of junk, #183 Medium 6);
  *     - SUSPEND a code by its short code, with a written reason;
  *     - LIFT a suspension, with a written reason (dynamicQrRestore(): the
  *       destination is checked again first, and Go2My.Link is changed first;
@@ -114,6 +117,15 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
             }
             $abuseMessages[] = ['type' => 'danger', 'text' => $abuseDone['message']];
         }
+    } elseif ($abuseAction === 'dismiss_unknown') {
+        // 🧹 #183 Medium 6: every open report about a code that does not exist here.
+        $abuseDone = abuseReportDismissUnknown($adminUser);
+        if ($abuseDone['ok'] === true) {
+            adminReauthTouch($adminUser);
+            adminFlashAdd('success', $abuseDone['message']);
+            adminRedirect('/admin/abuse/#reports');
+        }
+        $abuseMessages[] = ['type' => 'danger', 'text' => $abuseDone['message']];
     } elseif ($abuseAction === 'report_status') {
         $abuseReport = 0;
         if (isset($_POST['report']) && is_string($_POST['report']) && preg_match('/^[1-9][0-9]{0,18}$/D', $_POST['report']) === 1) {
@@ -142,8 +154,22 @@ $abuseReady = (adminTableExists('tblAbuseReports') && dynamicQrUpgrade0008Ready(
 $abuseOpen      = [];
 $abuseDealt     = [];
 $abuseSuspended = [];
+$abuseCounts    = ['total' => 0, 'unknown' => 0];
+// 📄 #183 Medium 6: the open reports a page at a time (real codes first).
+$abusePerPage   = 50;
+$abusePage      = 1;
+if (isset($_GET['page']) && is_string($_GET['page']) && preg_match('/^[1-9][0-9]{0,5}$/D', $_GET['page']) === 1) {
+    $abusePage = (int) $_GET['page'];
+}
+$abusePages = 1;
 if ($abuseReady) {
-    $abuseOpen      = abuseReportList(true, 100);
+    $abuseCountsRead = abuseReportOpenCounts();
+    if ($abuseCountsRead !== null) {
+        $abuseCounts = $abuseCountsRead;
+    }
+    $abusePages = max(1, (int) ceil($abuseCounts['total'] / $abusePerPage));
+    $abusePage  = min($abusePage, $abusePages);
+    $abuseOpen      = abuseReportList(true, $abusePerPage, ($abusePage - 1) * $abusePerPage);
     $abuseDealt     = abuseReportList(false, 30);
     $abuseSuspended = abuseSuspendedList(200);
 }
@@ -222,7 +248,21 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php } elseif ($abuseOpen === []) { ?>
                                 <p class="mb-0 text-body-secondary">No open reports.</p>
                             <?php } else { ?>
+                            <p class="small text-body-secondary">
+                                <?php echo (int) $abuseCounts['total']; ?> open report(s), reports about real codes first and each code's reports together.
+                                <?php if ($abusePages > 1) { ?>Page <?php echo (int) $abusePage; ?> of <?php echo (int) $abusePages; ?>.<?php } ?>
+                            </p>
+                            <?php if ($abuseCanEdit && $abuseCounts['unknown'] > 0) { ?>
+                            <form method="POST" action="/admin/abuse/" class="mb-3" novalidate>
+                                <?php echo csrfField(); ?>
+                                <input type="hidden" name="abuse_action" value="dismiss_unknown">
+                                <button type="submit" class="btn btn-outline-secondary btn-sm">
+                                    <i class="fa-solid fa-broom me-1" aria-hidden="true"></i> Dismiss all <?php echo (int) $abuseCounts['unknown']; ?> open report(s) about codes that do not exist here
+                                </button>
+                            </form>
+                            <?php } ?>
                             <ul class="list-unstyled mb-0">
+                                <?php $abuseGroup = false; ?>
                                 <?php foreach ($abuseOpen as $abuseRow) { ?>
                                 <?php
                                 $abuseCategoryText = (string) $abuseRow['category'];
@@ -230,6 +270,18 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     $abuseCategoryText = $abuseCategories[$abuseRow['category']];
                                 }
                                 ?>
+                                <?php if ($abuseGroup === false || $abuseGroup !== $abuseRow['redirectID']) { ?>
+                                <?php $abuseGroup = $abuseRow['redirectID']; ?>
+                                <li class="mt-2 mb-2">
+                                    <h3 class="h6 fw-bold mb-0 text-break">
+                                        <?php if ($abuseRow['redirectID'] === null) { ?>
+                                            Reports about codes that do not exist here
+                                        <?php } else { ?>
+                                            Code <code><?php echo adminEscape((string) $abuseRow['matchedCode']); ?></code>: <?php echo (int) $abuseRow['openForCode']; ?> open report(s)
+                                        <?php } ?>
+                                    </h3>
+                                </li>
+                                <?php } ?>
                                 <li class="border rounded p-3 mb-3">
                                     <p class="fw-semibold mb-1 text-break">
                                         Report #<?php echo (int) $abuseRow['reportID']; ?>: <?php echo adminEscape($abuseCategoryText); ?>
@@ -283,6 +335,19 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 </li>
                                 <?php } ?>
                             </ul>
+                            <?php if ($abusePages > 1) { ?>
+                            <nav aria-label="Open reports pages" class="mt-3">
+                                <ul class="pagination justify-content-center flex-wrap mb-0">
+                                    <?php if ($abusePage > 1) { ?>
+                                    <li class="page-item"><a class="page-link" href="/admin/abuse/?page=<?php echo (int) ($abusePage - 1); ?>#reports">Previous page</a></li>
+                                    <?php } ?>
+                                    <li class="page-item active"><span class="page-link" aria-current="page">Page <?php echo (int) $abusePage; ?> of <?php echo (int) $abusePages; ?></span></li>
+                                    <?php if ($abusePage < $abusePages) { ?>
+                                    <li class="page-item"><a class="page-link" href="/admin/abuse/?page=<?php echo (int) ($abusePage + 1); ?>#reports">Next page</a></li>
+                                    <?php } ?>
+                                </ul>
+                            </nav>
+                            <?php } ?>
                             <?php } ?>
                         </div>
                     </div>
