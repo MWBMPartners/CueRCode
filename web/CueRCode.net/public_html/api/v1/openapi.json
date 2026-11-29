@@ -6490,6 +6490,47 @@
                                 "items": {
                                     "$ref": "#/components/schemas/ApiKeyInfo"
                                 }
+                            },
+                            "dynamic_qr_codes": {
+                                "type": "array",
+                                "description": "#188: every dynamic QR code you own (including any that were never made, as failed), as GET /qrcodes/{uuid}/destination shows it, plus when it was suspended, its total scans and any account-deletion choice. No internal notes, no administrator's suspension wording, nothing about the people who scanned or reported it.",
+                                "items": {
+                                    "allOf": [
+                                        {
+                                            "$ref": "#/components/schemas/DynamicCode"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "properties": {
+                                                "suspended_at": {
+                                                    "type": "string",
+                                                    "format": "date-time",
+                                                    "nullable": true
+                                                },
+                                                "scan_total": {
+                                                    "type": "integer",
+                                                    "nullable": true,
+                                                    "description": "The total scans last counted by the link service (decision 0033); null until first counted."
+                                                },
+                                                "scan_total_at": {
+                                                    "type": "string",
+                                                    "format": "date-time",
+                                                    "nullable": true
+                                                },
+                                                "account_deletion_choice": {
+                                                    "type": "string",
+                                                    "nullable": true,
+                                                    "description": "Set only after the owner deleted the account (decision 0050): switch_off, keep_30_days, keep_90_days, keep_1_year or keep_forever."
+                                                },
+                                                "account_deletion_switch_off_at": {
+                                                    "type": "string",
+                                                    "format": "date-time",
+                                                    "nullable": true
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
                             }
                         }
                     },

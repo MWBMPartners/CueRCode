@@ -710,8 +710,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <li>
                                 <strong>Download my data</strong> (access &amp; portability) &mdash; produces
                                 an immediate, complete, machine-readable (JSON) copy of your profile, saved QR
-                                codes (including their content), active sessions, subscription and payment
-                                history, linked sign-in providers, and API keys. Secrets such as your password
+                                codes (including their content), dynamic QR codes (their short addresses,
+                                destinations, state, total scans and any change still waiting for its safety
+                                check), active sessions, subscription and payment history, linked sign-in
+                                providers, and API keys. Secrets such as your password
                                 hash, session tokens, SSO access/refresh tokens, and API key secrets are never
                                 included. Available to API/developer callers as
                                 <code>GET /api/v1/account/export</code> (see our

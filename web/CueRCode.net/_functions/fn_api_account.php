@@ -1437,6 +1437,12 @@ function handleAccountChangePassword(array $requestBody, array $auth): void
  *     NOT qrFilePath (an internal server filesystem path) and not the
  *     rendered image bytes themselves - the payload is enough to
  *     regenerate an identical image on request.
+ *   - Dynamic QR codes (#188): each as the API shows it to its owner
+ *     (dynamicQrMemberExportCodes(), fn_dynamic_qr_member.php): the short
+ *     address, destinations, state, total scans, any change waiting for its
+ *     safety check and any account-deletion choice - never internal notes,
+ *     an administrator's suspension wording, or anything about the people
+ *     who scanned or reported a code.
  *
  * @param int $userID The caller's own tblUsers.userID (already resolved
  *                     server-side by the handler - never a client-supplied value).
@@ -1448,7 +1454,8 @@ function handleAccountChangePassword(array $requestBody, array $auth): void
  *   sessions: array,
  *   subscriptions: array,
  *   linked_sso_providers: array,
- *   api_keys: array
+ *   api_keys: array,
+ *   dynamic_qr_codes: array
  * }
  *
  * @see handleAccountDataExport() - the HTTP handler that calls this
@@ -1467,6 +1474,7 @@ function collectAccountExportData(int $userID): array
         'subscriptions'        => [],
         'linked_sso_providers' => [],
         'api_keys'             => [],
+        'dynamic_qr_codes'     => [],
     ];
 
     if (!function_exists('dbQuery')) {
@@ -1688,6 +1696,15 @@ function collectAccountExportData(int $userID): array
     if (function_exists('listApiKeysForUser')) {
         $export['api_keys'] = listApiKeysForUser($userID);
     }
+
+    // ------------------------------------------------------------------
+    // 🔗 Dynamic QR codes (#188) - every code the member owns, as the API
+    // shows it to them (no internal notes, nobody else's details).
+    // ------------------------------------------------------------------
+    if (!function_exists('dynamicQrMemberExportCodes')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+    }
+    $export['dynamic_qr_codes'] = dynamicQrMemberExportCodes($userID);
 
     return $export;
 }

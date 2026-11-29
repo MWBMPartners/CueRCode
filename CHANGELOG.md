@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - "Download my data" includes dynamic QR codes (#188, 2026-11-29)
+
+- The account data download (`GET /api/v1/account/export`, "Download my data" on the account page) now has `dynamic_qr_codes`: every dynamic code the member owns, including ones never made, each as the API shows it to its owner (state, short address, destination and the earlier one, switched on or off, any change still waiting for its safety check), with when it was suspended, its total scans and any account-deletion choice. Never included: internal notes and counters, an administrator's suspension wording, or anything about the people who scanned or reported a code.
+- `openapi.json`, the privacy page (section 11), the account page and `README.md` list it. Tests: `tests/test_account_data.php` and section N of `tests/integration/link_checks_real_mysql.php` (8 checks, including that another member's codes and reporters' details never appear).
+
 ### Added - A daily cap on link-safety checks, a waiting queue, and trusted members (decisions 0051-0053, #185, 2026-11-29)
 
 Dynamic codes stay switched off by default. Database upgrade **0013** adds three tables (`tblLinkCheckUsage`, `tblLinkCheckQueue`, `tblLinkTrust`); nobody is trusted until a Global Admin says so.

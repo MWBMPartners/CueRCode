@@ -38,6 +38,8 @@
  *      details 90 days after they arrive (other reports are not touched)
  *   M  the real pages in child processes: /admin/trust/ (fresh password
  *      needed) and the member page's "waiting" notice
+ *   N  "Download my data" includes every dynamic code the member owns, with
+ *      nothing internal and nothing about anyone else (#188)
  *
  * Nothing is sent to Google, Go2My.Link or anywhere else: scripted stand-ins
  * answer in-process.
@@ -917,6 +919,32 @@ dynamicQrChangeForOwner($lcAmy, (string) lcCode($lcGlive)['redirectUUID'], ['des
 $lcPage = $lcRender(['page' => 'account/dynamic-codes', 'userID' => $lcAmy, 'token' => $lcAmyToken, 'method' => 'GET', 'get' => [], 'post' => [], 'reauth' => false, 'csrf' => $lcCsrf]);
 lcCheck(str_contains($lcPage, 'Waiting for its safety check') && str_contains($lcPage, 'A new destination is waiting for its safety check') && str_contains($lcPage, 'm-new-destination') && str_contains($lcPage, 'keeps sending people to its current destination'), 'the member page shows a new code "Waiting for its safety check" and a waiting change with the plain-words notice');
 lcCheck(!str_contains($lcPage, 'Fatal') && !str_contains($lcPage, 'Warning:'), '...with no errors');
+
+// ==============================================================================
+// N. "Download my data" includes the dynamic codes (#188)
+// ==============================================================================
+echo PHP_EOL . 'N. "Download my data" includes every dynamic code (#188)' . PHP_EOL;
+require_once $lcSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_account.php';
+lcExec("UPDATE `tblQRRedirects` SET `scanTotal` = 41, `scanTotalAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?", 'i', [$lcD]);
+lcExec("INSERT INTO `tblAbuseReports` (`redirectID`, `shortCode`, `category`, `details`, `reporterEmailEncrypted`, `reporterAddressHash`, `countedForSuspension`, `status`) VALUES (?, ?, 'scam', 'A reporter wrote this', ?, ?, 0, 'new')", 'isss', [$lcD, (string) lcCode($lcD)['shortCode'], encryptValue('reporter-n@example.org'), str_repeat('c', 64)]);
+lcExec("UPDATE `tblQRRedirects` SET `suspensionNote` = 'Admin note: internal wording' WHERE `redirectID` = ?", 'i', [$lcF]);
+$lcExport = collectAccountExportData($lcAmy);
+$lcAmyCodes = (int) lcRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `ownerUserID` = ?', 'i', [$lcAmy])[0]['c'];
+$lcByUuid = [];
+foreach ($lcExport['dynamic_qr_codes'] as $lcExported) {
+    $lcByUuid[(string) $lcExported['uuid']] = $lcExported;
+}
+lcCheck(count($lcExport['dynamic_qr_codes']) === $lcAmyCodes && $lcAmyCodes > 10, 'the export lists EVERY dynamic code Amy owns (' . $lcAmyCodes . '), including those never made');
+$lcExD = $lcByUuid[(string) lcCode($lcD)['redirectUUID']];
+lcCheck($lcExD['state'] === 'active' && $lcExD['short_url'] === 'https://QRmy.Link/' . lcCode($lcD)['shortCode'] && $lcExD['destination_url'] === 'https://example.com/d-newer' && $lcExD['previous_destination_url'] === 'https://example.com/d-old' && $lcExD['scan_total'] === 41, 'a working code: its state, short address, destination, earlier destination and total scans');
+lcCheck($lcByUuid[(string) lcCode($lcGlive)['redirectUUID']]['pending_check']['destination_url'] === 'https://example.com/m-new-destination', 'a change waiting for its safety check is in it');
+lcCheck($lcByUuid[(string) lcCode($lcGbad)['redirectUUID']]['state'] === 'failed', 'a code that was never made is in it, as "failed"');
+$lcExportText = (string) json_encode($lcExport);
+lcCheck(!str_contains($lcExportText, 'reporter-n@example.org') && !str_contains($lcExportText, 'A reporter wrote this') && !str_contains($lcExportText, str_repeat('c', 64)), 'nothing about the people who reported a code (their email, words or fingerprint)');
+lcCheck(!str_contains($lcExportText, 'lastSyncError') && !str_contains($lcExportText, 'link_check_refused') && !str_contains($lcExportText, 'reportsCountAfterID') && !str_contains($lcExportText, 'qrID'), 'no internal notes or counters');
+lcCheck(!str_contains($lcExportText, 'f-live') && !str_contains($lcExportText, 'bad-1.example'), 'none of another member\'s codes');
+$lcTiaExport = (string) json_encode(collectAccountExportData($lcTia));
+lcCheck(str_contains($lcTiaExport, 'f-live') && str_contains($lcTiaExport, '"suspended_at":"') && !str_contains($lcTiaExport, 'Admin note: internal wording'), 'a suspended code: when it was suspended, but never the administrator\'s wording');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

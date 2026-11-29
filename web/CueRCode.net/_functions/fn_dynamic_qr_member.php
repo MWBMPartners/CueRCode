@@ -211,6 +211,82 @@ function dynamicQrMemberListCodes(int $userId, int $limit, int $offset): ?array
 }
 
 /**
+ * 📤 Every dynamic code a member owns, for "Download my data" (#188,
+ *    collectAccountExportData(), fn_api_account.php): each as the API shows
+ *    it to its owner (dynamicQrPublicView(): state, short address, current
+ *    and earlier destination, switched on or off, and any change waiting for
+ *    its link-safety check, #185), plus when it was suspended, its total
+ *    scans (decision 0033) and, after an account deletion, the choice made
+ *    (decision 0050). Codes that were never made are included too, as
+ *    "failed". Never included: anything internal (sync notes, picture ids,
+ *    report counters), the wording of a suspension (an administrator's note),
+ *    and nothing about the people who scanned or reported a code. Scoped to
+ *    `ownerUserID = ?` only. An empty list when it cannot be read.
+ *
+ * @param int $userId Resolved server-side by the export handler (never from the request)
+ * @return array<int, array<string, mixed>>
+ */
+function dynamicQrMemberExportCodes(int $userId): array
+{
+    if (!function_exists('dbQuery')) {
+        return [];
+    }
+
+    // 📊 Columns added by later upgrades: NULL stands in until they exist.
+    $extra = ['NULL AS `scanTotal`', 'NULL AS `scanTotalAt`', 'NULL AS `erasureChoice`', 'NULL AS `erasureSwitchOffDueAt`'];
+    if (dynamicQrUpgrade0010Ready()) {
+        $extra[0] = '`scanTotal`';
+        $extra[1] = '`scanTotalAt`';
+    }
+    if (dynamicQrUpgrade0011Ready()) {
+        $extra[2] = '`erasureChoice`';
+        $extra[3] = '`erasureSwitchOffDueAt`';
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT ' . CUERCODE_DYNAMIC_ROW_COLUMNS . ', ' . implode(', ', $extra) . ' FROM `tblQRRedirects` WHERE `ownerUserID` = ? ORDER BY `createdAt`, `redirectID`',
+            'i',
+            [$userId]
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Account export: dynamic codes lookup failed', 'userID: ' . $userId . ' | ' . get_class($e));
+        }
+        return [];
+    }
+
+    if (!function_exists('linkCheckWaitingFor')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+    }
+    $waiting = linkCheckWaitingFor(array_map('intval', array_column($rows, 'redirectID')));
+
+    $codes = [];
+    foreach ($rows as $row) {
+        $entry = null;
+        if (isset($waiting[(int) $row['redirectID']])) {
+            $entry = $waiting[(int) $row['redirectID']];
+        }
+        $view = dynamicQrPublicView($row, $entry);
+
+        $scanTotal = null;
+        if ($row['scanTotal'] !== null) {
+            $scanTotal = (int) $row['scanTotal'];
+        }
+        $view['suspended_at']                 = $row['suspendedAt'];
+        $view['scan_total']                   = $scanTotal;
+        $view['scan_total_at']                = $row['scanTotalAt'];
+        $view['account_deletion_choice']      = $row['erasureChoice'];
+        $view['account_deletion_switch_off_at'] = $row['erasureSwitchOffDueAt'];
+        $codes[] = $view;
+    }
+
+    return $codes;
+}
+
+/**
  * 🚦 What the page may offer this member right now.
  *
  *   switchOn   - the master switch (dynamic_qr_enabled) is on;
