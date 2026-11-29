@@ -26,7 +26,9 @@
  *      decision 0053), and today's use of the daily cap is reported (#185).
  *      The per-member and per-code daily counts of earlier days (#193) are
  *      deleted (only today's is ever read), and so is each code's change
- *      history older than the undo limits look back over (decision 0059).
+ *      history older than the undo limits look back over (decision 0059);
+ *      closed entries of the link-check waiting list go after their keeping
+ *      period (7 days by default), and at once for deleted accounts (#193 L4).
  *      The re-check uses only its own share of the daily cap (decision 0052);
  *      when that is used up it stops, and the codes left are first the next day.
  *   3. The comparison with Go2My.Link (WP4g, #170, lead choice L5): every
@@ -184,6 +186,12 @@ if ($dailyPurged === null) {
 $dailyCountsPurged = linkCheckPurgeOldCounts();
 if ($dailyCountsPurged === null) {
     $dailyProblems[] = 'Daily link-check counts: the old ones could not be deleted (database problem, see the error log).';
+    $dailyExit = 3;
+}
+// 🧹 #193 L4: closed waiting-list entries after their keeping period, and at
+//    once for codes of deleted accounts.
+if (linkCheckPurgeClosedEntries() === null) {
+    $dailyProblems[] = 'Link-check waiting list: the closed entries could not be deleted (database problem, see the error log).';
     $dailyExit = 3;
 }
 // 🧹 Decision 0059: dynamic codes' change history older than any limit looks back.

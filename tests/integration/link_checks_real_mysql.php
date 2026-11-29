@@ -53,6 +53,8 @@
  *   V  #193 L3: a never-made code suspended then lifted waits for its check again
  *   W  #193 I1, I2: a lift's waiting check is nobody's failed link; a waiting
  *      change dropped for a suspended account is told to the member
+ *   X  #193 L4: finished waiting-list entries are deleted after 7 days, and a
+ *      deleted account's at once (live ones only once checked)
  *   U  decision 0059: one undo a code a day; the third undo within 30 days
  *      starts a 7-day cooling-off (switch-off, suspension, lift and deletion
  *      still act; a Global Admin can end it early); a queued undo counts;
@@ -917,7 +919,7 @@ getDB()->begin_transaction();
 dynamicQrMarkOwnerErased($lcBob, 'keep_forever', time());
 getDB()->commit();
 $lcQueueIb = lcQueue($lcIb);
-lcCheck($lcQueueIb[1]['status'] === 'cancelled' && $lcQueueIb[1]['lastReason'] === 'account_deleted' && $lcQueueIb[0]['status'] === 'waiting', 'deleting the account closes the waiting change, but the destination that already went live is STILL checked');
+lcCheck(count($lcQueueIb) === 1 && $lcQueueIb[0]['status'] === 'waiting' && (int) $lcQueueIb[0]['wentLive'] === 1, 'deleting the account closes the waiting change - and #193 L4 deletes it at once, address and all - but the destination that already went live is STILL checked');
 lcCheck(linkTrustRow('user', $lcBob) === null, '...and the trust is removed with the account');
 
 // ==============================================================================
@@ -1052,7 +1054,7 @@ $lcO1   = (int) $lcOut['row']['redirectID'];
 dynamicQrChangeForOwner($lcOwen, (string) lcCode($lcO2)['redirectUUID'], ['destination_url' => 'https://example.com/o-changed'], lcOptions());
 lcCheck(lcCode($lcO1)['syncState'] === 'unlinked' && lcQueue($lcO1)[0]['status'] === 'waiting' && lcQueue($lcO2)[0]['status'] === 'waiting' && lcRemote(lcCode($lcO2)) === 'https://example.com/o-live', 'setup: a new code and a change of Owen\'s are waiting for their check');
 $lcErase = eraseUserAccount($lcOwen, 'Lc-pass-owen', true, 'keep_forever', lcOptions());
-lcCheck($lcErase['success'] === true && lcQueue($lcO1)[0]['status'] === 'cancelled' && lcQueue($lcO2)[0]['status'] === 'cancelled', 'Owen deletes his account ("keep for ever"): what was waiting is cancelled');
+lcCheck($lcErase['success'] === true && lcQueue($lcO1) === [] && lcQueue($lcO2) === [], 'Owen deletes his account ("keep for ever"): what was waiting is cancelled and, #193 L4, its addresses are removed from the waiting list at once');
 // 🧮 The queue job had read both entries (and Owen's account) BEFORE the
 //    deletion and reaches its locked steps after it:
 $lcSafe = ['allowed' => true, 'deferred' => false, 'verdict' => 'safe', 'reason' => '', 'provider' => 'webrisk', 'threatTypes' => [], 'httpCode' => 200, 'errorCode' => '', 'message' => ''];
@@ -1413,6 +1415,34 @@ $lcWesMail = implode(' ', array_column(lcEmails('lc-wes@lc.cuercode.invalid', $l
 lcCheck(lcQueue($lcW2)[0]['status'] === 'cancelled' && lcRemote(lcCode($lcW2)) === 'https://example.com/w-live' && lcCode($lcW3)['syncState'] === 'failed', 'the member\'s account is suspended: the waiting change is dropped (the code is as it was) and the waiting new code is not made (it stops counting)');
 lcCheck(str_contains($lcWesMail, 'w-waiting') && str_contains($lcWesMail, 'w-new') && str_contains($lcWesMail, 'your account cannot change dynamic codes'), '...and the member is told about each, in plain words');
 lcExec("UPDATE `tblUsers` SET `status` = 'active' WHERE `userID` = ?", 'i', [$lcWes]);
+
+// ==============================================================================
+// X. Round twelve, Low 4 (#193): the waiting list keeps an address only while
+//    it waits (and a few days after, by a Global Admin setting), and nothing
+//    of a deleted account once it has been checked
+// ==============================================================================
+echo PHP_EOL . 'X. The waiting list does not keep addresses for ever (#193 L4)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+$lcClosedBefore = (int) lcRows("SELECT COUNT(*) AS `c` FROM `tblLinkCheckQueue` WHERE `status` <> 'waiting'")[0]['c'];
+lcExec("UPDATE `tblLinkCheckQueue` SET `decidedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 8 DAY) WHERE `status` <> 'waiting' AND `queueID` % 2 = 0");
+$lcOldClosed = (int) lcRows("SELECT COUNT(*) AS `c` FROM `tblLinkCheckQueue` WHERE `status` <> 'waiting' AND `decidedAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 7 DAY)")[0]['c'];
+$lcXena = lcUser('xena');
+adminLinkTrustChange($lcAdminRow, $lcXena, 'grant', 'Test: L4');
+lcSetUsage(10, 0);
+$lcX1 = (int) createDynamicRedirectForOwner($lcXena, 'https://example.com/x-live', lcOptions())['row']['redirectID'];
+lcCheck(lcQueue($lcX1)[0]['status'] === 'waiting' && (int) lcQueue($lcX1)[0]['wentLive'] === 1, 'setup: a trusted member\'s live link waits for its check');
+$lcPurged = linkCheckPurgeClosedEntries();
+$lcClosedAfter = (int) lcRows("SELECT COUNT(*) AS `c` FROM `tblLinkCheckQueue` WHERE `status` <> 'waiting'")[0]['c'];
+lcCheck($lcOldClosed > 0 && $lcPurged >= $lcOldClosed && $lcClosedAfter === $lcClosedBefore - $lcPurged && lcQueue($lcX1)[0]['status'] === 'waiting', 'the daily job deletes finished entries older than 7 days (' . $lcPurged . '), keeps the newer ones and never touches one still waiting');
+getDB()->begin_transaction();
+dynamicQrMarkOwnerErased($lcXena, 'keep_forever', time());
+getDB()->commit();
+lcCheck(count(lcQueue($lcX1)) === 1 && lcQueue($lcX1)[0]['status'] === 'waiting', 'the member deletes their account: their live link is still checked');
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions());
+lcCheck(lcQueue($lcX1)[0]['status'] === 'safe', '...it is checked');
+linkCheckPurgeClosedEntries();
+lcCheck(lcQueue($lcX1) === [] && (int) lcRows('SELECT COUNT(*) AS `c` FROM `tblLinkCheckQueue` WHERE `destinationURL` = ?', 's', ['https://example.com/x-live'])[0]['c'] === 0, '...and once it has been checked, the next daily run removes it at once (a deleted account keeps no waiting-list address)');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

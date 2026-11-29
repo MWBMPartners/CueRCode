@@ -528,6 +528,14 @@ function adminSettingsRegistry(): array
         'min' => 1, 'max' => 3650, 'rowOptional' => true, 'default' => CUERCODE_URL_REPUTATION_HITS_RETENTION_DAYS_DEFAULT,
         'description' => 'Days a record of a destination found harmful by the link-safety check is kept (#168)',
     ]);
+    // 🧹 #193 L4: the link-check waiting list keeps addresses only while they wait.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_LINK_CHECK_QUEUE_KEEP_DAYS, 'section' => 'email-records', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'Keep a finished link-check waiting entry for (days)',
+        'help' => 'Whole days, 1 to 365. The default is ' . CUERCODE_LINK_CHECK_QUEUE_KEEP_DAYS_DEFAULT . '. While a new or changed destination waits for its link-safety check, its address is kept on the waiting list; once it has been checked (or replaced, refused or cancelled) the daily dynamic-code job deletes it after this many days - at once when the code\'s owner has deleted their account. The privacy notice states this number.',
+        'min' => 1, 'max' => 365, 'rowOptional' => true, 'default' => CUERCODE_LINK_CHECK_QUEUE_KEEP_DAYS_DEFAULT,
+        'description' => 'Days a finished link-check waiting entry (with its address) is kept (#193)',
+    ]);
 
     // ------------------------------------------------------------ 3. Sign in
     $fields[] = adminSettingsField([
@@ -724,7 +732,7 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_LINK_CHECK_DAILY_CAP, 'section' => 'dynamic', 'subgroup' => 'Link-safety check (Google Web Risk)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
         'label' => 'Most link-safety checks a day',
-        'help' => 'Whole number, 10 to 999999. The default is ' . number_format(CUERCODE_LINK_CHECK_DAILY_CAP_DEFAULT) . ' (decision 0052), counted per day in UTC. Past it nothing is sent to Google: new and changed destinations wait in a queue and are checked after midnight (UTC) at the latest, so every one is checked; a trusted member\'s goes live first. The daily re-check of codes in use has its own share (below), so neither can use up the other\'s.',
+        'help' => 'Whole number, 10 to 999999. The default is ' . number_format(CUERCODE_LINK_CHECK_DAILY_CAP_DEFAULT) . ' (decision 0052), counted per day in UTC. Past it nothing is sent to Google: new and changed destinations wait in a queue and are checked as soon as checks are free again (after midnight UTC, when the count starts again), so every one is checked - later when very many are waiting; a trusted member\'s goes live first. The daily re-check of codes in use has its own share (below), so neither can use up the other\'s.',
         'min' => 10, 'max' => 999999, 'rowOptional' => true, 'default' => CUERCODE_LINK_CHECK_DAILY_CAP_DEFAULT,
         'description' => 'Link-safety checks a day, both shares together (decision 0052)',
     ]);

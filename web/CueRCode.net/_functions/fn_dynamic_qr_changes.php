@@ -544,6 +544,23 @@ function adminDynamicCodeCoolingOffList(): ?array
 // ==============================================================================
 
 /**
+ * 🗓️ Days a code's change history is kept: the longest period any limit
+ *    looks back over (the undo window and the counting period), plus one.
+ *    The daily job deletes older rows; the privacy notice states it.
+ *
+ * @param array|null $settings dynamicQrChangeLimitSettings() (tests)
+ * @return int
+ */
+function dynamicQrChangeHistoryKeepDays(?array $settings = null): int
+{
+    if ($settings === null) {
+        $settings = dynamicQrChangeLimitSettings();
+    }
+
+    return max((int) $settings['undoCountDays'], (int) ceil((int) $settings['undoWindowHours'] / 24)) + 1;
+}
+
+/**
  * 🧹 Delete history rows older than the longest period a limit looks back
  *    over (the undo window and the counting period, whichever is longer).
  *    At most $limit rows a run.
@@ -556,8 +573,7 @@ function dynamicQrPurgeOldChangeHistory(int $limit = 5000): ?int
     if (!function_exists('dbQuery') || !dynamicQrUpgrade0017Ready()) {
         return 0;
     }
-    $settings = dynamicQrChangeLimitSettings();
-    $keepDays = max((int) $settings['undoCountDays'], (int) ceil((int) $settings['undoWindowHours'] / 24)) + 1;
+    $keepDays = dynamicQrChangeHistoryKeepDays();
 
     try {
         $stmt = dbQuery('DELETE FROM `tblDynamicCodeChangeHistory` WHERE `changedAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT ?', 'ii', [$keepDays, $limit]);

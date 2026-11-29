@@ -394,7 +394,7 @@ function dynamicQrMemberStateFacts(array $row, string $promise, string $mailbox,
         // ⏳ #185: a new code waiting for its link-safety check.
         $facts['label']       = 'Waiting for its safety check';
         $facts['badge']       = 'text-bg-warning';
-        $facts['explanation'] = 'Every new web address is checked for safety before people can be sent to it. This check could not be made yet (the day\'s number of checks was used up, or the checking service was not answering), so the code waits; it is checked by the next day at the latest and we will email you. Until then it has no picture and cannot be scanned. It counts towards your limit.';
+        $facts['explanation'] = 'Every new web address is checked for safety before people can be sent to it. This check could not be made yet (the day\'s number of checks was used up, or the checking service was not answering), so the code waits; it is checked as soon as it can be, usually within a day (it can take longer when many links are waiting), and we will email you. Until then it has no picture and cannot be scanned. It counts towards your limit.';
     }
 
     return $facts;
@@ -997,6 +997,10 @@ function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
     }
     linkCheckCancelWaiting('owner', $userId, 'account_deleted');
+    // 🧹 #193 L4: and the closed entries of their codes go now (their
+    //    addresses are not kept after the deletion; a live one still
+    //    waiting for its check stays until it is checked).
+    linkCheckForgetClosedForErasedOwners(5000, $userId);
     if (linkCheckUpgrade0013Ready()) {
         $trust = dbQuery("DELETE FROM `tblLinkTrust` WHERE `subjectType` = 'user' AND `subjectID` = ?", 'i', [$userId]);
         $trust->close();

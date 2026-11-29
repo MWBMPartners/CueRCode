@@ -190,6 +190,14 @@ if (!defined('CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED')) {
 if (!defined('CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS')) {
     define('CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS', 2);
 }
+/** @var string tblSettings key - days a CLOSED waiting-list entry (and its address) is kept (#193 L4; no seeded row). */
+if (!defined('CUERCODE_SETTING_LINK_CHECK_QUEUE_KEEP_DAYS')) {
+    define('CUERCODE_SETTING_LINK_CHECK_QUEUE_KEEP_DAYS', 'link_check_queue_keep_days');
+}
+/** @var int Days a closed waiting-list entry is kept until an admin saves another (the lead's choice, #193 L4). */
+if (!defined('CUERCODE_LINK_CHECK_QUEUE_KEEP_DAYS_DEFAULT')) {
+    define('CUERCODE_LINK_CHECK_QUEUE_KEEP_DAYS_DEFAULT', 7);
+}
 /** @var int Waiting checks in a row the service could not answer before the run stops (#193 L1: one silent address never stops it). */
 if (!defined('CUERCODE_LINK_CHECK_QUEUE_STOP_AFTER')) {
     define('CUERCODE_LINK_CHECK_QUEUE_STOP_AFTER', 3);
@@ -226,7 +234,7 @@ if (!defined('CUERCODE_LINK_TRUST_FAILURE_OCCASIONS')) {
  *    daily allowance and each code's daily address changes are read here too.
  *
  * @param callable|null $configGetter Stand-in for getConfig() (tests)
- * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, queueReservePercent: int, queueReserve: int, directLimit: int, allowanceTrusted: int, allowanceMember: int, allowanceVisitor: int, changesPerDay: int, failureLimit: int, failureWindowDays: int, waitingMax: int}
+ * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, queueReservePercent: int, queueReserve: int, directLimit: int, allowanceTrusted: int, allowanceMember: int, allowanceVisitor: int, changesPerDay: int, failureLimit: int, failureWindowDays: int, waitingMax: int, queueKeepDays: int}
  */
 function linkCheckSettings(?callable $configGetter = null): array
 {
@@ -263,6 +271,7 @@ function linkCheckSettings(?callable $configGetter = null): array
         'failureLimit'         => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT, CUERCODE_LINK_TRUST_FAILURE_LIMIT_DEFAULT, 1, 100),
         'failureWindowDays'    => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_WINDOW_DAYS, CUERCODE_LINK_TRUST_FAILURE_WINDOW_DEFAULT, 1, 365),
         'waitingMax'           => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_WAITING_MAX, CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT, 1, 1000),
+        'queueKeepDays'        => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_CHECK_QUEUE_KEEP_DAYS, CUERCODE_LINK_CHECK_QUEUE_KEEP_DAYS_DEFAULT, 1, 365),
     ];
 }
 
@@ -852,7 +861,7 @@ function linkTrustNoteFailure(int $userId, ?array $settings = null): bool
     ], [], dynamicQrSitePage('/admin/trust/?person=' . $userId), 'Review it on the trusted members screen');
     dynamicQrQueueNotice(dynamicQrAccountEmail($userId), 'Your CueRCode dynamic codes: changes now wait for a safety check', [
         'Some of the web addresses you used for your dynamic QR codes were listed as harmful by our link-safety check.',
-        'Until our team has looked at this, a new or changed destination of yours goes live only after it has passed the check. That can take until the next day when many checks are waiting.',
+        'Until our team has looked at this, a new or changed destination of yours goes live only after it has passed the check. That usually takes less than a day, but can take longer when many checks are waiting.',
         'Your codes that are working now keep working.',
     ]);
 
@@ -1203,6 +1212,108 @@ function linkCheckSupersedeWaitingQuietly(int $redirectId): int
 }
 
 /**
+ * 🧹 Round-twelve review, Low 4 (#193): the waiting list holds addresses
+ *    only while they wait. A CLOSED entry (checked, refused, replaced or
+ *    cancelled) is deleted after the keeping period (a Global Admin
+ *    setting, 7 days by default), and at once - whatever its age - when
+ *    its code's owner has deleted their account. An entry still waiting is
+ *    never deleted here (one that already went live is still checked after
+ *    a deletion). At most $limit a run. Throws nothing.
+ *
+ * @param int        $limit
+ * @param array|null $settings linkCheckSettings() (tests)
+ * @return int|null Entries deleted, or null on a database problem
+ */
+function linkCheckPurgeClosedEntries(int $limit = 5000, ?array $settings = null): ?int
+{
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0013Ready()) {
+        return 0;
+    }
+    if ($settings === null) {
+        $settings = linkCheckSettings();
+    }
+
+    try {
+        $old = dbQuery(
+            "DELETE FROM `tblLinkCheckQueue` WHERE `status` <> 'waiting' AND `decidedAt` IS NOT NULL AND `decidedAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT ?",
+            'ii',
+            [(int) $settings['queueKeepDays'], $limit]
+        );
+        $deleted = (int) $old->affected_rows;
+        $old->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Old closed link-check entries could not be deleted', get_class($e));
+        }
+        return null;
+    }
+
+    $erased = linkCheckForgetClosedForErasedOwners($limit);
+    if ($erased === null) {
+        return null;
+    }
+
+    return $deleted + $erased;
+}
+
+/**
+ * 🗑️ #193 L4: delete the CLOSED waiting-list entries of codes whose owner
+ *    has deleted their account (upgrade 0011's mark), or of one owner just
+ *    now ($ownerUserId, called inside the account deletion's transaction,
+ *    after its waiting ones were cancelled). Entries still waiting (live
+ *    ones being checked) stay until they are closed. Throws on a database
+ *    problem when $ownerUserId is given (the deletion rolls back); otherwise
+ *    null.
+ *
+ * @param int      $limit
+ * @param int|null $ownerUserId
+ * @return int|null
+ */
+function linkCheckForgetClosedForErasedOwners(int $limit = 5000, ?int $ownerUserId = null): ?int
+{
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0013Ready()) {
+        return 0;
+    }
+
+    if ($ownerUserId !== null) {
+        $stmt = dbQuery(
+            "DELETE `q` FROM `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `q`.`redirectID` WHERE `r`.`ownerUserID` = ? AND `q`.`status` <> 'waiting'",
+            'i',
+            [$ownerUserId]
+        );
+        $deleted = (int) $stmt->affected_rows;
+        $stmt->close();
+        return $deleted;
+    }
+
+    if (!function_exists('dynamicQrUpgrade0011Ready') || !dynamicQrUpgrade0011Ready()) {
+        return 0;
+    }
+    try {
+        $idsStmt = dbQuery(
+            "SELECT `q`.`queueID` FROM `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `q`.`redirectID` WHERE `r`.`ownerErasedAt` IS NOT NULL AND `q`.`status` <> 'waiting' LIMIT ?",
+            'i',
+            [$limit]
+        );
+        $ids = array_map('intval', array_column($idsStmt->get_result()->fetch_all(MYSQLI_ASSOC), 'queueID'));
+        $idsStmt->close();
+        if ($ids === []) {
+            return 0;
+        }
+        $stmt = dbQuery('DELETE FROM `tblLinkCheckQueue` WHERE `queueID` IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')', str_repeat('i', count($ids)), $ids);
+        $deleted = (int) $stmt->affected_rows;
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Closed link-check entries of deleted accounts could not be deleted', get_class($e));
+        }
+        return null;
+    }
+
+    return $deleted;
+}
+
+/**
  * 🔎 The destination of each code that is still waiting and has NOT gone
  *    live (what the member is waiting for), by code. Codes with none are
  *    left out; an empty list when the queue cannot be read.
@@ -1272,13 +1383,13 @@ function linkCheckQueuedMessage(string $what, string $reason): string
     }
 
     if ($what === 'create') {
-        return 'Your dynamic code is saved, but it is waiting for its link-safety check, because ' . $because . '. It starts working once the check has passed (by the next day at the latest), and we will email you. Until then it has no picture and cannot be scanned. It counts towards your limit while it waits.';
+        return 'Your dynamic code is saved, but it is waiting for its link-safety check, because ' . $because . '. It starts working once the check has passed (usually within a day, but it can take longer when many links are waiting), and we will email you. Until then it has no picture and cannot be scanned. It counts towards your limit while it waits.';
     }
     if ($what === 'switch_on') {
-        return 'Your code is waiting for a link-safety check before it is switched back on, because ' . $because . '. Until then it stays switched off. We will email you once it is on (by the next day at the latest).';
+        return 'Your code is waiting for a link-safety check before it is switched back on, because ' . $because . '. Until then it stays switched off. We will email you once it is on (usually within a day; it can take longer when many links are waiting).';
     }
 
-    return 'Your new destination is waiting for its link-safety check, because ' . $because . '. Until then your code keeps sending people to its current destination. We will email you once the change is made (by the next day at the latest).';
+    return 'Your new destination is waiting for its link-safety check, because ' . $because . '. Until then your code keeps sending people to its current destination. We will email you once the change is made (usually within a day; it can take longer when many links are waiting).';
 }
 
 // ==============================================================================

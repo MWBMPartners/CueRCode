@@ -333,7 +333,7 @@ assertEquals(
     [
         'error_log_retention_days', 'activity_visitor_details_retention_days', 'abuse_report_retention_days',
         'abuse_report_unknown_code_retention_days',
-        'link_safety_hits_retention_days',
+        'link_safety_hits_retention_days', 'link_check_queue_keep_days',
         'no_script_route_password_per_day',
         'link_safety_timeout_seconds',
         'link_check_cap_per_day', 'link_check_recheck_share_percent', 'link_check_queue_reserve_percent',
@@ -346,7 +346,7 @@ assertEquals(
         'password_reset_request_min_gap_seconds', 'password_reset_request_daily_cap', 'password_reset_request_ip_per_hour',
     ],
     $asOptionalKeys,
-    'only the two #179 log periods, the two abuse-report periods (decisions 0046 and 0051), the link-safety record period and waiting time (#168), the daily link-check cap and its re-check share and the three trust settings (#185), the queue\'s kept room, the per-person allowances (decision 0057) and the per-code change limits and cooling-off (decision 0059), the four abuse-report limits (#169, #183), trusted_proxy_ips, the no-JavaScript route\'s per-account password checks (third-round review, Medium 1) and the six emailed-link limits may lack a seeded row'
+    'only the two #179 log periods, the two abuse-report periods (decisions 0046 and 0051), the link-safety record period and waiting time (#168), the waiting list\'s keeping period (#193 L4), the daily link-check cap and its re-check share and the three trust settings (#185), the queue\'s kept room, the per-person allowances (decision 0057) and the per-code change limits and cooling-off (decision 0059), the four abuse-report limits (#169, #183), trusted_proxy_ips, the no-JavaScript route\'s per-account password checks (third-round review, Medium 1) and the six emailed-link limits may lack a seeded row'
 );
 assertEquals(11, count(adminSettingsSections()), 'there are eleven sections (plan §7.2, plus the website address section, #113 B9, dynamic QR codes, #165, and abuse reports, #169)');
 

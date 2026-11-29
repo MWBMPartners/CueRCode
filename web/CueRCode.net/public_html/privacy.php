@@ -122,6 +122,12 @@ require_once CUERCODE_FUNCTIONS_DIR . 'fn_url_reputation.php';
 // 👁️ #183: the report page link only once that page is shown.
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_abuse_reports.php';
 $privacyLinkSafetyDays = urlReputationHitsRetentionDays();
+// 🧹 #193 L4 and decision 0059: how long a checked waiting-list entry and a
+//    code's change history are kept (the admin settings the daily job uses).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php';
+$privacyQueueKeepDays     = (int) linkCheckSettings()['queueKeepDays'];
+$privacyChangeHistoryDays = dynamicQrChangeHistoryKeepDays();
 // 🔗 WP4i (#171, decisions 0022 and 0028): dynamic codes are described as
 //    available only while they are switched on (dynamic_qr_enabled).
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
@@ -435,13 +441,19 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             anything about the people who scan the code.
                         </p>
                         <p>
-                            We make a limited number of these checks each day. When a check cannot be made at once
-                            (that day&rsquo;s checks are used up, or Google is not answering), the new address waits
-                            and is checked as soon as possible, by the next day at the latest; until then the code
+                            We make a limited number of these checks each day, and each account may use only part of
+                            them. When a check cannot be made at once (that day&rsquo;s checks are used up, or Google
+                            is not answering), the new address waits and is checked as soon as possible &mdash; usually
+                            within a day, but it can take longer when many addresses are waiting; until then the code
                             keeps its earlier address, or a new code waits before it can be scanned. For members we
-                            have chosen to trust, the new address is used at once and checked as soon as possible.
+                            have chosen to trust, an address is checked at once when it can be; when it cannot, it is
+                            used at once and checked as soon as possible.
                             While an address waits, we keep it with the code, the account and the time it started
-                            waiting, and remove it from the waiting list once it is checked.
+                            waiting. Once it has been checked, we delete it from the waiting list after
+                            <?php echo (int) $privacyQueueKeepDays; ?>&nbsp;days, and straight away if the account has
+                            been deleted. To limit how often a code is changed back and forth, we keep the times its
+                            address was changed for up to <?php echo (int) $privacyChangeHistoryDays; ?>&nbsp;days, with a
+                            one-way fingerprint of the address it left, never the address itself.
                         </p>
                         <p>
                             If Google lists the address, we refuse it, or we suspend the code (people who scan

@@ -228,11 +228,20 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 Every address a dynamic code leads to is checked with a link-safety service (Google Web
                                 Risk) when the code is made, whenever the address changes or the code is switched back on,
                                 and once a day while it is in use. An address listed as harmful is refused, or the code is
-                                suspended. We make a limited number of checks each day: when a check cannot be made at
-                                once, a new address waits for it (by the next day at the latest) and, until it has passed,
-                                your code keeps its earlier address or, if it is new, cannot be scanned yet. If we have
-                                chosen to trust your account, a new address is used at once and checked as soon as
-                                possible; we may stop trusting an account whose addresses fail the check.
+                                suspended. We make a limited number of checks each day, and each account may use only
+                                part of them: when a check cannot be made at once, a new address waits for it (usually
+                                within a day, but it can take longer when many addresses are waiting) and, until it has
+                                passed, your code keeps its earlier address or, if it is new, cannot be scanned yet. If we
+                                have chosen to trust your account, a new address is checked at once when it can be, and
+                                when it cannot (the day's checks are used up, or the checking service is not working) it
+                                is used at once and checked as soon as possible; we may stop trusting an account whose
+                                addresses fail the check.
+                            </li>
+                            <li>
+                                A code may be changed only a limited number of times a day. Changing it back to an
+                                address it used in the last day, or switching it off and on again, is allowed once a day;
+                                if a code is changed back too often, it keeps working as it is but cannot be changed or
+                                switched on for a while (a "cooling-off"). Switching a code off always works.
                             </li>
                             <li>
                                 Anyone can report a dynamic code on our <?php if (abuseReportPageAvailable()) { ?><a href="/report/">report page</a><?php } else { ?>report page (open once dynamic codes are available)<?php } ?><?php if ($termsAbuseMailbox !== '') { ?>

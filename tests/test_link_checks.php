@@ -48,9 +48,9 @@ $lcConfig = static function (array $lcValues): callable {
 // ✅ Section 1: the settings
 // ==============================================================================
 $lcDefaults = linkCheckSettings($lcConfig([]));
-assertEquals(['dailyCap' => 3000, 'recheckShare' => 50, 'recheckLimit' => 1500, 'newLimit' => 1500, 'queueReservePercent' => 20, 'queueReserve' => 300, 'directLimit' => 1200, 'allowanceTrusted' => 100, 'allowanceMember' => 25, 'allowanceVisitor' => 10, 'changesPerDay' => 10, 'failureLimit' => 3, 'failureWindowDays' => 30, 'waitingMax' => 20], $lcDefaults, 'defaults: 3,000 checks a day (decision 0052), half for the daily re-check, 20% of the rest kept for the queue, 100 a day for a trusted member, 25 for any other member and 10 for a signed-out visitor (decision 0057) and 10 address changes a code a day (#193), 3 failed links in 30 days pause trust (decision 0053), 20 live-and-waiting links for a trusted member');
+assertEquals(['dailyCap' => 3000, 'recheckShare' => 50, 'recheckLimit' => 1500, 'newLimit' => 1500, 'queueReservePercent' => 20, 'queueReserve' => 300, 'directLimit' => 1200, 'allowanceTrusted' => 100, 'allowanceMember' => 25, 'allowanceVisitor' => 10, 'changesPerDay' => 10, 'failureLimit' => 3, 'failureWindowDays' => 30, 'waitingMax' => 20, 'queueKeepDays' => 7], $lcDefaults, 'defaults: 3,000 checks a day (decision 0052), half for the daily re-check, 20% of the rest kept for the queue, 100 a day for a trusted member, 25 for any other member and 10 for a signed-out visitor (decision 0057) and 10 address changes a code a day (#193), 3 failed links in 30 days pause trust (decision 0053), 20 live-and-waiting links for a trusted member');
 $lcMine = linkCheckSettings($lcConfig(['link_check_cap_per_day' => '1000', 'link_check_recheck_share_percent' => '30', 'link_check_queue_reserve_percent' => '0', 'link_check_allowance_trusted_per_day' => '70', 'link_check_allowance_member_per_day' => '7', 'link_check_allowance_visitor_per_day' => '1', 'dynamic_code_changes_per_day' => '3', 'link_trust_failure_limit' => '5', 'link_trust_failure_window_days' => '60', 'link_trust_waiting_max' => '4']));
-assertEquals(['dailyCap' => 1000, 'recheckShare' => 30, 'recheckLimit' => 300, 'newLimit' => 700, 'queueReservePercent' => 0, 'queueReserve' => 0, 'directLimit' => 700, 'allowanceTrusted' => 70, 'allowanceMember' => 7, 'allowanceVisitor' => 1, 'changesPerDay' => 3, 'failureLimit' => 5, 'failureWindowDays' => 60, 'waitingMax' => 4], $lcMine, 'a Global Admin\'s numbers are used, and the two shares always add up to the daily number');
+assertEquals(['dailyCap' => 1000, 'recheckShare' => 30, 'recheckLimit' => 300, 'newLimit' => 700, 'queueReservePercent' => 0, 'queueReserve' => 0, 'directLimit' => 700, 'allowanceTrusted' => 70, 'allowanceMember' => 7, 'allowanceVisitor' => 1, 'changesPerDay' => 3, 'failureLimit' => 5, 'failureWindowDays' => 60, 'waitingMax' => 4, 'queueKeepDays' => 7], $lcMine, 'a Global Admin\'s numbers are used, and the two shares always add up to the daily number');
 $lcBad = linkCheckSettings($lcConfig(['link_check_cap_per_day' => '9', 'link_check_recheck_share_percent' => '95', 'link_check_queue_reserve_percent' => '91', 'link_check_allowance_trusted_per_day' => '0', 'link_check_allowance_member_per_day' => '100001', 'link_check_allowance_visitor_per_day' => '-1', 'dynamic_code_changes_per_day' => '1001', 'link_trust_failure_limit' => '0', 'link_trust_failure_window_days' => '366', 'link_trust_waiting_max' => 'x']));
 assertEquals($lcDefaults, $lcBad, 'a number outside its bounds means the default (a cap below 10 or a share of 95% could starve one kind of check)');
 $lcSmallest = linkCheckSettings($lcConfig(['link_check_cap_per_day' => '10', 'link_check_recheck_share_percent' => '90']));
@@ -193,6 +193,17 @@ assertFalse(str_contains($lcQueueChange, 'go2mylinkUpdateDestination('), 'a wait
 assertTrue(strpos($lcQueueChange, "['active' => false]") < strpos($lcQueueChange, 'linkCheckEnqueue('), '...switching OFF never waits: it is done first');
 assertContains("'httpCode' => 202", $lcQueueChange, '...and the answer is 202 (accepted, waiting)');
 assertContains("isset(\$options['checkedSafety'])", $lcApply, 'change: the queue job applies a destination with the answer of the check it just made (never unchecked)');
+
+// 🗓️ #193 L5: nothing promises "by the next day at the latest" (a long queue,
+//    an outage or a member's own allowance can make it later).
+foreach (['_functions/fn_link_checks.php', '_functions/fn_dynamic_qr_member.php', '_functions/fn_admin_settings.php', 'public_html/terms.php', 'public_html/privacy.php', 'public_html/account/dynamic-codes/index.php', 'public_html/api/v1/openapi.json'] as $lcPromiseFile) {
+    $lcPromiseText = (string) file_get_contents(CUERCODE_SITE_ROOT . str_replace('/', DIRECTORY_SEPARATOR, $lcPromiseFile));
+    assertFalse((bool) preg_match('/next day at the latest|\\(UTC\\) at the latest/i', $lcPromiseText), '#193 L5: ' . $lcPromiseFile . ' makes no "at the latest" promise about a waiting check');
+}
+assertContains('usually within a day', linkCheckQueuedMessage('change', 'cap_reached'), '#193 L5: the member is told "usually within a day" instead');
+$lcPurge = $lcBody($lcFn('fn_link_checks.php'), 'linkCheckPurgeClosedEntries');
+assertTrue(str_contains($lcPurge, "WHERE `status` <> 'waiting' AND `decidedAt` IS NOT NULL AND `decidedAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)") && str_contains($lcPurge, 'linkCheckForgetClosedForErasedOwners($limit)'), '#193 L4: finished waiting-list entries go after the keeping period, and a deleted account\'s at once; none still waiting');
+assertContains('linkCheckForgetClosedForErasedOwners(5000, $userId);', $lcBody($lcFn('fn_dynamic_qr_member.php'), 'dynamicQrMarkOwnerErased'), '#193 L4: deleting an account removes its finished waiting-list entries in the same transaction');
 
 // ↩️ Decision 0059 in the source.
 $lcChanges = $lcFn('fn_dynamic_qr_changes.php');
