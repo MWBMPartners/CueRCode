@@ -4541,18 +4541,18 @@
                         "type": "string",
                         "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
                         "default": "#000000",
-                        "description": "Foreground (dark module) colour as a hex code (#RGB, #RRGGBB, or #RRGGBBAA)."
+                        "description": "Foreground (dark module) colour as a hex code (#RGB, #RRGGBB, or #RRGGBBff). Colours must be solid: an 8-digit colour is accepted only when it ends in `ff` (fully solid), because a see-through colour can make the code invisible (`400 INVALID_CUSTOMIZATION`, #195); for a see-through background use `transparent`."
                     },
                     "bg_color": {
                         "type": "string",
                         "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
                         "default": "#ffffff",
-                        "description": "Background (light module) colour as a hex code."
+                        "description": "Background (light module) colour as a hex code. Colours must be solid: an 8-digit colour is accepted only when it ends in `ff` (fully solid), because a see-through colour can make the code invisible (`400 INVALID_CUSTOMIZATION`, #195); for a see-through background use `transparent`."
                     },
                     "marker_color": {
                         "type": "string",
                         "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
-                        "description": "Finder pattern (corner squares) colour as a hex code. Optional; defaults to the foreground colour when omitted or empty."
+                        "description": "Finder pattern (corner squares) colour as a hex code. Optional; defaults to the foreground colour when omitted or empty. Colours must be solid: an 8-digit colour is accepted only when it ends in `ff` (fully solid), because a see-through colour can make the code invisible (`400 INVALID_CUSTOMIZATION`, #195); for a see-through background use `transparent`."
                     },
                     "pattern": {
                         "type": "string",
@@ -4646,7 +4646,7 @@
                         "type": "string",
                         "pattern": "^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$",
                         "default": "#2c7a7b",
-                        "description": "Frame border/background colour as a hex code."
+                        "description": "Frame border/background colour as a hex code. Colours must be solid: an 8-digit colour is accepted only when it ends in `ff` (fully solid), because a see-through colour can make the code invisible (`400 INVALID_CUSTOMIZATION`, #195); for a see-through background use `transparent`."
                     },
                     "transparent": {
                         "type": "boolean",

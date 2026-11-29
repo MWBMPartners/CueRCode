@@ -1597,6 +1597,21 @@ function buildCustomizationFromRequest(array $raw): array
  */
 function validateCustomization(array $customization): ?string
 {
+    // 🫥 #195 L2: an 8-digit colour can be see-through. The SVG writer uses
+    //    it as given, so a see-through code colour drew an invisible code
+    //    that passed every contrast rule (the raster writers drop that part).
+    //    Only fully solid colours are accepted for the code, its corner
+    //    markers, its background and its frame; a see-through background is
+    //    its own choice ("transparent").
+    foreach (['fg_color' => 'foreground', 'bg_color' => 'background', 'marker_color' => 'marker', 'frame_color' => 'frame'] as $colourKey => $colourName) {
+        if (isset($customization[$colourKey]) && is_string($customization[$colourKey]) && qrColourIsSeeThrough($customization[$colourKey])) {
+            return 'Invalid ' . $colourName . ' colour: '
+                . htmlspecialchars($customization[$colourKey], ENT_QUOTES, 'UTF-8')
+                . '. See-through colours can make the code invisible, so use a solid colour (for example #000000)'
+                . ', or the transparent background option.';
+        }
+    }
+
     // 📌 Validate foreground colour
     if (isset($customization['fg_color']) && $customization['fg_color'] !== '') {
         if (function_exists('validateColor') && !validateColor($customization['fg_color'])) {
@@ -1664,6 +1679,20 @@ function validateCustomization(array $customization): ?string
 
     // ✅ All validations passed
     return null;
+}
+
+/**
+ * 🫥 Is this an 8-digit colour (#rrggbbaa) with a see-through part, that is
+ *    any alpha other than ff (#195 L2)? PURE.
+ *
+ * @param string $hex
+ * @return bool
+ */
+function qrColourIsSeeThrough(string $hex): bool
+{
+    $hex = trim($hex);
+
+    return preg_match('/^#[0-9a-fA-F]{8}$/', $hex) === 1 && strtolower(substr($hex, 7, 2)) !== 'ff';
 }
 
 // ==============================================================================

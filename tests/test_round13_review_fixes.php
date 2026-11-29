@@ -36,6 +36,10 @@
  *       deleted their account reads the deletion record again and is
  *       switched off at once (proved in the real-database script).
  *
+ *   L2  A see-through colour (8 digits, not ending ff) is refused for the
+ *       code, its markers, its background and its frame, on every code and
+ *       on a dynamic code's kept style; a fully solid one still works.
+ *
  *   NO DATABASE IS OPENED: the record is caught by a stand-in dbQuery() in a
  *   child process.
  *
@@ -52,6 +56,7 @@ requireFn('fn_api_generate.php');
 loadQRGenerationFunctions();
 requireFn('fn_api_qrcodes.php');
 requireFn('fn_migrations.php');
+requireFn('fn_dynamic_qr_style.php');
 
 // ==============================================================================
 // 🧰 Helpers
@@ -287,3 +292,15 @@ $r13LateAt    = strpos($r13Create, "dynamicQrErasureStateOf((int) \$row['redirec
 $r13OkAt      = strpos($r13Create, "'Dynamic QR code created successfully.'");
 assertTrue($r13MadeAt !== false && $r13LateAt !== false && $r13OkAt !== false && $r13MadeAt < $r13LateAt && $r13LateAt < $r13OkAt, 'L1: when Go2My.Link has answered, the create reads the deletion record again before it says "made" (the real-database script proves the switch-off)');
 assertContains('dynamicQrSwitchOffAfterLateErasure($ownerUserId, $options);', $r13Create, 'L1: a code due to be switched off is switched off at once');
+
+// ==============================================================================
+// L2. See-through colours are refused
+// ==============================================================================
+foreach (['fg_color', 'bg_color', 'marker_color', 'frame_color'] as $r13ColourKey) {
+    $r13Problem = validateCustomization([$r13ColourKey => '#00000000']);
+    assertTrue(is_string($r13Problem) && str_contains($r13Problem, 'See-through colours can make the code invisible'), 'L2: a see-through ' . $r13ColourKey . ' (#00000000) is refused in plain words');
+    assertEquals(null, validateCustomization([$r13ColourKey => '#000000ff']), 'L2: a fully solid 8-digit ' . $r13ColourKey . ' (#000000ff) is still accepted');
+}
+assertEquals(null, validateCustomization(['fg_color' => '#1a1a6e', 'bg_color' => '#fff']), 'L2: ordinary 6- and 3-digit colours are unchanged');
+$r13SeeThroughStyle = dynamicQrStyleCheck(['fg_color' => '#00000010'], 'svg');
+assertTrue($r13SeeThroughStyle['ok'] === false && $r13SeeThroughStyle['errorCode'] === 'INVALID_CUSTOMIZATION', 'L2: a dynamic code\'s style with a see-through code colour is refused before any place is taken');
