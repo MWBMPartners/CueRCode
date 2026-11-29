@@ -70,3 +70,5 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0058](0058-trusted-links-go-live-when-the-checker-is-down.md) | 2026-11-29 | Owner: trusted links go live and are checked later when the checking service is down | Current; built in 0a89314; kept and tested in 913f678 |
 | [0059](0059-limit-changing-a-code-back-and-forth.md) | 2026-11-29 | Owner: one undo a day per code; the third in 30 days locks the code for 7 days | Current; built in c1020d8 |
 | [0060](0060-lead-choices-for-change-limits-and-code-styles.md) | 2026-11-29 | Lead (owner may overrule): details of change limits, queue and code drawing | Current (unapproved); built in c1020d8, 84690fd, b0c81ea, 9844165 |
+| [0061](0061-trusted-member-over-own-allowance-goes-live.md) | 2026-11-29 | Owner: a trusted member over their own daily checks still goes live first | Current; not yet built |
+| [0062](0062-switching-off-is-allowed-during-a-cooling-off.md) | 2026-11-29 | Owner: switching a code off stays allowed during its cooling-off | Current; built in c1020d8 |
