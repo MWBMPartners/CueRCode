@@ -447,7 +447,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             and, only if they choose to give it, their email address (stored encrypted). We do not store the
                             reporter&rsquo;s internet address with the report: we keep only two scrambled fingerprints of it
                             (one for the address, one for its wider network), which cannot be turned back into the address
-                            and are used only to count how many different people reported the same code. As on our other
+                            without a secret key held only on our server, and are used only to count how many different
+                            people reported the same code. As on our other
                             forms, the internet address is also used for a short time to limit how many reports one
                             connection can send.
                         </p>

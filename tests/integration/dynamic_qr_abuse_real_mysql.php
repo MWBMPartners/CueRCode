@@ -533,6 +533,16 @@ $GLOBALS['daRisk']['requests'] = 0;
 $daOut = createDynamicRedirectForOwner($daAmy, 'https://evil.example/login', daOptions());
 daCheck(!$daOut['ok'] && $daOut['errorCode'] === 'DESTINATION_UNSAFE' && $GLOBALS['daRisk']['requests'] === 0, 'the same address again: refused from the record, WITHOUT asking Google again (its caching rule)');
 
+// ⏳ #183 Low 7 (M3): Google's "must not cache past this time" - an expired hit is never used.
+daExec("INSERT INTO `tblLinkSafetyHits` (`urlHash`, `destinationURL`, `provider`, `threatTypes`, `occasion`, `expiresAt`) VALUES (?, ?, 'webrisk', 'MALWARE', 'create', DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 SECOND))", 'ss', [hash('sha256', 'https://example.com/was-listed'), 'https://example.com/was-listed']);
+$GLOBALS['daRisk']['requests'] = 0;
+daCheck(urlReputationCachedHit('https://example.com/was-listed') === null, 'Low 7: a hit whose expiry has passed is not used as an answer (Google\'s caching rule)');
+$daOut = createDynamicRedirectForOwner($daAmy, 'https://example.com/was-listed', daOptions());
+daCheck($daOut['ok'] && $GLOBALS['daRisk']['requests'] === 1, '...so Google is asked again, and the address (no longer listed) is accepted');
+daExec("UPDATE `tblLinkSafetyHits` SET `expiresAt` = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 HOUR) WHERE `destinationURL` = 'https://example.com/was-listed'");
+daCheck(is_array(urlReputationCachedHit('https://example.com/was-listed')), '...while an unexpired one is (the same row, given a later expiry)');
+daExec("DELETE FROM `tblLinkSafetyHits` WHERE `destinationURL` = 'https://example.com/was-listed'");
+
 $daOut = createDynamicRedirectForOwner($daAmy, 'https://example.com/menu', daOptions());
 $daMenu = (int) $daOut['row']['redirectID'];
 $daRow  = daCode($daMenu);
