@@ -202,6 +202,8 @@ function buildQROptions(array $customization): QROptions
         $logoSizePct = 20;
     }
     $logoSizePct = cuercodeClampInt($logoSizePct, 5, 40);
+    // 🖼️ #194: the size actually drawn (at most 35%).
+    $logoSizePct = qrLogoDrawnSize($logoSizePct, 0)['size'];
 
     // 📌 Transparency
     if (isset($customization['transparent'])) {
@@ -406,11 +408,46 @@ function buildQROptions(array $customization): QROptions
     }
 
     // ==================================================================
+    // 🔳 #194: round or dotted modules - the corner markers are drawn as
+    //    SOLID shapes in the chosen style (the library drew each of their
+    //    modules as a separate dot, which phones could not read), and an
+    //    SVG gets one solid background behind the dots. Our small
+    //    subclasses of the library's writers do it
+    //    (fn_qr_finder_shapes_classes.php); every other style keeps the
+    //    library's own writer, so it looks exactly as before.
+    // ==================================================================
+    $optionsClass = QROptions::class;
+    if (!function_exists('qrFinderShapesNeeded')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_finder_shapes.php';
+    }
+    if (qrFinderShapesNeeded($pattern, $markerBorder, $markerCenter, $format) && qrFinderShapeClassesLoad()) {
+        $finderWriters = [
+            'png'  => 'CueRCodeQRGdImagePNG',
+            'jpg'  => 'CueRCodeQRGdImageJPEG',
+            'jpeg' => 'CueRCodeQRGdImageJPEG',
+            'gif'  => 'CueRCodeQRGdImageGIF',
+            'webp' => 'CueRCodeQRGdImageWEBP',
+            'svg'  => 'CueRCodeQRMarkupSVG',
+            'pdf'  => 'CueRCodeQRFpdf',
+        ];
+        if (isset($finderWriters[$format])) {
+            $optionsClass = 'CueRCodeQROptions';
+            $optionsArray['outputInterface']      = $finderWriters[$format];
+            // 🔁 The nearest shapes every reader measured can read.
+            $drawnMarkers = qrFinderShapeChoice($markerBorder, $markerCenter);
+            $optionsArray['cuercodeMarkerBorder'] = $drawnMarkers['border'];
+            $optionsArray['cuercodeMarkerCentre'] = $drawnMarkers['centre'];
+            // 📌 Under the solid shapes the library draws plain squares.
+            $optionsArray['keepAsSquare'] = [QRMatrix::M_FINDER_DARK, QRMatrix::M_FINDER, QRMatrix::M_FINDER_DOT];
+        }
+    }
+
+    // ==================================================================
     // 📦 Create and return the QROptions instance
     // @see https://php-qrcode.readthedocs.io/en/main/Usage/Configuration.html
     // ==================================================================
     try {
-        $options = new QROptions($optionsArray);
+        $options = new $optionsClass($optionsArray);
     } catch (\Throwable $e) {
         // ❌ QROptions creation failed - log and rethrow
         if (function_exists('logError')) {
@@ -425,6 +462,49 @@ function buildQROptions(array $customization): QROptions
     }
 
     return $options;
+}
+
+// ==============================================================================
+// 🖼️ qrLogoDrawnSize() - the logo size actually drawn (#194)
+// ==============================================================================
+
+/** @var int The widest a centre logo is drawn, in per cent of the code's width (#194, measured). */
+if (!defined('CUERCODE_QR_LOGO_MAX_DRAWN_PCT')) {
+    define('CUERCODE_QR_LOGO_MAX_DRAWN_PCT', 35);
+}
+/** @var int The widest the logo AND its white space may cover together, in per cent (#194, measured). */
+if (!defined('CUERCODE_QR_LOGO_MAX_COVER_PCT')) {
+    define('CUERCODE_QR_LOGO_MAX_COVER_PCT', 39);
+}
+/** @var string What the generator says about large logos (#194). */
+if (!defined('CUERCODE_QR_LOGO_ADJUSTED_NOTE')) {
+    define('CUERCODE_QR_LOGO_ADJUSTED_NOTE', 'Large logos are drawn at most 35% of the code\'s width, and above 30% the white space round the logo is made smaller, so phones can still read the code.');
+}
+
+/**
+ * 🖼️ The logo size and the white space round it that are actually DRAWN
+ *    (#194). Measured with two independent QR readers (zxing-cpp and
+ *    OpenCV) on PNG and SVG: a code stays readable while the logo with its
+ *    white space covers at most 39% of the code's width, and the logo itself
+ *    at most 35%. A larger choice keeps its look as far as it can: the logo
+ *    is drawn at most 35% wide, and the white space round it is made smaller
+ *    until the two together fit. Choices up to 30% with the usual 15% white
+ *    space are unchanged. PURE.
+ *
+ * @param int $sizePct    The chosen logo size (per cent of the code's width)
+ * @param int $paddingPct The chosen white space on each side (per cent of the logo's width)
+ * @return array{size: int, padding: int, adjusted: bool}
+ */
+function qrLogoDrawnSize(int $sizePct, int $paddingPct): array
+{
+    $size = min($sizePct, CUERCODE_QR_LOGO_MAX_DRAWN_PCT);
+    $padding = max(0, $paddingPct);
+    if ($size > 0 && $size * (100 + 2 * $padding) > CUERCODE_QR_LOGO_MAX_COVER_PCT * 100) {
+        // 📏 The most white space (whole per cent) that still fits.
+        $padding = max(0, intdiv(CUERCODE_QR_LOGO_MAX_COVER_PCT * 100 - $size * 100, 2 * $size));
+    }
+
+    return ['size' => $size, 'padding' => $padding, 'adjusted' => ($size !== $sizePct || $padding !== max(0, $paddingPct))];
 }
 
 // ==============================================================================

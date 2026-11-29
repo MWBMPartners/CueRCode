@@ -626,6 +626,21 @@ function addFrameToSVG(string $svgContent, array $frameConfig): string
     }
 
     // ==================================================================
+    // 📏 #194: the code's own SVG measures in MODULES (about 25 to 60 units
+    //    wide), while the frame's border, padding and lettering are in
+    //    pixels (4, 20, 16...). Drawn as they were, the code shrank to about
+    //    two fifths of the framed picture (a top banner made it look worse
+    //    still). The code is now drawn at the size the picture was asked for
+    //    ('qrSize', the same pixels a PNG would have; its own viewBox in
+    //    modules still applies inside), so the frame has the PNG's
+    //    proportions.
+    // ==================================================================
+    if (isset($frameConfig['qrSize']) && is_int($frameConfig['qrSize']) && $frameConfig['qrSize'] > $svgWidth && $svgWidth > 0) {
+        $svgHeight = $svgHeight * ($frameConfig['qrSize'] / $svgWidth);
+        $svgWidth  = (float) $frameConfig['qrSize'];
+    }
+
+    // ==================================================================
     // 📐 Calculate frame dimensions
     // ==================================================================
     $labelHeight = 0;
@@ -792,6 +807,8 @@ function addFrameToSVG(string $svgContent, array $frameConfig): string
  *   - 'labelColor'  (string) Label text colour as hex (default: '#ffffff')
  *   - 'borderWidth' (int)    Border width in pixels (default: 4)
  *   - 'padding'     (int)    Padding around QR code in pixels (default: 20)
+ *   (generateQRCode() adds 'qrSize' (int): the code's size in pixels, so an
+ *   SVG frame draws the code at that size, #194)
  *
  * @example
  *   $frameConfig = getFrameConfig([

@@ -147,6 +147,20 @@ function overlayLogoOnRaster(string $qrImageData, string $logoPath, array $confi
     }
     $paddingPct = cuercodeClampInt($paddingPctRaw, 0, 50);
 
+    // 🖼️ #194: the size and white space actually drawn, so the code stays
+    //    readable (qrLogoDrawnSize(), fn_qr_options.php).
+    if (function_exists('qrLogoDrawnSize')) {
+        $drawnPadding = 0;
+        if ($addPadding) {
+            $drawnPadding = $paddingPct;
+        }
+        $drawnLogo = qrLogoDrawnSize($sizePct, $drawnPadding);
+        $sizePct   = $drawnLogo['size'];
+        if ($addPadding) {
+            $paddingPct = $drawnLogo['padding'];
+        }
+    }
+
     if (isset($config['padding_shape'])) {
         $paddingShapeValue = $config['padding_shape'];
     } else {
@@ -367,6 +381,10 @@ function overlayLogoOnSVG(string $svgContent, string $logoPath, array $config = 
         $svgSizePctRaw = 20;
     }
     $sizePct = cuercodeClampInt($svgSizePctRaw, 5, 40);
+    // 🖼️ #194: at most 35% wide, so the code stays readable (no white space in SVG).
+    if (function_exists('qrLogoDrawnSize')) {
+        $sizePct = qrLogoDrawnSize($sizePct, 0)['size'];
+    }
 
     // ==================================================================
     // 📐 Parse SVG viewBox to get dimensions

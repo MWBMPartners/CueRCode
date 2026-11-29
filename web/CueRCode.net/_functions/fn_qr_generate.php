@@ -237,7 +237,9 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     try {
         // 📌 Create the QRCode instance with our configured options
         // @see https://github.com/chillerlan/php-qrcode
-        $qrcode = new QRCode($qrOptions);
+        // 🔳 #194: qrCodeRendererFor() uses CueRCode's writers for solid
+        //    corner markers when buildQROptions() chose them.
+        $qrcode = qrCodeRendererFor($qrOptions);
 
         // 📌 Render the QR code from the payload string
         // The render() method returns a string (binary image data or SVG markup).
@@ -414,6 +416,12 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             $frameConfig = [];
             if (function_exists('getFrameConfig')) {
                 $frameConfig = getFrameConfig($customization);
+            }
+            // 📏 #194: an SVG frame draws the code at the size asked for.
+            if (isset($customization['size'])) {
+                $frameConfig['qrSize'] = cuercodeClampInt((int) $customization['size'], 100, 8000);
+            } else {
+                $frameConfig['qrSize'] = 800;
             }
 
             if (isset($frameConfig['style'])) {
@@ -615,7 +623,7 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
     // 📌 Generate the QR code
     // ==================================================================
     try {
-        $qrcode   = new QRCode($qrOptions);
+        $qrcode   = qrCodeRendererFor($qrOptions);
         $qrOutput = $qrcode->render($payload);
     } catch (\Throwable $e) {
         $result['error'] = 'Preview QR generation failed: ' . $e->getMessage();

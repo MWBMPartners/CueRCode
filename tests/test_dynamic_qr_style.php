@@ -132,8 +132,6 @@ assertTrue($dsAtThree['ok'] && qrContrastRatio('#949494', '#ffffff') >= 3.0, 'gr
 $dsBelowThree = dynamicQrStyleCheck(['fg_color' => '#999999', 'bg_color' => '#ffffff'], 'png');
 assertTrue(!$dsBelowThree['ok'] && $dsBelowThree['errorCode'] === 'STYLE_CONTRAST_TOO_LOW', '...and just below it (#999999 on white: ' . round(qrContrastRatio('#999999', '#ffffff'), 2) . ') is refused');
 foreach ([
-    'round modules with circle markers'    => ['pattern' => 'round', 'marker_border' => 'circle'],
-    'dots with a diamond centre'           => ['pattern' => 'dot', 'marker_center' => 'diamond'],
     'a logo over 25% of the width'         => ['logo' => 'emoji:1f600', 'logo_size_pct' => 26],
     'no quiet zone'                        => ['quiet_zone' => false],
 ] as $dsWhat => $dsUnreadable) {
@@ -143,6 +141,8 @@ foreach ([
 foreach ([
     'square modules with circle markers'   => ['marker_border' => 'circle', 'marker_center' => 'diamond'],
     'round modules with square markers'    => ['pattern' => 'round'],
+    'round modules with circle markers (#194: drawn solid, as the nearest readable shape)' => ['pattern' => 'round', 'marker_border' => 'circle'],
+    'dots with a diamond centre (#194)'    => ['pattern' => 'dot', 'marker_center' => 'diamond'],
     'a logo at 25%'                        => ['logo' => 'emoji:1f600', 'logo_size_pct' => 25],
 ] as $dsWhat => $dsReadable) {
     assertTrue(dynamicQrStyleCheck($dsReadable, 'png')['ok'], 'measured readable, so allowed: ' . $dsWhat);

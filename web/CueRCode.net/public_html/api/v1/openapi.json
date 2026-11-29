@@ -4573,7 +4573,7 @@
                             "extra-rounded"
                         ],
                         "default": "square",
-                        "description": "Finder pattern outer border shape."
+                        "description": "Finder pattern (corner marker) outer border shape. Used with round or dotted modules (square modules always draw square markers). The markers are drawn as solid shapes; circle and extra-rounded are drawn rounded, because fully round markers cannot be read by every phone (#194)."
                     },
                     "marker_center": {
                         "type": "string",
@@ -4584,7 +4584,7 @@
                             "diamond"
                         ],
                         "default": "square",
-                        "description": "Finder pattern centre dot shape."
+                        "description": "Finder pattern (corner marker) centre shape. Used with round or dotted modules. diamond is drawn as a rounded square, because a diamond centre cannot be read by every phone (#194)."
                     },
                     "logo": {
                         "oneOf": [
@@ -4621,7 +4621,7 @@
                         "minimum": 5,
                         "maximum": 40,
                         "default": 20,
-                        "description": "Logo size as a percentage of the QR code dimensions. Clamped server-side to 5-40 (matches the slider range on the website)."
+                        "description": "Logo size as a percentage of the QR code dimensions. Clamped server-side to 5-40 (matches the slider range on the website). So the code stays readable, a logo is drawn at most 35% wide, and above 30% the white space round it is made smaller (together at most 39% of the width; #194). SVG draws no white space round the logo."
                     },
                     "frame_style": {
                         "type": "string",

@@ -258,9 +258,11 @@ function dynamicQrStyleCheck(array $raw, string $format): array
  *    '' when there is none. PURE. Each rule comes from decoding pictures the
  *    site's own engine drew, with two independent QR readers (zxing-cpp and
  *    OpenCV), in PNG and SVG (2026-11-29, #167):
- *      - round or dotted modules with rounded corner markers (outer border or
- *        centre): the three corner squares are drawn as separate dots, and
- *        neither reader could find the code;
+ *      - (round or dotted modules with rounded corner markers used to be
+ *        refused here: the drawing engine drew the corner squares as separate
+ *        dots. #194 fixed the drawing - solid corner markers, the nearest
+ *        readable shape for circle, extra-rounded and diamond choices - and
+ *        both readers read every such combination, so it is allowed now);
  *      - a logo wider than CUERCODE_DYNAMIC_STYLE_MAX_LOGO_PCT % of the code:
  *        at 30% with dots one reader failed, at 35% both failed; 25% passed
  *        every combination tried;
@@ -272,22 +274,6 @@ function dynamicQrStyleCheck(array $raw, string $format): array
  */
 function dynamicQrStyleUnreadableChoice(array $customization): string
 {
-    $pattern = 'square';
-    if (isset($customization['pattern']) && is_string($customization['pattern'])) {
-        $pattern = $customization['pattern'];
-    }
-    $border = 'square';
-    if (isset($customization['marker_border']) && is_string($customization['marker_border'])) {
-        $border = $customization['marker_border'];
-    }
-    $centre = 'square';
-    if (isset($customization['marker_center']) && is_string($customization['marker_center'])) {
-        $centre = $customization['marker_center'];
-    }
-    if (($pattern === 'round' || $pattern === 'dot') && ($border !== 'square' || $centre !== 'square')) {
-        return 'With round or dotted modules, the three large corner squares must stay square (both their border and their centre), or phones cannot find the code. Choose square corner markers, or square modules.';
-    }
-
     if (!empty($customization['logo']) && isset($customization['logo_size_pct']) && (int) $customization['logo_size_pct'] > CUERCODE_DYNAMIC_STYLE_MAX_LOGO_PCT) {
         return 'The logo can cover at most ' . CUERCODE_DYNAMIC_STYLE_MAX_LOGO_PCT . '% of the width of a dynamic code, or phones may not be able to read it. Make the logo smaller.';
     }

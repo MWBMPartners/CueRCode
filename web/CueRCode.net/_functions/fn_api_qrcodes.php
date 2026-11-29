@@ -676,7 +676,8 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
         }
 
         $qrOptions = buildQROptions($customization);
-        $qrcode    = new \chillerlan\QRCode\QRCode($qrOptions);
+        // 🔳 #194: CueRCode's writers for solid corner markers when chosen.
+        $qrcode    = qrCodeRendererFor($qrOptions);
         $qrOutput  = $qrcode->render($payload);
     } catch (\Throwable $e) {
         $result['error'] = 'Failed to regenerate QR code image: ' . $e->getMessage();

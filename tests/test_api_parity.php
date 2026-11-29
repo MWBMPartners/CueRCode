@@ -461,8 +461,11 @@ if (!$qrLibraryLoaded) {
         'buildQROptions keeps ALL finder module types square when both marker shapes are "square"'
     );
 
-    // 📌 Rounded border + rounded centre + circular modules => keepAsSquare is
-    //    empty (the finders are allowed to round along with the data modules).
+    // 📌 #194: rounded markers with circular modules. The library drew each
+    //    finder module as a separate dot (unreadable); now the library draws
+    //    plain squares under CueRCode's writer, which draws each marker as
+    //    SOLID shapes in the chosen style (the nearest readable one for
+    //    circle/extra-rounded borders and a diamond centre).
     $optRoundMarkers = buildQROptions([
         'format'        => 'png',
         'pattern'       => 'round',
@@ -470,25 +473,19 @@ if (!$qrLibraryLoaded) {
         'marker_center' => 'round',
         'payload'       => 'x',
     ]);
-    assertEquals(
-        [],
-        $optRoundMarkers->keepAsSquare,
-        'buildQROptions leaves keepAsSquare empty when both marker shapes are non-square'
-    );
+    $allFinderTypes = [\chillerlan\QRCode\Data\QRMatrix::M_FINDER_DARK, \chillerlan\QRCode\Data\QRMatrix::M_FINDER, \chillerlan\QRCode\Data\QRMatrix::M_FINDER_DOT];
+    assertEquals($allFinderTypes, $optRoundMarkers->keepAsSquare, '#194: under the solid markers the library draws every finder module as a square (never as separate dots)');
+    assertEquals('CueRCodeQRGdImagePNG', $optRoundMarkers->outputInterface, '#194: ...and CueRCode\'s PNG writer draws the markers');
+    assertTrue($optRoundMarkers->cuercodeMarkerBorder === 'round' && $optRoundMarkers->cuercodeMarkerCentre === 'round', '#194: a circle border is drawn as the nearest readable shape (rounded); a round centre as chosen');
 
-    // 📌 Rounded border but SQUARE centre => only the centre dot stays square.
     $optMixedMarkers = buildQROptions([
-        'format'        => 'png',
+        'format'        => 'svg',
         'pattern'       => 'round',
         'marker_border' => 'round',
         'marker_center' => 'square',
         'payload'       => 'x',
     ]);
-    assertEquals(
-        [\chillerlan\QRCode\Data\QRMatrix::M_FINDER_DOT],
-        $optMixedMarkers->keepAsSquare,
-        'buildQROptions keeps ONLY the finder centre dot square when border=round, center=square'
-    );
+    assertTrue($optMixedMarkers->outputInterface === 'CueRCodeQRMarkupSVG' && $optMixedMarkers->cuercodeMarkerBorder === 'round' && $optMixedMarkers->cuercodeMarkerCentre === 'square', '#194: SVG with a rounded border: CueRCode\'s SVG writer, the shapes as chosen');
 
     // 📌 Square modules (pattern=square): drawCircularModules off; marker shapes
     //    are inert (no keepAsSquare needed) but the call must still succeed.

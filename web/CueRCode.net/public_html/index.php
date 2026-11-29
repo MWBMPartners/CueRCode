@@ -48,6 +48,8 @@ $qrFunctionFiles = [
     'fn_qr_generate.php',
     'fn_qr_logo.php',
     'fn_qr_frames.php',
+    // 🔳 #194: the solid corner markers (and the note about them below).
+    'fn_qr_finder_shapes.php',
 ];
 
 foreach ($qrFunctionFiles as $qrFile) {
@@ -818,6 +820,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                             </button>
                                         </div>
                                         <input type="hidden" name="marker_center" id="opt-marker-center" value="<?php echo htmlspecialchars($defaults['marker_center'], ENT_QUOTES, 'UTF-8'); ?>">
+                                        <?php /* 🔳 #194: what the marker choices do, in plain words. */ ?>
+                                        <p class="form-text small mt-2 mb-0" id="marker-shape-note">
+                                            Corner marker shapes are used with round or dotted modules.
+                                            <?php if (defined('CUERCODE_QR_MARKER_ADJUSTED_NOTE')) { echo htmlspecialchars(CUERCODE_QR_MARKER_ADJUSTED_NOTE, ENT_QUOTES, 'UTF-8'); } ?>
+                                        </p>
                                     </div>
                                 </div>
 
@@ -851,7 +858,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         </label>
                                         <input type="range" class="form-range" id="opt-logo-size"
                                                name="logo_size" min="5" max="40"
-                                               value="<?php echo $defaults['logo_size']; ?>">
+                                               value="<?php echo $defaults['logo_size']; ?>" aria-describedby="logo-size-note">
+                                        <?php /* 🖼️ #194: large logos are drawn smaller, in plain words. */ ?>
+                                        <p class="form-text small mt-1 mb-0" id="logo-size-note">
+                                            <?php if (defined('CUERCODE_QR_LOGO_ADJUSTED_NOTE')) { echo htmlspecialchars(CUERCODE_QR_LOGO_ADJUSTED_NOTE, ENT_QUOTES, 'UTF-8'); } ?>
+                                        </p>
                                     </div>
 
                                     <?php /* Predefined Logos Separator */ ?>
