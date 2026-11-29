@@ -313,6 +313,60 @@ function dynamicQrRefusedDestinationHosts(): array
 }
 
 /**
+ * 🚫 Does this owner have a SUSPENDED code on the same website as this
+ *    destination (dynamicQrSameWebsite())? Eighth-round review, Low 1
+ *    (#183): after a suspension (reports, an admin or the link-safety check)
+ *    the owner could otherwise make a new code, or point another one, at the
+ *    same page at once. Null when it cannot be read (the caller refuses).
+ *
+ * @param int    $ownerUserId
+ * @param string $destination Already checked and normalised
+ * @return bool|null
+ */
+function dynamicQrOwnerHasSuspendedSameWebsite(int $ownerUserId, string $destination): ?bool
+{
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `destinationURL` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `suspendedAt` IS NOT NULL', 'i', [$ownerUserId]);
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    foreach ($rows as $row) {
+        if (dynamicQrSameWebsite((string) $row['destinationURL'], $destination)) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * 🚫 The answer when dynamicQrOwnerHasSuspendedSameWebsite() is not false:
+ *    null = the destination may be used; otherwise the outcome facts.
+ *    'errorCode' => 'X' written out for tests/test_error_catalogue.php.
+ *
+ * @param bool|null $clash
+ * @return array{httpCode: int, errorCode: string, message: string}|null
+ */
+function dynamicQrSuspendedWebsiteRefusal(?bool $clash): ?array
+{
+    if ($clash === false) {
+        return null;
+    }
+    if ($clash === null) {
+        return ['httpCode' => 503, 'errorCode' => 'SERVICE_UNAVAILABLE', 'message' => 'The dynamic-code service is temporarily unavailable. Please try again later.'];
+    }
+
+    return ['httpCode' => 422, 'errorCode' => 'DESTINATION_ON_SUSPENDED_CODE', 'message' => 'One of your dynamic codes that leads to this website is suspended, so the website cannot be used for a dynamic code until we have looked at that suspension. Contact support if you think this is a mistake.'];
+}
+
+/**
  * 🆔 A new random UUID v4 for a code (the generator every other record uses).
  *
  * @return string
@@ -1025,6 +1079,12 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     // 🔤 Stored and sent in the form Go2My.Link stores (#181 Low 3).
     $destination = go2mylinkEncodeDestination($checked['normalized']);
 
+    // 🚫 #183 Low 1: not the website of one of this owner's suspended codes.
+    $suspendedWebsite = dynamicQrSuspendedWebsiteRefusal(dynamicQrOwnerHasSuspendedSameWebsite($ownerUserId, $destination));
+    if ($suspendedWebsite !== null) {
+        return dynamicQrOutcome(false, $suspendedWebsite);
+    }
+
     // 🛡️ 4. The link-safety hook (WP4e, #168): "unsafe" refuses, and so do no
     //    working check and an address it cannot check (#183); a provider
     //    that cannot answer just now lets it through (logged; checked again daily).
@@ -1372,6 +1432,15 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
     }
     if ($plan['nothing'] === true) {
         return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => 'Nothing was different, so nothing was changed.'], [], 0, $row);
+    }
+
+    // 🚫 #183 Low 1: a new destination may not be the website of one of
+    //    this owner's suspended codes.
+    if ($plan['destinationChanged'] === true) {
+        $suspendedWebsite = dynamicQrSuspendedWebsiteRefusal(dynamicQrOwnerHasSuspendedSameWebsite($callerUserId, (string) $plan['newDestination']));
+        if ($suspendedWebsite !== null) {
+            return dynamicQrOutcome(false, $suspendedWebsite);
+        }
     }
 
     // 🛡️ The link-safety hook, on the destination about to go live (#168).

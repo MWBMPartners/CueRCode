@@ -675,8 +675,8 @@ for ($daI = 0; $daI < 3; $daI++) {
     $daBadIds[] = (int) createDynamicRedirectForOwner($daBob, 'https://example.com/bob-odd-' . $daI, daOptions())['row']['redirectID'];
     $GLOBALS['daRisk']['bad'][] = 'https://example.com/bob-odd-' . $daI;
 }
-$daBehind = (int) createDynamicRedirectForOwner($daBob, 'https://example.com/bob-behind', daOptions())['row']['redirectID'];
-$GLOBALS['daRisk']['listed'][] = 'https://example.com/bob-behind';
+$daBehind = (int) createDynamicRedirectForOwner($daBob, 'https://bob-behind.example/', daOptions())['row']['redirectID'];
+$GLOBALS['daRisk']['listed'][] = 'https://bob-behind.example/';
 daExec('UPDATE `tblQRRedirects` SET `safetyCheckedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 3 DAY) WHERE `redirectID` IN (?, ?, ?)', 'iii', $daBadIds);
 daExec('UPDATE `tblQRRedirects` SET `safetyCheckedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 DAY) WHERE `redirectID` = ?', 'i', [$daBehind]);
 $daOdd = dynamicQrRecheckSafety(daOptions(['notify' => false]));
@@ -688,12 +688,12 @@ $GLOBALS['daRisk']['bad'] = [];
 // E. A takedown Go2My.Link could not take is sent again
 // ==============================================================================
 echo PHP_EOL . 'E. A takedown Go2My.Link could not take is sent again by the cron step' . PHP_EOL;
-$daOut  = createDynamicRedirectForOwner($daBob, 'https://example.com/bob-e', daOptions());
+$daOut  = createDynamicRedirectForOwner($daBob, 'https://bob-e.example/', daOptions());
 $daCodeE = (int) $daOut['row']['redirectID'];
 $GLOBALS['daGo2']['modes'] = ['putDown'];
 $daSuspendE = dynamicQrSuspend($daCodeE, ['type' => 'system', 'label' => 'link-safety check'], 'Test: Go2My.Link down at the time', daOptions(['source' => 'link_safety', 'notify' => false]));
 $daRowE = daCode($daCodeE);
-daCheck($daSuspendE['ok'] && $daSuspendE['applied'] === 'failed' && $daRowE['suspendedAt'] !== null && $daRowE['suspensionAppliedAt'] === null && daRemote($daRowE) === 'https://example.com/bob-e', 'Go2My.Link unreachable: suspended HERE at once (the owner can change nothing), Go2My.Link not told yet, so it waits');
+daCheck($daSuspendE['ok'] && $daSuspendE['applied'] === 'failed' && $daRowE['suspendedAt'] !== null && $daRowE['suspensionAppliedAt'] === null && daRemote($daRowE) === 'https://bob-e.example/', 'Go2My.Link unreachable: suspended HERE at once (the owner can change nothing), Go2My.Link not told yet, so it waits');
 $GLOBALS['daGo2']['modes'] = [];
 $GLOBALS['daGo2']['requests'] = [];
 $daPending = dynamicQrApplyPendingSuspensions(daOptions(['server' => ['CUERCODE_SITE_COPY' => '']]));
@@ -708,7 +708,7 @@ daCheck($daPending['ok'] && $daPending['looked'] === 0, '...and nothing is left 
 // F. An owner's change in flight when the code is suspended (rule 12)
 // ==============================================================================
 echo PHP_EOL . 'F. An owner\'s change that lands after the takedown' . PHP_EOL;
-$daOut  = createDynamicRedirectForOwner($daBob, 'https://example.com/bob-f', daOptions());
+$daOut  = createDynamicRedirectForOwner($daBob, 'https://bob-f.example/', daOptions());
 $daCodeF = (int) $daOut['row']['redirectID'];
 $daRowF  = daCode($daCodeF);
 // 🏃 While Bob's change is on its way to Go2My.Link, the code is suspended
@@ -720,7 +720,7 @@ $GLOBALS['daGo2']['onPut'] = static function () use ($daCodeF): void {
 $daOut = dynamicQrChangeForOwner($daBob, (string) $daRowF['redirectUUID'], ['destination_url' => 'https://example.com/bob-f-new'], daOptions());
 $daRowF = daCode($daCodeF);
 daCheck(!$daOut['ok'] && $daOut['httpCode'] === 409 && $daOut['errorCode'] === 'REDIRECT_SUSPENDED', 'the owner\'s change is refused (409 REDIRECT_SUSPENDED), not reported as done');
-daCheck($daRowF['destinationURL'] === 'https://example.com/bob-f' && $daRowF['suspendedAt'] !== null, '...nothing of it was saved here; the code stays suspended');
+daCheck($daRowF['destinationURL'] === 'https://bob-f.example/' && $daRowF['suspendedAt'] !== null, '...nothing of it was saved here; the code stays suspended');
 daCheck(daRemote($daRowF) === 'https://cuercode.net/unavailable/?code=' . $daRowF['shortCode'] && $daRowF['suspensionAppliedAt'] !== null, '...and the takedown was SENT AGAIN, so Go2My.Link ends on the neutral page, not the owner\'s new destination');
 
 
@@ -771,6 +771,18 @@ daCheck($daG6['stored'] && !$daG6['suspended'], 'a report about a code already s
 $daG7 = $daReport('2001:db8:7:1::1', true, 'Zz9Yy8x');
 $daUnknown = daRows('SELECT `redirectID`, `shortCode` FROM `tblAbuseReports` WHERE `reportID` = ?', 'i', [$daG7['reportID']])[0];
 daCheck($daG7['stored'] && !$daG7['known'] && $daUnknown['redirectID'] === null && $daUnknown['shortCode'] === 'Zz9Yy8x', 'a report about a code that does not exist is stored too (with the code as given)');
+
+// 🚫 #183 Low 1: while a code is suspended its owner cannot point another code at the same website.
+foreach (['https://example.com/carol-again', 'https://www.example.com/carol', 'https://shop.example.com/x'] as $daAgainUrl) {
+    $daOut = createDynamicRedirectForOwner($daCarol, $daAgainUrl, daOptions());
+    daCheck(!$daOut['ok'] && $daOut['httpCode'] === 422 && $daOut['errorCode'] === 'DESTINATION_ON_SUSPENDED_CODE', 'Low 1: the owner of a suspended code cannot make a new code to the same website: ' . $daAgainUrl);
+}
+$daOut = createDynamicRedirectForOwner($daCarol, 'https://carol-other.example/menu', daOptions());
+daCheck($daOut['ok'], 'Low 1: ...another website is fine');
+$daOther = dynamicQrChangeForOwner($daCarol, (string) $daOut['row']['redirectUUID'], ['destination_url' => 'https://example.com/carol'], daOptions());
+daCheck(!$daOther['ok'] && $daOther['errorCode'] === 'DESTINATION_ON_SUSPENDED_CODE' && daCode((int) $daOut['row']['redirectID'])['destinationURL'] === 'https://carol-other.example/menu', 'Low 1: ...and another code cannot be pointed at it either (nothing changed)');
+$daOut = createDynamicRedirectForOwner($daBob, 'https://example.com/carol-again', daOptions());
+daCheck($daOut['ok'], 'Low 1: other people are not affected');
 
 // ==============================================================================
 // H. The per-address limit
@@ -1044,8 +1056,8 @@ daCheck($daCleared >= 7 && (int) $daLeft === 0, 'every dealt-with report lost it
 echo PHP_EOL . 'L. The daily monitoring email' . PHP_EOL;
 // 🎭 Go2My.Link's side drifts: one code points elsewhere, one suspended code
 //    was pointed back at its destination, and the scan totals differ.
-$daOutL1 = createDynamicRedirectForOwner($daCarol, 'https://example.com/carol-l1', daOptions());
-$daOutL2 = createDynamicRedirectForOwner($daCarol, 'https://example.com/carol-l2', daOptions());
+$daOutL1 = createDynamicRedirectForOwner($daBob, 'https://example.com/carol-l1', daOptions());
+$daOutL2 = createDynamicRedirectForOwner($daBob, 'https://example.com/carol-l2', daOptions());
 $daRowL1 = daCode((int) $daOutL1['row']['redirectID']);
 $daRowL2 = daCode((int) $daOutL2['row']['redirectID']);
 dynamicQrSuspend((int) $daRowL2['redirectID'], ['type' => 'system', 'label' => 'test'], 'Test: suspended for the comparison', daOptions(['notify' => false]));
@@ -1115,7 +1127,7 @@ $daOther->close();
 dynamicQrDailyLock(false);
 
 // 🧹 Low 4: a code suspended while still "pending" is never made live by the tidy step.
-$daOutP  = createDynamicRedirectForOwner($daCarol, 'https://example.com/carol-pending', daOptions());
+$daOutP  = createDynamicRedirectForOwner($daCarol, 'https://carol-pending.example/', daOptions());
 $daCodeP = (int) $daOutP['row']['redirectID'];
 $daRowP  = daCode($daCodeP);
 daExec("UPDATE `tblQRRedirects` SET `syncState` = 'pending', `updatedAt` = DATE_SUB(NOW(), INTERVAL 1 HOUR) WHERE `redirectID` = ?", 'i', [$daCodeP]);
@@ -1135,7 +1147,7 @@ daCheck($daFirst['compared'] === 2 && $daStamped === 2 && $daSecond['compared'] 
 // 🔁 Low 6: takedowns that keep failing cannot block newer ones.
 $daStuck = [];
 foreach (['stuck-a', 'stuck-b', 'fresh-c'] as $daStuckName) {
-    $daStuckOut = createDynamicRedirectForOwner($daBob, 'https://example.com/' . $daStuckName, daOptions());
+    $daStuckOut = createDynamicRedirectForOwner($daBob, 'https://' . $daStuckName . '.example/', daOptions());
     $daStuck[$daStuckName] = (int) $daStuckOut['row']['redirectID'];
 }
 $GLOBALS['daGo2']['modes'] = ['putDown'];
@@ -1154,7 +1166,7 @@ dynamicQrApplyPendingSuspensions(daOptions());
 // ==============================================================================
 echo PHP_EOL . 'N. A held code whose link is not proved ours: suspended here, flagged, never sent' . PHP_EOL;
 foreach (['link_not_proven', 'code_mismatch', 'already_linked', 'code_not_kept'] as $daHeldReason) {
-    $daHeldOut = createDynamicRedirectForOwner($daBob, 'https://example.com/held-' . str_replace('_', '-', $daHeldReason), daOptions());
+    $daHeldOut = createDynamicRedirectForOwner($daBob, 'https://held-' . str_replace('_', '-', $daHeldReason) . '.example/', daOptions());
     $daHeldId  = (int) $daHeldOut['row']['redirectID'];
     $daHeldRow = daCode($daHeldId);
     // 🎭 Go2My.Link's link under this code is SOMEONE ELSE's (the state the create and tidy flows give a found link today).
@@ -1175,7 +1187,7 @@ foreach (['link_not_proven', 'code_mismatch', 'already_linked', 'code_not_kept']
     daCheck($daHeldLift['ok'] && daCode($daHeldId)['suspendedAt'] === null && !in_array('PUT urls/' . $daHeldRow['shortCode'], $GLOBALS['daGo2']['requests'], true) && daRemote($daHeldRow) === 'https://other-team.example/menu' && str_contains($daHeldLift['message'], 'NOT changed'), $daHeldReason . ': a lift changes only CueRCode\'s row, never the other link, and says so');
 }
 // ✅ A held link proved ours (the QR id matched; only the domain could not be confirmed) is still taken down.
-$daProvedOut = createDynamicRedirectForOwner($daBob, 'https://example.com/held-proved', daOptions());
+$daProvedOut = createDynamicRedirectForOwner($daBob, 'https://held-proved.example/', daOptions());
 $daProvedId  = (int) $daProvedOut['row']['redirectID'];
 daExec("UPDATE `tblQRRedirects` SET `syncState` = 'unconfirmed', `lastSyncError` = 'domain_unconfirmed' WHERE `redirectID` = ?", 'i', [$daProvedId]);
 $daProved = dynamicQrSuspend($daProvedId, ['type' => 'admin', 'admin' => $daAdminRow], 'Admin test: held but ours', daOptions(['notify' => false]));

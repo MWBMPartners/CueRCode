@@ -824,6 +824,39 @@ function dynamicQrParseRefusedHostList(string $text): array
 }
 
 /**
+ * 🌐 Are two destinations on the same website, as far as can be told
+ *    without a list of public suffixes: the same name, or one a name under
+ *    the other (shop.evil.example and evil.example), ignoring a leading
+ *    "www.". Eighth-round review, Low 1 (#183). PURE.
+ *
+ * @param string $urlA
+ * @param string $urlB
+ * @return bool
+ */
+function dynamicQrSameWebsite(string $urlA, string $urlB): bool
+{
+    $hostOf = static function (string $url): string {
+        $host = parse_url($url, PHP_URL_HOST);
+        if (!is_string($host)) {
+            return '';
+        }
+        $host = rtrim(strtolower($host), '.');
+        if (str_starts_with($host, 'www.')) {
+            $host = substr($host, 4);
+        }
+        return $host;
+    };
+
+    $hostA = $hostOf($urlA);
+    $hostB = $hostOf($urlB);
+    if ($hostA === '' || $hostB === '') {
+        return false;
+    }
+
+    return $hostA === $hostB || str_ends_with($hostA, '.' . $hostB) || str_ends_with($hostB, '.' . $hostA);
+}
+
+/**
  * 🧭 A destination's path the way a website most likely reads it, for
  *    comparing with a refused name/path entry (decision 0049): %XX codes
  *    decoded once, lower case, repeated slashes as one, and "." and ".."

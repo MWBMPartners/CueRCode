@@ -156,6 +156,14 @@ assertFalse(validateRedirectDestination('https://links.example.org/x', ['extra_s
 assertFalse(validateRedirectDestination('https://links.example.org./x', ['extra_short_link_hosts' => ['links.example.org.']])['valid'], 'Info 8: ...with or without a trailing dot');
 assertTrue(validateRedirectDestination('https://links.example.org/x')['valid'], 'Info 8: ...and only because the caller added it');
 
+// 🌐 #183 Low 1: "the same website" without a public-suffix list.
+foreach ([['https://evil.example/a', 'https://evil.example/b'], ['https://www.evil.example/', 'https://evil.example/x'], ['https://shop.evil.example/', 'https://EVIL.example./'], ['https://evil.example/', 'https://a.b.evil.example/']] as $dqSame) {
+    assertTrue(dynamicQrSameWebsite($dqSame[0], $dqSame[1]), 'Low 1: the same website: ' . $dqSame[0] . ' and ' . $dqSame[1]);
+}
+foreach ([['https://evil.example/', 'https://notevil.example/'], ['https://evil.example/', 'https://evil.example.org/'], ['https://a.example/', 'not a url']] as $dqNotSame) {
+    assertFalse(dynamicQrSameWebsite($dqNotSame[0], $dqNotSame[1]), 'Low 1: not the same website: ' . $dqNotSame[0] . ' and ' . $dqNotSame[1]);
+}
+
 // 🧑‍🔧 Round-nine review, Medium 1: a change is only ever sent to a link proved ours.
 assertTrue(dynamicQrRemoteLinkIsOurs(['syncState' => 'active', 'lastSyncError' => null]), 'an active code\'s link is ours');
 foreach (['domain_unconfirmed', 'wrong_short_domain', 'link_switched_off'] as $dqProved) {
