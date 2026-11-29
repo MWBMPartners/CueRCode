@@ -15,14 +15,14 @@ Owner (2026-11-27): work autonomously until the **first version** can be launche
 - Owner decisions 0023-0039 recorded 2026-11-27. First-launch plan: `.claude/plans/first-launch-plan.md`; dynamic QR issues #164-#172; later second link checker #173.
 - **Not verified anywhere:** real browser pass; DreamHost; real Microsoft mail; real human-check providers; HTTPS/HSTS; MySQL 8.4 for the newest scenarios.
 
-### In flight (watched, this session) — 2026-11-29 afternoon
-**Sent to GitHub `work-in-progress` up to `931db8b`.** Later commits are local only.
-Local since then: round-eight and round-nine fixes, decisions 0048, 0049 (`0327858..8a69566`; upgrade 0009; suite 11160/11160; 11 real-database scripts on MySQL 8.0.36, 8.4.13, MariaDB 10.6.28).
-1. **Opus check** of `931db8b..8a69566`. Report `.claude/plans/launch-round10-review-report.md`.
-2. **Opus builder:** member screens WP4d (#167), the account deletion choice (decision 0050, #184), documents WP4i (#171).
+### In flight (watched, this session) — 2026-11-29 evening
+GitHub `work-in-progress` is at `8a69566` (round-ten check: safe; nothing blocks the alpha pull request while dynamic codes stay off). Local, built and not yet checked: `f4aeb24..885bd9e` (member screens #167, account deletion choice #184, documents #171, contrast fix). At `885bd9e`: unit 11384/11384; the builder reports all 11 database scripts passing on MySQL 8.0.36, 8.4.13 and MariaDB 10.6.28.
+1. **Opus check in flight** (round eleven) of `8a69566..885bd9e`, on an exported copy.
+2. **Opus builder in flight** in this folder: round-ten findings (#186), decisions 0051-0053 (#185), data download and contrast issues filed 2026-11-29. Do not edit this folder while it runs.
 
 ### Next (order)
-Check results → fix → send reviewed commits to GitHub → Opus check of WP4d/0050/WP4i → WP4j whole-feature review (#172) → Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → **ask the owner**, then the one pull request into `alpha` (#162, decision 0026).
+1. Fix round-eleven findings → send checked work to GitHub → check the builder's new commits.
+2. WP4j whole-feature review (#172) → Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → **ask the owner**, then the one pull request into `alpha` (#162, decision 0026).
 - Move finished review reports in `.claude/plans/` to `history/` with an outcome line.
 - Each server copy's cron lines must declare `CUERCODE_SITE_COPY` (docs/INSTALL.md).
 - Owner to add to Go2My.Link key scopes: `account:read`. Alpha database must never be a copy of live. Go2My.Link must return the short address and QR id from its look-up (its issue 276).
