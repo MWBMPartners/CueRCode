@@ -227,6 +227,15 @@ if (function_exists('dynamicQrPlanChange')) {
     assertTrue($dqPlan['ok'] && $dqPlan['remoteTarget'] === 'https://example.com/new' && $dqPlan['destinationChanged'] && !$dqPlan['activeChanged'], 'a new destination on a switched-on code is sent to Go2My.Link');
     assertEquals('https://example.com/new', $dqPlan['checkDestination'], '...and goes through the link-safety hook');
 
+    // 🧭 Round-nine review, Low 1: out of step, the same request is still sent.
+    $dqSame = (string) $dqRow()['destinationURL'];
+    $dqPlan = dynamicQrPlanChange($dqRow(), ['destination_url' => $dqSame], $dqContext);
+    assertTrue($dqPlan['ok'] && $dqPlan['nothing'] === true && $dqPlan['remoteTarget'] === null, 'in step: asking for the saved destination again is "nothing changed", nothing sent');
+    $dqPlan = dynamicQrPlanChange($dqRow(), ['destination_url' => $dqSame], $dqContext + ['forceRemote' => true]);
+    assertTrue($dqPlan['ok'] && $dqPlan['nothing'] === false && $dqPlan['remoteTarget'] === $dqSame && $dqPlan['checkDestination'] === $dqSame, 'round-nine Low 1: out of step, the same request is SENT to Go2My.Link (and checked), never "nothing changed"');
+    requireFn('fn_api_redirects.php');
+    assertTrue(dynamicQrRowIsOutOfStep(['lastSyncError' => 'local_save_failed']) && dynamicQrRowIsOutOfStep(['lastSyncError' => 'change_unconfirmed']) && !dynamicQrRowIsOutOfStep(['lastSyncError' => 'timeout']) && !dynamicQrRowIsOutOfStep([]), '...out of step means a change not saved here, or one whose answer was lost');
+
     $dqPlan = dynamicQrPlanChange($dqRow(), ['active' => false], $dqContext);
     assertTrue($dqPlan['ok'] && $dqPlan['remoteTarget'] === $dqContext['offPageUrl'] && $dqPlan['newActive'] === false, 'switching off points the link at the switched-off page (L2)');
     assertEquals('', $dqPlan['checkDestination'], '...which needs no link-safety check');

@@ -1326,7 +1326,7 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
 
     try {
         $stmt = dbQuery(
-            'SELECT `redirectID`, `redirectUUID`, `ownerUserID`, `destinationURL` FROM `tblQRRedirects` WHERE ' . $due . ' ORDER BY `safetyCheckedAt`, `redirectID` LIMIT ?',
+            'SELECT `redirectID`, `redirectUUID`, `ownerUserID`, `destinationURL`, `lastSyncError` FROM `tblQRRedirects` WHERE ' . $due . ' ORDER BY `safetyCheckedAt`, `redirectID` LIMIT ?',
             'ii',
             [$afterHours, $batch]
         );
@@ -1375,6 +1375,18 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
         }
 
         $safety = dynamicQrCheckDestinationSafety((string) $row['destinationURL'], 'recheck', $safetyOptions);
+        // 🧭 Round-nine review, Low 1: for a code marked out of step, the
+        //    address Go2My.Link may really be using is checked too; an unsafe
+        //    answer about either suspends the code.
+        if ($safety['verdict'] !== 'unsafe' && dynamicQrRowIsOutOfStep($row)) {
+            $liveTarget = dynamicQrOutOfStepTarget($redirectId);
+            if ($liveTarget !== '' && $liveTarget !== (string) $row['destinationURL']) {
+                $liveSafety = dynamicQrCheckDestinationSafety($liveTarget, 'recheck', $safetyOptions);
+                if ($liveSafety['verdict'] === 'unsafe' || $safety['verdict'] === 'safe') {
+                    $safety = $liveSafety;
+                }
+            }
+        }
         $summary['checked']++;
         dynamicQrNoteSafety($redirectId, $safety['verdict']);
 

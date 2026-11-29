@@ -839,7 +839,8 @@ dqCheck($dqOut['ok'] && dqFakeSeen() === ['PUT urls/' . $dqCode['shortCode'], 'G
 dqFakeModes(['loseUpdate', 'lookupDown']);
 $dqOut = dynamicQrChangeForOwner($dqAmy, $dqUuid, ['destination_url' => 'https://example.com/unsure'], dqOptions());
 dqCheck(!$dqOut['ok'] && $dqOut['errorCode'] === 'LINK_NOT_CONFIRMED' && fetchRedirectRowById((int) $dqC['redirectID'])['destinationURL'] === 'https://example.com/newer', 'answer and look-up both lost: 503 LINK_NOT_CONFIRMED, nothing changed here');
-dqCheck(fetchRedirectRowById((int) $dqC['redirectID'])['lastSyncError'] === 'timeout', '...and the reason is noted on the row');
+$dqUnsureLog = dqRows("SELECT `additionalData` FROM `tblActivityLog` WHERE `activityType` = 'dynamic_code_change_unconfirmed' AND `entityID` = ? ORDER BY `activityID` DESC LIMIT 1", 'i', [(int) $dqC['redirectID']]);
+dqCheck(fetchRedirectRowById((int) $dqC['redirectID'])['lastSyncError'] === CUERCODE_DYNAMIC_CHANGE_UNCONFIRMED && $dqUnsureLog !== [] && (json_decode((string) $dqUnsureLog[0]['additionalData'], true)['reason'] ?? '') === 'timeout', '...the row is marked out of step (round-nine Low 1) and the reason is kept in the activity log');
 $dqMaybeLive = dqRows("SELECT `additionalData` FROM `tblActivityLog` WHERE `activityType` = 'dynamic_code_change_unconfirmed' AND `entityID` = ? ORDER BY `activityID` DESC LIMIT 1", 'i', [(int) $dqC['redirectID']]);
 dqCheck(count($dqMaybeLive) === 1 && str_contains((string) $dqMaybeLive[0]['additionalData'], 'example.com/unsure'), 'Low 4: the address that may now be live on Go2My.Link is kept in the activity log');
 
@@ -853,7 +854,8 @@ dqFakeModes(['putElsewhere']);
 $dqOut = dynamicQrChangeForOwner($dqAmy, $dqUuid, ['destination_url' => 'https://example.com/elsewhere-test'], dqOptions());
 $dqAfter = fetchRedirectRowById((int) $dqC['redirectID']);
 dqCheck(!$dqOut['ok'] && $dqOut['errorCode'] === 'LINK_NOT_CONFIRMED' && $dqAfter['destinationURL'] === 'https://example.com/newer', 'P16: a 200 answer pointing somewhere else is NOT saved as confirmed (503 LINK_NOT_CONFIRMED)');
-dqCheck($dqAfter['lastSyncError'] === 'bad_reply', 'P23: ...and the odd answer is noted as bad_reply (got ' . var_export($dqAfter['lastSyncError'], true) . ')');
+$dqOddLog = dqRows("SELECT `additionalData` FROM `tblActivityLog` WHERE `activityType` = 'dynamic_code_change_unconfirmed' AND `entityID` = ? ORDER BY `activityID` DESC LIMIT 1", 'i', [(int) $dqC['redirectID']]);
+dqCheck($dqAfter['lastSyncError'] === CUERCODE_DYNAMIC_CHANGE_UNCONFIRMED && $dqOddLog !== [] && (json_decode((string) $dqOddLog[0]['additionalData'], true)['reason'] ?? '') === 'bad_reply', 'P23: ...the odd answer is noted as bad_reply in the activity log, and the row marked out of step (got ' . var_export($dqAfter['lastSyncError'], true) . ')');
 
 // 🧭 Round-seven review, Low 4 (#182): Go2My.Link took the change, this database did not.
 dqFakeModes(['putThenUnconfirm']);
@@ -872,6 +874,24 @@ dqCheck(!$dqOut['ok'] && $dqOut['errorCode'] === 'CHANGE_NOT_SAVED' && $dqAfter[
 require_once $dqSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_monitor.php';
 $dqMonitor = dynamicQrMonitorReport(['recheck' => ['ok' => true, 'skipped' => 'upgrade_waiting'], 'compare' => ['ok' => true, 'skipped' => '', 'compared' => 0, 'notCompared' => 0, 'stoppedEarly' => false, 'reason' => '', 'differences' => [], 'totals' => [], 'resent' => 0]]);
 dqCheck(str_contains((string) json_encode($dqMonitor['sections']), 'OUT OF STEP'), 'Low 4: the daily report lists the code marked out of step');
+// 🔍 Round-nine Low 1: the address that may REALLY be live is re-checked daily.
+dqExec('UPDATE `tblQRRedirects` SET `safetyCheckedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 DAY) WHERE `redirectID` = ?', 'i', [(int) $dqC['redirectID']]);
+$dqAsked = [];
+$dqRecheckOpts = dqOptions(['server' => ['CUERCODE_SITE_COPY' => 'live'], 'commandLine' => true]);
+$dqRecheckOpts['linkSafety']['transport'] = static function (array $dqRequest, int $dqTimeout) use (&$dqAsked): array {
+    if (preg_match('/[?&]uri=([^&]*)/', (string) $dqRequest['url'], $dqUriMatch) === 1) {
+        $dqAsked[] = rawurldecode($dqUriMatch[1]);
+    }
+    return ['ok' => true, 'status' => 200, 'body' => '{}', 'errno' => 0, 'sent' => true];
+};
+dynamicQrRecheckSafety($dqRecheckOpts + ['notify' => false]);
+dqCheck(in_array('https://example.com/boom', $dqAsked, true), 'round-nine Low 1: the daily re-check also checks the address Go2My.Link may really be using for a code marked out of step (' . json_encode($dqAsked) . ')');
+// 🔁 Round-nine Low 1: asking for the saved address again is SENT, never "nothing was different".
+$dqSaved = (string) $dqAfter['destinationURL'];
+dqFakeModes([]);
+$dqOut = dynamicQrChangeForOwner($dqAmy, $dqUuid, ['destination_url' => $dqSaved], dqOptions());
+$dqBack = fetchRedirectRowById((int) $dqC['redirectID']);
+dqCheck($dqOut['ok'] && $dqOut['message'] !== 'Nothing was different, so nothing was changed.' && dqFakeSeen() === ['PUT urls/' . $dqCode['shortCode']] && $GLOBALS['dqFake']['links'][$dqKey]['destination'] === $dqSaved && $dqBack['lastSyncError'] === null, 'round-nine Low 1: while marked out of step, asking for the saved address again sends it to Go2My.Link, and the mark is cleared only on its confirmed answer');
 // 🚦 Third Codex review: a gateway's 503 after the change was made is not
 //    taken as "nothing was done": the link is looked up and the change saved.
 dqFakeModes(['gateway503']);

@@ -150,6 +150,11 @@ if (!defined('CUERCODE_DYNAMIC_OUT_OF_STEP')) {
     define('CUERCODE_DYNAMIC_OUT_OF_STEP', 'local_save_failed');
 }
 
+/** @var string lastSyncError for a change whose answer AND look-up were both lost, so it may be live on Go2My.Link (round-nine review, Low 1). */
+if (!defined('CUERCODE_DYNAMIC_CHANGE_UNCONFIRMED')) {
+    define('CUERCODE_DYNAMIC_CHANGE_UNCONFIRMED', 'change_unconfirmed');
+}
+
 /** @var int Most short codes tried for one new code when Go2My.Link says a code is taken. */
 if (!defined('CUERCODE_DYNAMIC_MAX_CODE_ATTEMPTS')) {
     define('CUERCODE_DYNAMIC_MAX_CODE_ATTEMPTS', 3);
@@ -809,6 +814,54 @@ function dynamicQrLogChangeTarget(string $activity, array $row, string $target, 
 }
 
 /**
+ * 🧭 Is this code marked "out of step" - Go2My.Link may send its scans
+ *    somewhere CueRCode's row does not say (a change it took that was not
+ *    saved here, or one whose answer was lost)? Round-nine review, Low 1:
+ *    then a change is always sent, even when it matches the row. PURE.
+ *
+ * @param array<string, mixed> $row
+ * @return bool
+ */
+function dynamicQrRowIsOutOfStep(array $row): bool
+{
+    return isset($row['lastSyncError']) && in_array($row['lastSyncError'], [CUERCODE_DYNAMIC_OUT_OF_STEP, CUERCODE_DYNAMIC_CHANGE_UNCONFIRMED], true);
+}
+
+/**
+ * 🔎 The address Go2My.Link may really be using for a code marked out of
+ *    step: the newest target kept in the activity log (dynamicQrLogChangeTarget()),
+ *    or '' when there is none or it cannot be read.
+ *
+ * @param int $redirectId
+ * @return string
+ */
+function dynamicQrOutOfStepTarget(int $redirectId): string
+{
+    try {
+        $stmt = dbQuery(
+            "SELECT `additionalData` FROM `tblActivityLog` WHERE `entityType` = 'redirect' AND `entityID` = ? "
+            . "AND `activityType` IN ('dynamic_code_out_of_step', 'dynamic_code_change_unconfirmed') ORDER BY `activityID` DESC LIMIT 1",
+            'i',
+            [$redirectId]
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return '';
+    }
+
+    if (!is_array($row)) {
+        return '';
+    }
+    $data = json_decode((string) $row['additionalData'], true);
+    if (!is_array($data) || !isset($data['remoteTarget']) || !is_string($data['remoteTarget']) || !str_starts_with($data['remoteTarget'], 'https://')) {
+        return '';
+    }
+
+    return $data['remoteTarget'];
+}
+
+/**
  * 🧭 Go2My.Link confirmed a change but this database did not save it (round-
  *    seven review, Low 4, #182): the row is marked out of step
  *    (lastSyncError = CUERCODE_DYNAMIC_OUT_OF_STEP), the address Go2My.Link
@@ -1311,6 +1364,8 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
         'allowHttp'      => dynamicQrAllowHttp(),
         'offPageUrl'     => dynamicQrUnavailablePageUrl($siteUrl, $shortCode),
         'shortLinkHosts' => dynamicQrRefusedDestinationHosts(),
+        // 🧭 Round-nine review, Low 1: out of step, so always sent.
+        'forceRemote'    => dynamicQrRowIsOutOfStep($row),
     ]);
     if ($plan['ok'] !== true) {
         return dynamicQrOutcome(false, $plan);
@@ -1352,14 +1407,19 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
         }
 
         if (!$confirmed) {
-            dynamicQrNoteSyncError($redirectId, (string) $result['reason']);
             if ($result['outcomeUnknown'] === true) {
                 // 📝 Round-seven review, Low 4 (#182): the answer and the
                 //    look-up were both lost, so this address MAY now be live
                 //    on Go2My.Link. It is kept in the activity log (the row
                 //    keeps what CueRCode knows), and the daily comparison
-                //    with Go2My.Link (WP4g) shows any difference.
+                //    with Go2My.Link (WP4g) shows any difference. Round-nine
+                //    review, Low 1: the row is marked out of step, so the next
+                //    change is always sent and the daily re-check checks it.
+                dynamicQrNoteSyncError($redirectId, CUERCODE_DYNAMIC_CHANGE_UNCONFIRMED);
                 dynamicQrLogChangeTarget('dynamic_code_change_unconfirmed', $row, $target, (string) $result['reason']);
+            } elseif (!dynamicQrRowIsOutOfStep($row)) {
+                // 🧭 A definite refusal never clears an out-of-step mark.
+                dynamicQrNoteSyncError($redirectId, (string) $result['reason']);
             }
             $facts = dynamicQrServiceErrorFacts($result, 'change');
             return dynamicQrOutcome(false, $facts, [], $facts['retryAfter']);

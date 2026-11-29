@@ -1265,8 +1265,10 @@ function dynamicQrCheckDestinationSafety(string $destinationUrl, string $occasio
  *
  * @param array<string, mixed> $row     The code (tblQRRedirects)
  * @param array<string, mixed> $body    The request: destination_url and/or active
- * @param array<string, mixed> $context 'allowHttp' (bool, redirect_allow_http), 'offPageUrl' (dynamicQrUnavailablePageUrl())
- *                                      and 'shortLinkHosts' (the printed short-link host, refused as a destination)
+ * @param array<string, mixed> $context 'allowHttp' (bool, redirect_allow_http), 'offPageUrl' (dynamicQrUnavailablePageUrl()),
+ *                                      'shortLinkHosts' (the printed short-link host and the refused services) and
+ *                                      'forceRemote' (bool: the code is out of step, so the target is always sent and
+ *                                      "nothing changed" is never answered; round-nine review, Low 1)
  * @return array{ok: bool, httpCode: int, errorCode: string, message: string, nothing: bool, newDestination: string, newActive: bool, destinationChanged: bool, activeChanged: bool, remoteTarget: string|null, checkDestination: string}
  */
 function dynamicQrPlanChange(array $row, array $body, array $context): array
@@ -1362,7 +1364,12 @@ function dynamicQrPlanChange(array $row, array $body, array $context): array
     $plan['destinationChanged'] = ($newDestination !== $currentDestination);
     $plan['activeChanged']      = ($newActive !== $currentActive);
 
-    if (!$plan['destinationChanged'] && !$plan['activeChanged']) {
+    // 🧭 Round-nine review, Low 1: while the code is out of step Go2My.Link
+    //    may be sending scans elsewhere, so a request that matches the row
+    //    is still sent (and the mark cleared only on a confirmed answer).
+    $forceRemote = (isset($context['forceRemote']) && $context['forceRemote'] === true);
+
+    if (!$plan['destinationChanged'] && !$plan['activeChanged'] && !$forceRemote) {
         $plan['ok']      = true;
         $plan['nothing'] = true;
         return $plan;
@@ -1382,14 +1389,14 @@ function dynamicQrPlanChange(array $row, array $body, array $context): array
     if ($newActive) {
         $remoteNew = $newDestination;
     }
-    if ($remoteNew !== $remoteNow && $remoteNew !== '') {
+    if (($remoteNew !== $remoteNow || $forceRemote) && $remoteNew !== '') {
         $plan['remoteTarget'] = $remoteNew;
     }
 
     // 🛡️ 7. Every change of where the code sends people goes through the hook.
     if ($plan['destinationChanged']) {
         $plan['checkDestination'] = $newDestination;
-    } elseif ($plan['activeChanged'] && $newActive) {
+    } elseif (($plan['activeChanged'] || $forceRemote) && $newActive) {
         $plan['checkDestination'] = $newDestination;
     }
 
