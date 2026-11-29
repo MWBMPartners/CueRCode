@@ -15,13 +15,15 @@ Owner (2026-11-27): work autonomously until the **first version** can be launche
 - Owner decisions 0023-0039 recorded 2026-11-27. First-launch plan: `.claude/plans/first-launch-plan.md`; dynamic QR issues #164-#172; later second link checker #173.
 - **Not verified anywhere:** real browser pass; DreamHost; real Microsoft mail; real human-check providers; HTTPS/HSTS; MySQL 8.4 for the newest scenarios.
 
-### In flight (watched, this session) — 2026-11-29 evening
-GitHub `work-in-progress` is at `885bd9e` (round-eleven check: safe for alpha with dynamic codes off, apart from one Low in account deletion, #190). Later commits are local only. No GitHub test run happens on this branch.
-1. **Opus builder in flight** in this folder: round-ten findings (#186, first commit `0585ca5`), decisions 0051-0053 (#185), #188, #189. Do not edit its files while it runs.
+### In flight (watched, this session) — 2026-11-29 night
+GitHub `work-in-progress` is at `bbc7866` (round-twelve check: safe for alpha with dynamic codes off). Local, built and not yet checked: `8b916e3`, `d694880`, `abe6244` (#190, decision 0054). No GitHub test run happens on this branch.
+1. **Opus check in flight** (round thirteen) of `bbc7866..abe6244` on an exported copy.
+2. **Opus builder in flight** in this folder: round-twelve findings (#193), decisions 0056, 0057, 0059 (0058 already built), drawing-engine faults (#194). Do not edit its files while it runs.
 
 ### Next (order)
-1. Opus builder: round-eleven findings (#190; M1 blocks switch-on, L1 before alpha) and decision 0054 (generator dynamic codes use the chosen style, #167; check styled codes still scan).
-2. Opus check of both builds → fix → send to GitHub → WP4j whole-feature review (#172) → Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → **ask the owner**, then the one pull request into `alpha` (#162, decision 0026).
+1. Fix round-thirteen findings → send checked work to GitHub → check the builder's new commits.
+2. WP4j whole-feature review (#172) → Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → **ask the owner**, then the one pull request into `alpha` (#162, decision 0026).
+- Tell the owner: on 2026-11-29 the disk filled and Docker stopped; containers `g2ml-local-web` and `g2ml-local-mysql` are still stopped and were not restarted.
 - Move finished review reports in `.claude/plans/` to `history/` with an outcome line.
 - Each server copy's cron lines must declare `CUERCODE_SITE_COPY` (docs/INSTALL.md).
 - Owner to add to Go2My.Link key scopes: `account:read`. Alpha database must never be a copy of live. Go2My.Link must return the short address and QR id from its look-up (its issue 276).
