@@ -21,6 +21,12 @@
  *       address sent to Go2My.Link changes. Upgrade 0020 lets the record of
  *       harmful answers find them under any spelling.
  *
+ *   M3  A harmful earlier address that was replaced: the newer address is
+ *       never assumed safe. One that has not passed its own check is
+ *       checked first (as a waiting check, so it may use the room kept for
+ *       the queue); harmful means a suspension; when it cannot be checked
+ *       now it stays live, first in line, and the administrators are told.
+ *
  *   NO DATABASE IS OPENED.
  *
  * @package     CueRCode
@@ -130,3 +136,14 @@ if (is_file($r14UpgradeFile)) {
 assertTrue(is_array($r14Upgrade), 'M2: upgrade 0020 exists');
 assertEquals([], migrationValidateDefinition($r14Upgrade, '0020_link_safety_hits_canonical_fingerprint'), 'M2: upgrade 0020 passes the upgrade runner\'s own checks');
 assertTrue(is_array($r14Upgrade) && count($r14Upgrade['steps']) === 2 && $r14Upgrade['steps'][0]['type'] === 'add_column' && $r14Upgrade['steps'][0]['name'] === 'canonicalHash' && $r14Upgrade['steps'][1]['type'] === 'add_index', 'M2: upgrade 0020 adds the canonical fingerprint column and its index to the record of harmful answers');
+
+// ==============================================================================
+// M3. A replacement address is checked before the code is left working
+// ==============================================================================
+
+$r14Links = r14Source('_functions/fn_link_checks.php');
+assertTrue(str_contains($r14Links, 'function linkCheckReplacementNow(') && str_contains($r14Links, '$newer = linkCheckReplacementNow($redirectId, $current, $ownerId, $options);'), 'M3: a replaced harmful address leads to a check of the newer one, under the owner\'s lock');
+assertTrue(str_contains($r14Links, "if (\$newer['verdict'] !== 'unsafe') {\n                    \$outcome = 'replaced';"), 'M3: a newer address found harmful leaves the outcome "suspend"');
+assertTrue(str_contains($r14Links, "\$safety = dynamicQrCheckDestinationSafety(\$current, 'queued', \$safetyOptions);") && !str_contains(substr($r14Links, (int) strpos($r14Links, 'function linkCheckReplacementNow('), 3000), 'budgetMember'), 'M3: the newer address is checked as a waiting check (the room kept for the queue), not against the member\'s own allowance (it is live)');
+assertTrue(str_contains($r14Links, "if (\$waiting === [] && linkCheckCodeVerdict(\$redirectId) === 'safe') {"), 'M3: only an address that passed its own check (and has none waiting) is not checked again');
+assertTrue(str_contains($r14Links, "linkCheckEnqueueQuietly(\$redirectId, \$current, 'change', null, true, \$ownerId);") && str_contains($r14Links, 'could NOT be checked just now'), 'M3: when it cannot be checked now it is queued (live) if nothing waits for it, and the administrators are told plainly');

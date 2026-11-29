@@ -1495,19 +1495,22 @@ $lcAdminMail = implode(' ', array_column(array_merge(lcEmails('abuse@cuercode.ne
 lcCheck(str_contains($lcAdminMail, 'NOT suspended') && str_contains($lcAdminMail, 'manual review') && count(lcEmails('abuse@cuercode.net', $lcBefore)) >= 1 && count(lcEmails('lc-admin@lc.cuercode.invalid', $lcBefore)) >= 1, '...the abuse mailbox AND the Global Admin are emailed, suggesting a manual review');
 lcCheck(linkTrustIsTrusted($lcYan) && linkTrustFailureCount($lcYan, 30, linkTrustRow('user', $lcYan)['failuresCountAfter']) === 1, '...one failed link (below the three): trust is NOT paused - the count still only decides the automatic pause');
 
-// 2️⃣ Replaced by an address still waiting for its own check.
+// 2️⃣ Replaced by an address still waiting for its own check: #196 M3 -
+//    the newer address is checked FIRST (never assumed safe).
 $lcY2 = $lcLiveFirst('https://y-bad.example/two');
 $lcChangeLiveFirst($lcY2, ['destination_url' => 'https://y-later.example/two']);
 $GLOBALS['lcRisk']['listed'] = ['https://y-bad.example/two'];
 $lcBefore = lcLastEmailId();
 lcSetUsage(0, 0);
 linkCheckProcessQueue(lcOptions(['batch' => 1]));
-lcCheck(lcCode($lcY2)['suspendedAt'] === null && lcRemote(lcCode($lcY2)) === 'https://y-later.example/two' && lcQueue($lcY2)[1]['status'] === 'waiting', 'replaced by an address that is still WAITING for its own check: not suspended either; the newer one keeps its place in the queue');
-lcCheck(str_contains(implode(' ', array_column(lcEmails('abuse@cuercode.net', $lcBefore), 'paramsJSON')), 'still waiting for its own safety check'), '...and the administrators are told it is still waiting');
-$GLOBALS['lcRisk']['listed'] = ['https://y-later.example/two'];
+lcCheck(lcCode($lcY2)['suspendedAt'] === null && lcRemote(lcCode($lcY2)) === 'https://y-later.example/two' && lcQueue($lcY2)[1]['status'] === 'safe' && lcUsage()['newChecks'] === 2, 'replaced by an address still WAITING for its own check: that address is checked at once (#196 M3), passes, and the code keeps working with it');
+lcCheck(str_contains(implode(' ', array_column(lcEmails('abuse@cuercode.net', $lcBefore), 'paramsJSON')), 'checked just now'), '...and the administrators are told it passed its own check just now');
+$lcY2b = $lcLiveFirst('https://y-bad.example/two-b');
+$lcChangeLiveFirst($lcY2b, ['destination_url' => 'https://y-later.example/two-b']);
+$GLOBALS['lcRisk']['listed'] = ['https://y-bad.example/two-b', 'https://y-later.example/two-b'];
 lcSetUsage(0, 0);
-linkCheckProcessQueue(lcOptions());
-lcCheck(lcCode($lcY2)['suspendedAt'] !== null, '...when that newer address is then found harmful too (it is the code\'s own), the code IS suspended');
+linkCheckProcessQueue(lcOptions(['batch' => 1]));
+lcCheck(lcCode($lcY2b)['suspendedAt'] !== null && lcQueue($lcY2b)[1]['status'] === 'unsafe', '...when that newer address is found harmful too (it is the code\'s own), the code IS suspended at once');
 lcCheck(linkTrustRow('user', $lcYan)['status'] === 'paused', '...and that third failed link within 30 days PAUSES the member\'s trust automatically, as before (decision 0053)');
 adminLinkTrustChange($lcAdminRow, $lcYan, 'grant', 'Test: reviewed, trusted again for the next cases');
 
@@ -1661,6 +1664,67 @@ $lcZ3Queue = lcQueue($lcZ3);
 lcCheck(lcCode($lcZ3)['suspendedAt'] === null && lcRemote(lcCode($lcZ3)) === 'https://example.com/z1w-safe' && $lcZ3Queue[count($lcZ3Queue) - 1]['status'] === 'unsafe', 'the first address is found harmful: the waiting change back to it under another spelling is refused at once');
 lcSetting('link_trust_waiting_max', '20');
 $GLOBALS['lcRisk']['listed'] = [];
+
+// ==============================================================================
+// Z2. Round fourteen, M3 (#196): when a harmful earlier address has been
+//     replaced, the newer address is never assumed safe: one that has not
+//     passed its own check is checked first; when it cannot be checked now
+//     it stays live, first in line, and the administrators are told
+// ==============================================================================
+echo PHP_EOL . 'Z2. A replacement address is checked before the code is left working (#196 M3)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcExec('DELETE FROM `tblLinkSafetyHits`');
+$GLOBALS['lcRisk']['listed'] = [];
+$lcZack = lcUser('zack');
+adminLinkTrustChange($lcAdminRow, $lcZack, 'grant', 'Test: #196 M3');
+$lcHarmfulOnRecord = static function (string $lcUrl): void {
+    urlReputationRecordHit($lcUrl, ['provider' => 'webrisk', 'threatTypes' => ['MALWARE'], 'expiresAt' => time() + 600], 'queued', null, null);
+};
+
+// ⏳ The newer address cannot be checked now (the day's checks used up).
+lcSetUsage(10, 0);
+$lcZ4 = (int) createDynamicRedirectForOwner($lcZack, 'https://z2-bad.example/a', lcOptions())['row']['redirectID'];
+lcSetUsage(10, 0);
+dynamicQrChangeForOwner($lcZack, (string) lcCode($lcZ4)['redirectUUID'], ['destination_url' => 'https://z2-later.example/a'], lcOptions());
+$lcHarmfulOnRecord('https://z2-bad.example/a');
+$lcBefore = lcLastEmailId();
+lcSetUsage(10, 0);
+linkCheckProcessQueue(lcOptions(['batch' => 1]));
+$lcZ4Queue = lcQueue($lcZ4);
+lcCheck(lcCode($lcZ4)['suspendedAt'] === null && lcRemote(lcCode($lcZ4)) === 'https://z2-later.example/a' && $lcZ4Queue[0]['lastReason'] === 'listed_replaced' && $lcZ4Queue[1]['status'] === 'waiting' && (int) $lcZ4Queue[1]['wentLive'] === 1, 'the earlier address is harmful, the newer one cannot be checked just now: the code keeps working (decisions 0053, 0058, 0061 allow a trusted member\'s link live before its check) and the newer one keeps its place, live first in the queue');
+lcCheck(str_contains(implode(' ', array_column(lcEmails('abuse@cuercode.net', $lcBefore), 'paramsJSON')), 'could NOT be checked just now'), '...and the administrators are told plainly that the newer address is not checked yet');
+$GLOBALS['lcRisk']['listed'] = ['https://z2-later.example/a'];
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions(['batch' => 1]));
+lcCheck(lcCode($lcZ4)['suspendedAt'] !== null, '...it is checked first when checks are available again; harmful, so the code is suspended');
+$GLOBALS['lcRisk']['listed'] = [];
+
+// 🧾 The newer address's waiting check was lost: it is queued again.
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+adminLinkTrustChange($lcAdminRow, $lcZack, 'grant', 'Test: #196 M3, again');
+lcSetUsage(10, 0);
+$lcZ5 = (int) createDynamicRedirectForOwner($lcZack, 'https://z2b-bad.example/b', lcOptions())['row']['redirectID'];
+lcSetUsage(10, 0);
+dynamicQrChangeForOwner($lcZack, (string) lcCode($lcZ5)['redirectUUID'], ['destination_url' => 'https://z2b-later.example/b'], lcOptions());
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `redirectID` = ? AND `destinationURL` = ?', 'is', [$lcZ5, 'https://z2b-later.example/b']);
+$lcHarmfulOnRecord('https://z2b-bad.example/b');
+lcSetUsage(10, 0);
+linkCheckProcessQueue(lcOptions(['batch' => 1]));
+$lcZ5Waiting = lcRows("SELECT `destinationURL`, `wentLive` FROM `tblLinkCheckQueue` WHERE `redirectID` = ? AND `status` = 'waiting'", 'i', [$lcZ5]);
+lcCheck(lcCode($lcZ5)['suspendedAt'] === null && count($lcZ5Waiting) === 1 && $lcZ5Waiting[0]['destinationURL'] === 'https://z2b-later.example/b' && (int) $lcZ5Waiting[0]['wentLive'] === 1, 'the newer address had no waiting check (and the code\'s last answer was not "safe"): it cannot be checked now, so it is put back in the queue as live, never forgotten');
+
+// ✅ The newer address already passed its own check: nothing is spent.
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcSetUsage(10, 0);
+$lcZ6 = (int) createDynamicRedirectForOwner($lcZack, 'https://z2c-bad.example/c', lcOptions())['row']['redirectID'];
+lcSetUsage(0, 0);
+dynamicQrChangeForOwner($lcZack, (string) lcCode($lcZ6)['redirectUUID'], ['destination_url' => 'https://z2c-checked.example/c'], lcOptions());
+lcCheck(lcCode($lcZ6)['safetyVerdict'] === 'safe' && count(lcQueue($lcZ6)) === 1, 'setup: the newer address was checked (safe) before it went live');
+$lcHarmfulOnRecord('https://z2c-bad.example/c');
+$GLOBALS['lcRisk']['requests'] = 0;
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions(['batch' => 1]));
+lcCheck(lcCode($lcZ6)['suspendedAt'] === null && $GLOBALS['lcRisk']['requests'] === 0 && lcQueue($lcZ6)[0]['lastReason'] === 'listed_replaced', '...the earlier one is found harmful: the code keeps the checked address, and no second check is spent on it');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

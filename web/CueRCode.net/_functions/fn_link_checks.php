@@ -1826,13 +1826,15 @@ function linkCheckProcessEntry(array $entry, #[\SensitiveParameter] array $safet
  *   - the harmful address is still the code's own (live, or saved while
  *     the code is switched off, so switching it on would make it live):
  *     the code is SUSPENDED, as before;
- *   - the member has already REPLACED it: the code is NOT suspended - it
- *     keeps sending people to its newer address, whether that one has
- *     passed its check or is still waiting for it (then its own check
- *     decides: harmful while it is the code's own means a suspension) -
- *     unless the newer address is itself known to be harmful right now
- *     (then the code is suspended: a known-harmful address is never left
- *     live). The member is flagged for a manual review and warned (email,
+ *   - the member has already REPLACED it (#196 M2: a different address in
+ *     its canonical form): the code is NOT suspended - it keeps sending
+ *     people to its newer address - unless the newer address is itself
+ *     known to be harmful right now (then the code is suspended: a
+ *     known-harmful address is never left live). #196 M3: a newer address
+ *     that has not passed its own check is checked FIRST
+ *     (linkCheckReplacementNow()); harmful means a suspension; when it
+ *     cannot be checked now it stays live, first in line for its check,
+ *     and the administrators are told so. The member is flagged for a manual review and warned (email,
  *     and My dynamic codes), and the administrators are told (the trusted
  *     members screen, and email to every Global Admin and the abuse
  *     mailbox), even before the three-failure count; that count still only
@@ -1885,8 +1887,9 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
         return 'waiting';
     }
 
-    $outcome = 'suspend';
-    $current = '';
+    $outcome      = 'suspend';
+    $current      = '';
+    $currentState = '';
     try {
         $fresh = fetchRedirectRowById($redirectId);
         if ($fresh !== null) {
@@ -1896,7 +1899,13 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
             //    ":443", "#part", "%61", "/./") is still the harmful one.
             $replaced = ($current !== '' && !dynamicQrSameAddress($current, $destination) && !dynamicQrRowIsSuspended($fresh));
             if ($replaced && urlReputationCachedHit($current) === null) {
-                $outcome = 'replaced';
+                // 🛡️ #196 M3: the newer address is never just assumed safe.
+                //    One that has not passed its own check is checked NOW.
+                $newer = linkCheckReplacementNow($redirectId, $current, $ownerId, $options);
+                $currentState = $newer['state'];
+                if ($newer['verdict'] !== 'unsafe') {
+                    $outcome = 'replaced';
+                }
             }
         }
         $closeReason = 'listed';
@@ -1920,9 +1929,113 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
         return 'unsafe';
     }
 
-    linkReviewFlagRaise($row, $destination, $current, $safety, $providerName, $occasion === 'restore');
+    linkReviewFlagRaise($row, $destination, $current, $safety, $providerName, $occasion === 'restore', $currentState);
 
     return 'unsafe';
+}
+
+/**
+ * 🛡️ #196 M3: a harmful earlier address has been REPLACED by $current. Has
+ *    the newer address passed its own check? If not, it is checked now,
+ *    before the code is left working (decision 0056 keeps a SAFE newer
+ *    address, not an unknown one). Called while the owner's lock is held.
+ *
+ *   - It has passed when the code's last check said "safe" and no check of
+ *     it is still waiting (it was checked before it went live, or its
+ *     waiting check has since passed): nothing is spent.
+ *   - Otherwise it is checked as a waiting check (occasion "queued", so it
+ *     may use the room kept for the queue; it is live, so it does not count
+ *     against the member's own allowance):
+ *       safe     - its waiting check is closed as passed;
+ *       harmful  - the caller suspends the code (a harmful address is never
+ *                  left live), and its waiting check is closed;
+ *       no answer now (the day's checks used up, the service down, no
+ *                  working check) - the safest course the owner's decisions
+ *                  allow: the newer address stays live, as a trusted
+ *                  member's link may go live before its check (decisions
+ *                  0053, 0058, 0061), but its check is first in the queue
+ *                  (live ones are checked first; one is queued if none is
+ *                  waiting), a harmful answer then suspends the code, and
+ *                  the administrators are told now that it is unchecked.
+ *
+ * @param int                  $redirectId
+ * @param string               $current    The address the code uses now
+ * @param int                  $ownerId
+ * @param array<string, mixed> $options    The queue job's ('linkSafety' for tests)
+ * @return array{verdict: string, state: string} verdict: safe | unsafe | unchecked; state: plain words for the administrators
+ */
+function linkCheckReplacementNow(int $redirectId, string $current, int $ownerId, #[\SensitiveParameter] array $options): array
+{
+    $waiting = [];
+    try {
+        $waiting = linkCheckWaitingEntriesTo($redirectId, $current, true);
+    } catch (\Throwable $e) {
+        // 📌 Unreadable: it is checked now, the safe direction.
+        $waiting = [];
+    }
+    if ($waiting === [] && linkCheckCodeVerdict($redirectId) === 'safe') {
+        return ['verdict' => 'safe', 'state' => 'has passed its own safety check'];
+    }
+
+    $safetyOptions = [];
+    if (isset($options['linkSafety']) && is_array($options['linkSafety'])) {
+        $safetyOptions = $options['linkSafety'];
+    }
+    $safetyOptions['redirectID'] = $redirectId;
+    $safetyOptions['userID']     = $ownerId;
+    $safety = dynamicQrCheckDestinationSafety($current, 'queued', $safetyOptions);
+
+    if ($safety['verdict'] === 'unsafe') {
+        foreach ($waiting as $entry) {
+            linkCheckCloseEntry((int) $entry['queueID'], 'unsafe', 'listed');
+        }
+        return ['verdict' => 'unsafe', 'state' => 'is listed as harmful too'];
+    }
+    if ($safety['allowed'] === true) {
+        foreach ($waiting as $entry) {
+            linkCheckCloseEntry((int) $entry['queueID'], 'safe', 'checked');
+        }
+        dynamicQrNoteSafety($redirectId, 'safe');
+        return ['verdict' => 'safe', 'state' => 'has passed its own safety check (it was checked just now)'];
+    }
+
+    // ⏳ No answer now: first in line for its check.
+    if ($waiting === []) {
+        linkCheckEnqueueQuietly($redirectId, $current, 'change', null, true, $ownerId);
+    }
+    if (function_exists('logError')) {
+        logError('warning', 'A replaced harmful link\'s newer address could not be checked at once; it stays live and is checked first', 'redirectID: ' . $redirectId . ' | ' . (string) $safety['reason']);
+    }
+
+    return ['verdict' => 'unchecked', 'state' => 'could NOT be checked just now (' . urlReputationReasonText((string) $safety['reason']) . '), so it stays live and is first in line for its own safety check; if it is found harmful too, the code is suspended'];
+}
+
+/**
+ * 🛡️ The code's last link-safety verdict (tblQRRedirects.safetyVerdict,
+ *    upgrade 0008), or '' when there is none or it cannot be read.
+ *
+ * @param int $redirectId
+ * @return string
+ */
+function linkCheckCodeVerdict(int $redirectId): string
+{
+    if (!dynamicQrUpgrade0008Ready()) {
+        return '';
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `safetyVerdict` FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return '';
+    }
+
+    if (!is_array($row) || $row['safetyVerdict'] === null) {
+        return '';
+    }
+
+    return (string) $row['safetyVerdict'];
 }
 
 // ==============================================================================
@@ -1979,9 +2092,10 @@ function linkCheckUpgrade0018Ready(bool $forget = false): bool
  * @param array<string, mixed> $safety       The check's answer
  * @param string               $providerName
  * @param bool                 $byLift
+ * @param string               $currentState Plain words on the newer address's own check (linkCheckReplacementNow())
  * @return bool True when a flag was saved
  */
-function linkReviewFlagRaise(array $row, string $harmful, string $current, array $safety, string $providerName, bool $byLift): bool
+function linkReviewFlagRaise(array $row, string $harmful, string $current, array $safety, string $providerName, bool $byLift, string $currentState = ''): bool
 {
     $ownerId    = dynamicQrOwnerOf($row);
     $redirectId = (int) $row['redirectID'];
@@ -2022,14 +2136,9 @@ function linkReviewFlagRaise(array $row, string $harmful, string $current, array
         }
     }
 
-    // 🔎 Has the address used now passed its own check, or is it waiting?
-    $currentState = 'has passed its own safety check';
-    try {
-        // 🧬 #196 M2: any spelling of the address used now.
-        if (linkCheckWaitingEntriesTo($redirectId, $current, true) !== []) {
-            $currentState = 'is still waiting for its own safety check (it went live first; if it is found harmful too, the code is suspended)';
-        }
-    } catch (\Throwable $e) {
+    // 🔎 Has the address used now passed its own check? (#196 M3: the
+    //    caller has just made sure, linkCheckReplacementNow().)
+    if ($currentState === '') {
         $currentState = 'is checked as usual';
     }
 
