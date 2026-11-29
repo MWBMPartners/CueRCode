@@ -235,7 +235,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 have chosen to trust your account, a new address is checked at once when it can be, and
                                 when it cannot (the day's checks are used up, or the checking service is not working) it
                                 is used at once and checked as soon as possible; we may stop trusting an account whose
-                                addresses fail the check.
+                                addresses fail the check, and an address that fails after you have already replaced it
+                                leads to a review of your account by our team (your code keeps its newer address).
                             </li>
                             <li>
                                 A code may be changed only a limited number of times a day. Changing it back to an

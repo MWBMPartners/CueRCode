@@ -19,6 +19,9 @@
  *       their failed links and what of theirs is waiting;
  *     - GRANT trust (also to review a paused one) or REMOVE it, with a
  *       written reason. Earning trust automatically is a later stage (#187);
+ *     - SEE every member FLAGGED for a manual review (decision 0056: an
+ *       earlier, already replaced address of theirs was found harmful) and
+ *       mark the flag reviewed, with a note (adminLinkReviewFlagClose());
  *     - SEE every dynamic code in a cooling-off after being changed back too
  *       often, and END one early with a written reason (decision 0059,
  *       adminDynamicCodeEndCoolingOff(), fn_dynamic_qr_changes.php).
@@ -63,7 +66,7 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
     }
 
     // 🛡️ CSRF and same site always; a fresh password for a change.
-    $trustCheck = adminCheckPost($adminUser, ($trustAction === 'grant' || $trustAction === 'remove' || $trustAction === 'end_cooling_off'));
+    $trustCheck = adminCheckPost($adminUser, ($trustAction === 'grant' || $trustAction === 'remove' || $trustAction === 'end_cooling_off' || $trustAction === 'flag_reviewed'));
 
     if (!$trustCheck['ok']) {
         if ($trustCheck['reason'] !== 'reauth') {
@@ -100,6 +103,30 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
                 adminRedirect('/admin/trust/?person=' . $trustPersonPosted . '#person');
             }
             $trustMessages[] = ['type' => 'danger', 'text' => $trustSaved['message']];
+        }
+    } elseif ($trustAction === 'flag_reviewed') {
+        // 🚩 Decision 0056: an administrator has reviewed a flagged member.
+        $flagPosted = 0;
+        if (isset($_POST['flag']) && is_string($_POST['flag']) && preg_match('/^[1-9][0-9]{0,18}$/D', $_POST['flag']) === 1) {
+            $flagPosted = (int) $_POST['flag'];
+        }
+        $flagNote = '';
+        if (isset($_POST['reason']) && is_string($_POST['reason'])) {
+            $flagNote = $_POST['reason'];
+        }
+        if ($flagPosted === 0) {
+            $trustMessages[] = ['type' => 'danger', 'text' => 'That flag was not recognised, so nothing was saved.'];
+        } else {
+            $flagSaved = adminLinkReviewFlagClose($adminUser, $flagPosted, $flagNote);
+            if ($flagSaved['ok']) {
+                adminReauthTouch($adminUser);
+                adminFlashAdd('success', $flagSaved['message']);
+                if ($flagSaved['userID'] > 0) {
+                    adminRedirect('/admin/trust/?person=' . $flagSaved['userID'] . '#person');
+                }
+                adminRedirect('/admin/trust/#flagged');
+            }
+            $trustMessages[] = ['type' => 'danger', 'text' => $flagSaved['message']];
         }
     } elseif ($trustAction === 'end_cooling_off') {
         // 🧊 Decision 0059: end one code's cooling-off early.
@@ -147,6 +174,7 @@ if ($trustPersonId > 0) {
 $trustReady      = linkCheckUpgrade0013Ready();
 $trustList       = adminLinkTrustList();
 $trustCooling    = adminDynamicCodeCoolingOffList();
+$trustFlags      = adminLinkReviewFlagsOpen();
 $trustLimits     = dynamicQrChangeLimitSettings();
 $trustStatus     = linkCheckStatusLines();
 $trustCanEdit    = adminReauthIsCurrent($adminUser);
@@ -282,6 +310,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <dd class="col-sm-7"><?php echo adminEscape($trustFailText); ?> (destinations listed as harmful by the link-safety check)</dd>
                                 <dt class="col-sm-5">Waiting for their check</dt>
                                 <dd class="col-sm-7"><?php echo adminEscape($trustWaitText); ?></dd>
+                                <?php $trustPersonFlags = linkReviewFlagsOpenFor((int) $trustPerson['user']['userID']); ?>
+                                <dt class="col-sm-5">Flagged for a review</dt>
+                                <dd class="col-sm-7"><?php if ($trustPersonFlags === []) { ?>No<?php } else { ?><span class="fw-semibold"><?php echo count($trustPersonFlags); ?> open flag(s)</span> - see <a href="#flagged">Members flagged for a review</a> (decision 0056)<?php } ?></dd>
                             </dl>
 
                             <?php if (!$trustReady) { ?>
@@ -315,6 +346,63 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </div>
                     </div>
                     <?php } ?>
+
+                    <?php /* 🚩 Decision 0056: members flagged for a manual review */ ?>
+                    <div class="card shadow-sm mb-4" id="flagged">
+                        <div class="card-header bg-transparent">
+                            <h2 class="h5 mb-0"><i class="fa-solid fa-flag me-2" aria-hidden="true"></i>Members flagged for a review</h2>
+                        </div>
+                        <div class="card-body">
+                            <p class="small text-body-secondary">
+                                A trusted member's link can go live before its safety check. When an earlier address of theirs is found harmful after they had
+                                already replaced it, the code keeps working with the newer address, and the member is flagged here (and warned) so that a person
+                                reviews them - even before <?php echo (int) $trustSettings['failureLimit']; ?> failed links pause their trust automatically.
+                            </p>
+                            <?php if ($trustFlags === null) { ?>
+                                <p class="mb-0"><?php echo adminStatusHtml('warning', 'The list could not be read just now. Please reload the page.'); ?></p>
+                            <?php } elseif ($trustFlags === []) { ?>
+                                <p class="mb-0 text-body-secondary" id="flagged-empty">Nobody is flagged.</p>
+                            <?php } else { ?>
+                            <ul class="list-unstyled mb-0">
+                                <?php foreach ($trustFlags as $flagRow) { ?>
+                                <li class="mb-3">
+                                    <?php if ($flagRow['userID'] !== null) { ?>
+                                    <a class="fw-semibold text-break" href="/admin/trust/?person=<?php echo (int) $flagRow['userID']; ?>#person"><?php echo adminEscape(adminMaskEmail((string) $flagRow['email'])); ?></a>
+                                    (account <?php echo (int) $flagRow['userID']; ?>)
+                                    <?php } else { ?>
+                                    <span class="fw-semibold">A deleted account</span>
+                                    <?php } ?>
+                                    - code <?php echo adminEscape((string) $flagRow['shortCode']); ?>:
+                                    <span class="text-break"><?php echo adminEscape(dynamicQrDefangUrl((string) $flagRow['destinationURL'])); ?></span>
+                                    (<?php echo adminEscape((string) $flagRow['threatTypes']); ?>),
+                                    <?php echo adminEscape(adminFormatUtcForDisplay((string) $flagRow['raisedAt'], $trustTimezone)); ?> (<?php echo adminEscape($trustTimezoneTx); ?>)
+                                    <?php if ($trustCanEdit) { ?>
+                                    <form method="POST" action="/admin/trust/#flagged" class="row g-2 align-items-end mt-1" novalidate>
+                                        <?php echo csrfField(); ?>
+                                        <input type="hidden" name="trust_action" value="flag_reviewed">
+                                        <input type="hidden" name="flag" value="<?php echo (int) $flagRow['flagID']; ?>">
+                                        <div class="col-sm-8">
+                                            <label class="form-label small mb-1" for="flag-note-<?php echo (int) $flagRow['flagID']; ?>">What you found (required)</label>
+                                            <input class="form-control form-control-sm" type="text" id="flag-note-<?php echo (int) $flagRow['flagID']; ?>" name="reason" maxlength="500" required>
+                                        </div>
+                                        <div class="col-sm-4">
+                                            <button type="submit" class="btn btn-sm btn-outline-primary w-100">
+                                                <i class="fa-solid fa-check me-1" aria-hidden="true"></i> Mark as reviewed
+                                            </button>
+                                        </div>
+                                    </form>
+                                    <?php } ?>
+                                </li>
+                                <?php } ?>
+                            </ul>
+                            <?php if (!$trustCanEdit) { ?>
+                            <a class="btn btn-sm btn-primary" href="/admin/reauth/?next=<?php echo rawurlencode('/admin/trust/#flagged'); ?>">
+                                <i class="fa-solid fa-unlock me-1" aria-hidden="true"></i> Unlock editing - confirm your password
+                            </a>
+                            <?php } ?>
+                            <?php } ?>
+                        </div>
+                    </div>
 
                     <?php /* 🧊 Decision 0059: codes in a cooling-off */ ?>
                     <div class="card shadow-sm mb-4" id="cooling-off">

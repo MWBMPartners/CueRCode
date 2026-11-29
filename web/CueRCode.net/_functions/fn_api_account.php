@@ -1455,7 +1455,8 @@ function handleAccountChangePassword(array $requestBody, array $auth): void
  *   subscriptions: array,
  *   linked_sso_providers: array,
  *   api_keys: array,
- *   dynamic_qr_codes: array
+ *   dynamic_qr_codes: array,
+ *   dynamic_qr_review_flags: array
  * }
  *
  * @see handleAccountDataExport() - the HTTP handler that calls this
@@ -1475,6 +1476,7 @@ function collectAccountExportData(int $userID): array
         'linked_sso_providers' => [],
         'api_keys'             => [],
         'dynamic_qr_codes'     => [],
+        'dynamic_qr_review_flags' => [],
     ];
 
     if (!function_exists('dbQuery')) {
@@ -1705,6 +1707,14 @@ function collectAccountExportData(int $userID): array
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
     }
     $export['dynamic_qr_codes'] = dynamicQrMemberExportCodes($userID);
+
+    // 🚩 Decision 0056: any review flag on the account (when it was raised,
+    //    the earlier address found harmful, whether it has been reviewed;
+    //    never the administrator's note).
+    if (!function_exists('linkReviewFlagsForExport')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+    }
+    $export['dynamic_qr_review_flags'] = linkReviewFlagsForExport($userID);
 
     return $export;
 }

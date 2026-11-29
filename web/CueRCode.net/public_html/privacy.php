@@ -457,7 +457,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </p>
                         <p>
                             If Google lists the address, we refuse it, or we suspend the code (people who scan
-                            it then see a neutral page) and tell its owner. When a trusted member&rsquo;s addresses are
+                            it then see a neutral page) and tell its owner. If an address of a trusted member that went
+                            live before its check is listed after they had already changed the code, the code keeps its
+                            newer address; we flag the account for a review by our team (kept with the address, the code
+                            and the time until the review, and then no longer than the record below) and tell the member.
+                            When a trusted member&rsquo;s addresses are
                             listed several times in a short period, we stop trusting them until our team has looked. We keep a record of each such
                             answer &mdash; the address, the account it belongs to and the time &mdash; for
                             <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days. How Google handles the
@@ -725,8 +729,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 an immediate, complete, machine-readable (JSON) copy of your profile, saved QR
                                 codes (including their content), dynamic QR codes (their short addresses,
                                 destinations, state, total scans, the picture style chosen for each, including
-                                any logo you uploaded, and any change still waiting for its safety
-                                check), active sessions, subscription and payment history, linked sign-in
+                                any logo you uploaded, any change still waiting for its safety
+                                check, and any cooling-off), any review of your account after an earlier
+                                address was found harmful, active sessions, subscription and payment history, linked sign-in
                                 providers, and API keys. Secrets such as your password
                                 hash, session tokens, SSO access/refresh tokens, and API key secrets are never
                                 included. Available to API/developer callers as

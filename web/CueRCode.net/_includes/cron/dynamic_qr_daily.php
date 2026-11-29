@@ -188,6 +188,11 @@ if ($dailyCountsPurged === null) {
     $dailyProblems[] = 'Daily link-check counts: the old ones could not be deleted (database problem, see the error log).';
     $dailyExit = 3;
 }
+// 🧹 Decision 0056: a reviewed flag loses its harmful address with the record.
+if (linkReviewFlagsForgetOld($dailyKeepDays) === null) {
+    $dailyProblems[] = 'Review flags: the old addresses could not be cleared (database problem, see the error log).';
+    $dailyExit = 3;
+}
 // 🧹 #193 L4: closed waiting-list entries after their keeping period, and at
 //    once for codes of deleted accounts.
 if (linkCheckPurgeClosedEntries() === null) {

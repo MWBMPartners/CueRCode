@@ -55,6 +55,9 @@
  *      change dropped for a suspended account is told to the member
  *   X  #193 L4: finished waiting-list entries are deleted after 7 days, and a
  *      deleted account's at once (live ones only once checked)
+ *   Y  decision 0056: a trusted member's earlier, replaced address found
+ *      harmful: the safe one stays, the member flagged and warned, admins
+ *      told; suspended when it is still the code's own (also switched off)
  *   U  decision 0059: one undo a code a day; the third undo within 30 days
  *      starts a 7-day cooling-off (switch-off, suspension, lift and deletion
  *      still act; a Global Admin can end it early); a queued undo counts;
@@ -1443,6 +1446,125 @@ linkCheckProcessQueue(lcOptions());
 lcCheck(lcQueue($lcX1)[0]['status'] === 'safe', '...it is checked');
 linkCheckPurgeClosedEntries();
 lcCheck(lcQueue($lcX1) === [] && (int) lcRows('SELECT COUNT(*) AS `c` FROM `tblLinkCheckQueue` WHERE `destinationURL` = ?', 's', ['https://example.com/x-live'])[0]['c'] === 0, '...and once it has been checked, the next daily run removes it at once (a deleted account keeps no waiting-list address)');
+
+// ==============================================================================
+// Y. Decision 0056: a trusted member's earlier, already replaced address is
+//    found harmful: the code keeps working, the member is flagged and
+//    warned, the administrators are told; the harmful address is never left
+//    live (still the code's own, switched off, or a waiting change)
+// ==============================================================================
+echo PHP_EOL . 'Y. A replaced link found harmful: keep the safe one, flag and tell (decision 0056)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcExec('DELETE FROM `tblLinkSafetyHits`');
+$lcYan = lcUser('yan');
+$lcYanEmail = 'lc-yan@lc.cuercode.invalid';
+adminLinkTrustChange($lcAdminRow, $lcYan, 'grant', 'Test: decision 0056');
+// 🕰️ Failed links are counted from AFTER the grant; the grant and the first
+//    check can fall in the same second here, so the count starts a little earlier.
+lcExec("UPDATE `tblLinkTrust` SET `failuresCountAfter` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR) WHERE `subjectType` = 'user' AND `subjectID` = ?", 'i', [$lcYan]);
+$lcLiveFirst = static function (string $lcUrl) use ($lcYan): int {
+    lcSetUsage(10, 0);
+    $lcMade = createDynamicRedirectForOwner($lcYan, $lcUrl, lcOptions());
+    if (!isset($lcMade['row']['redirectID'])) {
+        echo '    (create refused: ' . (string) $lcMade['errorCode'] . ' ' . (string) $lcMade['message'] . ')' . PHP_EOL;
+        return 0;
+    }
+    return (int) $lcMade['row']['redirectID'];
+};
+$lcChangeLiveFirst = static function (int $lcCode, array $lcBody) use ($lcYan): array {
+    lcSetUsage(10, 0);
+    return dynamicQrChangeForOwner($lcYan, (string) lcCode($lcCode)['redirectUUID'], $lcBody, lcOptions());
+};
+
+// 1️⃣ Replaced by a safe address.
+$lcY1 = $lcLiveFirst('https://y-bad.example/one');
+$lcChangeLiveFirst($lcY1, ['destination_url' => 'https://example.com/y-safe']);
+lcCheck(lcRemote(lcCode($lcY1)) === 'https://example.com/y-safe' && count(lcQueue($lcY1)) === 2, 'setup: a trusted member\'s code went live at y-bad before its check, then was changed to y-safe (also live first)');
+$GLOBALS['lcRisk']['listed'] = ['https://y-bad.example/one'];
+$lcBefore = lcLastEmailId();
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions());
+$lcRowY1 = lcCode($lcY1);
+lcCheck($lcRowY1['suspendedAt'] === null && lcRemote($lcRowY1) === 'https://example.com/y-safe' && lcQueue($lcY1)[0]['status'] === 'unsafe' && lcQueue($lcY1)[0]['lastReason'] === 'listed_replaced' && lcQueue($lcY1)[1]['status'] === 'safe', 'the earlier address is found harmful AFTER it was replaced: the code is NOT suspended and keeps sending people to the safe address');
+$lcFlags = lcRows('SELECT `userID`, `redirectID`, `destinationURL`, `reviewedAt` FROM `tblLinkReviewFlags` WHERE `userID` = ?', 'i', [$lcYan]);
+$lcFlagAudit = lcRows("SELECT `actorType` FROM `tblAdminAuditLog` WHERE `action` = 'link_trust.flag' AND `entityKey` = ?", 's', [(string) $lcYan]);
+lcCheck(count($lcFlags) === 1 && (int) $lcFlags[0]['redirectID'] === $lcY1 && $lcFlags[0]['destinationURL'] === 'https://y-bad.example/one' && $lcFlags[0]['reviewedAt'] === null && count($lcFlagAudit) === 1 && $lcFlagAudit[0]['actorType'] === 'system', '...the member\'s account is FLAGGED for a manual review (in the admin change log, by the system)');
+$lcYanMail = lcEmails($lcYanEmail, $lcBefore);
+lcCheck(count($lcYanMail) === 1 && str_contains((string) $lcYanMail[0]['paramsJSON'], 'keeps working') && str_contains((string) $lcYanMail[0]['paramsJSON'], 'our team will look at your account') && !str_contains((string) $lcYanMail[0]['paramsJSON'], 'https://y-bad.example'), '...the member is warned by email in plain words (the harmful address shown made safe to read, not as a link)');
+$lcAdminMail = implode(' ', array_column(array_merge(lcEmails('abuse@cuercode.net', $lcBefore), lcEmails('lc-admin@lc.cuercode.invalid', $lcBefore)), 'paramsJSON'));
+lcCheck(str_contains($lcAdminMail, 'NOT suspended') && str_contains($lcAdminMail, 'manual review') && count(lcEmails('abuse@cuercode.net', $lcBefore)) >= 1 && count(lcEmails('lc-admin@lc.cuercode.invalid', $lcBefore)) >= 1, '...the abuse mailbox AND the Global Admin are emailed, suggesting a manual review');
+lcCheck(linkTrustIsTrusted($lcYan) && linkTrustFailureCount($lcYan, 30, linkTrustRow('user', $lcYan)['failuresCountAfter']) === 1, '...one failed link (below the three): trust is NOT paused - the count still only decides the automatic pause');
+
+// 2️⃣ Replaced by an address still waiting for its own check.
+$lcY2 = $lcLiveFirst('https://y-bad.example/two');
+$lcChangeLiveFirst($lcY2, ['destination_url' => 'https://y-later.example/two']);
+$GLOBALS['lcRisk']['listed'] = ['https://y-bad.example/two'];
+$lcBefore = lcLastEmailId();
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions(['batch' => 1]));
+lcCheck(lcCode($lcY2)['suspendedAt'] === null && lcRemote(lcCode($lcY2)) === 'https://y-later.example/two' && lcQueue($lcY2)[1]['status'] === 'waiting', 'replaced by an address that is still WAITING for its own check: not suspended either; the newer one keeps its place in the queue');
+lcCheck(str_contains(implode(' ', array_column(lcEmails('abuse@cuercode.net', $lcBefore), 'paramsJSON')), 'still waiting for its own safety check'), '...and the administrators are told it is still waiting');
+$GLOBALS['lcRisk']['listed'] = ['https://y-later.example/two'];
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions());
+lcCheck(lcCode($lcY2)['suspendedAt'] !== null, '...when that newer address is then found harmful too (it is the code\'s own), the code IS suspended');
+lcCheck(linkTrustRow('user', $lcYan)['status'] === 'paused', '...and that third failed link within 30 days PAUSES the member\'s trust automatically, as before (decision 0053)');
+adminLinkTrustChange($lcAdminRow, $lcYan, 'grant', 'Test: reviewed, trusted again for the next cases');
+
+// 3️⃣ Still the code's own address, but switched off.
+$lcY3 = $lcLiveFirst('https://y3-bad.example/three');
+$lcChangeLiveFirst($lcY3, ['active' => false]);
+$GLOBALS['lcRisk']['listed'] = ['https://y3-bad.example/three'];
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions());
+lcCheck(lcCode($lcY3)['suspendedAt'] !== null, 'the harmful address is still the code\'s saved destination, though the code is switched off (switching it on would put it live): SUSPENDED');
+
+// 4️⃣ A waiting change back to the harmful address is refused at once.
+lcSetting('link_trust_waiting_max', '2');
+$lcY4 = $lcLiveFirst('https://y4-bad.example/four');
+$lcChangeLiveFirst($lcY4, ['destination_url' => 'https://example.com/y4-safe']);
+$lcOut = $lcChangeLiveFirst($lcY4, ['destination_url' => 'https://y4-bad.example/four']);
+$lcY4Queue = lcQueue($lcY4);
+lcCheck((int) $lcOut['httpCode'] === 202 && (int) $lcY4Queue[2]['wentLive'] === 0 && $lcY4Queue[2]['status'] === 'waiting', 'setup: past the live-and-waiting limit, a change BACK to the first address waits (not live)');
+$GLOBALS['lcRisk']['listed'] = ['https://y4-bad.example/four'];
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions(['batch' => 1]));
+$lcY4Queue = lcQueue($lcY4);
+lcCheck(lcCode($lcY4)['suspendedAt'] === null && lcRemote(lcCode($lcY4)) === 'https://example.com/y4-safe' && $lcY4Queue[2]['status'] === 'unsafe', 'the first address is found harmful: the code keeps its safe address, and the waiting change back to the harmful one is refused at once (never applied later)');
+lcSetting('link_trust_waiting_max', '20');
+
+// 5️⃣ An admin's lift replaced by the owner: nobody is flagged; admins told.
+$lcY5 = (int) createDynamicRedirectForOwner($lcYan, 'https://y-lift.example/five', lcOptions(['linkSafety' => ['budget' => static function (string $a, string $o, string $d): string {
+    return '2026-01-01';
+}]]))['row']['redirectID'];
+dynamicQrSuspend($lcY5, ['type' => 'admin', 'admin' => $lcAdminRow], 'Admin test: lift then change', lcOptions(['notify' => false]));
+lcSetUsage(10, 0);
+dynamicQrRestore($lcY5, $lcAdminRow, 'Test: lifted, check waits', lcOptions(['seenReportID' => 0]));
+lcSetUsage(0, 0);
+dynamicQrChangeForOwner($lcYan, (string) lcCode($lcY5)['redirectUUID'], ['destination_url' => 'https://example.com/y5-new'], lcOptions());
+$GLOBALS['lcRisk']['listed'] = ['https://y-lift.example/five'];
+$lcFlagsBefore = (int) lcRows('SELECT COUNT(*) AS `c` FROM `tblLinkReviewFlags`')[0]['c'];
+$lcBefore = lcLastEmailId();
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions());
+lcCheck(lcCode($lcY5)['suspendedAt'] === null && (int) lcRows('SELECT COUNT(*) AS `c` FROM `tblLinkReviewFlags`')[0]['c'] === $lcFlagsBefore && str_contains(implode(' ', array_column(lcEmails('abuse@cuercode.net', $lcBefore), 'paramsJSON')), 'administrator\'s lift'), 'an address put live by an admin\'s LIFT, already replaced by the owner, is found harmful: not suspended, the member not flagged (not their link), the administrators told');
+$GLOBALS['lcRisk']['listed'] = [];
+
+// 🖥️ The screens, and the review.
+$lcYanToken = bin2hex(random_bytes(32));
+lcExec('INSERT INTO `tblUserSessions` (`sessionID`, `userID`, `expiresAt`) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))', 'si', [$lcYanToken, $lcYan]);
+$lcPage = $lcRender(['page' => 'account/dynamic-codes', 'userID' => $lcYan, 'token' => $lcYanToken, 'method' => 'GET', 'get' => [], 'post' => [], 'reauth' => false, 'csrf' => $lcCsrf]);
+lcCheck(str_contains($lcPage, 'Our team will review your account') && str_contains($lcPage, 'y-bad[.]example') && !str_contains($lcPage, 'href="https://y-bad') && !str_contains($lcPage, 'Fatal'), 'My dynamic codes warns the member on the page too, in plain words (the address made safe to read)');
+$lcPage = $lcRender(array_merge($lcAdminReq, ['get' => []]));
+lcCheck(str_contains($lcPage, 'Members flagged for a review') && str_contains($lcPage, 'y-bad[.]example') && str_contains($lcPage, 'Mark as reviewed') && !str_contains($lcPage, 'Fatal') && !str_contains($lcPage, 'Warning:'), '/admin/trust/ lists the flagged member for the administrators, with "Mark as reviewed"');
+$lcFlagIds = array_column(lcRows('SELECT `flagID` FROM `tblLinkReviewFlags` WHERE `userID` = ? AND `reviewedAt` IS NULL', 'i', [$lcYan]), 'flagID');
+lcCheck(adminLinkReviewFlagClose($lcNotAdmin, (int) $lcFlagIds[0], 'I say so')['ok'] === false && adminLinkReviewFlagClose($lcAdminRow, (int) $lcFlagIds[0], ' ')['ok'] === false, 'only a Global Admin, with a note, can mark a flag reviewed');
+foreach ($lcFlagIds as $lcFlagId) {
+    adminLinkReviewFlagClose($lcAdminRow, (int) $lcFlagId, 'Reviewed: a hacked partner page, now removed');
+}
+lcCheck(linkReviewFlagsOpenFor($lcYan) === [] && count(lcRows("SELECT `auditID` FROM `tblAdminAuditLog` WHERE `action` = 'link_trust.flag_review' AND `entityKey` = ?", 's', [(string) $lcYan])) === count($lcFlagIds), '...reviewed: no open flag, each review in the admin change log');
+$lcPage = $lcRender(['page' => 'account/dynamic-codes', 'userID' => $lcYan, 'token' => $lcYanToken, 'method' => 'GET', 'get' => [], 'post' => [], 'reauth' => false, 'csrf' => $lcCsrf]);
+lcCheck(!str_contains($lcPage, 'Our team will review your account'), '...and the warning leaves the member\'s page');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

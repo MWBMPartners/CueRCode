@@ -139,6 +139,10 @@ if ($dynamicCodes !== []) {
     $dynamicWaiting = linkCheckWaitingFor(array_map('intval', array_column($dynamicCodes, 'redirectID')));
 }
 
+// 🚩 Decision 0056: open review flags on this member's account (an earlier,
+//    already replaced address of one of their codes was found harmful).
+$dynamicReviewFlags = linkReviewFlagsOpenFor($dynamicPageUserId);
+
 // 🧊 Decision 0059: which listed codes are in a cooling-off, and until when.
 $dynamicCooling = [];
 if ($dynamicCodes !== []) {
@@ -238,6 +242,28 @@ function dynamicPageMessageBox(array $message, string $id): void
                 </div>
             </div>
             <?php } else { ?>
+
+            <?php if ($dynamicReviewFlags !== []) { ?>
+            <?php /* 🚩 Decision 0056: the member is warned in plain words. */ ?>
+            <div class="alert alert-warning" role="alert" id="dynamic-review-flag">
+                <h2 class="h6 fw-bold mb-1"><i class="fa-solid fa-flag me-1" aria-hidden="true"></i>Our team will review your account</h2>
+                <p class="mb-1">
+                    An earlier web address of your dynamic code<?php if (count($dynamicReviewFlags) > 1) { ?>s<?php } ?> was found to be harmful
+                    (for example phishing or malware) by our link-safety check:
+                </p>
+                <ul class="mb-1">
+                    <?php foreach ($dynamicReviewFlags as $dynamicFlag) { ?>
+                    <li class="text-break"><?php echo htmlspecialchars(dynamicQrDefangUrl((string) $dynamicFlag['destinationURL']), ENT_QUOTES, 'UTF-8'); ?></li>
+                    <?php } ?>
+                </ul>
+                <p class="mb-0">
+                    You had already changed the code, so it keeps working and sends people to its newer address.
+                    Please make sure every address you use is safe<?php if ($dynamicMailbox !== '') { ?>, and contact us at
+                    <a href="mailto:<?php echo htmlspecialchars($dynamicMailbox, ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($dynamicMailbox, ENT_QUOTES, 'UTF-8'); ?></a>
+                    if you think this is a mistake<?php } ?>.
+                </p>
+            </div>
+            <?php } ?>
 
             <?php if (!$dynamicAvailability['switchOn']) { ?>
             <div class="alert alert-warning" role="status" id="dynamic-paused">
@@ -547,7 +573,7 @@ function dynamicPageMessageBox(array $message, string $id): void
                     <ul class="mb-0">
                         <li>The code holds a short address on QRmy.Link. Go2My.Link, our link service, answers it and sends each person on to your destination.</li>
                         <li>Change the destination whenever you like: the printed code stays the same. A destination must be a full web address; other short-link or redirect services are not allowed, because they hide where the code really leads.</li>
-                        <li>Every destination is checked for known harmful pages when it is set and once a day. A harmful destination is refused, or the code is suspended.</li>
+                        <li>Every destination is checked for known harmful pages when it is set and once a day. A harmful destination is refused, or the code is suspended. If we trust your account, a destination that cannot be checked at once goes live first and is checked as soon as possible; if an earlier one turns out to be harmful after you have already changed the code, the code keeps its newer destination and our team reviews your account.</li>
                         <li>We make a limited number of these checks each day. If a new destination cannot be checked straight away, it waits for its check (usually within a day, but it can take longer when many are waiting) and we email you when it is done; until then your code keeps its current destination, and a new code cannot be scanned yet.</li>
                         <li>Switching a code off shows people a page saying it is not in use. It still counts towards your limit, so you can switch it back on later.</li>
                         <li>A code can be changed (a new destination, or switched on) up to <?php echo $dynamicChangesPerDay; ?> times a day. Changing it back to a destination it had in the last <?php echo (int) $dynamicChangeLimits['undoWindowHours']; ?> hours, or switching it off and on again, counts as changing it back: that can be done <?php echo (int) $dynamicChangeLimits['undosPerDay']; ?> time(s) a day. After <?php echo (int) $dynamicChangeLimits['undosForCoolingOff']; ?> times within <?php echo (int) $dynamicChangeLimits['undoCountDays']; ?> days the code has a <?php echo (int) $dynamicChangeLimits['coolingOffDays']; ?>-day cooling-off: it keeps working as it is, but cannot be changed or switched on until it ends. Switching a code off always works.</li>

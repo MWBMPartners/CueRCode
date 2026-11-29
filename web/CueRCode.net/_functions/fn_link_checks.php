@@ -1763,25 +1763,16 @@ function linkCheckProcessEntry(array $entry, #[\SensitiveParameter] array $safet
     }
 
     if ($safety['verdict'] === 'unsafe') {
+        if ($wentLive) {
+            // 🚩 Decision 0056: suspended when the harmful address is still
+            //    the code's own; when the member has already replaced it,
+            //    the code keeps working and the member is flagged instead.
+            return $answer(linkCheckLiveEntryFoundHarmful($entry, $safety, $options));
+        }
         if (!linkCheckCloseEntry($queueId, 'unsafe', 'listed')) {
             return $answer('waiting');
         }
-        if ($wentLive) {
-            // 🚫 It already sent people somewhere harmful: suspended.
-            $providerName = (string) $safety['provider'];
-            $providers    = urlReputationProviders();
-            if (isset($providers[$safety['provider']])) {
-                $providerName = $providers[$safety['provider']]['name'];
-            }
-            dynamicQrSuspend(
-                $redirectId,
-                ['type' => 'system', 'label' => 'link-safety check'],
-                'Suspended automatically: a destination that went live before its link-safety check is listed by ' . $providerName . ' (' . implode(', ', $safety['threatTypes']) . ').',
-                array_merge($options, ['source' => 'link_safety', 'facts' => ['providerName' => $providerName, 'threatTypes' => $safety['threatTypes']]])
-            );
-        } else {
-            linkCheckRefuseWaiting($row, $occasion, 'The link-safety check lists it as harmful (for example phishing or malware).');
-        }
+        linkCheckRefuseWaiting($row, $occasion, 'The link-safety check lists it as harmful (for example phishing or malware).');
         return $answer('unsafe');
     }
 
@@ -1810,6 +1801,462 @@ function linkCheckProcessEntry(array $entry, #[\SensitiveParameter] array $safet
     }
 
     return linkCheckApplyWaiting($entry, $row, $safety, $go2Options, $options);
+}
+
+/**
+ * 🚩 Decision 0056: a destination that ALREADY WENT LIVE before its check
+ *    (a trusted member's, or an admin's lift) has just been found harmful.
+ *    Decided under the owner's per-person lock, so no change of theirs can
+ *    cross it:
+ *
+ *   - the harmful address is still the code's own (live, or saved while
+ *     the code is switched off, so switching it on would make it live):
+ *     the code is SUSPENDED, as before;
+ *   - the member has already REPLACED it: the code is NOT suspended - it
+ *     keeps sending people to its newer address, whether that one has
+ *     passed its check or is still waiting for it (then its own check
+ *     decides: harmful while it is the code's own means a suspension) -
+ *     unless the newer address is itself known to be harmful right now
+ *     (then the code is suspended: a known-harmful address is never left
+ *     live). The member is flagged for a manual review and warned (email,
+ *     and My dynamic codes), and the administrators are told (the trusted
+ *     members screen, and email to every Global Admin and the abuse
+ *     mailbox), even before the three-failure count; that count still only
+ *     decides the automatic pause (linkTrustNoteFailure(), from the hook).
+ *     A change of this code still WAITING to go to the harmful address is
+ *     refused now (never applied later). An admin's lift is not the
+ *     member's failure: then only the administrators are told.
+ *
+ * @param array<string, mixed> $entry   The tblLinkCheckQueue row
+ * @param array<string, mixed> $safety  The check's answer (unsafe)
+ * @param array<string, mixed> $options
+ * @return string The summary count: 'unsafe', or 'waiting' when it must be tried again
+ */
+function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\SensitiveParameter] array $options): string
+{
+    $queueId     = (int) $entry['queueID'];
+    $redirectId  = (int) $entry['redirectID'];
+    $destination = (string) $entry['destinationURL'];
+    $occasion    = (string) $entry['occasion'];
+
+    $providerName = (string) $safety['provider'];
+    $providers    = urlReputationProviders();
+    if (isset($providers[$safety['provider']])) {
+        $providerName = $providers[$safety['provider']]['name'];
+    }
+    $suspend = static function () use ($redirectId, $providerName, $safety, $options): void {
+        dynamicQrSuspend(
+            $redirectId,
+            ['type' => 'system', 'label' => 'link-safety check'],
+            'Suspended automatically: a destination that went live before its link-safety check is listed by ' . $providerName . ' (' . implode(', ', $safety['threatTypes']) . ').',
+            array_merge($options, ['source' => 'link_safety', 'facts' => ['providerName' => $providerName, 'threatTypes' => $safety['threatTypes']]])
+        );
+    };
+
+    $row = fetchRedirectRowById($redirectId);
+    if ($row === null) {
+        linkCheckCloseEntry($queueId, 'unsafe', 'listed');
+        return 'unsafe';
+    }
+    $ownerId = dynamicQrOwnerOf($row);
+    if ($ownerId === null) {
+        if (linkCheckCloseEntry($queueId, 'unsafe', 'listed')) {
+            $suspend();
+        }
+        return 'unsafe';
+    }
+    if (!acquireDynamicCodeLimitLock($ownerId)) {
+        // 🔁 Tried again next run (the harmful answer is kept, so it costs no check).
+        linkCheckNoteTry($queueId, 'lock_busy');
+        return 'waiting';
+    }
+
+    $outcome = 'suspend';
+    $current = '';
+    try {
+        $fresh = fetchRedirectRowById($redirectId);
+        if ($fresh !== null) {
+            $current = (string) $fresh['destinationURL'];
+            $replaced = ($current !== '' && $current !== $destination && !dynamicQrRowIsSuspended($fresh));
+            if ($replaced && urlReputationCachedHit($current) === null) {
+                $outcome = 'replaced';
+            }
+        }
+        $closeReason = 'listed';
+        if ($outcome === 'replaced') {
+            $closeReason = 'listed_replaced';
+        }
+        if (!linkCheckCloseEntry($queueId, 'unsafe', $closeReason)) {
+            $outcome = 'closed_elsewhere';
+        } elseif ($outcome === 'replaced') {
+            linkCheckRefuseWaitingTo($row, $destination);
+        }
+    } finally {
+        releaseDynamicCodeLimitLock($ownerId);
+    }
+
+    if ($outcome === 'closed_elsewhere') {
+        return 'waiting';
+    }
+    if ($outcome === 'suspend') {
+        $suspend();
+        return 'unsafe';
+    }
+
+    linkReviewFlagRaise($row, $destination, $current, $safety, $providerName, $occasion === 'restore');
+
+    return 'unsafe';
+}
+
+// ==============================================================================
+// 🚩 Decision 0056: flagging a member for a manual review
+// ==============================================================================
+
+/**
+ * 🔎 Does upgrade 0018's table exist? Remembered once it does. Before it,
+ *    the member and the administrators are still emailed; only the flag on
+ *    the screens waits for the upgrade.
+ *
+ * @param bool $forget
+ * @return bool
+ */
+function linkCheckUpgrade0018Ready(bool $forget = false): bool
+{
+    static $ready = false;
+
+    if ($forget) {
+        $ready = false;
+    }
+    if ($ready) {
+        return true;
+    }
+    if (!function_exists('dbQuery')) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ?', 's', ['tblLinkReviewFlags']);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    $ready = (is_array($row) && (int) $row['found'] === 1);
+
+    return $ready;
+}
+
+/**
+ * 🚩 Decision 0056: an earlier, already replaced address of a member's code
+ *    was found harmful. Raise a flag on their account (with its row in the
+ *    admin change log, done by the system), warn the member in plain words,
+ *    and tell every Global Admin and the abuse mailbox, suggesting a manual
+ *    review - whatever the three-failure count says. For an admin's lift
+ *    ($byLift) the member is not flagged or warned (it was not their link);
+ *    the administrators are still told. Never throws.
+ *
+ * @param array<string, mixed> $row          The code
+ * @param string               $harmful      The earlier address found harmful
+ * @param string               $current      The address the code uses now
+ * @param array<string, mixed> $safety       The check's answer
+ * @param string               $providerName
+ * @param bool                 $byLift
+ * @return bool True when a flag was saved
+ */
+function linkReviewFlagRaise(array $row, string $harmful, string $current, array $safety, string $providerName, bool $byLift): bool
+{
+    $ownerId    = dynamicQrOwnerOf($row);
+    $redirectId = (int) $row['redirectID'];
+    $threats    = implode(', ', $safety['threatTypes']);
+    $flagged    = false;
+
+    if (!$byLift && $ownerId !== null && linkCheckUpgrade0018Ready()) {
+        try {
+            getDB()->begin_transaction();
+            $insert = dbQuery(
+                'INSERT INTO `tblLinkReviewFlags` (`userID`, `redirectID`, `destinationURL`, `threatTypes`, `raisedAt`) VALUES (?, ?, ?, ?, UTC_TIMESTAMP())',
+                'iiss',
+                [$ownerId, $redirectId, substr($harmful, 0, 2048), substr($threats, 0, 255)]
+            );
+            $insert->close();
+            $audited = adminAuditWrite([
+                'actorType'   => 'system',
+                'actorUserID' => null,
+                'actorLabel'  => 'CueRCode (link-safety check)',
+                'action'      => 'link_trust.flag',
+                'entityType'  => 'user',
+                'entityKey'   => (string) $ownerId,
+                'outcome'     => 'success',
+                'changes'     => ['flaggedForReview' => ['old' => false, 'new' => true]],
+                'reason'      => 'Flagged for a manual review (decision 0056): an earlier address of code ' . (string) $row['shortCode'] . ', already replaced, is listed by ' . $providerName . ' (' . $threats . ').',
+            ]);
+            if (!$audited) {
+                adminRollbackQuietly(getDB());
+            } else {
+                getDB()->commit();
+                $flagged = true;
+            }
+        } catch (\Throwable $e) {
+            adminRollbackQuietly(getDB());
+            if (function_exists('logError')) {
+                logError('error', 'A member could not be flagged for a review after a replaced link failed', 'userID: ' . (int) $ownerId . ' | ' . get_class($e));
+            }
+        }
+    }
+
+    // 🔎 Has the address used now passed its own check, or is it waiting?
+    $currentState = 'has passed its own safety check';
+    try {
+        $waitStmt = dbQuery("SELECT COUNT(*) AS `waiting` FROM `tblLinkCheckQueue` WHERE `redirectID` = ? AND `status` = 'waiting' AND `wentLive` = 1 AND `destinationURL` = ?", 'is', [$redirectId, $current]);
+        if ((int) $waitStmt->get_result()->fetch_assoc()['waiting'] > 0) {
+            $currentState = 'is still waiting for its own safety check (it went live first; if it is found harmful too, the code is suspended)';
+        }
+        $waitStmt->close();
+    } catch (\Throwable $e) {
+        $currentState = 'is checked as usual';
+    }
+
+    // ✉️ The administrators: every Global Admin and the abuse mailbox.
+    if (!function_exists('dynamicQrMonitorRecipients')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_monitor.php';
+    }
+    $who = 'account ' . (int) $ownerId;
+    $lines = [
+        'An earlier web address of dynamic code ' . dynamicQrPrintedAddress($row) . ' (' . $who . '), ' . dynamicQrDefangUrl($harmful) . ', is listed as harmful by ' . $providerName . ' (' . $threats . ').',
+        'It had gone live before its check and was already replaced, so the code was NOT suspended (decision 0056): it now sends people to ' . dynamicQrDefangUrl($current) . ', which ' . $currentState . '.',
+    ];
+    if ($byLift) {
+        $lines[] = 'That earlier address was put live again by an administrator\'s lift, so it does not count against the member and they were not flagged.';
+    } else {
+        $failures = null;
+        $settings = linkCheckSettings();
+        $trust    = linkTrustRow('user', (int) $ownerId);
+        if ($trust !== null) {
+            $failures = linkTrustFailureCount((int) $ownerId, (int) $settings['failureWindowDays'], $trust['failuresCountAfter']);
+        }
+        $count = 'not known';
+        if ($failures !== null) {
+            $count = $failures . ' of ' . (int) $settings['failureLimit'];
+        }
+        $lines[] = 'A manual review of this member is suggested, even though the automatic pause of their trust needs ' . (int) $settings['failureLimit'] . ' failed links within ' . (int) $settings['failureWindowDays'] . ' days (they have ' . $count . ').';
+    }
+    foreach (dynamicQrMonitorRecipients() as $recipient) {
+        dynamicQrQueueNotice($recipient, 'CueRCode: a trusted member\'s replaced link was found harmful - review suggested', $lines, [], dynamicQrSitePage('/admin/trust/?person=' . (int) $ownerId), 'Review the member on the trusted members screen');
+    }
+
+    // ✉️ The member, in plain words.
+    if (!$byLift) {
+        linkCheckTellOwner($row, 'Your CueRCode dynamic QR code: an earlier address was found harmful', [
+            'An earlier web address of your dynamic code ' . dynamicQrPrintedAddress($row) . ', ' . dynamicQrDefangUrl($harmful) . ', is listed as harmful (for example phishing or malware) by our link-safety check.',
+            'You had already changed the code, so it keeps working and sends people to its newer address. Because of this, our team will look at your account. Please make sure every address you use is safe.',
+            'If you think this is a mistake, reply to this email or contact us.',
+        ]);
+    }
+
+    return $flagged;
+}
+
+/**
+ * 🚩 The open flags of one member, newest first (for My dynamic codes and
+ *    the trusted members screen). Empty when there are none or they cannot
+ *    be read.
+ *
+ * @param int $userId
+ * @return array<int, array<string, mixed>>
+ */
+function linkReviewFlagsOpenFor(int $userId): array
+{
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0018Ready()) {
+        return [];
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `flagID`, `redirectID`, `destinationURL`, `threatTypes`, `raisedAt` FROM `tblLinkReviewFlags` WHERE `userID` = ? AND `reviewedAt` IS NULL ORDER BY `raisedAt` DESC, `flagID` DESC LIMIT 50', 'i', [$userId]);
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return [];
+    }
+
+    return $rows;
+}
+
+/**
+ * 📦 "Download my data" (decision 0056): every review flag on the member's
+ *    account - when it was raised, the earlier address found harmful (while
+ *    it is still kept), what it was listed as, and when it was reviewed -
+ *    never the administrator's note or who reviewed it. Empty when there
+ *    are none or they cannot be read.
+ *
+ * @param int $userId
+ * @return array<int, array{raised_at: string, destination_url: string|null, listed_as: string|null, reviewed_at: string|null}>
+ */
+function linkReviewFlagsForExport(int $userId): array
+{
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0018Ready()) {
+        return [];
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `raisedAt`, `destinationURL`, `threatTypes`, `reviewedAt` FROM `tblLinkReviewFlags` WHERE `userID` = ? ORDER BY `raisedAt`, `flagID`', 'i', [$userId]);
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return [];
+    }
+
+    $flags = [];
+    foreach ($rows as $row) {
+        $flags[] = ['raised_at' => (string) $row['raisedAt'], 'destination_url' => $row['destinationURL'], 'listed_as' => $row['threatTypes'], 'reviewed_at' => $row['reviewedAt']];
+    }
+
+    return $flags;
+}
+
+/**
+ * 📋 Every open flag, oldest first (at most 200), with the member's email,
+ *    for the trusted members screen.
+ *
+ * @return array<int, array<string, mixed>>|null Null when it cannot be read
+ */
+function adminLinkReviewFlagsOpen(): ?array
+{
+    if (!linkCheckUpgrade0018Ready()) {
+        return [];
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT `f`.`flagID`, `f`.`userID`, `f`.`destinationURL`, `f`.`threatTypes`, `f`.`raisedAt`, `u`.`email`, `r`.`shortCode` FROM `tblLinkReviewFlags` AS `f` '
+            . 'LEFT JOIN `tblUsers` AS `u` ON `u`.`userID` = `f`.`userID` LEFT JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `f`.`redirectID` '
+            . 'WHERE `f`.`reviewedAt` IS NULL ORDER BY `f`.`raisedAt`, `f`.`flagID` LIMIT 200',
+            '',
+            []
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    return $rows;
+}
+
+/**
+ * ✅ A Global Admin marks one flag as reviewed, with a written note, in ONE
+ *    transaction with its row in the admin change log
+ *    ("link_trust.flag_review"). The page checks the fresh password; this
+ *    checks the Global Admin again. Their trust is changed separately (grant
+ *    or remove), if the review calls for it.
+ *
+ * @param array<string, mixed> $admin
+ * @param int                  $flagId
+ * @param string               $note One line, up to 500 characters
+ * @return array{ok: bool, message: string, userID: int}
+ */
+function adminLinkReviewFlagClose(array $admin, int $flagId, string $note): array
+{
+    $note = trim($note);
+    if ($note === '' || mb_strlen($note, 'UTF-8') > 500 || preg_match('/[\p{Cc}\p{Cf}\x{2028}\x{2029}]/u', $note) !== 0) {
+        return ['ok' => false, 'message' => 'Write what you found on one line (up to 500 characters). It is kept in the admin change log.', 'userID' => 0];
+    }
+    if (!linkCheckUpgrade0018Ready() || !adminTableExists('tblAdminAuditLog')) {
+        return ['ok' => false, 'message' => 'Database upgrades are waiting, so this cannot be saved yet.', 'userID' => 0];
+    }
+    $adminUserId = 0;
+    if (isset($admin['userID']) && is_int($admin['userID'])) {
+        $adminUserId = $admin['userID'];
+    }
+    if (adminAccessDecision(['userID' => $adminUserId], adminLoadAccessRow($adminUserId)) !== 'admin') {
+        return ['ok' => false, 'message' => 'Only a Global Admin can review a flag, so nothing was saved.', 'userID' => 0];
+    }
+
+    try {
+        getDB()->begin_transaction();
+        $flagStmt = dbQuery('SELECT `userID` FROM `tblLinkReviewFlags` WHERE `flagID` = ? AND `reviewedAt` IS NULL FOR UPDATE', 'i', [$flagId]);
+        $flag = $flagStmt->get_result()->fetch_assoc();
+        $flagStmt->close();
+        if (!is_array($flag)) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => true, 'message' => 'That flag was already reviewed, so nothing was changed.', 'userID' => 0];
+        }
+        $close = dbQuery('UPDATE `tblLinkReviewFlags` SET `reviewedAt` = UTC_TIMESTAMP(), `reviewedByUserID` = ?, `reviewNote` = ? WHERE `flagID` = ?', 'isi', [$adminUserId, $note, $flagId]);
+        $close->close();
+        $audited = adminAuditWrite(adminAuditEntryForAdmin($admin, 'link_trust.flag_review', 'user', (string) (int) $flag['userID'], 'success', ['flagReviewed' => ['old' => false, 'new' => true]], $note));
+        if (!$audited) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => false, 'message' => 'This could not be recorded in the admin change log, so nothing was saved.', 'userID' => 0];
+        }
+        getDB()->commit();
+    } catch (\Throwable $e) {
+        adminRollbackQuietly(getDB());
+        if (function_exists('logError')) {
+            logError('error', 'A review flag could not be closed', get_class($e));
+        }
+        return ['ok' => false, 'message' => 'Not saved. Nothing was changed. Please try again.', 'userID' => 0];
+    }
+
+    return ['ok' => true, 'message' => 'Saved: the flag is marked as reviewed. Change the member\'s trust below if your review calls for it.', 'userID' => (int) $flag['userID']];
+}
+
+/**
+ * 🧹 The daily job: a REVIEWED flag loses its harmful address once the
+ *    record of harmful answers would have (link_safety_hits_retention_days).
+ *    Open flags keep it until they are reviewed.
+ *
+ * @param int $keepDays
+ * @return int|null Flags cleared, or null on a database problem
+ */
+function linkReviewFlagsForgetOld(int $keepDays): ?int
+{
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0018Ready()) {
+        return 0;
+    }
+
+    try {
+        $stmt = dbQuery('UPDATE `tblLinkReviewFlags` SET `destinationURL` = NULL WHERE `reviewedAt` IS NOT NULL AND `destinationURL` IS NOT NULL AND `raisedAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT 5000', 'i', [$keepDays]);
+        $cleared = (int) $stmt->affected_rows;
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    return $cleared;
+}
+
+/**
+ * 🚫 Decision 0056: refuse every change of this code still WAITING (not
+ *    live) to go to an address just found harmful, so it is never applied
+ *    later (not even on a "safe a moment ago" answer). The member is told.
+ *    Called while the owner's lock is held. Never throws.
+ *
+ * @param array<string, mixed> $row
+ * @param string               $destination The harmful address
+ * @return void
+ */
+function linkCheckRefuseWaitingTo(array $row, string $destination): void
+{
+    try {
+        $stmt = dbQuery(
+            "SELECT `queueID`, `occasion` FROM `tblLinkCheckQueue` WHERE `redirectID` = ? AND `status` = 'waiting' AND `wentLive` = 0 AND `destinationURL` = ?",
+            'is',
+            [(int) $row['redirectID'], $destination]
+        );
+        $waiting = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Waiting changes to a harmful address could not be read', 'redirectID: ' . (int) $row['redirectID'] . ' | ' . get_class($e));
+        }
+        return;
+    }
+
+    foreach ($waiting as $entry) {
+        if (linkCheckCloseEntry((int) $entry['queueID'], 'unsafe', 'listed')) {
+            linkCheckRefuseWaiting($row, (string) $entry['occasion'], 'The link-safety check lists it as harmful (for example phishing or malware).');
+        }
+    }
 }
 
 /**

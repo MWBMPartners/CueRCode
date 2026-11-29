@@ -574,6 +574,7 @@ function itLaterUpgrades(): array
         '0015_dynamic_code_style'             => ['steps' => 1, 'redirectPieces' => ['styleJSON'], 'tables' => []],
         '0016_link_check_member_allowance'    => ['steps' => 2, 'redirectPieces' => [], 'tables' => ['tblLinkCheckMemberUsage', 'tblLinkCheckCodeChanges']],
         '0017_dynamic_code_undo_and_cooling_off' => ['steps' => 2, 'redirectPieces' => [], 'tables' => ['tblDynamicCodeChangeHistory', 'tblDynamicCodeCoolingOff']],
+        '0018_link_review_flags'              => ['steps' => 1, 'redirectPieces' => [], 'tables' => ['tblLinkReviewFlags']],
     ];
 }
 
