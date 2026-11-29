@@ -473,11 +473,28 @@ function dynamicPageMessageBox(array $message, string $id): void
                 </div>
             </div>
 
-            <p class="small text-body-secondary">
-                Scans are counted by Go2My.Link, the link service that answers the short address. Only the total
-                for each code is shown. See our <a href="/privacy#link-safety">Privacy Policy</a> for what is recorded
-                when a code is scanned, and our <a href="/terms#reporting">Terms</a> for how codes are kept safe.
-            </p>
+            <?php /* ❓ In-app help (WP4i, #171): a native <details> box, so it opens and
+                     closes without JavaScript and is read by screen readers as a button. */ ?>
+            <details class="card shadow-sm mb-4" id="dynamic-help">
+                <summary class="card-header bg-transparent fw-semibold">
+                    <i class="fa-solid fa-circle-question me-2" aria-hidden="true"></i>How dynamic codes work
+                </summary>
+                <div class="card-body small">
+                    <ul class="mb-0">
+                        <li>The code holds a short address on QRmy.Link. Go2My.Link, our link service, answers it and sends each person on to your destination.</li>
+                        <li>Change the destination whenever you like: the printed code stays the same. A destination must be a full web address; other short-link or redirect services are not allowed, because they hide where the code really leads.</li>
+                        <li>Every destination is checked for known harmful pages when it is set and once a day. A harmful destination is refused, or the code is suspended.</li>
+                        <li>Switching a code off shows people a page saying it is not in use. It still counts towards your limit, so you can switch it back on later.</li>
+                        <li>The scan total is counted by Go2My.Link. Only the total is shown; nothing about the people who scan.</li>
+                        <li>Anyone can report a code that leads somewhere harmful. A code reported by several different people may be suspended at once, until our team has looked at it.</li>
+                        <li>If you delete your account, you choose what happens to your codes: switched off, or kept working for a while or for ever.</li>
+                    </ul>
+                    <p class="mt-2 mb-0">
+                        More in our <a href="/terms#dynamic-codes">Terms (section 4.2)</a> and
+                        <a href="/privacy#dynamic-scans">Privacy Policy (section 5.4)</a>.
+                    </p>
+                </div>
+            </details>
             <?php } ?>
         </div>
     </section>

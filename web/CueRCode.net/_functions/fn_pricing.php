@@ -1070,10 +1070,11 @@ function pricingAllowedDisplayKeys(): array
             'status' => 'coming_soon',
         ],
 
-        // 🚧 COMING SOON - Dynamic QR codes (#27). The create and change flows
-        // exist (WP4c, #166, fn_api_redirects.php) but stay switched off
-        // (dynamic_qr_enabled) until Go2My.Link is live (decision 0027);
-        // this wording moves to "available" with WP4i (#171, decision 0022).
+        // 🚧 COMING SOON until switched on - Dynamic QR codes (#27). Built
+        // (WP4c-WP4f, fn_api_redirects.php; member screens WP4d, #167) but
+        // switched off (dynamic_qr_enabled) until Go2My.Link is live (decision
+        // 0027). The status becomes "available" below while the switch is on
+        // (WP4i, #171, decisions 0022 and 0028).
         'dynamic_qr' => [
             'label'  => 'Dynamic QR codes (editable destination)',
             'status' => 'coming_soon',
@@ -1152,9 +1153,10 @@ function pricingAllowedDisplayKeys(): array
             'status' => 'available',
         ],
 
-        // 🚧 COMING SOON - Dynamic (editable) QR codes. The quota this limit
-        // governs is read by createDynamicRedirectForOwner() (WP4c, #166),
-        // which stays switched off with 'dynamic_qr' above.
+        // 🚧 COMING SOON until switched on - Dynamic (editable) QR codes. The
+        // quota this limit governs is read by createDynamicRedirectForOwner()
+        // (WP4c, #166); it follows 'dynamic_qr' above (available only while
+        // switched on).
         'dynamic_codes' => [
             'label'  => 'Dynamic (editable) QR codes',
             'status' => 'coming_soon',
@@ -1169,7 +1171,37 @@ function pricingAllowedDisplayKeys(): array
 
     ];
 
-    return $allowedDisplayKeys;
+    // 🔗 WP4i (#171, decisions 0022, 0023 and 0028): dynamic QR codes are
+    //    built, but are shown as available ONLY while they are switched on
+    //    (dynamic_qr_enabled); until then - for example while Go2My.Link is not
+    //    live (decision 0028) - they stay "coming soon". Read on every call,
+    //    never cached, so switching them on or off shows at once.
+    $displayKeys = $allowedDisplayKeys;
+    if (pricingDynamicQrSwitchedOn()) {
+        $displayKeys['dynamic_qr']['status']    = 'available';
+        $displayKeys['dynamic_codes']['status'] = 'available';
+    }
+
+    return $displayKeys;
+}
+
+/**
+ * 🔗 Are dynamic QR codes switched on (the same master switch the create and
+ *    change flows obey, dynamicQrMasterSwitchOn())? Off when it cannot be read.
+ *
+ * @return bool
+ */
+function pricingDynamicQrSwitchedOn(): bool
+{
+    if (!function_exists('dynamicQrMasterSwitchOn')) {
+        $redirectFunctions = __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
+        if (!is_file($redirectFunctions)) {
+            return false;
+        }
+        require_once $redirectFunctions;
+    }
+
+    return dynamicQrMasterSwitchOn();
 }
 
 // ==============================================================================

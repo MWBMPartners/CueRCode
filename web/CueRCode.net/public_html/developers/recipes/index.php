@@ -28,6 +28,11 @@
 // ==============================================================================
 require_once __DIR__ . '/../../../_includes/bootstrap.php';
 
+// 🔗 WP4i (#171, decisions 0022 and 0028): dynamic QR codes are described as
+//    available only while they are switched on (dynamic_qr_enabled).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
+$developersDynamicOn = dynamicQrMasterSwitchOn();
+
 // ==============================================================================
 // ⚙️ Page Variables
 // ==============================================================================
@@ -94,7 +99,7 @@ $siteURLEscaped = htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8');
                                 <li><a href="#website">1. QR for your website or CMS</a></li>
                                 <li><a href="#spreadsheet">2. Bulk generate from a spreadsheet (CSV &rarr; ZIP)</a></li>
                                 <li><a href="#accessible">3. Accessible QR via the API</a></li>
-                                <li><a href="#dynamic">4. Dynamic QR via API - coming soon</a></li>
+                                <li><a href="#dynamic">4. Dynamic QR via API<?php if (!$developersDynamicOn) { ?> - coming soon<?php } ?></a></li>
                                 <li><a href="#barcode">5. Non-QR barcodes via the API</a></li>
                             </ul>
                         </nav>
@@ -232,7 +237,8 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
                              4. Dynamic QR - coming soon
                              ============================================================ */ ?>
                         <h2 id="dynamic" class="h5 mt-4 mb-3">4. Dynamic QR via API</h2>
-                        <div class="alert alert-secondary" role="note">
+                        <?php if (!$developersDynamicOn) { ?>
+                        <div class="alert alert-secondary" role="note" id="dynamic-coming-soon">
                             <p class="mb-0">
                                 <i class="fa-solid fa-hourglass-half me-1" aria-hidden="true"></i>
                                 <strong>Coming soon</strong> - dynamic QR codes, whose destination you can
@@ -240,6 +246,39 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
                                 are available.
                             </p>
                         </div>
+                        <?php } else { ?>
+                        <p>
+                            A dynamic QR code prints a short QRmy.Link address whose destination you can change
+                            later without reprinting. Your API key needs the <code>dynamic</code> scope as well
+                            as <code>generate</code> (see <a href="/developers/authentication/">Authentication</a>);
+                            your account needs a confirmed email address, and each code uses up one of your plan's
+                            dynamic codes for good (switched-off codes still count).
+                        </p>
+                        <p class="mb-2"><strong>Make one</strong> - the answer's <code>data.dynamic.uuid</code> is the code's id for the calls below:</p>
+                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/generate \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: cuercode_your_api_key_here" \
+  -d '{"type": "dynamic_url", "input": {"destination_url": "https://example.com/menu"}, "customization": {"format": "png"}}'</code></pre>
+                        <p class="mb-2"><strong>Change where it goes</strong> (the printed code stays the same):</p>
+                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X PATCH <?php echo $siteURLEscaped; ?>/api/v1/qrcodes/YOUR-CODE-UUID/destination \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: cuercode_your_api_key_here" \
+  -d '{"destination_url": "https://example.com/new-menu"}'</code></pre>
+                        <p class="mb-2"><strong>Switch it off</strong> (<code>true</code> switches it back on):</p>
+                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X PATCH <?php echo $siteURLEscaped; ?>/api/v1/qrcodes/YOUR-CODE-UUID/destination \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: cuercode_your_api_key_here" \
+  -d '{"active": false}'</code></pre>
+                        <p>
+                            <code>GET /api/v1/qrcodes/YOUR-CODE-UUID/destination</code> shows its state
+                            (<code>active</code>, <code>switched_off</code>, <code>suspended</code>,
+                            <code>not_ready</code>, <code>held</code>) and short address. Destinations on other
+                            short-link services are refused, every destination is checked for known harmful pages,
+                            and a suspended code cannot be changed (<code>409 REDIRECT_SUSPENDED</code>). The scan
+                            total is on the <a href="/account/dynamic-codes/">My dynamic codes</a> page. Full details
+                            are in the <a href="/api/docs/">API reference</a>.
+                        </p>
+                        <?php } ?>
 
                         <?php /* ============================================================
                              5. Non-QR barcodes via the API

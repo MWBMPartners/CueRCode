@@ -74,6 +74,10 @@ Section O of `tests/integration/dynamic_qr_real_mysql.php` renders the real `/ac
 
 Section P of `tests/integration/dynamic_qr_real_mysql.php`: a made-up choice and a busy member lock both refuse with nothing erased; "switch off" with Go2My.Link down still erases, marks all codes, removes earlier destinations and pictures, tries once and stops; the cron step with no declared site copy sends nothing (the suspended code is marked off with its destination kept), with the copy it switches the working codes off on Go2My.Link first, then here; a code being set up is switched off after the tidy step, a held code not proved ours is never sent anything; a later lift keeps the code off; "keep 90 days" keeps working, stays reportable and re-checked, nobody is emailed, and is switched off when due; "keep for ever" is never switched off and can still be suspended; and the real account page offers the choice only to a member with codes and erases through it.
 
+## Real-database check (wording follows the switch, #171)
+
+Section Q of `tests/integration/dynamic_qr_real_mysql.php` renders the real `/pricing/`, `terms.php`, `privacy.php`, `/developers/recipes/` and `/developers/partners/` pages with dynamic codes switched off and then on: "Coming soon" (and the terms and privacy notes) only while off; the Free plan's number, the API recipe and the "available" wording only while on.
+
 ## Real-database check (daily monitoring email, #170)
 
 Section L of `tests/integration/dynamic_qr_abuse_real_mysql.php`: the comparison with Go2My.Link (a code pointed elsewhere and a suspended code pointed back at its destination are both found; the suspended one is re-sent and the every-minute step restores the neutral page; the busiest code first; nothing sent without a declared site copy), the seven sections of the report, no clickable harmful address, no owner email address, and one email per 20 hours to the Global Admin and the abuse mailbox (`--force` sends again).

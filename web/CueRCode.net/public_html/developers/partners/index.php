@@ -29,6 +29,11 @@
 // ==============================================================================
 require_once __DIR__ . '/../../../_includes/bootstrap.php';
 
+// 🔗 WP4i (#171, decisions 0022 and 0028): dynamic QR codes are described as
+//    available only while they are switched on (dynamic_qr_enabled).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
+$developersDynamicOn = dynamicQrMasterSwitchOn();
+
 // ==============================================================================
 // ⚙️ Page Variables
 // ==============================================================================
@@ -58,6 +63,9 @@ if (function_exists('getConfig')) {
 $pageTitle       = 'Planned integrations';
 $pageDescription = 'Integrations planned for ' . $siteName . ': Go2My.Link short links, SIGNula sign-in, '
     . 'and dynamic QR codes (coming soon).';
+if ($developersDynamicOn) {
+    $pageDescription = 'Integrations for ' . $siteName . ': dynamic QR codes on Go2My.Link short links, and SIGNula sign-in (planned).';
+}
 $bodyClass       = 'page-developers page-developers-partners';
 $pageCSS         = [];
 $pageJS          = [];
@@ -92,10 +100,17 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                              Go2My.Link
                              ============================================================ */ ?>
                         <h2 class="h5 mt-4 mb-3">Go2My.Link (short links)</h2>
+                        <?php if ($developersDynamicOn) { ?>
+                        <p>
+                            Go2My.Link, our short-link service, answers the short QRmy.Link addresses printed in
+                            dynamic QR codes, described below.
+                        </p>
+                        <?php } else { ?>
                         <p>
                             An integration with Go2My.Link, our short-link service, is planned. It is
                             intended to support dynamic QR codes, described below.
                         </p>
+                        <?php } ?>
 
                         <?php /* ============================================================
                              SIGNula
@@ -111,6 +126,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <?php /* ============================================================
                              Dynamic QR codes
                              ============================================================ */ ?>
+                        <?php if ($developersDynamicOn) { ?>
+                        <h2 class="h5 mt-4 mb-3">Dynamic QR codes</h2>
+                        <p>
+                            Dynamic QR codes are available: their destination can be changed after the code has
+                            been printed. Manage yours on <a href="/account/dynamic-codes/">My dynamic codes</a>, or
+                            through the API (see the <a href="/developers/recipes/#dynamic">Integration Recipes</a>).
+                        </p>
+                        <?php } else { ?>
                         <h2 class="h5 mt-4 mb-3">Dynamic QR codes (coming soon)</h2>
                         <div class="alert alert-secondary" role="note">
                             <p class="mb-0">
@@ -121,6 +144,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 page for a short note.
                             </p>
                         </div>
+                        <?php } ?>
 
                         <p class="mt-4 mb-0 small text-body-secondary">
                             Building something that needs an integration of its own? Email us at

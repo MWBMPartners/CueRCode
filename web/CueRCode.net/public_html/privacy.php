@@ -122,6 +122,10 @@ require_once CUERCODE_FUNCTIONS_DIR . 'fn_url_reputation.php';
 // 👁️ #183: the report page link only once that page is shown.
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_abuse_reports.php';
 $privacyLinkSafetyDays = urlReputationHitsRetentionDays();
+// 🔗 WP4i (#171, decisions 0022 and 0028): dynamic codes are described as
+//    available only while they are switched on (dynamic_qr_enabled).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
+$privacyDynamicOn = dynamicQrMasterSwitchOn();
 
 $pageTitle       = 'Privacy & Data Protection Policy';
 $pageDescription = 'Privacy, Data Protection & Cookies Policy for ' . $siteName
@@ -169,7 +173,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <li><a href="#data-collected">2. Information we collect</a></li>
                                 <li><a href="#purposes">3. Purposes &amp; lawful bases</a></li>
                                 <li><a href="#cookies">4. Cookies, localStorage &amp; similar technologies</a></li>
-                                <li><a href="#sharing">5. How we share information</a> (including <a href="#human-check">5.1 the human check</a>, <a href="#link-safety">5.2 checking where dynamic QR codes lead</a> and <a href="#abuse-reports">5.3 reports about dynamic QR codes</a>)</li>
+                                <li><a href="#sharing">5. How we share information</a> (including <a href="#human-check">5.1 the human check</a>, <a href="#link-safety">5.2 checking where dynamic QR codes lead</a> , <a href="#abuse-reports">5.3 reports about dynamic QR codes</a> and <a href="#dynamic-scans">5.4 when a dynamic QR code is scanned</a>)</li>
                                 <li><a href="#transfers">6. International data transfers</a></li>
                                 <li><a href="#retention">7. Data retention</a> (including <a href="#dynamic-codes-deleted">7.2 dynamic QR codes when you erase your account</a>)</li>
                                 <li><a href="#security">8. Data security</a></li>
@@ -459,6 +463,31 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             reporter&rsquo;s email address, what they wrote and the fingerprints are removed
                             <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has
                             been dealt with; a bare record that a report was made is kept.
+                        </p>
+
+                        <?php /* 🔗 5.4 When a dynamic QR code is scanned (WP4i, #171). Factual wording
+                             only; the legal review (#38) checks it, including Go2My.Link's own
+                             privacy wording (not read from here). */ ?>
+                        <h3 id="dynamic-scans" class="h6 mt-3 mb-2">5.4 When a Dynamic QR Code Is Scanned</h3>
+                        <?php if (!$privacyDynamicOn) { ?>
+                        <p id="dynamic-scans-coming-soon">
+                            <strong>Dynamic QR codes are coming soon and cannot be made yet.</strong> This section describes
+                            what will happen once they are available.
+                        </p>
+                        <?php } ?>
+                        <p>
+                            A dynamic QR code holds a short web address on QRmy.Link. When someone scans it, their device
+                            visits that address, which is answered by <strong>Go2My.Link</strong>, our link service; it
+                            sends them on to the code&rsquo;s destination and counts the scan. What Go2My.Link records
+                            about the visit, and for how long, is set out in Go2My.Link&rsquo;s own privacy policy.
+                            CueRCode does not receive any information about the people who scan a code: Go2My.Link tells
+                            us only the total number of scans of each code, which we show to the code&rsquo;s owner and
+                            keep with the code.
+                        </p>
+                        <p>
+                            To make and manage the link, we send Go2My.Link the code&rsquo;s destination, its short
+                            address and two internal reference numbers of the code &mdash; never the owner&rsquo;s name
+                            or email address.
                         </p>
 
                         <?php /* ============================================================

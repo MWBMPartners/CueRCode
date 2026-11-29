@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Documents and wording for dynamic QR codes, shown as available only while switched on (WP4i, #171, 2026-11-29)
+
+- **Decisions 0022 and 0028: "available" only while dynamic codes are switched on.** The pricing page shows "Dynamic QR codes" and "Dynamic (editable) QR codes" as available (with each plan's number) only while `dynamic_qr_enabled` is on, and "Coming soon" otherwise, read on every page view (`pricingDynamicQrSwitchedOn()`, the same switch the flows obey). The terms, the privacy page and the developer pages (recipes, the developer home and the integrations page) do the same.
+- **Terms:** new section 4.2 "How dynamic QR codes work" (the short address and Go2My.Link, the confirmed email and the limit, which destinations are refused, total scans only, switched-off and unreachable behaviour, the account-deletion choice). **Privacy:** new section 5.4 "When a dynamic QR code is scanned" (Go2My.Link answers and counts; CueRCode receives totals only; what is sent to Go2My.Link, checked against the code). Factual wording only, each flagged for the legal review (#38); Cloudflare is not named (an open owner question).
+- **In-app help:** a "How dynamic codes work" box on My dynamic codes (a native `<details>`, no JavaScript needed).
+- **Developer portal:** a real "Dynamic QR via API" recipe (make, change, switch off, with the `dynamic` scope) while switched on. **`openapi.json`:** a "Dynamic QR Codes" overview section. **Router comments** no longer describe the routes as "still dark" or mention a `/r/` route.
+- **`docs/INSTALL.md`:** the upgrade list now names `0008` to `0011` (it stopped at `0007`), the email job's new step, and a new section 7c "Switching dynamic codes on, in order". **`README.md`** and **`PROJECT_STATUS.md`** describe the dynamic QR work as built and switched off.
+- Tests: `tests/test_dynamic_qr_documents.php` (56; it also fails if `docs/INSTALL.md` ever misses a database upgrade again) and section Q of `tests/integration/dynamic_qr_real_mysql.php` (the real pricing, terms, privacy and developer pages rendered with the switch off and on). On the code before this change, 8 of the 10 section Q checks fail.
+
 ### Added - Deleting an account: the member chooses what happens to their dynamic codes (decision 0050, #184, 2026-11-29)
 
 Database upgrade **0011** is needed (four columns and an index on `tblQRRedirects`). Until it is applied, a member who has dynamic codes cannot delete their account (503 `UPGRADE_WAITING`, nothing changed); members without codes are not affected.

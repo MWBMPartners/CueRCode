@@ -387,15 +387,18 @@ if (isset($dqArguments[0]) && $dqArguments[0] === '--render-page') {
         exit(9);
     }
     $dqRequest = json_decode((string) base64_decode($dqArguments[2], true), true);
-    if (!is_array($dqRequest) || preg_match('#^([a-z0-9-]+/)*index\.php$#', (string) $dqRequest['page']) !== 1) {
+    if (!is_array($dqRequest) || preg_match('#^([a-z0-9-]+/)*[a-z0-9-]+\.php$#', (string) $dqRequest['page']) !== 1) {
         exit(9);
     }
     dqDefineDatabase($dqArguments[1]);
     $dqPagePath = '/' . substr((string) $dqRequest['page'], 0, -strlen('index.php'));
+    if (basename((string) $dqRequest['page']) !== 'index.php') {
+        $dqPagePath = '/' . substr((string) $dqRequest['page'], 0, -strlen('.php'));
+    }
     $_SERVER['HTTP_HOST']       = 'cuercode.test';
     $_SERVER['REQUEST_METHOD']  = $dqRequest['method'];
     $_SERVER['REQUEST_URI']     = $dqPagePath;
-    $_SERVER['SCRIPT_NAME']     = $dqPagePath . 'index.php';
+    $_SERVER['SCRIPT_NAME']     = '/' . $dqRequest['page'];
     $_SERVER['SCRIPT_FILENAME'] = $dqSiteRoot . 'public_html/' . $dqRequest['page'];
     $_SERVER['REMOTE_ADDR']     = '203.0.113.9';
     $_SERVER['HTTP_USER_AGENT'] = 'integration-test';
@@ -1565,6 +1568,28 @@ $dqUnaToken = dqSession($dqUna);
 $dqU1       = dqMakeCode($dqUna, 'https://una.example.net/');
 $dqPage = dqRenderPage($dqDbName, ['page' => 'account/index.php', 'token' => $dqUnaToken, 'method' => 'POST', 'post' => ['csrf_token' => $dqCsrf, 'erase_account_submit' => '1', 'erase_current_password' => 'Dq-pass-una', 'erase_acknowledge' => '1', 'erase_confirm_phrase' => 'DELETE', 'erase_dynamic_codes' => 'keep_for_a_while']]);
 dqCheck(dqRows('SELECT `status` FROM `tblUsers` WHERE `userID` = ?', 'i', [$dqUna])[0]['status'] === 'active' && dqErasureRow($dqU1)['ownerErasedAt'] === null && str_contains($dqPage['html'], 'Choose what happens to your dynamic codes'), 'P10: a made-up choice posted to the page: refused, nothing erased');
+
+// ==============================================================================
+// Q. The wording follows the switch: "coming soon" while off, available while on (WP4i, #171)
+// ==============================================================================
+echo PHP_EOL . 'Q. Documents and pricing follow the switch (WP4i)' . PHP_EOL;
+$dqLimitSoon = '/Dynamic \\(editable\\) QR codes:\\s*<span class="badge[^"]*">\\s*<i[^>]*><\\/i>\\s*Coming soon/';
+$dqLimitNow  = '/Dynamic \\(editable\\) QR codes:\\s*<strong>3<\\/strong>/';
+foreach (['0' => 'off', '1' => 'on'] as $dqSwitch => $dqWord) {
+    dqSetting('dynamic_qr_enabled', (string) $dqSwitch);
+    $dqOn = ($dqSwitch === 1 || $dqSwitch === '1');
+    $dqPricing = dqRenderPage($dqDbName, ['page' => 'pricing/index.php']);
+    $dqTerms   = dqRenderPage($dqDbName, ['page' => 'terms.php']);
+    $dqPrivacy = dqRenderPage($dqDbName, ['page' => 'privacy.php']);
+    dqCheck($dqTerms['err'] === '' && str_contains($dqTerms['html'], 'id="dynamic-codes"') && str_contains($dqTerms['html'], 'id="dynamic-codes-coming-soon"') === !$dqOn, 'Q: ' . $dqWord . ': the terms describe how dynamic codes work' . ($dqOn ? '' : ', marked "coming soon"'));
+    dqCheck($dqPrivacy['err'] === '' && str_contains($dqPrivacy['html'], 'id="dynamic-scans"') && str_contains($dqPrivacy['html'], 'id="dynamic-codes-deleted"') && str_contains($dqPrivacy['html'], 'id="dynamic-scans-coming-soon"') === !$dqOn, 'Q: ' . $dqWord . ': the privacy page covers scans and deletion' . ($dqOn ? '' : ', marked "coming soon"'));
+    dqCheck($dqPricing['err'] === '' && preg_match($dqLimitSoon, $dqPricing['html']) === ($dqOn ? 0 : 1) && preg_match($dqLimitNow, $dqPricing['html']) === ($dqOn ? 1 : 0), 'Q: ' . $dqWord . ': the pricing page shows the Free plan\'s dynamic codes as ' . ($dqOn ? '3' : '"Coming soon"'));
+    $dqRecipes = dqRenderPage($dqDbName, ['page' => 'developers/recipes/index.php']);
+    dqCheck($dqRecipes['err'] === '' && str_contains($dqRecipes['html'], 'id="dynamic-coming-soon"') === !$dqOn && str_contains($dqRecipes['html'], '"type": "dynamic_url"') === $dqOn, 'Q: ' . $dqWord . ': the developer recipe is ' . ($dqOn ? 'shown' : '"coming soon"'));
+    $dqPartners = dqRenderPage($dqDbName, ['page' => 'developers/partners/index.php']);
+    dqCheck(str_contains($dqPartners['html'], 'Dynamic QR codes (coming soon)') === !$dqOn, 'Q: ' . $dqWord . ': the integrations page ' . ($dqOn ? 'says they are available' : 'says coming soon'));
+}
+dqSetting('dynamic_qr_enabled', '1');
 
 // ==============================================================================
 // M. Real HTTPS against the stand-in Go2My.Link server

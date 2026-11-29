@@ -35,6 +35,11 @@
 // ==============================================================================
 require_once __DIR__ . '/../../_includes/bootstrap.php';
 
+// 🔗 WP4i (#171, decisions 0022 and 0028): dynamic QR codes are described as
+//    available only while they are switched on (dynamic_qr_enabled).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
+$developersDynamicOn = dynamicQrMasterSwitchOn();
+
 // ==============================================================================
 // ⚙️ Page Variables
 // ==============================================================================
@@ -153,13 +158,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <a href="/developers/recipes/" class="fw-semibold text-decoration-none">
                                         <i class="fa-solid fa-flask me-1" aria-hidden="true"></i>Integration Recipes</a>
                                     <div class="small text-body-secondary">QR-for-your-website, bulk-from-a-
-                                        spreadsheet, accessible QR via API, and a "coming soon" dynamic QR recipe.</div>
+                                        spreadsheet, accessible QR via API, and <?php if ($developersDynamicOn) { ?>dynamic QR codes<?php } else { ?>a "coming soon" dynamic QR recipe<?php } ?>.</div>
                                 </li>
                                 <li>
                                     <a href="/developers/partners/" class="fw-semibold text-decoration-none">
                                         <i class="fa-solid fa-handshake me-1" aria-hidden="true"></i>Planned integrations</a>
                                     <div class="small text-body-secondary">What we are planning with
-                                        Go2My.Link and SIGNula, and dynamic QR codes (coming soon).</div>
+                                        Go2My.Link and SIGNula<?php if (!$developersDynamicOn) { ?>, and dynamic QR codes (coming soon)<?php } ?>.</div>
                                 </li>
                             </ul>
                         </div>

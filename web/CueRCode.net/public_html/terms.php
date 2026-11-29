@@ -40,6 +40,9 @@ require_once CUERCODE_FUNCTIONS_DIR . 'fn_abuse_reports.php';
 $termsAbuseSettings = abuseReportSettings();
 $termsAbuseMailbox  = dynamicQrAbuseMailbox();
 $termsAbusePromise  = dynamicQrTakedownPromise();
+// 🔗 WP4i (#171, decisions 0022 and 0028): dynamic codes are described as
+//    available only while they are switched on (dynamic_qr_enabled).
+$termsDynamicOn     = dynamicQrMasterSwitchOn();
 
 // ==============================================================================
 // ⚙️ Page Variables
@@ -137,7 +140,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <li><a href="#acceptance">1. Acceptance of terms</a></li>
                                 <li><a href="#description">2. Description of the Service</a></li>
                                 <li><a href="#eligibility">3. Eligibility &amp; accounts</a></li>
-                                <li><a href="#acceptable-use">4. Acceptable use</a> (including <a href="#reporting">4.1 dynamic QR codes: reports and takedowns</a>)</li>
+                                <li><a href="#acceptable-use">4. Acceptable use</a> (including <a href="#reporting">4.1 dynamic QR codes: reports and takedowns</a> and <a href="#dynamic-codes">4.2 how dynamic QR codes work</a>)</li>
                                 <li><a href="#user-content">5. Your content &amp; responsibilities</a></li>
                                 <li><a href="#ip">6. Intellectual property &amp; copyright</a></li>
                                 <li><a href="#api">7. API usage terms</a></li>
@@ -242,6 +245,51 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <li>
                                 Only our team can lift a suspension, after looking at the reports. If you think your code
                                 was suspended by mistake, contact us<?php if ($termsAbuseMailbox !== '') { ?> at <?php echo htmlspecialchars($termsAbuseMailbox, ENT_QUOTES, 'UTF-8'); ?><?php } ?>.
+                            </li>
+                        </ul>
+
+                        <?php /* 🔗 4.2 How dynamic QR codes work (WP4i, #171). Factual description of
+                             what the service does today; the legal review (#38) adds the rest.
+                             Described as available only while dynamic codes are switched on. */ ?>
+                        <h3 id="dynamic-codes" class="h6 mt-3 mb-2">4.2 How Dynamic QR Codes Work</h3>
+                        <?php if (!$termsDynamicOn) { ?>
+                        <p id="dynamic-codes-coming-soon">
+                            <strong>Dynamic QR codes are coming soon and cannot be made yet.</strong> This section describes
+                            how they will work once they are available.
+                        </p>
+                        <?php } ?>
+                        <ul>
+                            <li>
+                                A dynamic code prints a short web address on QRmy.Link. That address is answered by
+                                Go2My.Link, our link service, which sends each person who scans it on to the code&rsquo;s
+                                destination. You can change the destination, or switch the code off and on, from
+                                <?php if ($termsDynamicOn) { ?><a href="/account/dynamic-codes/">My dynamic codes</a><?php } else { ?>your account<?php } ?>
+                                or through our API, without printing the code again.
+                            </li>
+                            <li>
+                                You need an account with a confirmed email address. Each account may hold a limited number of
+                                dynamic codes, set by its plan; switched-off codes still count. We may raise the number for
+                                one account.
+                            </li>
+                            <li>
+                                A destination must be a full web address (normally starting with https://). We refuse
+                                addresses on private networks, on this service&rsquo;s own addresses, and on other
+                                short-link or redirect services, because those would hide where the code really leads.
+                            </li>
+                            <li>
+                                We show you the total number of times each of your codes has been scanned, as counted by
+                                Go2My.Link. We do not show you who scanned it.
+                            </li>
+                            <li>
+                                A switched-off code shows people a page saying it is not in use. While the link service cannot
+                                be reached, codes cannot be made or changed; codes already printed keep working as long as the
+                                link service is running.
+                            </li>
+                            <li>
+                                When you delete your account, you choose what happens to all your dynamic codes: switched
+                                off at once, or kept working for 30 days, 90 days, 1 year or for ever. Nobody can change a
+                                kept code afterwards. A suspended code stays suspended. See
+                                <a href="/privacy#dynamic-codes-deleted">section 7.2 of our Privacy Policy</a>.
                             </li>
                         </ul>
 
