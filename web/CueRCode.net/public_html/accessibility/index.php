@@ -217,6 +217,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             (18pt+) human-readable caption below it, and a Grade-1 (uncontracted) Braille
                             transliteration of that same caption as a line of raised dots.
                         </p>
+                        <?php /* 🗣️ #195: say plainly what the print layouts leave out. */ ?>
+                        <p>
+                            The code in these print layouts (and on the label sheets) is printed in plain squares,
+                            in its dark colour on white, so a logo, a frame, round or dotted modules, shaped corner
+                            markers, a background colour or a see-through background you chose is left out; the
+                            generator tells you when that happens. The <strong>Standard</strong> layout keeps them.
+                        </p>
                         <p>
                             <strong>Grade-1 only:</strong> this covers the standard a-z alphabet, 0-9
                             digits (with the Braille number sign), a small common-punctuation set, and a

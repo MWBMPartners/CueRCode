@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-thirteen check findings: stored logos, never-made codes, real PDFs, colours, limits (#195, 2026-11-29)
+
+Dynamic codes stay switched off by default. Database upgrade **0019** cleans older picture records.
+
+- **M1 (privacy):** the record kept for every made picture held an uploaded logo's picture twice (up to about 5.3 MB), even after the account was deleted. Records now say only "upload"; upgrade 0019 cleans older ones. Changing the style of a saved code made with an uploaded logo now needs the logo sent again, another logo or none (400 `LOGO_NOT_KEPT`), instead of silently losing it.
+- **M2:** a dynamic code that was never made kept its style (up to about 2.6 MB) for ever, and "Download my data" ran out of memory at about 30 of them. Their styles are forgotten when they fail, by the every-minute tidy step and before a download; the download reads one style at a time (64 MB is now plenty: 13 MB measured).
+- **M3:** choosing PDF gave SVG text, without logo or frame, and the API could not even carry a real PDF. A PDF is now a real PDF that looks like the preview: colours, round or dotted modules and corner-marker shapes as sharp shapes; with a logo, a frame or a see-through background, the preview's picture on a PDF page of its size. The accessible, tactile and label-sheet layouts still print plain squares, and now say so on the page and in the API (`data.notes`). In a JSON answer a PDF is a `data:application/pdf;base64,` address. Read by zxing-cpp and OpenCV in every style tried.
+- **L1:** a dynamic code whose creation was with Go2My.Link when its owner deleted the account ("switch off") worked until the next cron minute; it is now switched off as soon as the answer arrives.
+- **L2:** see-through (8-digit) colours made invisible SVG codes; only solid colours are accepted.
+- **L3:** the hourly limit on new dynamic-code pictures could be passed by requests at the same moment; it is counted under the member's lock, and is now a Global Admin setting (30 by default).
+- **L4:** a database account that could not see the codes table read as "no codes", so an account with codes could be deleted as if it had none; now it is refused.
+- **L5:** some allowed dynamic-code styles were not read by one of two readers. A dynamic code's colours now need at least 4.5 to 1 against the background (was 3 to 1), and round or dotted modules with a logo need a picture at least 150 pixels wide. All 531 styles still allowed in the measured matrix were read by both readers.
+- **L6:** the tidy step could mark a code "switched off by its owner" after a failed read of the owner's account; it now waits.
+- **I3:** making a dynamic code while they are switched off says so before any style problem. **I4:** a spacing slip. Not changed: I1 (a deletion during many picture requests may be asked to try again - nothing is changed and the picture limit bounds it) and I2 (a trusted member's live link already queued for its check stays queued after a deletion: people may have been sent there, so it is still checked).
+- **Generator page:** the PDF print layout box no longer runs past its edge at 320 pixels (short names; what each layout holds is listed below it).
+- **Colours:** the QR standard's fixed "dark module" beside the bottom-left corner marker was always drawn black; it now takes the code's colour (seen while checking the PDFs).
+- Tests: new `tests/test_round13_review_fixes.php` and `tests/integration/round_thirteen_fixes_real_mysql.php` (each part failed on the commit before its fix).
+
 ### Fixed - Every style the generator offers draws a readable QR code (#194, 2026-11-29)
 
 - **Round or dotted modules with rounded corner markers** were drawn with the markers broken into separate dots, so phones could not find the code (PNG, SVG and PDF). The markers are now drawn as solid shapes. Circle and extra-rounded borders are drawn rounded, and a diamond centre as a rounded square, because the fully round and diamond shapes measured unreadable by one of two readers; the generator page says so.
