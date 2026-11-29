@@ -434,14 +434,15 @@ function fetchQrCodeRowByUuid(string $uuid): ?array
 
     try {
         $stmt = dbQuery(
-            'SELECT q.`qrID`, q.`qrUUID`, q.`qrTypeID`, t.`typeName`, q.`qrPayload`, '
-            . 'q.`qrOptions`, q.`qrOutputFormat`, q.`qrFilePath`, q.`qrFileSize`, '
-            . 'q.`userID`, q.`isPublic`, q.`qrLabel`, q.`downloadCount`, '
-            . 'q.`createdAt`, q.`updatedAt`, '
-            . '(SELECT COUNT(*) FROM `tblQRRedirects` AS r WHERE r.`qrID` = q.`qrID`) AS `linkedDynamicCodes` '
-            . 'FROM `tblQRCodes` AS q '
-            . 'LEFT JOIN `tblQRCodeTypes` AS t ON q.`qrTypeID` = t.`typeID` '
-            . 'WHERE q.`qrUUID` = ? AND q.`deletedAt` IS NULL '
+            // 🔤 Round-nine review, Info 8: every name back-quoted, aliases too.
+            'SELECT `q`.`qrID`, `q`.`qrUUID`, `q`.`qrTypeID`, `t`.`typeName`, `q`.`qrPayload`, '
+            . '`q`.`qrOptions`, `q`.`qrOutputFormat`, `q`.`qrFilePath`, `q`.`qrFileSize`, '
+            . '`q`.`userID`, `q`.`isPublic`, `q`.`qrLabel`, `q`.`downloadCount`, '
+            . '`q`.`createdAt`, `q`.`updatedAt`, '
+            . '(SELECT COUNT(*) FROM `tblQRRedirects` AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` '
+            . 'FROM `tblQRCodes` AS `q` '
+            . 'LEFT JOIN `tblQRCodeTypes` AS `t` ON `q`.`qrTypeID` = `t`.`typeID` '
+            . 'WHERE `q`.`qrUUID` = ? AND `q`.`deletedAt` IS NULL '
             . 'LIMIT 1',
             's',
             [$uuid]
@@ -1377,6 +1378,10 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         return;
     }
 
+    // 🔗 Round-nine review, Info 5 (decision 0047): relabelling a dynamic
+    //    code's picture needs the "dynamic" scope too.
+    qrCodeRequireDynamicScopeFor($row, $auth);
+
     $labelProvided         = array_key_exists('label', $requestBody);
     $isPublicProvided      = array_key_exists('is_public', $requestBody);
     $customizationProvided = isset($requestBody['customization']) && is_array($requestBody['customization']);
@@ -1641,6 +1646,10 @@ function handleDeleteQRCode(string $uuid, array $auth): void
         return;
     }
 
+    // 🔗 Round-nine review, Info 5 (decision 0047): a dynamic code's picture
+    //    cannot be drawn again, so deleting it needs the "dynamic" scope too.
+    qrCodeRequireDynamicScopeFor($row, $auth);
+
     try {
         $deleteStmt = dbQuery(
             'UPDATE `tblQRCodes` SET `deletedAt` = NOW() WHERE `qrID` = ? AND `userID` = ? AND `deletedAt` IS NULL',
@@ -1666,6 +1675,46 @@ function handleDeleteQRCode(string $uuid, array $auth): void
 // ==============================================================================
 // 🔀 handleQrCodeItem() - Router-facing dispatcher for GET/PATCH/DELETE /qrcodes/{uuid}
 // ==============================================================================
+
+/**
+ * 🔗 Round-nine review, Info 5 (decision 0047): an API key may delete or
+ *    relabel the picture of a DYNAMIC code (dynamicQrPictureNeedsGate():
+ *    its type, or a code linked to it) only with the separate "dynamic"
+ *    scope - nothing can draw that picture again, so a key without it could
+ *    leave the member with a counted code and no picture. A website session
+ *    is not scope-limited. Answers 403 INSUFFICIENT_SCOPE and stops, or
+ *    returns.
+ *
+ * @param array<string, mixed> $row  From fetchQrCodeRowByUuid()
+ * @param array<string, mixed> $auth
+ * @return void
+ */
+function qrCodeRequireDynamicScopeFor(array $row, array $auth): void
+{
+    if (!function_exists('dynamicQrPictureNeedsGate')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_redirects.php';
+    }
+    if (!dynamicQrPictureNeedsGate($row)) {
+        return;
+    }
+
+    $allowed = false;
+    if (function_exists('apiKeyAllowsDynamicCodes')) {
+        $allowed = apiKeyAllowsDynamicCodes($auth);
+    } elseif (!isset($auth['method']) || $auth['method'] !== 'api_key') {
+        $allowed = true;
+    }
+    if ($allowed) {
+        return;
+    }
+
+    errorResponse(
+        'This API key does not have the required scope: "dynamic". Deleting or relabelling a dynamic code\'s picture is part of that separate permission: create a key with it in your account dashboard.',
+        403,
+        'INSUFFICIENT_SCOPE',
+        ['required_scope' => 'dynamic']
+    );
+}
 
 /**
  * 🔀 Dispatch a "/qrcodes/{uuid}" request to the method-specific handler.

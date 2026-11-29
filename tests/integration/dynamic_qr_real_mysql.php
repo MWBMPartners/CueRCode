@@ -1287,6 +1287,19 @@ if ($dqStandPort > 0) {
     dqCheck($dqResp['status'] === 403 && ($dqResp['json']['required_scope'] ?? '') === 'dynamic' && $dqResp2['status'] === 403 && fetchRedirectRowByUuid($dqCodeUuid)['destinationURL'] === 'https://example.com/http' && (int) fetchRedirectRowByUuid($dqCodeUuid)['isActive'] === 1, 'decision 0047: the owner\'s own key with qrcodes:write but not "dynamic" cannot re-point or switch off the code (403), nothing changed');
     $dqResp = $dqHttp('GET', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqGusOldKey);
     dqCheck($dqResp['status'] === 200, 'decision 0047: ...reading it still only needs qrcodes:read');
+    // 🖼️ Round-nine review, Info 5: nor delete or relabel the code's picture
+    //    (nothing can draw it again), without "dynamic".
+    $dqResp  = $dqHttp('DELETE', '/api/v1/qrcodes/' . $dqPicUuid, $dqGusOldKey);
+    $dqResp2 = $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqPicUuid, $dqGusOldKey, ['label' => 'Relabelled by a key']);
+    $dqPicNow = dqRows('SELECT `deletedAt`, `qrLabel` FROM `tblQRCodes` WHERE `qrUUID` = ?', 's', [$dqPicUuid])[0];
+    dqCheck(in_array($dqResp['status'], [403, 404], true) && in_array($dqResp2['status'], [403, 404], true) && $dqPicNow['deletedAt'] === null && $dqPicNow['qrLabel'] !== 'Relabelled by a key', 'round-nine Info 5: a key without "dynamic" cannot delete or relabel a dynamic code\'s picture, nothing changed (' . $dqResp['status'] . '/' . $dqResp2['status'] . ': the picture is never a saved code, so 404; a picture claimed some other way would get 403)');
+    // 🧪 The scope check itself, on a picture made to look claimed by its owner.
+    dqExec('UPDATE `tblQRCodes` SET `userID` = ? WHERE `qrUUID` = ?', 'is', [$dqGus, $dqPicUuid]);
+    $dqResp  = $dqHttp('DELETE', '/api/v1/qrcodes/' . $dqPicUuid, $dqGusOldKey);
+    $dqResp2 = $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqPicUuid, $dqGusOldKey, ['label' => 'Relabelled by a key']);
+    $dqPicNow = dqRows('SELECT `deletedAt`, `qrLabel` FROM `tblQRCodes` WHERE `qrUUID` = ?', 's', [$dqPicUuid])[0];
+    dqCheck($dqResp['status'] === 403 && ($dqResp['json']['required_scope'] ?? '') === 'dynamic' && $dqResp2['status'] === 403 && $dqPicNow['deletedAt'] === null && $dqPicNow['qrLabel'] !== 'Relabelled by a key', 'round-nine Info 5: ...even when claimed, a key without "dynamic" gets 403 INSUFFICIENT_SCOPE (required_scope dynamic), nothing changed');
+    dqExec('UPDATE `tblQRCodes` SET `userID` = NULL WHERE `qrUUID` = ?', 's', [$dqPicUuid]);
     $dqResp = $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqGusKey, ['destination_url' => 'https://example.com/http-new']);
     dqCheck($dqResp['status'] === 200 && ($dqResp['json']['data']['destination_url'] ?? '') === 'https://example.com/http-new', 'PATCH destination: the owner changes it (Go2My.Link first, over HTTPS)');
     $dqResp = $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqGusKey, ['active' => false]);
