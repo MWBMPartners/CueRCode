@@ -525,7 +525,14 @@ assertTrue(adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protection_p
 assertEquals('', adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protection_provider' => 'auto', 'turnstile_site_key' => '0x4AAAAAAAtest', 'turnstile_secret_key' => '0x4AAAAAAAsecret'])), '...and it is allowed once a provider is on');
 $asSwitchSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_admin_settings.php');
 $asSwitchFn = substr($asSwitchSource, (int) strpos($asSwitchSource, 'function adminSettingsDynamicSwitchOnProblem('), 6000);
-assertContains('adminSettingsHumanCheckSwitchProblem(humanCheckReadSettings())', $asSwitchFn, 'decision 0048: the switch-on check asks it, with the site\'s own settings');
+assertContains('adminSettingsHumanCheckSwitchProblem(humanCheckReadSettings(), $testCopy)', $asSwitchFn, 'decision 0048: the switch-on check asks it, with the site\'s own settings and which copy this is');
+assertContains('go2mylinkTestCopyName($_SERVER', $asSwitchFn, '#186 Low 2: the copy is worked out the same way as everywhere else (decision 0030)');
+// 🧪 #186 Low 2: a provider's PUBLISHED test keys pass every token, so they are not a real check.
+$asHcTest = adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protection_provider' => 'auto', 'turnstile_site_key' => '1x00000000000000000000AA', 'turnstile_secret_key' => '1x0000000000000000000000000000000AA']));
+assertTrue(str_contains($asHcTest, 'test keys') && str_contains($asHcTest, '0048'), '#186 Low 2: with Turnstile\'s published test keys, dynamic codes cannot be switched on (live copy)');
+assertTrue(adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protection_provider' => 'auto', 'turnstile_site_key' => '0x4AAAAAAAtest', 'turnstile_secret_key' => '1x0000000000000000000000000000000AA'])) !== '', '...nor with a real site key and the published test secret');
+assertEquals('', adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protection_provider' => 'auto', 'turnstile_site_key' => '1x00000000000000000000AA', 'turnstile_secret_key' => '1x0000000000000000000000000000000AA']), 'alpha'), '...but on an alpha copy (decision 0030) testing with them is allowed');
+assertEquals('', adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protection_provider' => 'auto', 'turnstile_site_key' => '1x00000000000000000000AA', 'turnstile_secret_key' => '1x0000000000000000000000000000000AA']), 'beta'), '...and on a beta copy');
 
 // 🔗 Decision 0049 (#183 Low 2): the refused short-link services list.
 $asHosts = $asRegistry['dynamic_refused_link_hosts'];

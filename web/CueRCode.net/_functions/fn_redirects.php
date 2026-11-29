@@ -124,10 +124,13 @@ if (!defined('CUERCODE_REDIRECT_SHORT_LINK_HOSTS')) {
  * website name (the name itself and every name under it) or name/path (only
  * that path and below it, for "redirect" pages on big sites, such as
  * google.com/url). The server never visits a destination to follow it
- * (decision 0049 rules that out).
+ * (decision 0049 rules that out). Round-ten review, Low 3 (#186): the last
+ * three entries (j.mp, Facebook's link redirect, and Google's redirect page
+ * in every country, the "name.*" form) are added to a saved list by upgrade
+ * 0012, so this text is exactly the 0009 seed plus those three.
  */
 if (!defined('CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS')) {
-    define('CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS', 'bit.ly, bitly.com, bit.do, t.co, tinyurl.com, tiny.cc, tiny.one, t.ly, is.gd, v.gd, ow.ly, buff.ly, goo.gl, cutt.ly, rb.gy, rebrand.ly, shorturl.at, short.gy, s.id, lnkd.in, trib.al, dlvr.it, ift.tt, bl.ink, qrco.de, surl.li, clck.ru, u.to, adf.ly, shorte.st, ouo.io, google.com/url, youtube.com/redirect, linkedin.com/redir, l.facebook.com, lm.facebook.com, l.instagram.com, out.reddit.com, away.vk.com, t.umblr.com, href.li, slack-redir.net, safelinks.protection.outlook.com, urldefense.com, urldefense.proofpoint.com');
+    define('CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS', 'bit.ly, bitly.com, bit.do, t.co, tinyurl.com, tiny.cc, tiny.one, t.ly, is.gd, v.gd, ow.ly, buff.ly, goo.gl, cutt.ly, rb.gy, rebrand.ly, shorturl.at, short.gy, s.id, lnkd.in, trib.al, dlvr.it, ift.tt, bl.ink, qrco.de, surl.li, clck.ru, u.to, adf.ly, shorte.st, ouo.io, google.com/url, youtube.com/redirect, linkedin.com/redir, l.facebook.com, lm.facebook.com, l.instagram.com, out.reddit.com, away.vk.com, t.umblr.com, href.li, slack-redir.net, safelinks.protection.outlook.com, urldefense.com, urldefense.proofpoint.com, j.mp, facebook.com/l.php, google.*/url');
 }
 
 /**
@@ -691,7 +694,8 @@ function validateRedirectDestination(string $url, array $opts = []): array
             continue;
         }
 
-        $hostMatches = ($host === $shortLinkHostLower || str_ends_with($host, '.' . $shortLinkHostLower));
+        // 🌍 #186 Low 3: "google.*" means every country name of it too.
+        $hostMatches = dynamicQrHostMatchesRefusedName($host, $shortLinkHostLower);
         $pathMatches = ($shortLinkPath === '' || $pathForMatching === $shortLinkPath || str_starts_with($pathForMatching, $shortLinkPath . '/'));
         if ($hostMatches && $pathMatches) {
             return $invalid('Destination URL is a short link or a redirect on another service (' . $shortLinkHostLower . $shortLinkPath . '). A dynamic code cannot send people on through another short link: use the full address it leads to.');
@@ -762,8 +766,9 @@ function validateRedirectDestination(string $url, array $opts = []): array
  *    capitals, one trailing dot, a typed http(s):// and a trailing slash
  *    removed; an internationalised name becomes its xn-- (Punycode) form -
  *    and must be a real website name of two or more parts (letters, digits,
- *    dashes) with, optionally, a path of plain letters, digits and - . _ ~ /.
- *    Repeats are dropped. PURE.
+ *    dashes), or a name ending in ".*" for every country name of it
+ *    ("google.*", round-ten review Low 3, #186), with, optionally, a path of
+ *    plain letters, digits and - . _ ~ /. Repeats are dropped. PURE.
  *
  * @param string $text
  * @return array{ok: bool, entries: array<int, string>, invalid: array<int, string>, error: string}
@@ -803,7 +808,14 @@ function dynamicQrParseRefusedHostList(string $text): array
         }
         $host = strtolower($host);
 
-        $hostOk = (strlen($host) <= 253 && preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/D', $host) === 1);
+        // 🌍 #186 Low 3: "name.*" = that name in every country
+        //    (dynamicQrHostMatchesRefusedName()); the part before ".*" is one
+        //    or more ordinary parts ("google", "www.google").
+        if (str_ends_with($host, '.*')) {
+            $hostOk = (strlen($host) <= 253 && preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.\*$/D', $host) === 1);
+        } else {
+            $hostOk = (strlen($host) <= 253 && preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/D', $host) === 1);
+        }
         $pathOk = ($path === '' || preg_match('~^(?:/[a-z0-9._\~-]+)+$~D', $path) === 1);
         if (!$hostOk || !$pathOk) {
             $invalid[] = $word;
@@ -821,6 +833,49 @@ function dynamicQrParseRefusedHostList(string $text): array
     }
 
     return ['ok' => true, 'entries' => $entries, 'invalid' => [], 'error' => ''];
+}
+
+/**
+ * 🌍 Does a destination's website name match one refused name (decision
+ *    0049)? PURE. Two forms:
+ *      - a plain name ("bit.ly"): that name, or any name under it
+ *        ("www.bit.ly");
+ *      - an "any country" name ending in ".*" (round-ten review, Low 3,
+ *        #186): "google.*" matches google followed by ANY one or two last
+ *        parts - google.com, google.de, google.co.uk, google.com.au - and
+ *        any name under those (www.google.co.uk). Google alone runs about
+ *        190 country names, which a plain list could never keep up with.
+ *        (google.example.com is matched too; refusing that does no harm.)
+ *    Both are lower case already (validateRedirectDestination() lowers the
+ *    destination; dynamicQrParseRefusedHostList() lowers the list).
+ *
+ * @param string $host  The destination's website name
+ * @param string $entry One refused name, without a path
+ * @return bool
+ */
+function dynamicQrHostMatchesRefusedName(string $host, string $entry): bool
+{
+    if (!str_ends_with($entry, '.*')) {
+        return ($host === $entry || str_ends_with($host, '.' . $entry));
+    }
+
+    $stem = explode('.', substr($entry, 0, -2));
+    $hostParts = explode('.', $host);
+    $stemCount = count($stem);
+    $hostCount = count($hostParts);
+
+    // 🔁 One or two last parts after the stem: com, de / co.uk, com.au.
+    for ($ending = 1; $ending <= 2; $ending++) {
+        $start = $hostCount - $ending - $stemCount;
+        if ($start < 0) {
+            continue;
+        }
+        if (array_slice($hostParts, $start, $stemCount) === $stem) {
+            return true;
+        }
+    }
+
+    return false;
 }
 
 /**
@@ -860,7 +915,11 @@ function dynamicQrSameWebsite(string $urlA, string $urlB): bool
  * 🧭 A destination's path the way a website most likely reads it, for
  *    comparing with a refused name/path entry (decision 0049): %XX codes
  *    decoded once, lower case, repeated slashes as one, and "." and ".."
- *    parts resolved as a browser does before it sends the address. PURE.
+ *    parts resolved as a browser does before it sends the address. Round-ten
+ *    review, Low 3 (#186): anything from a ";" to the end of a part is left
+ *    out ("/url;x" is read as "/url"), because some web servers ignore such
+ *    "path parameters"; whether Google does is not known, so the safe
+ *    reading is taken. PURE.
  *
  * @param string $path
  * @return string Always starts with /
@@ -870,6 +929,10 @@ function dynamicQrPathForMatching(string $path): string
     $decoded = strtolower(rawurldecode($path));
     $out = [];
     foreach (explode('/', $decoded) as $segment) {
+        $semicolon = strpos($segment, ';');
+        if ($semicolon !== false) {
+            $segment = substr($segment, 0, $semicolon);
+        }
         if ($segment === '' || $segment === '.') {
             continue;
         }

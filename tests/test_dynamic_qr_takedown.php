@@ -104,6 +104,14 @@ $tdLines = implode(' ', dynamicQrRecheckLines(['ok' => true, 'skipped' => '', 'c
 assertContains('checked 9 code(s): 5 safe, 1 listed as unsafe (1 suspended), 3 could not be checked. 4 still due.', $tdLines, 'the re-check line gives every count');
 assertContains('stopped early', $tdLines, '...and says when it stopped early, and why');
 assertEquals([], dynamicQrApplyPendingLines(['ok' => true, 'skipped' => '', 'looked' => 0, 'applied' => 0, 'waiting' => 0, 'failed' => 0]), 'nothing waiting: nothing printed');
+// 🩺 #186 Info 3: every address refused as "not valid" points at a change at the service.
+$tdAllRefused = implode(' ', dynamicQrRecheckLines(['ok' => true, 'skipped' => '', 'checked' => 4, 'safe' => 0, 'unsafe' => 0, 'unchecked' => 4, 'notCheckable' => 4, 'suspended' => 0, 'stoppedEarly' => false, 'left' => 0, 'reason' => '']));
+assertContains('every address checked was refused as not valid', $tdAllRefused, '#186 Info 3: when every address in the run was refused as not valid, the daily email warns that the service probably changed');
+$tdSomeRefused = implode(' ', dynamicQrRecheckLines(['ok' => true, 'skipped' => '', 'checked' => 5, 'safe' => 1, 'unsafe' => 0, 'unchecked' => 4, 'notCheckable' => 4, 'suspended' => 0, 'stoppedEarly' => false, 'left' => 0, 'reason' => '']));
+assertFalse(str_contains($tdSomeRefused, 'WARNING'), '...but not when some addresses were answered normally');
+$tdTwins = dynamicQrSuspensionNotices(['ownerUserID' => 4, 'redirectUUID' => 'u', 'destinationURL' => 'https://evil.example/a', 'shortCode' => 'Ab3dE9x'], 'https://QRmy.Link/Ab3dE9x', 'why', 'by an admin', 'We act on reports within one working day.', 'abuse@cuercode.net', ['Zz9Yy8x', 'Qq7Ww6e']);
+assertContains('2 other working code(s) to the same website, not suspended by this: Zz9Yy8x, Qq7Ww6e', implode(' ', $tdTwins['abuse']['lines']), '#186 Info 1: the abuse mailbox is told about the owner\'s other working codes to the same website');
+assertFalse(str_contains(implode(' ', $tdTwins['owner']['lines']), 'Zz9Yy8x'), '...the owner\'s notice does not list them');
 
 // ==============================================================================
 // ✅ Section 3: the cron rule

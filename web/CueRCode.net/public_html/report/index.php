@@ -26,10 +26,17 @@
  *     counted automatically - a script could otherwise skip the check and
  *     suspend anyone's code. The same applies when the provider cannot be
  *     reached, and while the check is switched off or not set up (decision
- *     0048): only a real pass counts (abuseReportCheckOutcome()).
+ *     0048): only a real pass counts (abuseReportCheckOutcome()), and a pass
+ *     made with a provider's published test keys does not count either
+ *     (round-ten review, Low 2, #186).
+ *   - Every report about a real code is kept, counted or not; only reports
+ *     about codes that do not exist here have a site-wide hourly number
+ *     (round-ten review, Medium 1, #186).
  *   - The reporter's email is optional, stored encrypted, and never emailed
  *     to anyone but the abuse mailbox (nothing is sent TO the reporter, so the
  *     form cannot be used to email somebody else).
+ *   - It is "not found" until dynamic codes have been switched on at least
+ *     once (abuseReportPageAvailable(), #183); after that it stays.
  *
  * @package     CueRCode
  * @subpackage  Pages
@@ -38,9 +45,6 @@
  * @since       2026-11-28 (WP4f, #169)
  * @see         _functions/fn_abuse_reports.php - abuseReportCheckInput(), abuseReportSubmit()
  * @see         _functions/fn_human_check.php - humanCheckVerifyRequest(), humanCheckWidgetHtml()
- *   - It is "not found" until dynamic codes have been switched on at least
- *     once (abuseReportPageAvailable(), #183); after that it stays.
- *
  * @see         docs/decisions/0034, 0038, 0046, 0048
  */
 
@@ -105,7 +109,9 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST' &
             // 🚶 No JavaScript: kept and read by a person, never counted.
             $reportOutcome = ['accepted' => true, 'counted' => false, 'message' => ''];
         } else {
-            $reportOutcome = abuseReportCheckOutcome(humanCheckVerifyRequest($_POST, ['purpose' => 'report']));
+            // 🧪 #186 Low 2: a pass made with published test keys never counts.
+            $reportCheck   = humanCheckVerifyRequest($_POST, ['purpose' => 'report']);
+            $reportOutcome = abuseReportCheckOutcome($reportCheck, abuseReportPassUsedTestKey($reportCheck));
         }
 
         if (!$reportOutcome['accepted']) {

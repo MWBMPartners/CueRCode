@@ -241,9 +241,10 @@ function dynamicQrSuspensionWhy(string $source, array $facts): string
  * @param string               $by      'automatically' or 'by <admin email>'
  * @param string               $promise The takedown promise setting
  * @param string               $mailbox The abuse mailbox setting
+ * @param array<int, string>   $twins   The owner's other working codes to the same website (#186 Info 1)
  * @return array{owner: array{subject: string, lines: array<int, string>}, abuse: array{subject: string, lines: array<int, string>}}
  */
-function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, string $by, string $promise, string $mailbox): array
+function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, string $by, string $promise, string $mailbox, array $twins = []): array
 {
     $ownerLines = [
         'Your dynamic QR code ' . $shortUrl . ' has been suspended. People who scan it now see a neutral page instead of your destination.',
@@ -260,6 +261,11 @@ function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, s
         'Destination (written so it is not a link - do not open it on an unprotected computer): ' . dynamicQrDefangUrl((string) $row['destinationURL']),
         'The owner has been told. Only an admin can lift a suspension, with a written reason.',
     ];
+    // 👯 #186 Info 1: the same owner's other working codes to the same
+    //    website are NOT suspended by this; an admin may want to look at them.
+    if ($twins !== []) {
+        $abuseLines[] = 'The same owner has ' . count($twins) . ' other working code(s) to the same website, not suspended by this: ' . implode(', ', $twins) . '. Look at them on the admin screen.';
+    }
     // 🧑‍🔧 Round-nine review, Medium 1: a held link not proved ours is never
     //    sent the takedown; an admin must deal with it on the dashboard.
     $heldNote = dynamicQrHeldLinkNote($row);
@@ -643,11 +649,15 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
             $by = 'by ' . $actorLabel;
         }
         $mailbox = dynamicQrAbuseMailbox();
-        $notices = dynamicQrSuspensionNotices($row, dynamicQrPrintedAddress($row), dynamicQrSuspensionWhy($source, $facts), $by, dynamicQrTakedownPromise(), $mailbox);
         $noticeOwnerId = null;
         if (isset($row['ownerUserID'])) {
             $noticeOwnerId = (int) $row['ownerUserID'];
         }
+        $twins = dynamicQrOwnerSameWebsiteCodes($noticeOwnerId, (string) $row['destinationURL'], $redirectId);
+        if ($twins === null) {
+            $twins = [];
+        }
+        $notices = dynamicQrSuspensionNotices($row, dynamicQrPrintedAddress($row), dynamicQrSuspensionWhy($source, $facts), $by, dynamicQrTakedownPromise(), $mailbox, $twins);
         dynamicQrQueueNotice(dynamicQrAccountEmail($noticeOwnerId), $notices['owner']['subject'], $notices['owner']['lines']);
         dynamicQrQueueNotice($mailbox, $notices['abuse']['subject'], $notices['abuse']['lines'], [], dynamicQrSitePage('/admin/'), 'Open the admin area');
     }
@@ -784,7 +794,10 @@ function dynamicQrRestore(int $redirectId, array $admin, string $reason, #[\Sens
         }
         $again = abuseReportEvaluate($redirectId, true, abuseReportSettings(), $options);
         if ($again['suspended'] === true) {
-            $outcome['message'] .= ' Reports sent while it was being lifted have suspended it again; they are open on this page.';
+            // 🗣️ #186 Low 1: "after this page was shown" is true both for
+            //    reports sent during the lift and for those sent between
+            //    loading the page and pressing the button.
+            $outcome['message'] .= ' Reports sent after this page was shown have suspended it again; they are open on this page.';
         }
     }
 
@@ -844,6 +857,14 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
     $target       = dynamicQrUnavailablePageUrl((string) humanCheckText(humanCheckSiteConfig('site_url', '')), $shortCode);
     if ($ownerHadItOn) {
         $target = (string) $row['destinationURL'];
+
+        // 🎯 #186 Info 5: today's destination rules first - for example a
+        //    code made before decision 0049 that points at another company's
+        //    short link. A destination no longer allowed never goes live again.
+        $stillAllowed = validateRedirectDestination($target, ['allow_http' => dynamicQrAllowHttp(), 'extra_short_link_hosts' => dynamicQrRefusedDestinationHosts()]);
+        if ($stillAllowed['valid'] !== true) {
+            return ['ok' => false, 'outcome' => 'refused', 'message' => 'Its destination is no longer allowed (' . (string) $stillAllowed['error'] . ') The code stays suspended; nothing was changed.'];
+        }
 
         // 🛡️ 2. Still listed? Then it stays suspended.
         $safetyOptions = [];
@@ -1550,6 +1571,12 @@ function dynamicQrRecheckLines(array $summary): array
         . (int) $summary['left'] . ' still due.'];
     if (isset($summary['notCheckable']) && (int) $summary['notCheckable'] > 0) {
         $lines[] = 'Link-safety re-check: ' . (int) $summary['notCheckable'] . ' code(s) have a destination the link-safety service refused as not a valid address, so they could not be checked (new and changed destinations like that are refused; these are older).';
+        // 🩺 #186 Info 3: when EVERY answer was such a refusal (three or
+        //    more), the likelier cause is a change at the service (its API),
+        //    not that many addresses went bad at once.
+        if ((int) $summary['notCheckable'] >= CUERCODE_TAKEDOWN_RECHECK_STOP_AFTER && (int) $summary['notCheckable'] === (int) $summary['checked']) {
+            $lines[] = 'Link-safety re-check: WARNING - every address checked was refused as not valid. That usually means something changed at the link-safety service (for example its API), not that the addresses are wrong: new and changed destinations are being refused until it is put right. Check the error log and the service\'s status.';
+        }
     }
     if ($summary['stoppedEarly'] === true) {
         $lines[] = 'Link-safety re-check: stopped early - the provider could not answer ' . CUERCODE_TAKEDOWN_RECHECK_STOP_AFTER . ' times in a row (' . urlReputationReasonText((string) $summary['reason']) . ').';

@@ -77,6 +77,7 @@ foreach (["\u{202E}gnp.exe" => 'right-to-left override', "a\u{200B}b" => 'zero-w
 }
 assertTrue(abuseReportCheckInput(['code' => 'Ab3dE9x', 'category' => 'scam', 'details' => "Two lines\nand émojis 🙂"])['ok'], '...while line breaks, accents and emoji are fine');
 assertEquals('It sent me to https[:]//evil[.]example/login and www[.]bad-site[.]co[.]uk, e.g. 3.5 times', abuseReportDefangText('It sent me to https://evil.example/login and www.bad-site.co.uk, e.g. 3.5 times'), '#183 Info 2: addresses in what a reporter wrote are written so a mail program does not turn them into links');
+assertEquals('Go to 192[.]0[.]2[.]44/login or http[:]//198[.]51[.]100[.]7:8080/x, version 1.2.3 and 3.5 times', abuseReportDefangText('Go to 192.0.2.44/login or http://198.51.100.7:8080/x, version 1.2.3 and 3.5 times'), '#186 Info 2: bare IPv4 addresses are written so they are not links too; three dotted numbers (a version) are left alone');
 $arArray = abuseReportCheckInput(['code' => ['x'], 'category' => ['phishing']]);
 assertTrue(!$arArray['ok'] && isset($arArray['errors']['code'], $arArray['errors']['category']), 'a field sent as a list is refused, never an error');
 
@@ -135,7 +136,8 @@ assertContains("humanCheckWidgetHtml(null, 'report')", $arPageFile, '/report/: t
 $arAccepted = substr($arPage, (int) strpos($arPage, 'if (humanCheckEmailRouteChosen($_POST) && humanCheckIsOn())'), 1200);
 $arRouteBranch = substr($arAccepted, 0, (int) strpos($arAccepted, '} else {'));
 assertTrue(str_contains($arRouteBranch, "'accepted' => true, 'counted' => false") && !str_contains($arRouteBranch, "'counted' => true"), '/report/: a report sent without JavaScript is accepted but never made to count');
-assertContains('abuseReportCheckOutcome(humanCheckVerifyRequest(', $arPage, '/report/: otherwise the human check\'s answer decides, through abuseReportCheckOutcome() (tested below)');
+assertContains("\$reportCheck   = humanCheckVerifyRequest(\$_POST, ['purpose' => 'report']);", $arPage, '/report/: otherwise the human check is asked...');
+assertContains('abuseReportCheckOutcome($reportCheck, abuseReportPassUsedTestKey($reportCheck))', $arPage, '...and its answer decides, through abuseReportCheckOutcome(), with a test-key pass never counting (#186 Low 2; tested below)');
 assertTrue(strpos($arPage, "'counted' => \$reportOutcome['counted']") !== false && substr_count($arPage, "'counted' =>") === 2, '/report/: the report is stored as counted ONLY from that decision');
 
 // ==============================================================================
@@ -155,6 +157,25 @@ foreach (['failed', 'missing_token', 'expired_or_reused', 'wrong_host', 'rate_li
     $arOutcome = abuseReportCheckOutcome(humanCheckResult($arRefused, 'turnstile'));
     assertTrue(!$arOutcome['accepted'] && !$arOutcome['counted'] && $arOutcome['message'] !== '', 'a failed human check (' . $arRefused . ') is refused with its message, so the visitor can try again');
 }
+
+// 🧪 #186 Low 2: a pass made with a provider's PUBLISHED test keys proves nothing.
+$arOutcome = abuseReportCheckOutcome(humanCheckResult('passed', 'turnstile'), true);
+assertTrue($arOutcome['accepted'] && !$arOutcome['counted'] && $arOutcome['message'] === '', '#186 Low 2: a pass made with published test keys is kept but NEVER counts towards automatic suspension');
+$arTestKeySettings = static function (string $arSiteKey, string $arSecret): array {
+    return humanCheckReadSettings(static function (string $arKey, mixed $arDefault) use ($arSiteKey, $arSecret): mixed {
+        $arValues = ['turnstile_site_key' => $arSiteKey, 'turnstile_secret_key' => $arSecret, 'bot_protection_provider' => 'auto'];
+        if (array_key_exists($arKey, $arValues)) {
+            return $arValues[$arKey];
+        }
+        return $arDefault;
+    }, static function (string $arKey): string {
+        return 'missing';
+    });
+};
+assertTrue(abuseReportPassUsedTestKey(humanCheckResult('passed', 'turnstile'), $arTestKeySettings('1x00000000000000000000AA', '1x0000000000000000000000000000000AA')), '#186 Low 2: Turnstile\'s published test keys are recognised');
+assertTrue(abuseReportPassUsedTestKey(humanCheckResult('passed', 'turnstile'), $arTestKeySettings('0x4AAAAAAAtest', '1x0000000000000000000000000000000AA')), '...so is the published test secret with a real site key');
+assertFalse(abuseReportPassUsedTestKey(humanCheckResult('passed', 'turnstile'), $arTestKeySettings('0x4AAAAAAAtest', '0x4AAAAAAAsecret')), '...while real keys are not');
+assertTrue(abuseReportPassUsedTestKey(humanCheckResult('passed', ''), $arTestKeySettings('0x4AAAAAAAtest', '0x4AAAAAAAsecret')) && abuseReportPassUsedTestKey(humanCheckResult('passed', 'nosuchprovider'), $arTestKeySettings('0x4AAAAAAAtest', '0x4AAAAAAAsecret')), '...and an answer naming no known provider counts as a test key (the safe direction: kept, not counted)');
 
 // 👁️ #183: hidden until dynamic codes have ever been switched on.
 assertFalse(abuseReportPageAvailable(true), 'with no database (no code can exist) the report page is hidden');

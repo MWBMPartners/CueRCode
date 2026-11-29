@@ -166,7 +166,13 @@ if (!defined('CUERCODE_SETTING_ABUSE_REPORT_NETWORK_PER_HOUR')) {
     define('CUERCODE_SETTING_ABUSE_REPORT_NETWORK_PER_HOUR', 'abuse_report_network_per_hour');
 }
 
-/** @var string tblSettings key - reports stored site-wide in an hour that did not pass the human check or name no code here (no seeded row; #183 Medium 6). */
+/**
+ * @var string tblSettings key (no seeded row; #183 Medium 6). Round-ten review,
+ * Medium 1 (#186): it now caps only reports that name NO code here, stored
+ * site-wide in an hour. A report about a real code is always kept, whether or
+ * not it passed the human check. (The key keeps its first name so a value an
+ * admin saved still applies.)
+ */
 if (!defined('CUERCODE_SETTING_ABUSE_REPORT_UNCOUNTED_PER_HOUR')) {
     define('CUERCODE_SETTING_ABUSE_REPORT_UNCOUNTED_PER_HOUR', 'abuse_report_uncounted_per_hour');
 }
@@ -260,11 +266,18 @@ function abuseReportDefangText(string $text): string
 {
     $text = (string) preg_replace('~\b([a-z][a-z0-9+.\-]*)://~i', '$1[:]//', $text);
 
+    $defang = static function (array $match): string {
+        return str_replace('.', '[.]', $match[0]);
+    };
+
+    // 🔢 #186 Info 2: a bare IPv4 address ("1.2.3.4/x") too - some mail
+    //    programs turn those into links as well. Four dotted numbers only, so
+    //    "3.5 times" is left alone.
+    $text = (string) preg_replace_callback('~\b(?:[0-9]{1,3}\.){3}[0-9]{1,3}\b~', $defang, $text);
+
     return (string) preg_replace_callback(
         '~\b(?:[a-z0-9](?:[a-z0-9\-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}\b~i',
-        static function (array $match): string {
-            return str_replace('.', '[.]', $match[0]);
-        },
+        $defang,
         $text
     );
 }
@@ -392,11 +405,15 @@ function abuseReportShouldSuspend(int $addresses, int $networks, int $threshold)
  *   - anything else (failed, missing, expired, used twice, too many tries):
  *     refused with the check's own message, so the visitor can try again.
  *   Only a real pass counts; nothing else ever does.
+ *   Round-ten review, Low 2 (#186): a pass made with a provider's PUBLISHED
+ *   test keys (which pass every token, abuseReportPassUsedTestKey()) is kept
+ *   but never counts either - a script could pass them as often as it likes.
  *
- * @param array{ok: bool, reason: string, message: string} $check From humanCheckVerifyRequest()
+ * @param array{ok: bool, reason: string, message: string} $check   From humanCheckVerifyRequest()
+ * @param bool                                             $testKey The pass was made with a published test key
  * @return array{accepted: bool, counted: bool, message: string}
  */
-function abuseReportCheckOutcome(array $check): array
+function abuseReportCheckOutcome(array $check, bool $testKey = false): array
 {
     $reason = '';
     if (isset($check['reason']) && is_string($check['reason'])) {
@@ -404,6 +421,9 @@ function abuseReportCheckOutcome(array $check): array
     }
 
     if ($reason === 'passed' && isset($check['ok']) && $check['ok'] === true) {
+        if ($testKey) {
+            return ['accepted' => true, 'counted' => false, 'message' => ''];
+        }
         return ['accepted' => true, 'counted' => true, 'message' => ''];
     }
 
@@ -417,6 +437,41 @@ function abuseReportCheckOutcome(array $check): array
     }
 
     return ['accepted' => false, 'counted' => false, 'message' => $message];
+}
+
+/**
+ * 🧪 Was this human-check answer given by a provider whose saved secret or
+ *    site key is one of its PUBLISHED test keys (round-ten review, Low 2,
+ *    #186)? Those pass every token (Cloudflare documents its test secret
+ *    "1x0000000000000000000000000000000AA" as always passing), so a pass made
+ *    with them proves nothing about a real person. Anything that cannot be
+ *    read counts as "test key" (the safe direction: the report is still
+ *    kept, it only does not count).
+ *
+ * @param array<string, mixed> $check    From humanCheckVerifyRequest() (its 'provider')
+ * @param array|null           $settings humanCheckReadSettings() (tests); null = the site's
+ * @return bool
+ */
+function abuseReportPassUsedTestKey(array $check, #[\SensitiveParameter] ?array $settings = null): bool
+{
+    $provider = '';
+    if (isset($check['provider']) && is_string($check['provider'])) {
+        $provider = $check['provider'];
+    }
+    if ($provider === '' || !function_exists('humanCheckProviderFacts') || !array_key_exists($provider, humanCheckProviders())) {
+        return true;
+    }
+
+    try {
+        if ($settings === null) {
+            $settings = humanCheckReadSettings();
+        }
+        $facts = humanCheckProviderFacts($settings, $provider);
+    } catch (\Throwable $e) {
+        return true;
+    }
+
+    return ($facts['isTestKey'] === true || $facts['siteKeyIsTest'] === true);
 }
 
 /**
@@ -578,16 +633,48 @@ function abuseReportNetworkRateAllowed(string $ip, int $limit): bool
 /**
  * 🧮 Reports stored site-wide in the last hour that did not pass the human
  *    check or name no code here ("uncounted"), or PHP_INT_MAX when that
- *    cannot be read (so the caps below then hold). Uses the createdAt index
- *    (upgrade 0009).
+ *    cannot be read (so the email cap then holds). Uses the createdAt index
+ *    (upgrade 0009). Used ONLY for the abuse-mailbox email cap: what is
+ *    stored is capped by abuseReportUnknownCodeLastHour() instead.
  *
  * @return int
  */
 function abuseReportUncountedLastHour(): int
 {
+    return abuseReportCountLastHour('(`countedForSuspension` = 0 OR `redirectID` IS NULL)');
+}
+
+/**
+ * 🧮 Reports stored site-wide in the last hour that name NO code here, or
+ *    PHP_INT_MAX when that cannot be read (so the storage cap then holds).
+ *    Round-ten review, Medium 1 (#186): only these are capped when stored. A
+ *    report about a real code is always stored - with no JavaScript, during
+ *    a human-check outage, or while the check is switched off (decision 0048:
+ *    "reports are still received") - so one person filling the cap with junk
+ *    can no longer silence the reports about real codes. Such reports are
+ *    still limited per address (abuseReportRateAllowed()) and per wider
+ *    network (abuseReportNetworkRateAllowed()), and the admin screen groups
+ *    them by code, so they cannot bury other codes.
+ *
+ * @return int
+ */
+function abuseReportUnknownCodeLastHour(): int
+{
+    return abuseReportCountLastHour('`redirectID` IS NULL');
+}
+
+/**
+ * 🧮 Reports stored in the last hour that match one fixed condition, or
+ *    PHP_INT_MAX when that cannot be read.
+ *
+ * @param string $condition Fixed SQL text written in this file (never anything from outside)
+ * @return int
+ */
+function abuseReportCountLastHour(string $condition): int
+{
     try {
         $stmt = dbQuery(
-            'SELECT COUNT(*) AS `recent` FROM `tblAbuseReports` WHERE `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR) AND (`countedForSuspension` = 0 OR `redirectID` IS NULL)',
+            'SELECT COUNT(*) AS `recent` FROM `tblAbuseReports` WHERE `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR) AND ' . $condition,
             '',
             []
         );
@@ -653,13 +740,15 @@ function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context)
     }
     $result['known'] = ($row !== null);
 
-    // 🌊 #183 Medium 6: a report that did not pass the human check, or names
-    //    no code here, is stored only within a site-wide hourly number, so a
-    //    flood of them cannot bury the real ones (or keep personal details
-    //    without end). A counted report about a real code is always stored.
-    if ((!$counted || $row === null) && abuseReportUncountedLastHour() >= (int) $settings['uncountedPerHour']) {
+    // 🌊 #183 Medium 6, round-ten review Medium 1 (#186): a report that
+    //    names NO code here is stored only within a site-wide hourly number,
+    //    so a flood of junk cannot keep personal details without end. A
+    //    report about a REAL code is always stored, counted or not: the cap
+    //    must never drop reports from visitors without JavaScript, during a
+    //    human-check outage, or while the check is off (decision 0048).
+    if ($row === null && abuseReportUnknownCodeLastHour() >= (int) $settings['uncountedPerHour']) {
         if (function_exists('humanCheckLogBounded') && function_exists('humanCheckStateLogDue')) {
-            humanCheckLogBounded(['logDue' => 'humanCheckStateLogDue'], 'log:abuse:uncounted_cap', 'warning', 'Abuse reports: the hourly number of reports without a passed human check (or about no code here) was reached; more are not stored this hour', 'limit: ' . (int) $settings['uncountedPerHour']);
+            humanCheckLogBounded(['logDue' => 'humanCheckStateLogDue'], 'log:abuse:uncounted_cap', 'warning', 'Abuse reports: the hourly number of reports about codes that do not exist here was reached; more such reports are not stored this hour (reports about real codes are always stored)', 'limit: ' . (int) $settings['uncountedPerHour']);
         }
         return $result;
     }

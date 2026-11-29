@@ -560,7 +560,11 @@ if (!is_file($robotsFile) || preg_match('/^Sitemap:\s*https:\/\/cuercode\.net\/s
     polishAdd($polishFindings, 'error', 'sitemap', $robotsFile, 0, 'robots.txt does not point at https://cuercode.net/sitemap.xml.');
 }
 // 📄 Every indexable public page should be in the sitemap
-$notInSitemapByDesign = ['/forgot-password/'];
+// 📣 /report/ (round-ten review, Low 4, #186): it answers "not found" until
+//    dynamic codes have been switched on (abuseReportPageAvailable()), so it
+//    is left out of the static sitemap until they launch. When they do, add
+//    it back to sitemap.xml and take it off this list.
+$notInSitemapByDesign = ['/forgot-password/', '/report/'];
 foreach ($pagesWithHeader as $file) {
     $content = (string) file_get_contents($file);
     if (preg_match('/^\$pageNoIndex\s*=\s*true\s*;/m', $content) === 1) {

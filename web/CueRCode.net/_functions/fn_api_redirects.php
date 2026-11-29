@@ -347,6 +347,53 @@ function dynamicQrOwnerHasSuspendedSameWebsite(int $ownerUserId, string $destina
 }
 
 /**
+ * 👯 The owner's OTHER codes that are not suspended and lead to the same
+ *    website as this destination (dynamicQrSameWebsite()), as their short
+ *    codes - for the abuse mailbox and /admin/abuse/ when one of them is
+ *    suspended (round-ten review, Info 1, #186): an admin can then look at
+ *    the "twins" too. Codes never made on Go2My.Link are left out. At most
+ *    50. Null when it cannot be read.
+ *
+ * @param int|null $ownerUserId
+ * @param string   $destination
+ * @param int      $excludeRedirectId The suspended code itself
+ * @return array<int, string>|null
+ */
+function dynamicQrOwnerSameWebsiteCodes(?int $ownerUserId, string $destination, int $excludeRedirectId): ?array
+{
+    if ($ownerUserId === null) {
+        return [];
+    }
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+
+    try {
+        $stmt = dbQuery(
+            "SELECT `shortCode`, `destinationURL` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `redirectID` <> ? AND `suspendedAt` IS NULL AND `syncState` <> 'failed' ORDER BY `redirectID`",
+            'ii',
+            [$ownerUserId, $excludeRedirectId]
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    $codes = [];
+    foreach ($rows as $row) {
+        if (count($codes) >= 50) {
+            break;
+        }
+        if (is_string($row['shortCode']) && dynamicQrSameWebsite((string) $row['destinationURL'], $destination)) {
+            $codes[] = $row['shortCode'];
+        }
+    }
+
+    return $codes;
+}
+
+/**
  * 🚫 The answer when dynamicQrOwnerHasSuspendedSameWebsite() is not false:
  *    null = the destination may be used; otherwise the outcome facts.
  *    'errorCode' => 'X' written out for tests/test_error_catalogue.php.

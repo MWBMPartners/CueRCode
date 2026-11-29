@@ -4,6 +4,8 @@
   canonical addresses (folders end in "/", single pages do not, never ".php").
   Private and one-time pages (account, sign-in links, reset/verify, error pages)
   are deliberately absent - they carry <meta name="robots" content="noindex">.
+  /report/ is left out until dynamic QR codes launch: until then it answers
+  "not found" (round-ten review, Low 4, #186). Add it back at launch.
   tools/check_site_polish.php checks this list against the pages on disk.
   Copyright (c) 2025-2026 MWBM Partners Ltd
 -->
@@ -21,7 +23,6 @@
   <url><loc>https://cuercode.net/api/docs/</loc></url>
   <url><loc>https://cuercode.net/accessibility/</loc></url>
   <url><loc>https://cuercode.net/attributions/</loc></url>
-  <url><loc>https://cuercode.net/report/</loc></url>
   <url><loc>https://cuercode.net/privacy</loc></url>
   <url><loc>https://cuercode.net/terms</loc></url>
   <url><loc>https://cuercode.net/register/</loc></url>

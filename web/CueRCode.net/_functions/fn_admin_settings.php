@@ -755,10 +755,10 @@ function adminSettingsRegistry(): array
     ]);
     $fields[] = adminSettingsField([
         'key' => 'abuse_report_uncounted_per_hour', 'section' => 'abuse', 'kind' => 'int', 'group' => 'abuse', 'type' => 'integer',
-        'label' => 'Most reports that do not count, for the whole site, in an hour',
-        'help' => 'Whole number, 1 to 1000. The default is 30. Reports that did not pass the human check, or name no code here, are kept only up to this number an hour for the whole site; past it the reporter sees the same thank-you but the report is not kept (#183). Reports that passed the check about a real code are always kept.',
+        'label' => 'Most reports about codes that do not exist here, for the whole site, in an hour',
+        'help' => 'Whole number, 1 to 1000. The default is 30. Reports that name no dynamic code here are kept only up to this number an hour for the whole site; past it the reporter sees the same thank-you but the report is not kept (#183). Every report about a REAL code is always kept, whether or not it passed the human check (#186), and is shown on the abuse screen and in the daily email.',
         'min' => 1, 'max' => 1000, 'rowOptional' => true, 'default' => 30,
-        'description' => 'Abuse reports: the most kept site-wide in an hour that did not pass the human check or name no code here (#183)',
+        'description' => 'Abuse reports: the most kept site-wide in an hour about codes that do not exist here (#183, #186)',
     ]);
 
     // ----------------------------------------------------------------- 5. PayPal
@@ -1910,16 +1910,36 @@ function adminSettingsGo2MyLinkKeyMustBeRetyped(#[\SensitiveParameter] array $ch
  *    reports are still kept and emailed but never suspend anything:
  *    abuseReportCheckOutcome().) PURE given the settings.
  *
- * @param array $settings From humanCheckReadSettings()
+ *    Round-ten review, Low 2 (#186): a provider in use with its PUBLISHED
+ *    test keys (they pass every token) is not a real check either, so it is
+ *    refused too - except on an alpha or beta copy (decision 0030: test codes
+ *    there), where testing with test keys is expected. Wherever test keys
+ *    are used, a pass made with them never counts towards an automatic
+ *    suspension (abuseReportPassUsedTestKey()).
+ *
+ * @param array  $settings From humanCheckReadSettings()
+ * @param string $testCopy go2mylinkTestCopyName(): 'alpha', 'beta' or '' (the live copy, or not known)
  * @return string '' when fine, otherwise the message for the switch
  */
-function adminSettingsHumanCheckSwitchProblem(#[\SensitiveParameter] array $settings): string
+function adminSettingsHumanCheckSwitchProblem(#[\SensitiveParameter] array $settings, string $testCopy = ''): string
 {
-    if (humanCheckPlan($settings)['state'] === 'on') {
+    $plan = humanCheckPlan($settings);
+    if ($plan['state'] !== 'on') {
+        return 'Dynamic codes need the human check (decision 0048): set up a provider and its keys under "Human check (bot protection)" on this page first, so that only reports from real people can suspend a code. Then switch dynamic codes on.';
+    }
+
+    if ($testCopy === 'alpha' || $testCopy === 'beta') {
         return '';
     }
 
-    return 'Dynamic codes need the human check (decision 0048): set up a provider and its keys under "Human check (bot protection)" on this page first, so that only reports from real people can suspend a code. Then switch dynamic codes on.';
+    foreach ($plan['providers'] as $provider) {
+        $facts = humanCheckProviderFacts($settings, $provider);
+        if ($facts['isTestKey'] || $facts['siteKeyIsTest']) {
+            return 'Dynamic codes need a real human check (decision 0048), but ' . $facts['name'] . ' is set up with its published test keys, which let every visitor (and every script) pass. Enter the real keys under "Human check (bot protection)" on this page first, then switch dynamic codes on.';
+        }
+    }
+
+    return '';
 }
 
 /**
@@ -2125,7 +2145,10 @@ function adminSettingsDynamicSwitchOnProblem(): string
 
     // 🤖 Decision 0048 (#183 Medium 7): reports suspend a code automatically
     //    only when people passed the human check, so it must be on first.
-    $humanCheckProblem = adminSettingsHumanCheckSwitchProblem(humanCheckReadSettings());
+    //    #186 Low 2: published test keys count as no check, except on an
+    //    alpha or beta copy.
+    $testCopy = go2mylinkTestCopyName($_SERVER, humanCheckText(humanCheckSiteConfig('site_url', '')), humanCheckText(humanCheckSiteConfig('go2mylink_api_base_url', '')));
+    $humanCheckProblem = adminSettingsHumanCheckSwitchProblem(humanCheckReadSettings(), $testCopy);
     if ($humanCheckProblem !== '') {
         return $humanCheckProblem;
     }

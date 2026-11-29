@@ -504,6 +504,8 @@ dynamicQrUpgrade0008Ready(true);
 daCheck(dynamicQrUpgrade0008Ready() === true && urlReputationHitsTableReady() === true, 'upgrade 0008: the takedown and safety columns and tblLinkSafetyHits exist');
 daSetting('site_url', 'https://cuercode.net');
 daSetting('dynamic_redirect_base_url', 'https://QRmy.Link');
+// 🔗 #186 Low 3: upgrade 0012 added three entries to the list 0009 seeded.
+daCheck((string) daRows("SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = 'dynamic_refused_link_hosts'")[0]['settingValue'] === CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS, 'upgrade 0012: the saved refused list is the 0009 seed plus j.mp, facebook.com/l.php and google.*/url (the same as the code\'s starting list)');
 // 👁️ #183: /report/ is hidden until dynamic codes have ever been switched on.
 daCheck(abuseReportPageAvailable(true) === false, 'with dynamic codes never switched on and no code made, the report page is hidden');
 daSetting('dynamic_qr_enabled', '1');
@@ -562,7 +564,7 @@ $GLOBALS['daRisk']['down'] = false;
 //    admin's list (seeded by upgrade 0009).
 $GLOBALS['daGo2']['requests'] = [];
 $GLOBALS['daRisk']['requests'] = 0;
-foreach (['https://bit.ly/3xYz', 'https://WWW.BIT.LY./3xYz', 'https://www.google.com/url?q=https://evil.example'] as $daShortLink) {
+foreach (['https://bit.ly/3xYz', 'https://WWW.BIT.LY./3xYz', 'https://www.google.com/url?q=https://evil.example', 'https://www.google.co.uk/url?q=https://evil.example', 'https://j.mp/abc', 'https://facebook.com/l.php?u=x'] as $daShortLink) {
     $daOut = createDynamicRedirectForOwner($daAmy, $daShortLink, daOptions());
     daCheck(!$daOut['ok'] && $daOut['httpCode'] === 400 && $daOut['errorCode'] === 'INVALID_DESTINATION' && str_contains($daOut['message'], 'short link'), 'decision 0049: refused as another service\'s short link: ' . $daShortLink);
 }
@@ -807,18 +809,38 @@ daCheck($daH === [true, true, true, false, true], 'a limit of 3: three from one 
 // 🌊 #183 Medium 6: one person cannot flood the reports.
 daCheck(abuseReportNetworkRateAllowed('198.51.100.99', 5) === true && abuseReportNetworkRateAllowed('198.51.100.99', 2) === false, 'the per-network limit counts the reports stored from the same /24 in the last hour (two from 198.51.100.0/24 so far: a limit of 2 refuses the next)');
 daCheck(abuseReportNetworkRateAllowed('2001:db8:5:ffff::1', 1) === false && abuseReportNetworkRateAllowed('2001:db8:99:1::1', 1) === true, '...and an IPv6 address counts as its /48: another /64 in a /48 that already sent one is refused at a limit of 1, a new /48 is not');
-$daJunkBefore = (int) daRows('SELECT COUNT(*) AS `c` FROM `tblAbuseReports` WHERE (`countedForSuspension` = 0 OR `redirectID` IS NULL) AND `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR)')[0]['c'];
-$daCapSettings = ['uncountedPerHour' => $daJunkBefore + 2, 'emailsPerHour' => $daJunkBefore + 1];
+// 🧮 #186 Medium 1: the storage cap counts only reports about codes that do
+//    not exist here; the email cap counts every report that does not count.
+$daJunkBefore = (int) daRows('SELECT COUNT(*) AS `c` FROM `tblAbuseReports` WHERE `redirectID` IS NULL AND `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR)')[0]['c'];
+$daUncountedBefore = (int) daRows('SELECT COUNT(*) AS `c` FROM `tblAbuseReports` WHERE (`countedForSuspension` = 0 OR `redirectID` IS NULL) AND `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR)')[0]['c'];
+$daCapSettings = ['uncountedPerHour' => $daJunkBefore + 2, 'emailsPerHour' => $daUncountedBefore + 1];
 $daBefore = daLastEmailId();
 $daFlood = [];
 for ($daI = 0; $daI < 4; $daI++) {
     $daFlood[] = abuseReportSubmit(['code' => 'Fl' . $daI . 'Od9x', 'category' => 'scam', 'details' => 'Flood ' . $daI, 'email' => ''], ['ip' => '2001:db8:f' . $daI . ':1::1', 'counted' => false, 'settings' => $daCapSettings]);
 }
-daCheck($daFlood[0]['stored'] && $daFlood[1]['stored'] && !$daFlood[2]['stored'] && !$daFlood[3]['stored'], 'a site-wide hourly cap on reports that did not pass the human check or name no code here: past it they are not stored (' . ($daJunkBefore + 2) . ' an hour in this test)');
+daCheck($daFlood[0]['stored'] && $daFlood[1]['stored'] && !$daFlood[2]['stored'] && !$daFlood[3]['stored'], 'a site-wide hourly cap on reports about codes that do not exist here (#186: only those): past it they are not stored (' . ($daJunkBefore + 2) . ' an hour in this test)');
 $daFloodMail = daEmails('abuse@cuercode.net', $daBefore);
-daCheck(count($daFloodMail) === 1 && str_contains((string) $daFloodMail[0]['paramsJSON'], 'Flood 0'), '...and past the email limit (' . ($daJunkBefore + 1) . ') such reports are not emailed one by one (Low 7: the mailbox limit is tested)');
+daCheck(count($daFloodMail) === 1 && str_contains((string) $daFloodMail[0]['paramsJSON'], 'Flood 0'), '...and past the email limit (' . ($daUncountedBefore + 1) . ') such reports are not emailed one by one (Low 7: the mailbox limit is tested)');
 $daReal = abuseReportSubmit(['code' => (string) daCode($daMenu)['shortCode'], 'category' => 'phishing', 'details' => 'A real one during the flood.', 'email' => ''], ['ip' => '2001:db8:fa:1::1', 'counted' => true, 'settings' => $daCapSettings]);
 daCheck($daReal['stored'] && count(daEmails('abuse@cuercode.net', $daBefore)) === 2, '...but a report that passed the human check about a real code is always stored AND emailed, so a flood cannot silence the mailbox');
+// 🌊 #186 Medium 1: with the cap full of junk, a report about a REAL code that
+//    did NOT pass the human check - no JavaScript, the check switched off
+//    (decision 0048), or the provider down - is still stored.
+$daMenuCode = (string) daCode($daMenu)['shortCode'];
+$daUncountedReal = [];
+foreach (['no JavaScript' => ['accepted' => true, 'counted' => false, 'message' => ''], 'the human check switched off' => abuseReportCheckOutcome(humanCheckResult('off', '')), 'the provider down' => abuseReportCheckOutcome(humanCheckResult('unavailable', 'turnstile')), 'published test keys' => abuseReportCheckOutcome(humanCheckResult('passed', 'turnstile'), true)] as $daCase => $daOutcome) {
+    $daSent = abuseReportSubmit(['code' => $daMenuCode, 'category' => 'scam', 'details' => 'Uncounted real report: ' . $daCase, 'email' => ''], ['ip' => '2001:db8:fb:' . count($daUncountedReal) . '::1', 'counted' => $daOutcome['counted'], 'settings' => $daCapSettings]);
+    $daUncountedReal[] = $daSent['reportID'];
+    $daStoredRow = daRows('SELECT `redirectID`, `countedForSuspension`, `status` FROM `tblAbuseReports` WHERE `reportID` = ?', 'i', [(int) $daSent['reportID']]);
+    daCheck($daSent['stored'] && $daSent['known'] && count($daStoredRow) === 1 && (int) $daStoredRow[0]['redirectID'] === $daMenu && (int) $daStoredRow[0]['countedForSuspension'] === 0 && $daStoredRow[0]['status'] === 'new', '#186 Medium 1: with the hourly cap full of junk, a report about a REAL code is still stored (' . $daCase . '), not counted, open for an admin');
+}
+$daStillJunk = abuseReportSubmit(['code' => 'Fl9Od9xx', 'category' => 'scam', 'details' => 'More junk', 'email' => ''], ['ip' => '2001:db8:fc:1::1', 'counted' => false, 'settings' => $daCapSettings]);
+daCheck(!$daStillJunk['stored'], '...while one more report about a code that does not exist is still not stored (the cap holds for junk)');
+$daOpenMenu = array_filter((array) abuseReportList(true, 500), static function (array $daOpenRow) use ($daUncountedReal): bool {
+    return in_array((int) $daOpenRow['reportID'], array_map('intval', $daUncountedReal), true);
+});
+daCheck(count($daOpenMenu) === 4, '...and all four are on the admin screen\'s list of open reports');
 
 // ==============================================================================
 // I. Lifting a suspension
@@ -906,6 +928,7 @@ $daI = dynamicQrRestore($daCodeM1, $daAdminRow, 'Checked: lifting while reports 
 $daDuringRows = daRows('SELECT `status`, `handledByUserID` FROM `tblAbuseReports` WHERE `reportID` IN (?, ?, ?)', 'iii', $daDuring);
 daCheck($daI['ok'] && count($daDuringRows) === 3 && array_unique(array_column($daDuringRows, 'status')) === ['new'] && array_unique(array_column($daDuringRows, 'handledByUserID')) === [null], '#183 Medium 2: the three reports sent DURING the lift stay "new", never dismissed under the admin\'s name');
 daCheck(daCode($daCodeM1)['suspendedAt'] !== null, '...and, being enough to suspend it, the code is suspended again as soon as the lift is done');
+daCheck(str_contains((string) $daI['message'], 'Reports sent after this page was shown have suspended it again'), '#186 Low 1: ...and the message says the reports came "after this page was shown" (true for reports during the lift and before it)');
 // 👀 The lift dismisses only what the admin saw: a report sent after the
 //    page was shown (a higher number than the screen sent) stays open.
 dynamicQrApplyPendingSuspensions(daOptions());
@@ -914,6 +937,25 @@ $daLate = abuseReportSubmit(['code' => $daShortM1, 'category' => 'scam', 'detail
 $daI = dynamicQrRestore($daCodeM1, $daAdminRow, 'Checked: the earlier ones were wrong', daOptions(['seenReportID' => $daSeen]));
 $daLateRow = daRows('SELECT `status` FROM `tblAbuseReports` WHERE `reportID` = ?', 'i', [(int) $daLate['reportID']])[0];
 daCheck($daI['ok'] && $daLateRow['status'] === 'new' && (int) daRows("SELECT COUNT(*) AS `c` FROM `tblAbuseReports` WHERE `redirectID` = ? AND `reportID` <= ? AND `status` IN ('new', 'reviewing')", 'ii', [$daCodeM1, $daSeen])[0]['c'] === 0, '#183 Medium 2: the lift dismisses the reports up to the one the admin saw; one sent after the page was shown stays open');
+
+// 🎯 #186 Info 5: a lift checks the destination against TODAY's rules first.
+$daOutI5  = createDynamicRedirectForOwner($daCarol, 'https://carol-i5.example/menu', daOptions());
+$daCodeI5 = (int) $daOutI5['row']['redirectID'];
+// 👯 #186 Info 1: a second working code of the same owner to the same website.
+$daOutTwin = createDynamicRedirectForOwner($daCarol, 'https://shop.carol-i5.example/other', daOptions());
+$daTwinCode = (string) daCode((int) $daOutTwin['row']['redirectID'])['shortCode'];
+$daBefore = daLastEmailId();
+dynamicQrSuspend($daCodeI5, ['type' => 'admin', 'admin' => $daAdminRow], 'Admin test: twins and today\'s rules', daOptions());
+$daTwinMail = daEmails('abuse@cuercode.net', $daBefore);
+daCheck(count($daTwinMail) === 1 && str_contains((string) $daTwinMail[0]['paramsJSON'], '1 other working code(s) to the same website') && str_contains((string) $daTwinMail[0]['paramsJSON'], $daTwinCode), '#186 Info 1: the abuse mailbox is told about the owner\'s other working code to the same website (' . $daTwinCode . ')');
+daCheck(dynamicQrOwnerSameWebsiteCodes($daCarol, 'https://carol-i5.example/menu', $daCodeI5) === [$daTwinCode], '#186 Info 1: ...the same list the admin screen shows');
+daSetting('dynamic_refused_link_hosts', CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS . ', carol-i5.example');
+$GLOBALS['daGo2']['requests'] = [];
+$daI5 = dynamicQrRestore($daCodeI5, $daAdminRow, 'Checked: lifting with a now-refused destination', daOptions(['seenReportID' => 0]));
+daCheck(!$daI5['ok'] && $daI5['outcome'] === 'refused' && str_contains($daI5['message'], 'no longer allowed') && daCode($daCodeI5)['suspendedAt'] !== null && $GLOBALS['daGo2']['requests'] === [], '#186 Info 5: a destination that today\'s rules refuse (here: now on the refused list) is not put live again by a lift; nothing sent to Go2My.Link');
+daSetting('dynamic_refused_link_hosts', CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS);
+$daI5 = dynamicQrRestore($daCodeI5, $daAdminRow, 'Checked: fine again', daOptions(['seenReportID' => 0]));
+daCheck($daI5['ok'] && daCode($daCodeI5)['suspendedAt'] === null, '...and lifted normally once the rules allow it again');
 
 // ==============================================================================
 // J. The real pages
@@ -1040,8 +1082,10 @@ daCheck(daCode($daCodeG)['suspendedAt'] === null && str_contains($daPage['html']
 $daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => $daSuspendPost]));
 $daAuditJ = daRows("SELECT `actorType`, `actorUserID`, `reason` FROM `tblAdminAuditLog` WHERE `action` = 'dynamic_code.suspend' AND `entityKey` = ? ORDER BY `auditID` DESC LIMIT 1", 's', [(string) daCode($daCodeG)['redirectUUID']]);
 daCheck(daCode($daCodeG)['suspendedAt'] !== null && (int) daCode($daCodeG)['suspendedByUserID'] === $daAdmin && $daAuditJ[0]['actorType'] === 'admin' && str_contains((string) $daAuditJ[0]['reason'], 'from the screen'), 'with it: suspended by the admin, with the reason, in the admin change log');
-$daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => ['csrf_token' => $daCsrf, 'abuse_action' => 'restore', 'redirect' => (string) $daCodeG, 'reason' => '']]));
+$daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => ['csrf_token' => $daCsrf, 'abuse_action' => 'restore', 'redirect' => (string) $daCodeG, 'seen_report' => '0', 'reason' => '']]));
 daCheck(daCode($daCodeG)['suspendedAt'] !== null && str_contains($daPage['html'], 'Write why the suspension is lifted'), 'lifting with no reason through the screen: refused, still suspended');
+$daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => ['csrf_token' => $daCsrf, 'abuse_action' => 'restore', 'redirect' => (string) $daCodeG, 'reason' => 'Checked: a page from before the field existed']]));
+daCheck(daCode($daCodeG)['suspendedAt'] !== null && str_contains($daPage['html'], 'This page is out of date') && count(daRows("SELECT `auditID` FROM `tblAdminAuditLog` WHERE `action` = 'dynamic_code.restore' AND `entityKey` = ? AND `reason` LIKE '%before the field%'", 's', [(string) daCode($daCodeG)['redirectUUID']])) === 0, '#186 Low 1: a lift without the "newest report seen" field is refused (reload and try again), still suspended, nothing recorded');
 $daOpenReport = (int) daRows("SELECT `reportID` FROM `tblAbuseReports` WHERE `status` = 'new' ORDER BY `reportID` LIMIT 1")[0]['reportID'];
 $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => ['csrf_token' => $daCsrf, 'abuse_action' => 'report_status', 'report' => (string) $daOpenReport, 'status' => 'actioned']]));
 $daHandled = daRows('SELECT `status`, `handledAt`, `handledByUserID` FROM `tblAbuseReports` WHERE `reportID` = ?', 'i', [$daOpenReport])[0];

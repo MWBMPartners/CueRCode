@@ -104,13 +104,19 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
             $abuseRedirect = (int) $_POST['redirect'];
         }
         // 👀 #183 Medium 2: the newest report this screen showed for the code;
-        //    reports after it stay open. Missing or odd: none is dismissed.
-        $abuseSeen = 0;
+        //    reports after it stay open. Round-ten review, Low 1 (#186): a
+        //    lift that arrives WITHOUT it (a page loaded before this field
+        //    existed, or an edited form) is refused, never read as "saw
+        //    nothing" - that would make the reports behind the suspension
+        //    count again and suspend the code at once.
+        $abuseSeen = null;
         if (isset($_POST['seen_report']) && is_string($_POST['seen_report']) && preg_match('/^(?:0|[1-9][0-9]{0,18})$/D', $_POST['seen_report']) === 1) {
             $abuseSeen = (int) $_POST['seen_report'];
         }
         if ($abuseRedirect === 0) {
             $abuseMessages[] = ['type' => 'danger', 'text' => 'That code was not recognised, so nothing was changed.'];
+        } elseif ($abuseSeen === null) {
+            $abuseMessages[] = ['type' => 'danger', 'text' => 'This page is out of date, so the suspension was not lifted. Reload the page and try again.'];
         } else {
             $abuseDone = dynamicQrRestore($abuseRedirect, $adminUser, $abuseReason, ['seenReportID' => $abuseSeen]);
             if ($abuseDone['ok'] === true) {
@@ -416,6 +422,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <dt class="col-sm-4">On Go2My.Link</dt>
                                         <?php $abuseHeldNote = dynamicQrHeldLinkNote($abuseRow); ?>
                                         <dd class="col-sm-8 text-break"><?php if ($abuseHeldNote !== '' && $abuseRow['suspensionAppliedAt'] === null) { ?><span class="fw-semibold">Action needed:</span> <?php echo adminEscape($abuseHeldNote); ?><?php } elseif ($abuseRow['suspensionAppliedAt'] === null) { ?>Not confirmed yet - sent again automatically every minute.<?php } else { ?>Confirmed: the short address shows the neutral page.<?php } ?></dd>
+                                        <?php
+                                        // 👯 #186 Info 1: the owner's other working codes to the same website.
+                                        $abuseTwins = dynamicQrOwnerSameWebsiteCodes(dynamicQrOwnerOf($abuseRow), (string) $abuseRow['destinationURL'], (int) $abuseRow['redirectID']);
+                                        ?>
+                                        <dt class="col-sm-4">Same owner, same website</dt>
+                                        <dd class="col-sm-8 text-break"><?php if ($abuseTwins === null) { ?>Could not be read just now.<?php } elseif ($abuseTwins === []) { ?>No other working code.<?php } else { ?><?php echo count($abuseTwins); ?> other working code(s), not suspended: <?php foreach ($abuseTwins as $abuseTwinIndex => $abuseTwin) { ?><?php if ($abuseTwinIndex > 0) { ?>, <?php } ?><code><?php echo adminEscape($abuseTwin); ?></code><?php } ?><?php } ?></dd>
                                     </dl>
                                     <?php if ($abuseCanEdit) { ?>
                                     <form method="POST" action="/admin/abuse/" novalidate>

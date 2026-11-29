@@ -190,7 +190,34 @@ foreach (['bad host', 'a..b', '*.bit.ly', 'localhost', 'bit.ly/x?y=1', 'bit.ly:8
 $dqList = dynamicQrParseRefusedHostList(CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS);
 assertTrue($dqList['ok'] && in_array('bit.ly', $dqList['entries'], true) && in_array('t.co', $dqList['entries'], true) && in_array('google.com/url', $dqList['entries'], true), 'the starting list (seeded by upgrade 0009) reads cleanly and holds the common services and google.com/url');
 $dqMigration0009 = require CUERCODE_SITE_ROOT . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . 'migrations' . DIRECTORY_SEPARATOR . '0009_abuse_counting_and_monitoring.php';
-assertContains("'dynamic_refused_link_hosts', '" . CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS . "', 'string'", (string) $dqMigration0009['steps'][5]['sql'], 'upgrade 0009 seeds exactly the same list as the code falls back to');
+// 🔗 #186 Low 3: the starting list is the 0009 seed plus the three entries upgrade 0012 appends.
+requireFn('fn_migrations.php');
+$dqMigration0012 = require CUERCODE_SITE_ROOT . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . 'migrations' . DIRECTORY_SEPARATOR . '0012_more_refused_short_link_services.php';
+$dqSeeded0009 = substr(CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS, 0, (int) strpos(CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS, ', j.mp'));
+assertContains("'dynamic_refused_link_hosts', '" . $dqSeeded0009 . "', 'string'", (string) $dqMigration0009['steps'][5]['sql'], 'upgrade 0009 seeded the starting list up to j.mp');
+$dqAppended = '';
+foreach ($dqMigration0012['steps'] as $dqStep0012) {
+    assertTrue($dqStep0012['type'] === 'update_if_unchanged' && str_contains($dqStep0012['sql'], "`settingKey` = 'dynamic_refused_link_hosts'") && str_contains($dqStep0012['sql'], 'NOT REGEXP'), '#186 Low 3: each 0012 step only appends to the saved list, and only when the entry is missing: ' . $dqStep0012['label']);
+    if (preg_match("/CONCAT\\(`settingValue`, '(, [^']+)'\\)/", $dqStep0012['sql'], $dqAppend) === 1) {
+        $dqAppended .= $dqAppend[1];
+    }
+}
+assertEquals(CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS, $dqSeeded0009 . $dqAppended, '#186 Low 3: the 0009 seed with the 0012 additions is exactly the list the code falls back to');
+assertTrue(migrationValidateDefinition($dqMigration0012, '0012_more_refused_short_link_services') === [], 'upgrade 0012 passes the upgrade checks: ' . json_encode(migrationValidateDefinition($dqMigration0012, '0012_more_refused_short_link_services')));
+$dqParsedNew = dynamicQrParseRefusedHostList('Google.*/URL, www.google.*, j.mp');
+assertTrue($dqParsedNew['ok'] && $dqParsedNew['entries'] === ['google.*/url', 'www.google.*', 'j.mp'], '#186 Low 3: the "any country" form name.* is read (lower case): ' . json_encode($dqParsedNew['entries']));
+foreach (['*', '.*', 'google.*.*', 'goo*gle.com', 'google.*x', '*.google.*'] as $dqBadStar) {
+    assertFalse(dynamicQrParseRefusedHostList($dqBadStar)['ok'], '#186 Low 3: a star anywhere but as the whole last part is refused: ' . $dqBadStar);
+}
+$dqRefusedNew = ['extra_short_link_hosts' => dynamicQrParseRefusedHostList(CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS)['entries']];
+foreach (['https://google.co.uk/url?q=https://evil.example', 'https://www.google.de/url?q=x', 'https://www.google.com.au/url?q=x', 'https://images.google.co.jp/url?q=x', 'https://google.com/url;x?q=x', 'https://facebook.com/l.php?u=x', 'https://m.facebook.com/l.php?u=x', 'https://j.mp/abc', 'https://www.google.com/url;jsessionid=1?q=x'] as $dqShortNew) {
+    $dqResult = validateRedirectDestination($dqShortNew, $dqRefusedNew);
+    assertTrue(!$dqResult['valid'] && str_contains((string) $dqResult['error'], 'short link'), '#186 Low 3: refused with the starting list: ' . $dqShortNew);
+}
+foreach (['https://google.co.uk/maps', 'https://www.google.de/search?q=x', 'https://mygoogle.co.uk/url', 'https://facebook.com/somepage', 'https://jump.example/x', 'https://notj.mp.example/x'] as $dqFineNew) {
+    assertTrue(validateRedirectDestination($dqFineNew, $dqRefusedNew)['valid'], '#186 Low 3: still accepted: ' . $dqFineNew);
+}
+assertTrue(dynamicQrHostMatchesRefusedName('google.com', 'google.*') && dynamicQrHostMatchesRefusedName('www.google.co.uk', 'google.*') && !dynamicQrHostMatchesRefusedName('google.a.b.c', 'google.*') && !dynamicQrHostMatchesRefusedName('notgoogle.com', 'google.*'), '#186 Low 3: "google.*" is google followed by one or two last parts, and names under those');
 $dqRefused = ['extra_short_link_hosts' => ['bit.ly', 't.co', 'xn--bcher-kva.example', 'google.com/url', 'youtube.com/redirect']];
 foreach (['https://bit.ly/3xYz', 'https://BIT.LY./3xYz', 'https://www.bit.ly/3xYz', 'https://t.co/abc', 'https://x.t.co/abc', 'https://bücher.example/', 'https://www.google.com/url?q=https://evil.example', 'https://google.com/URL?q=x', 'https://www.google.com/%75rl?q=x', 'https://www.google.com//url?q=x', 'https://www.google.com/x/../url?q=x', 'https://www.google.com/url/?q=x', 'https://youtube.com/redirect?q=x'] as $dqShort) {
     $dqResult = validateRedirectDestination($dqShort, $dqRefused);
