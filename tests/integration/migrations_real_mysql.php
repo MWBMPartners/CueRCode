@@ -565,7 +565,9 @@ function itWithout0007Pieces(array $itSnapshot): array
  *    list, so each scenario below that upgrades "everything after X" expects
  *    these too without its own copy.
  *
- * @return array<string, array{steps: int, redirectPieces: array<int, string>, tables: array<int, string>}>
+ *    otherPieces (when present): columns or indexes it adds to OTHER tables.
+ *
+ * @return array<string, array{steps: int, redirectPieces: array<int, string>, tables: array<int, string>, otherPieces?: array<string, array<int, string>>}>
  */
 function itLaterUpgrades(): array
 {
@@ -577,6 +579,8 @@ function itLaterUpgrades(): array
         '0018_link_review_flags'              => ['steps' => 1, 'redirectPieces' => [], 'tables' => ['tblLinkReviewFlags']],
         // 🖼️ #195 M1: two data steps (no new column or table); both always run.
         '0019_forget_uploaded_logo_pictures'  => ['steps' => 2, 'redirectPieces' => [], 'tables' => []],
+        // 🧬 #196 M2: a column and its index on tblLinkSafetyHits (not tblQRRedirects).
+        '0020_link_safety_hits_canonical_fingerprint' => ['steps' => 2, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => ['tblLinkSafetyHits' => ['canonicalHash', 'idx_safety_hit_canonical']]],
     ];
 }
 
@@ -617,6 +621,18 @@ function itWithoutLaterPieces(array $itSnapshot): array
         }
         foreach ($itFacts['redirectPieces'] as $itName) {
             $itSnapshot['tblQRRedirects'] = (string) preg_replace('/^\s*(?:UNIQUE KEY |KEY |CONSTRAINT )?`' . $itName . '` [^\n]*\n/m', '', $itSnapshot['tblQRRedirects']);
+        }
+        // 🧬 #196: pieces on other tables (0020: tblLinkSafetyHits).
+        if (isset($itFacts['otherPieces'])) {
+            foreach ($itFacts['otherPieces'] as $itTable => $itNames) {
+                if (!isset($itSnapshot[$itTable])) {
+                    continue;
+                }
+                foreach ($itNames as $itName) {
+                    $itSnapshot[$itTable] = (string) preg_replace('/^\s*(?:UNIQUE KEY |KEY |CONSTRAINT )?`' . $itName . '` [^\n]*\n/m', '', $itSnapshot[$itTable]);
+                }
+                $itSnapshot[$itTable] = (string) preg_replace('/,\n/', "\n", $itSnapshot[$itTable]);
+            }
         }
     }
     $itSnapshot['tblQRRedirects'] = (string) preg_replace('/,\n/', "\n", $itSnapshot['tblQRRedirects']);

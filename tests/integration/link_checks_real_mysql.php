@@ -1581,6 +1581,88 @@ $lcPage = $lcRender(['page' => 'account/dynamic-codes', 'userID' => $lcYan, 'tok
 lcCheck(!str_contains($lcPage, 'Our team will review your account'), '...and the warning leaves the member\'s page');
 
 // ==============================================================================
+// Z1. Round fourteen, M2 (#196): the same address spelt differently is ONE
+//     address everywhere it is compared - the undo limit, "was the harmful
+//     address replaced?", the record of harmful answers, the waiting list
+//     and the failed-link count - while Go2My.Link still gets the member's
+//     own spelling
+// ==============================================================================
+echo PHP_EOL . 'Z1. One address, however it is spelt (#196 M2)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcExec('DELETE FROM `tblLinkSafetyHits`');
+$GLOBALS['lcRisk']['listed'] = [];
+lcCheck(function_exists('urlReputationHitsCanonicalReady') && urlReputationHitsCanonicalReady(true) === true, 'upgrade 0020: the record of harmful answers has its canonical fingerprint column');
+
+// ↩️ The undo limit (decision 0059) cannot be got round by spelling.
+$lcZoe = lcUser('zoe');
+lcSetUsage(0, 0);
+$lcZ1 = (int) createDynamicRedirectForOwner($lcZoe, 'https://example.com/z1-page', lcOptions())['row']['redirectID'];
+$lcZ1Uuid = (string) lcCode($lcZ1)['redirectUUID'];
+$lcOut = dynamicQrChangeForOwner($lcZoe, $lcZ1Uuid, ['destination_url' => 'https://example.com/z1-page#menu'], lcOptions());
+$lcZ1History = lcRows('SELECT `isUndo` FROM `tblDynamicCodeChangeHistory` WHERE `redirectID` = ? ORDER BY `historyID`', 'i', [$lcZ1]);
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && lcRemote(lcCode($lcZ1)) === 'https://example.com/z1-page#menu' && array_column($lcZ1History, 'isUndo') === [0], 'an honest member adding "#menu" to the address the code uses now: made, NOT an undo, and Go2My.Link gets "#menu" as typed');
+dynamicQrChangeForOwner($lcZoe, $lcZ1Uuid, ['destination_url' => 'https://example.com/z1-other'], lcOptions());
+$lcOut = dynamicQrChangeForOwner($lcZoe, $lcZ1Uuid, ['destination_url' => 'https://example.com:443/z1-p%61ge/#again'], lcOptions());
+$lcZ1History = lcRows('SELECT `isUndo` FROM `tblDynamicCodeChangeHistory` WHERE `redirectID` = ? ORDER BY `historyID`', 'i', [$lcZ1]);
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && (int) $lcZ1History[count($lcZ1History) - 1]['isUndo'] === 1, 'going back to the first address spelt ":443/z1-p%61ge/#again" IS an undo (today\'s one is made)');
+lcCheck(lcRemote(lcCode($lcZ1)) === 'https://example.com:443/z1-p%61ge/#again' && lcCode($lcZ1)['destinationURL'] === 'https://example.com:443/z1-p%61ge/#again', '...and the address kept and sent to Go2My.Link is exactly the member\'s spelling');
+$lcOut = dynamicQrChangeForOwner($lcZoe, $lcZ1Uuid, ['destination_url' => 'https://EXAMPLE.com/./z1-other/'], lcOptions());
+lcCheck(!$lcOut['ok'] && (int) $lcOut['httpCode'] === 429 && $lcOut['errorCode'] === 'UNDO_LIMIT_REACHED' && lcRemote(lcCode($lcZ1)) === 'https://example.com:443/z1-p%61ge/#again', 'a SECOND undo the same day, to the other address spelt "EXAMPLE.com/./z1-other/", is refused (429 UNDO_LIMIT_REACHED)');
+$lcOut = dynamicQrChangeForOwner($lcZoe, $lcZ1Uuid, ['destination_url' => 'https://example.com/z1-other?page=2'], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200, 'the same page with a different query is a different address (decision 0063): not an undo, made');
+
+// 🗄️ The record of harmful answers finds any spelling (and older answers).
+lcSetUsage(0, 0);
+urlReputationRecordHit('https://z1-cache.example/x', ['provider' => 'webrisk', 'threatTypes' => ['SOCIAL_ENGINEERING'], 'expiresAt' => time() + 600], 'create', null, null);
+$GLOBALS['lcRisk']['requests'] = 0;
+$lcOut = createDynamicRedirectForOwner($lcZoe, 'https://Z1-CACHE.example.:443/x/#y', lcOptions());
+lcCheck(!$lcOut['ok'] && (int) $lcOut['httpCode'] === 422 && $lcOut['errorCode'] === 'DESTINATION_UNSAFE' && $GLOBALS['lcRisk']['requests'] === 0, 'an address on record as harmful, spelt another way, is refused from the record (422, no check spent)');
+lcExec('INSERT INTO `tblLinkSafetyHits` (`urlHash`, `destinationURL`, `provider`, `threatTypes`, `occasion`, `expiresAt`, `createdAt`) VALUES (?, ?, \'webrisk\', \'MALWARE\', \'create\', DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 HOUR), UTC_TIMESTAMP())', 'ss', [hash('sha256', 'https://z1-old.example/p'), 'https://z1-old.example/p']);
+$lcOut = createDynamicRedirectForOwner($lcZoe, 'https://z1-old.example/p/', lcOptions());
+lcCheck(!$lcOut['ok'] && $lcOut['errorCode'] === 'DESTINATION_UNSAFE' && $GLOBALS['lcRisk']['requests'] === 0, '...and so is one recorded BEFORE upgrade 0020 (no canonical fingerprint), spelt another way');
+$lcOut = createDynamicRedirectForOwner($lcZoe, 'https://z1-cache.example/x?y=1', lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && $GLOBALS['lcRisk']['requests'] === 1, 'the same page with a different query is checked as its own address (decision 0063)');
+
+// 🧮 One harmful address spelt two ways is ONE failed link.
+$lcZara = lcUser('zara');
+urlReputationRecordHit('https://z1-fail.example/a', ['provider' => 'webrisk', 'threatTypes' => ['MALWARE'], 'expiresAt' => time() + 600], 'create', null, $lcZara);
+urlReputationRecordHit('https://z1-fail.example:443/a/', ['provider' => 'webrisk', 'threatTypes' => ['MALWARE'], 'expiresAt' => time() + 600], 'change', null, $lcZara);
+lcCheck(linkTrustFailureCount($lcZara, 30, null) === 1, 'one harmful address spelt two ways counts as ONE failed link (a member is not paused for spellings)');
+
+// 🚩 Decision 0056: the harmful page spelt another way is NOT "replaced".
+$lcZed = lcUser('zed');
+adminLinkTrustChange($lcAdminRow, $lcZed, 'grant', 'Test: #196 M2');
+lcSetUsage(10, 0);
+$lcZ2 = (int) createDynamicRedirectForOwner($lcZed, 'https://z1-bad.example/page', lcOptions())['row']['redirectID'];
+lcSetUsage(10, 0);
+dynamicQrChangeForOwner($lcZed, (string) lcCode($lcZ2)['redirectUUID'], ['destination_url' => 'https://z1-bad.example/page/#x'], lcOptions());
+lcCheck(lcRemote(lcCode($lcZ2)) === 'https://z1-bad.example/page/#x' && count(lcQueue($lcZ2)) === 2, 'setup: a trusted member\'s code went live at z1-bad/page, then "changed" to z1-bad/page/#x (both live first)');
+$GLOBALS['lcRisk']['listed'] = ['https://z1-bad.example/page'];
+$lcFlagsBefore = (int) lcRows('SELECT COUNT(*) AS `c` FROM `tblLinkReviewFlags`')[0]['c'];
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions(['batch' => 1]));
+lcCheck(lcCode($lcZ2)['suspendedAt'] !== null && (int) lcRows('SELECT COUNT(*) AS `c` FROM `tblLinkReviewFlags`')[0]['c'] === $lcFlagsBefore, 'the first is found harmful: the code is SUSPENDED (the harmful page is still live under another spelling, so it was not replaced)');
+
+// ⏳ A waiting change back to the harmful address, spelt another way, is refused.
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcSetting('link_trust_waiting_max', '2');
+lcSetUsage(10, 0);
+$lcZ3 = (int) createDynamicRedirectForOwner($lcZed, 'https://z1w-bad.example/four', lcOptions())['row']['redirectID'];
+lcSetUsage(10, 0);
+dynamicQrChangeForOwner($lcZed, (string) lcCode($lcZ3)['redirectUUID'], ['destination_url' => 'https://example.com/z1w-safe'], lcOptions());
+lcSetUsage(10, 0);
+$lcOut = dynamicQrChangeForOwner($lcZed, (string) lcCode($lcZ3)['redirectUUID'], ['destination_url' => 'https://z1w-bad.example/four/#back'], lcOptions());
+$lcZ3Queue = lcQueue($lcZ3);
+lcCheck((int) $lcOut['httpCode'] === 202 && (int) $lcZ3Queue[count($lcZ3Queue) - 1]['wentLive'] === 0, 'setup: past the live-and-waiting limit, a change back to the first address spelt "/four/#back" waits (not live)');
+$GLOBALS['lcRisk']['listed'] = ['https://z1w-bad.example/four'];
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions(['batch' => 1]));
+$lcZ3Queue = lcQueue($lcZ3);
+lcCheck(lcCode($lcZ3)['suspendedAt'] === null && lcRemote(lcCode($lcZ3)) === 'https://example.com/z1w-safe' && $lcZ3Queue[count($lcZ3Queue) - 1]['status'] === 'unsafe', 'the first address is found harmful: the waiting change back to it under another spelling is refused at once');
+lcSetting('link_trust_waiting_max', '20');
+$GLOBALS['lcRisk']['listed'] = [];
+
+// ==============================================================================
 // 🔐 No secret anywhere, then clean up
 // ==============================================================================
 $lcLogText = (string) file_get_contents($lcErrorLog);

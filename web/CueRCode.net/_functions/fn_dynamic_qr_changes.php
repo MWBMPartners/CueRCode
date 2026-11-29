@@ -36,7 +36,10 @@
  *   it was asked for, and is applied later without being counted again.
  *
  *   Old addresses are never kept here: the address a code LEFT is kept only
- *   as a one-way fingerprint (SHA-256), enough to recognise an undo.
+ *   as a one-way fingerprint (SHA-256), enough to recognise an undo. #196 M2:
+ *   the fingerprint is of the address's canonical form
+ *   (dynamicQrCanonicalAddress(), fn_redirects.php), so the same page spelt
+ *   another way is recognised too.
  *
  * House rules: full multi-line PHP; MySQLi prepared statements through
  * dbQuery(); every SQL name back-quoted. Loading defines functions only.
@@ -74,6 +77,10 @@ if (!function_exists('abuseReportNumberSetting')) {
 // 🧾 The admin change log and the access check (ending a cooling-off early).
 if (!function_exists('adminAuditWrite')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
+}
+// 🧬 dynamicQrSameAddress() and dynamicQrAddressFingerprint() (#196 M2).
+if (!function_exists('dynamicQrCanonicalAddress')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_redirects.php';
 }
 
 // ==============================================================================
@@ -275,14 +282,25 @@ function dynamicQrChangeLimitCheck(array $row, array $plan, ?array $settings = n
 
     // ↩️ 2. Is it an undo? Back to an address the code LEFT within the
     //    window, or switched on within the window after being switched off.
+    //    #196 M2: "the same address" means the same canonical form
+    //    (dynamicQrCanonicalAddress()), so another spelling of an earlier
+    //    address ("/page/", ":443", "#part", "%61", "/./") is an undo too. A
+    //    new spelling of the address the code uses NOW is not going back to
+    //    anything, so it is never an undo (an honest member adding "#menu" is
+    //    not limited). Rows written before #196 hold the fingerprint of the
+    //    exact text, so that is looked for as well (they go within 31 days).
     $undo = false;
     try {
-        if ($plan['destinationChanged'] === true) {
+        $currentDestination = '';
+        if (isset($row['destinationURL'])) {
+            $currentDestination = (string) $row['destinationURL'];
+        }
+        if ($plan['destinationChanged'] === true && !dynamicQrSameAddress((string) $plan['newDestination'], $currentDestination)) {
             $stmt = dbQuery(
-                "SELECT COUNT(*) AS `found` FROM `tblDynamicCodeChangeHistory` WHERE `redirectID` = ? AND `changeKind` = 'address' AND `leftAddressHash` = ? "
+                "SELECT COUNT(*) AS `found` FROM `tblDynamicCodeChangeHistory` WHERE `redirectID` = ? AND `changeKind` = 'address' AND `leftAddressHash` IN (?, ?) "
                 . 'AND `changedAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR)',
-                'isi',
-                [$redirectId, hash('sha256', (string) $plan['newDestination']), (int) $settings['undoWindowHours']]
+                'issi',
+                [$redirectId, dynamicQrAddressFingerprint((string) $plan['newDestination']), hash('sha256', (string) $plan['newDestination']), (int) $settings['undoWindowHours']]
             );
             $undo = ((int) $stmt->get_result()->fetch_assoc()['found'] > 0);
             $stmt->close();
@@ -363,7 +381,8 @@ function dynamicQrRecordMemberChange(array $row, array $plan, bool $undo, ?array
             $address = dbQuery(
                 "INSERT INTO `tblDynamicCodeChangeHistory` (`redirectID`, `changeKind`, `leftAddressHash`, `isUndo`, `changedAt`) VALUES (?, 'address', ?, ?, UTC_TIMESTAMP())",
                 'isi',
-                [$redirectId, hash('sha256', (string) $row['destinationURL']), $undoValue]
+                // 🧬 #196 M2: the fingerprint of the canonical form.
+                [$redirectId, dynamicQrAddressFingerprint((string) $row['destinationURL']), $undoValue]
             );
             $address->close();
             $undoValue = 0;

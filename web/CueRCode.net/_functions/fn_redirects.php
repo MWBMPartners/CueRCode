@@ -947,6 +947,180 @@ function dynamicQrPathForMatching(string $path): string
 }
 
 // ------------------------------------------------------------------------
+// 🧬 Round fourteen, M2 (#196): ONE canonical form of a destination
+// ------------------------------------------------------------------------
+
+/**
+ * 🧬 The ONE form two destinations are compared in, wherever CueRCode asks
+ *    "is this the same address?" - the undo limit (decision 0059), "was the
+ *    harmful address replaced?" (decision 0056), the record of harmful
+ *    answers and the waiting list. It is NEVER sent anywhere: Go2My.Link
+ *    always gets the destination exactly as the member typed it (after
+ *    validateRedirectDestination() and go2mylinkEncodeDestination()). PURE.
+ *
+ *    Two spellings of one web page give the same form:
+ *      - scheme and website name in lower case, the website name without a
+ *        trailing dot and in its xn-- form (internationalised names);
+ *      - the default port left out (:443 for https, :80 for http);
+ *      - the part after # left out (a browser never sends it to the website);
+ *      - an empty path written "/", and trailing slashes after a path left
+ *        out ("/menu/" and "/menu" are one address);
+ *      - "." and ".." parts resolved the way a browser does before sending;
+ *      - %XX codes of letters, digits and - . _ ~ written as the character
+ *        (%61 is "a"), and every other %XX code in capital hex (%2f is %2F).
+ *    The query (after ?) is KEPT, with only the %XX tidying above: a
+ *    different query is a different address (decision 0063, the owner).
+ *    Its order is never changed and "+" is never read as a space, so two
+ *    honestly different pages are never made one.
+ *
+ *    Something that cannot be read as an address is returned trimmed, so it
+ *    is compared exactly as it is (never "the same as" anything else).
+ *
+ * @param string $url A destination (normally one already stored or checked)
+ * @return string
+ */
+function dynamicQrCanonicalAddress(string $url): string
+{
+    $trimmed = trim($url);
+    $parts   = parse_url($trimmed);
+    if (!is_array($parts) || !isset($parts['scheme'], $parts['host']) || $parts['host'] === '' || isset($parts['user']) || isset($parts['pass'])) {
+        return $trimmed;
+    }
+
+    $scheme = strtolower($parts['scheme']);
+
+    // 🌐 The website name: lower case, no trailing dot, xn-- form.
+    $host = rtrim($parts['host'], '.');
+    if (preg_match('/[^\x20-\x7E]/', $host) === 1 && function_exists('idn_to_ascii')) {
+        $ascii = idn_to_ascii($host, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46);
+        if (is_string($ascii) && $ascii !== '') {
+            $host = $ascii;
+        }
+    }
+    $host = strtolower($host);
+
+    // 🔌 The port, unless it is the scheme's own.
+    $port = '';
+    if (isset($parts['port'])) {
+        $defaultPorts = ['https' => 443, 'http' => 80];
+        if (!isset($defaultPorts[$scheme]) || (int) $parts['port'] !== $defaultPorts[$scheme]) {
+            $port = ':' . (int) $parts['port'];
+        }
+    }
+
+    // 🧭 The path: %XX tidied FIRST (so %2E is a dot), then "." and "..",
+    //    then trailing slashes.
+    $path = '/';
+    if (isset($parts['path']) && $parts['path'] !== '') {
+        $path = dynamicQrRemoveDotSegments(dynamicQrTidyPercentCodes($parts['path']));
+    }
+    if ($path !== '/') {
+        $path = rtrim($path, '/');
+        if ($path === '') {
+            $path = '/';
+        }
+    }
+
+    // ❓ The query is kept (tidied only); the fragment is left out.
+    $query = '';
+    if (isset($parts['query']) && $parts['query'] !== '') {
+        $query = '?' . dynamicQrTidyPercentCodes($parts['query']);
+    }
+
+    return $scheme . '://' . $host . $port . $path . $query;
+}
+
+/**
+ * 🔤 %XX codes in one canonical spelling (RFC 3986 section 6.2.2.2): the
+ *    code of a letter, digit or - . _ ~ becomes that character, and every
+ *    other code is written in capital hex. Nothing else changes. PURE.
+ *
+ * @param string $text A path or a query
+ * @return string
+ */
+function dynamicQrTidyPercentCodes(string $text): string
+{
+    $tidied = preg_replace_callback(
+        '/%([0-9A-Fa-f]{2})/',
+        static function (array $match): string {
+            $character = chr((int) hexdec($match[1]));
+            if (preg_match('/^[A-Za-z0-9\-._~]$/D', $character) === 1) {
+                return $character;
+            }
+            return '%' . strtoupper($match[1]);
+        },
+        $text
+    );
+
+    if (!is_string($tidied)) {
+        return $text;
+    }
+
+    return $tidied;
+}
+
+/**
+ * 🧭 "." and ".." parts of a path resolved (RFC 3986 section 5.2.4, as a
+ *    browser does before it sends an address). Empty parts ("//") are kept:
+ *    a website may read them differently. PURE.
+ *
+ * @param string $path Starts with /
+ * @return string Starts with /
+ */
+function dynamicQrRemoveDotSegments(string $path): string
+{
+    $segments = explode('/', $path);
+    $out      = [];
+    $last     = count($segments) - 1;
+
+    foreach ($segments as $index => $segment) {
+        if ($index === 0) {
+            // 📌 The empty part before the first "/".
+            continue;
+        }
+        if ($segment === '.' || $segment === '..') {
+            if ($segment === '..' && $out !== []) {
+                array_pop($out);
+            }
+            // 📁 "/a/." and "/a/.." end in a folder: keep the closing "/".
+            if ($index === $last) {
+                $out[] = '';
+            }
+            continue;
+        }
+        $out[] = $segment;
+    }
+
+    return '/' . implode('/', $out);
+}
+
+/**
+ * 🔐 The fingerprint of a destination's canonical form (SHA-256, 64 hex
+ *    characters), the one kept for "have we seen this address?" - the undo
+ *    history and the record of harmful answers. PURE.
+ *
+ * @param string $url
+ * @return string
+ */
+function dynamicQrAddressFingerprint(string $url): string
+{
+    return hash('sha256', dynamicQrCanonicalAddress($url));
+}
+
+/**
+ * 🟰 Are two destinations the same web address (dynamicQrCanonicalAddress())?
+ *    PURE.
+ *
+ * @param string $urlA
+ * @param string $urlB
+ * @return bool
+ */
+function dynamicQrSameAddress(string $urlA, string $urlB): bool
+{
+    return dynamicQrCanonicalAddress($urlA) === dynamicQrCanonicalAddress($urlB);
+}
+
+// ------------------------------------------------------------------------
 // 🔐 redirectIsWritableBy() - The single ownership predicate for tblQRRedirects
 // ------------------------------------------------------------------------
 

@@ -764,9 +764,16 @@ function linkTrustFailureCount(int $userId, int $windowDays, ?string $countAfter
         $params[] = $countAfter;
     }
 
+    // 🧬 #196 M2: from upgrade 0020 one address spelt several ways counts
+    //    once (its canonical fingerprint; older rows by their exact text).
+    $distinctSql = '`urlHash`';
+    if (urlReputationHitsCanonicalReady()) {
+        $distinctSql = 'COALESCE(`canonicalHash`, `urlHash`)';
+    }
+
     try {
         $stmt = dbQuery(
-            'SELECT COUNT(DISTINCT `urlHash`) AS `failed` FROM `tblLinkSafetyHits` WHERE `userID` = ? AND `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) '
+            'SELECT COUNT(DISTINCT ' . $distinctSql . ') AS `failed` FROM `tblLinkSafetyHits` WHERE `userID` = ? AND `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) '
             . 'AND `occasion` IN (' . $placeholders . ')' . $afterSql,
             $types,
             $params
@@ -1884,7 +1891,10 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
         $fresh = fetchRedirectRowById($redirectId);
         if ($fresh !== null) {
             $current = (string) $fresh['destinationURL'];
-            $replaced = ($current !== '' && $current !== $destination && !dynamicQrRowIsSuspended($fresh));
+            // 🧬 #196 M2: "replaced" means a DIFFERENT address in its
+            //    canonical form - the same page spelt another way ("/page/",
+            //    ":443", "#part", "%61", "/./") is still the harmful one.
+            $replaced = ($current !== '' && !dynamicQrSameAddress($current, $destination) && !dynamicQrRowIsSuspended($fresh));
             if ($replaced && urlReputationCachedHit($current) === null) {
                 $outcome = 'replaced';
             }
@@ -2015,11 +2025,10 @@ function linkReviewFlagRaise(array $row, string $harmful, string $current, array
     // 🔎 Has the address used now passed its own check, or is it waiting?
     $currentState = 'has passed its own safety check';
     try {
-        $waitStmt = dbQuery("SELECT COUNT(*) AS `waiting` FROM `tblLinkCheckQueue` WHERE `redirectID` = ? AND `status` = 'waiting' AND `wentLive` = 1 AND `destinationURL` = ?", 'is', [$redirectId, $current]);
-        if ((int) $waitStmt->get_result()->fetch_assoc()['waiting'] > 0) {
+        // 🧬 #196 M2: any spelling of the address used now.
+        if (linkCheckWaitingEntriesTo($redirectId, $current, true) !== []) {
             $currentState = 'is still waiting for its own safety check (it went live first; if it is found harmful too, the code is suspended)';
         }
-        $waitStmt->close();
     } catch (\Throwable $e) {
         $currentState = 'is checked as usual';
     }
@@ -2233,8 +2242,45 @@ function linkReviewFlagsForgetOld(int $keepDays): ?int
 }
 
 /**
+ * 🔎 #196 M2: this code's entries still waiting for their check whose
+ *    address is the SAME address as $destination in its canonical form
+ *    (dynamicQrSameAddress()), live ones ($wentLive true) or not. A code has
+ *    only a few waiting entries, so they are read and compared here. Throws
+ *    on a database problem.
+ *
+ * @param int    $redirectId
+ * @param string $destination
+ * @param bool   $wentLive
+ * @return array<int, array{queueID: int|string, occasion: string, destinationURL: string}>
+ */
+function linkCheckWaitingEntriesTo(int $redirectId, string $destination, bool $wentLive): array
+{
+    $wentLiveValue = 0;
+    if ($wentLive) {
+        $wentLiveValue = 1;
+    }
+
+    $stmt = dbQuery(
+        "SELECT `queueID`, `occasion`, `destinationURL` FROM `tblLinkCheckQueue` WHERE `redirectID` = ? AND `status` = 'waiting' AND `wentLive` = ? ORDER BY `queueID`",
+        'ii',
+        [$redirectId, $wentLiveValue]
+    );
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    $same = [];
+    foreach ($rows as $entry) {
+        if (dynamicQrSameAddress((string) $entry['destinationURL'], $destination)) {
+            $same[] = $entry;
+        }
+    }
+
+    return $same;
+}
+
+/**
  * 🚫 Decision 0056: refuse every change of this code still WAITING (not
- *    live) to go to an address just found harmful, so it is never applied
+ *    live) to go to an address just found harmful (#196 M2: any spelling of it), so it is never applied
  *    later (not even on a "safe a moment ago" answer). The member is told.
  *    Called while the owner's lock is held. Never throws.
  *
@@ -2245,13 +2291,7 @@ function linkReviewFlagsForgetOld(int $keepDays): ?int
 function linkCheckRefuseWaitingTo(array $row, string $destination): void
 {
     try {
-        $stmt = dbQuery(
-            "SELECT `queueID`, `occasion` FROM `tblLinkCheckQueue` WHERE `redirectID` = ? AND `status` = 'waiting' AND `wentLive` = 0 AND `destinationURL` = ?",
-            'is',
-            [(int) $row['redirectID'], $destination]
-        );
-        $waiting = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
-        $stmt->close();
+        $waiting = linkCheckWaitingEntriesTo((int) $row['redirectID'], $destination, false);
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'Waiting changes to a harmful address could not be read', 'redirectID: ' . (int) $row['redirectID'] . ' | ' . get_class($e));

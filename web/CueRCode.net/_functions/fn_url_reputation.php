@@ -164,6 +164,11 @@ if (!defined('CUERCODE_URL_REPUTATION_MAX_CACHE_SECONDS')) {
     define('CUERCODE_URL_REPUTATION_MAX_CACHE_SECONDS', 86400);
 }
 
+/** @var int Most unexpired answers from before upgrade 0020 compared one by one (#196 M2; they all run out within a day). */
+if (!defined('CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN')) {
+    define('CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN', 500);
+}
+
 /** @var string tblSettings key - seconds to wait for a provider (no seeded row: the default applies until saved). */
 if (!defined('CUERCODE_SETTING_LINK_SAFETY_TIMEOUT')) {
     define('CUERCODE_SETTING_LINK_SAFETY_TIMEOUT', 'link_safety_timeout_seconds');
@@ -942,6 +947,61 @@ function urlReputationHitsTableReady(): bool
 }
 
 /**
+ * 🔎 Has upgrade 0020 added tblLinkSafetyHits.canonicalHash (#196 M2)?
+ *    Remembered once it has. Before it, answers are found by their exact
+ *    text only, as before.
+ *
+ * @param bool $forget True to ask again (tests, after an upgrade)
+ * @return bool
+ */
+function urlReputationHitsCanonicalReady(bool $forget = false): bool
+{
+    static $ready = false;
+
+    if ($forget) {
+        $ready = false;
+    }
+    if ($ready) {
+        return true;
+    }
+    if (!urlReputationHitsTableReady()) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` = ?',
+            'ss',
+            ['tblLinkSafetyHits', 'canonicalHash']
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    $ready = (is_array($row) && (int) $row['found'] === 1);
+
+    return $ready;
+}
+
+/**
+ * 🧬 The fingerprint of an address's canonical form (#196 M2), from
+ *    fn_redirects.php (loaded here at call time; loading it is pure).
+ *
+ * @param string $url
+ * @return string
+ */
+function urlReputationCanonicalFingerprint(string $url): string
+{
+    if (!function_exists('dynamicQrAddressFingerprint')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_redirects.php';
+    }
+
+    return dynamicQrAddressFingerprint($url);
+}
+
+/**
  * 📋 Write one "unsafe" answer.
  *
  * @param string   $url
@@ -962,21 +1022,35 @@ function urlReputationRecordHit(string $url, array $verdict, string $occasion, ?
         $expiresAt = time() + CUERCODE_URL_REPUTATION_DEFAULT_CACHE_SECONDS;
     }
 
-    $stmt = dbQuery(
-        'INSERT INTO `tblLinkSafetyHits` (`urlHash`, `destinationURL`, `provider`, `threatTypes`, `occasion`, `redirectID`, `userID`, `expiresAt`, `createdAt`) '
-        . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())',
-        'sssssiis',
-        [
-            hash('sha256', $url),
-            substr($url, 0, 2048),
-            substr((string) $verdict['provider'], 0, 32),
-            substr(implode(',', $verdict['threatTypes']), 0, 255),
-            substr($occasion, 0, 16),
-            $redirectId,
-            $userId,
-            gmdate('Y-m-d H:i:s', $expiresAt),
-        ]
-    );
+    $values = [
+        hash('sha256', $url),
+        substr($url, 0, 2048),
+        substr((string) $verdict['provider'], 0, 32),
+        substr(implode(',', $verdict['threatTypes']), 0, 255),
+        substr($occasion, 0, 16),
+        $redirectId,
+        $userId,
+        gmdate('Y-m-d H:i:s', $expiresAt),
+    ];
+
+    // 🧬 #196 M2: from upgrade 0020, the canonical fingerprint too, so any
+    //    spelling of the same page finds this answer again.
+    if (urlReputationHitsCanonicalReady()) {
+        $values[] = urlReputationCanonicalFingerprint($url);
+        $stmt = dbQuery(
+            'INSERT INTO `tblLinkSafetyHits` (`urlHash`, `destinationURL`, `provider`, `threatTypes`, `occasion`, `redirectID`, `userID`, `expiresAt`, `canonicalHash`, `createdAt`) '
+            . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())',
+            'sssssiiss',
+            $values
+        );
+    } else {
+        $stmt = dbQuery(
+            'INSERT INTO `tblLinkSafetyHits` (`urlHash`, `destinationURL`, `provider`, `threatTypes`, `occasion`, `redirectID`, `userID`, `expiresAt`, `createdAt`) '
+            . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())',
+            'sssssiis',
+            $values
+        );
+    }
     $written = ($stmt->affected_rows === 1);
     $stmt->close();
 
@@ -984,7 +1058,15 @@ function urlReputationRecordHit(string $url, array $verdict, string $occasion, ?
 }
 
 /**
- * 🗄️ An unexpired "unsafe" answer for exactly this address, or null.
+ * 🗄️ An unexpired "unsafe" answer for this address, or null.
+ *
+ *    #196 M2: from upgrade 0020, for ANY spelling of the same address (its
+ *    canonical fingerprint, dynamicQrCanonicalAddress()). Answers recorded
+ *    before upgrade 0020 have no canonical fingerprint: they are still found
+ *    by their exact text, and the canonical form of each that has not run
+ *    out yet is compared too (at most a day's worth, a short list: Google's
+ *    answers are kept for a day at most here), so none is missed. Before
+ *    upgrade 0020, the exact text only, as before.
  *
  * @param string $url
  * @return array{provider: string, threatTypes: array<int, string>, expiresAt: int}|null
@@ -996,14 +1078,26 @@ function urlReputationCachedHit(string $url): ?array
     }
 
     try {
-        $stmt = dbQuery(
-            'SELECT `provider`, `threatTypes`, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), `expiresAt`) AS `secondsLeft` FROM `tblLinkSafetyHits` '
-            . 'WHERE `urlHash` = ? AND `expiresAt` > UTC_TIMESTAMP() ORDER BY `expiresAt` DESC LIMIT 1',
-            's',
-            [hash('sha256', $url)]
-        );
+        if (urlReputationHitsCanonicalReady()) {
+            $stmt = dbQuery(
+                'SELECT `provider`, `threatTypes`, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), `expiresAt`) AS `secondsLeft` FROM `tblLinkSafetyHits` '
+                . 'WHERE (`canonicalHash` = ? OR (`canonicalHash` IS NULL AND `urlHash` = ?)) AND `expiresAt` > UTC_TIMESTAMP() ORDER BY `expiresAt` DESC LIMIT 1',
+                'ss',
+                [urlReputationCanonicalFingerprint($url), hash('sha256', $url)]
+            );
+        } else {
+            $stmt = dbQuery(
+                'SELECT `provider`, `threatTypes`, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), `expiresAt`) AS `secondsLeft` FROM `tblLinkSafetyHits` '
+                . 'WHERE `urlHash` = ? AND `expiresAt` > UTC_TIMESTAMP() ORDER BY `expiresAt` DESC LIMIT 1',
+                's',
+                [hash('sha256', $url)]
+            );
+        }
         $row = $stmt->get_result()->fetch_assoc();
         $stmt->close();
+        if (!is_array($row) && urlReputationHitsCanonicalReady()) {
+            $row = urlReputationOlderHitFor($url);
+        }
     } catch (\Throwable $e) {
         return null;
     }
@@ -1018,6 +1112,39 @@ function urlReputationCachedHit(string $url): ?array
     }
 
     return ['provider' => (string) $row['provider'], 'threatTypes' => $types, 'expiresAt' => time() + max(0, (int) $row['secondsLeft'])];
+}
+
+/**
+ * 🕰️ #196 M2: an unexpired answer recorded BEFORE upgrade 0020 (no
+ *    canonical fingerprint) about another spelling of the same address, or
+ *    null. Only rows not yet run out are read (at most a day's worth, and
+ *    at most CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN of them), and each is
+ *    compared in its canonical form here. Once the last of them runs out
+ *    this finds nothing more. Throws on a database problem (the caller
+ *    catches it).
+ *
+ * @param string $url
+ * @return array{provider: string, threatTypes: string, secondsLeft: int}|null
+ */
+function urlReputationOlderHitFor(string $url): ?array
+{
+    $stmt = dbQuery(
+        'SELECT `destinationURL`, `provider`, `threatTypes`, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), `expiresAt`) AS `secondsLeft` FROM `tblLinkSafetyHits` '
+        . 'WHERE `canonicalHash` IS NULL AND `expiresAt` > UTC_TIMESTAMP() ORDER BY `expiresAt` DESC LIMIT ?',
+        'i',
+        [CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN]
+    );
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    $wanted = urlReputationCanonicalFingerprint($url);
+    foreach ($rows as $row) {
+        if ($row['destinationURL'] !== null && urlReputationCanonicalFingerprint((string) $row['destinationURL']) === $wanted) {
+            return $row;
+        }
+    }
+
+    return null;
 }
 
 /**
