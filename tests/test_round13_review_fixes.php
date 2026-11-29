@@ -55,6 +55,10 @@
  *   L6  The tidy step leaves a waiting code waiting when its owner's account
  *       could not be read (it used to settle it "switched off by owner").
  *
+ *   I3  POST /generate with type dynamic_url says "dynamic codes are off"
+ *       before it judges the style.
+ *   I4  The spacing slip in fn_dynamic_qr_monitor.php is gone.
+ *
  *   NO DATABASE IS OPENED: the record is caught by a stand-in dbQuery() in a
  *   child process.
  *
@@ -359,3 +363,14 @@ foreach ([['pattern' => 'dot', 'size' => 150, 'logo' => 'upload', 'logo_data' =>
 // ==============================================================================
 $r13TidyBody = substr($r13Redirects, (int) strpos($r13Redirects, 'function dynamicQrTidyPendingRows('), 9000);
 assertTrue(str_contains($r13TidyBody, "if (!\$account['readable']) {") && str_contains($r13TidyBody, "dynamicQrNoteSyncError(\$redirectId, 'account_unreadable');") && !str_contains($r13TidyBody, '!dynamicQrOwnerMayActNow($ownerId)'), 'L6: an account that could not be read leaves the code waiting (noted "account_unreadable"), never settled switched off (the real-database script proves it with an account that cannot read tblUsers)');
+
+// ==============================================================================
+// I3, I4
+// ==============================================================================
+$r13GenerateDyn = substr($r13Generate, (int) strpos($r13Generate, 'function handleGenerateDynamic('));
+$r13GenerateDyn = substr($r13GenerateDyn, 0, (int) strpos($r13GenerateDyn, "\n}\n"));
+$r13OffAt   = strpos($r13GenerateDyn, '!dynamicQrMasterSwitchOn()');
+$r13StyleAt = strpos($r13GenerateDyn, 'dynamicQrStyleCheck(');
+assertTrue($r13OffAt !== false && $r13StyleAt !== false && $r13OffAt < $r13StyleAt, 'I3: "dynamic codes are not available" (503) is answered before any style problem');
+$r13Monitor = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_monitor.php');
+assertFalse(str_contains($r13Monitor, '$intro =['), 'I4: no "=[" spacing slip in the monitoring email\'s code');

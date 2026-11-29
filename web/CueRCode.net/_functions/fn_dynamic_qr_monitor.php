@@ -548,7 +548,7 @@ function dynamicQrMonitorReport(array $runs): array
         $sections[] = ['title' => $erasureSection['title'], 'lines' => $erasureSection['lines']];
     }
 
-    $intro =['What happened to dynamic QR codes in the last 24 hours. This email is sent every day, even when nothing happened: if it stops arriving, the daily job is not running.'];
+    $intro = ['What happened to dynamic QR codes in the last 24 hours. This email is sent every day, even when nothing happened: if it stops arriving, the daily job is not running.'];
     if (isset($runs['copy']) && $runs['copy'] === 'copy_unknown') {
         $intro[] = 'WARNING: the cron line does not declare CUERCODE_SITE_COPY, so nothing was sent to Google or Go2My.Link today.';
     }

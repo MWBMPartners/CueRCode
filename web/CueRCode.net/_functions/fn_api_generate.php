@@ -572,6 +572,13 @@ function handleGenerateDynamic(array $inputData, array $customization, array $au
         return; // @codeCoverageIgnore - errorResponse exits
     }
 
+    // 🚦 #195 I3: dynamic codes switched off is said first; a style problem
+    //    means nothing while no dynamic code can be made at all.
+    if (function_exists('dynamicQrMasterSwitchOn') && !dynamicQrMasterSwitchOn()) {
+        errorResponse('Dynamic codes are not available yet.', 503, 'DYNAMIC_QR_UNAVAILABLE');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
     // 🎨 Decision 0054: the style, checked before any place is taken.
     if (!function_exists('dynamicQrStyleCheck')) {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_style.php';
