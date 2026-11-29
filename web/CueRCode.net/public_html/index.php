@@ -393,6 +393,26 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['qr_type'])) {
 }
 
 // ==============================================================================
+// 🔗 The "Dynamic (editable) link" option (WP4d, #167)
+// ==============================================================================
+// Offered ONLY to a signed-in member, and only while dynamic codes are switched
+// on (dynamic_qr_enabled); otherwise nothing about it is shown. The form posts
+// to /account/dynamic-codes/, which makes the code through the same flow as
+// the API and works without JavaScript.
+// ==============================================================================
+$generatorDynamic = null; // dynamicQrMemberAvailability() for a signed-in member, when switched on
+$generatorUser    = null;
+if (function_exists('currentUser')) {
+    $generatorUser = currentUser();
+}
+if ($generatorUser !== null) {
+    require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php';
+    if (dynamicQrMasterSwitchOn()) {
+        $generatorDynamic = dynamicQrMemberAvailability((int) $generatorUser['userID']);
+    }
+}
+
+// ==============================================================================
 // 📄 Page Variables
 // ==============================================================================
 
@@ -515,6 +535,48 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </form>
                         </div>
                     </div>
+
+                    <?php if ($generatorDynamic !== null) { ?>
+                    <?php /* ====================================================
+                         🔗 Dynamic (editable) link - signed-in members, feature on
+                         ==================================================== */ ?>
+                    <div class="card mb-4 shadow-sm" id="qr-dynamic-card">
+                        <div class="card-header bg-transparent d-flex justify-content-between align-items-center flex-wrap gap-2">
+                            <h2 class="h6 mb-0">
+                                <i class="fa-solid fa-link me-1" aria-hidden="true"></i> Dynamic (editable) link
+                            </h2>
+                            <a href="/account/dynamic-codes/" class="small">My dynamic codes</a>
+                        </div>
+                        <div class="card-body">
+                            <p class="small text-body-secondary">
+                                Print once, change where it goes later. The code holds a short QRmy.Link address, and
+                                you can point it at a new web page whenever you like.
+                            </p>
+                            <?php if ($generatorDynamic['mayCreate']) { ?>
+                            <form method="POST" action="/account/dynamic-codes/" class="row g-2 align-items-end" id="qr-dynamic-form">
+                                <?php echo csrfField(); ?>
+                                <input type="hidden" name="action" value="create">
+                                <input type="hidden" name="picture_format" value="png">
+                                <div class="col-sm-8">
+                                    <label for="qr-dynamic-destination" class="form-label">Web address to send people to</label>
+                                    <input type="url" class="form-control" id="qr-dynamic-destination" name="destination_url"
+                                           required maxlength="2048" inputmode="url" placeholder="https://example.com/menu">
+                                </div>
+                                <div class="col-sm-4">
+                                    <button type="submit" class="btn btn-outline-primary w-100">
+                                        <i class="fa-solid fa-plus me-1" aria-hidden="true"></i> Make a dynamic code
+                                    </button>
+                                </div>
+                            </form>
+                            <?php } else { ?>
+                            <p class="small mb-0">
+                                You cannot make a new dynamic code just now.
+                                <a href="/account/dynamic-codes/">See why on My dynamic codes</a>.
+                            </p>
+                            <?php } ?>
+                        </div>
+                    </div>
+                    <?php } ?>
 
                     <?php /* ====================================================
                          🎨 Customisation Tabs

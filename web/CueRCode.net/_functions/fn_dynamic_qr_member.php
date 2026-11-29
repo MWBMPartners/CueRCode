@@ -1,0 +1,646 @@
+<?php
+/**
+ * ==============================================================================
+ * 🔗 CueRCode - Dynamic QR codes: what a member can see and do (WP4d, #167)
+ * ==============================================================================
+ *
+ * Path: _functions/fn_dynamic_qr_member.php
+ *
+ * WHAT THIS IS (plain English):
+ *   The engine behind the "My dynamic codes" page (public_html/account/dynamic-codes/)
+ *   and the generator's "Dynamic (editable) link" option. A dynamic code
+ *   prints a short address on QRmy.Link; Go2My.Link sends each scan on to the
+ *   code's destination, which the member can change later without reprinting.
+ *
+ *   Every change goes through the SAME flows the JSON API uses
+ *   (fn_api_redirects.php): createDynamicRedirectForOwner() to make a code,
+ *   dynamicQrChangeForOwner() to change where it goes or switch it off and on,
+ *   and dynamicQrDrawPicture() to draw its picture. So the page can never do
+ *   something the API refuses: the owner check, the confirmed email, the
+ *   master switch, the plan and the limit (under the per-person lock), the
+ *   destination check and the link-safety check all apply unchanged.
+ *
+ *   What this file adds:
+ *     - the list of a member's codes, with each code's picture and total
+ *       scans (decision 0033: the total only);
+ *     - each state in plain words (working, switched off, suspended, being
+ *       set up, waiting for our team);
+ *     - a way to get the picture of a code that was settled later (its
+ *       create answer was lost, and the cron tidy step finished it), or a new
+ *       picture in another format;
+ *     - refreshing the scan totals from Go2My.Link, a bounded number at a time;
+ *     - one dispatcher for the page's form posts (no JavaScript needed).
+ *
+ * House rules: full multi-line PHP (no ??, ternaries or arrow functions),
+ * MySQLi prepared statements through dbQuery(), every SQL name in back-quotes.
+ * Nothing here calls errorResponse()/successResponse() (both exit).
+ *
+ * @package     CueRCode
+ * @subpackage  Dynamic QR
+ * @copyright   2025–2026 MWBM Partners Ltd
+ * @version     1.0.0
+ * @since       2026-11-29 (WP4d, #167)
+ * @see         _functions/fn_api_redirects.php - the flows this file calls
+ * @see         public_html/account/dynamic-codes/index.php - the page
+ * @see         docs/decisions/0031, 0033, 0045, 0047
+ */
+
+// ==============================================================================
+// 🚫 Direct access protection
+// ==============================================================================
+if (isset($_SERVER['SCRIPT_FILENAME'])) {
+    $dynamicMemberScriptFilename = $_SERVER['SCRIPT_FILENAME'];
+} else {
+    $dynamicMemberScriptFilename = '';
+}
+if (basename($dynamicMemberScriptFilename) === basename(__FILE__)) {
+    if (!headers_sent()) {
+        header('HTTP/1.1 403 Forbidden');
+    }
+    exit('Access denied.');
+}
+unset($dynamicMemberScriptFilename);
+
+// ==============================================================================
+// 📦 What this file builds on (each is pure on loading)
+// ==============================================================================
+if (!function_exists('createDynamicRedirectForOwner')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
+}
+// 🎨 buildCustomizationFromRequest(), validateCustomization(), loadQRGenerationFunctions().
+if (!function_exists('buildCustomizationFromRequest')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_generate.php';
+}
+
+// ==============================================================================
+// 🔧 Constants
+// ==============================================================================
+
+/** @var int Codes shown on one page of "My dynamic codes". */
+if (!defined('CUERCODE_DYNAMIC_MEMBER_PAGE_SIZE')) {
+    define('CUERCODE_DYNAMIC_MEMBER_PAGE_SIZE', 20);
+}
+
+/** @var array<int, string> Picture formats a member may choose (all drawn by the same engine). */
+if (!defined('CUERCODE_DYNAMIC_PICTURE_FORMATS')) {
+    define('CUERCODE_DYNAMIC_PICTURE_FORMATS', ['png', 'svg', 'pdf']);
+}
+
+/** @var int Minutes a scan total is treated as fresh: "Update scan totals" skips codes counted more recently. */
+if (!defined('CUERCODE_DYNAMIC_SCAN_FRESH_MINUTES')) {
+    define('CUERCODE_DYNAMIC_SCAN_FRESH_MINUTES', 5);
+}
+
+/** @var int Most codes one "Update scan totals" asks Go2My.Link about (bounds the calls). */
+if (!defined('CUERCODE_DYNAMIC_SCAN_REFRESH_BATCH')) {
+    define('CUERCODE_DYNAMIC_SCAN_REFRESH_BATCH', 25);
+}
+
+// ==============================================================================
+// 🧱 Database upgrades this file needs
+// ==============================================================================
+
+/**
+ * 🔎 Do all these tblQRRedirects columns exist yet? Remembered per upgrade
+ *    once they do (an upgrade is never undone).
+ *
+ * @param string             $upgradeKey A name to remember the answer under
+ * @param array<int, string> $columns
+ * @param bool               $forget     True to ask again (tests, after an upgrade)
+ * @return bool
+ */
+function dynamicQrUpgradeColumnsReady(string $upgradeKey, array $columns, bool $forget = false): bool
+{
+    static $ready = [];
+
+    if ($forget) {
+        unset($ready[$upgradeKey]);
+    }
+    if (isset($ready[$upgradeKey])) {
+        return true;
+    }
+    if (!function_exists('dbQuery') || $columns === []) {
+        return false;
+    }
+
+    $placeholders = implode(', ', array_fill(0, count($columns), '?'));
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` IN (' . $placeholders . ')',
+            str_repeat('s', count($columns) + 1),
+            array_merge(['tblQRRedirects'], $columns)
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    if (is_array($row) && (int) $row['found'] === count($columns)) {
+        $ready[$upgradeKey] = true;
+        return true;
+    }
+
+    return false;
+}
+
+/**
+ * 🔎 Has upgrade 0010 (the scan totals) been applied?
+ *
+ * @param bool $forget
+ * @return bool
+ */
+function dynamicQrUpgrade0010Ready(bool $forget = false): bool
+{
+    return dynamicQrUpgradeColumnsReady('0010', ['scanTotal', 'scanTotalAt'], $forget);
+}
+
+// ==============================================================================
+// 🗂️ The list of a member's codes
+// ==============================================================================
+
+/**
+ * 🗂️ One page of a member's dynamic codes, newest first, each with its
+ *    picture (when it has one that has not been set aside) and its last scan
+ *    total. Codes Go2My.Link is known to have made nothing for ("failed") are
+ *    left out: they never worked and do not count towards the limit.
+ *
+ * @param int $userId Resolved from the sign-in (never from the request)
+ * @param int $limit
+ * @param int $offset
+ * @return array<int, array<string, mixed>>|null Null when it cannot be read
+ */
+function dynamicQrMemberListCodes(int $userId, int $limit, int $offset): ?array
+{
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+
+    // 📊 Before upgrade 0010 there are no scan columns: NULL stands in.
+    $scanColumns = 'NULL AS `scanTotal`, NULL AS `scanTotalAt`';
+    if (dynamicQrUpgrade0010Ready()) {
+        $scanColumns = '`r`.`scanTotal`, `r`.`scanTotalAt`';
+    }
+
+    $columns = [];
+    foreach (explode(',', CUERCODE_DYNAMIC_ROW_COLUMNS) as $column) {
+        $columns[] = '`r`.' . trim($column);
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT ' . implode(', ', $columns) . ', ' . $scanColumns . ', `q`.`qrUUID` AS `pictureUUID`, `q`.`qrOutputFormat` AS `pictureFormat` '
+            . 'FROM `tblQRRedirects` AS `r` '
+            . 'LEFT JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `r`.`qrID` AND `q`.`deletedAt` IS NULL '
+            . "WHERE `r`.`ownerUserID` = ? AND `r`.`syncState` <> 'failed' "
+            . 'ORDER BY `r`.`createdAt` DESC, `r`.`redirectID` DESC LIMIT ? OFFSET ?',
+            'iii',
+            [$userId, $limit, $offset]
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'The list of a member\'s dynamic codes could not be read', 'userID: ' . $userId . ' | ' . get_class($e));
+        }
+        return null;
+    }
+
+    return $rows;
+}
+
+/**
+ * 🚦 What the page may offer this member right now.
+ *
+ *   switchOn   - the master switch (dynamic_qr_enabled) is on;
+ *   held       - codes that count towards the limit (null = could not be read);
+ *   limit      - the person's limit (plan or own number, decisions 0031, 0045; -1 = no limit);
+ *   planAllows - the plan includes dynamic codes;
+ *   emailOk    - the account is active with a confirmed email;
+ *   mayCreate  - all of the above allow a new code now;
+ *   why        - '' or a word for why not: off | plan | email | limit | unreadable.
+ *
+ * @param int $userId
+ * @return array{switchOn: bool, held: int|null, limit: int, planAllows: bool, emailOk: bool, mayCreate: bool, why: string}
+ */
+function dynamicQrMemberAvailability(int $userId): array
+{
+    $answer = [
+        'switchOn'   => dynamicQrMasterSwitchOn(),
+        'held'       => dynamicQrCountHeldCodes($userId),
+        'limit'      => 0,
+        'planAllows' => false,
+        'emailOk'    => dynamicQrAccountMayChangeCodes(dynamicQrLoadAccount($userId)),
+        'mayCreate'  => false,
+        'why'        => '',
+    ];
+
+    if (function_exists('featureEnabled')) {
+        $answer['planAllows'] = featureEnabled('dynamic_qr', $userId);
+    }
+    if (function_exists('limitFor')) {
+        $answer['limit'] = (int) limitFor('dynamic_codes', $userId);
+    }
+
+    if (!$answer['switchOn']) {
+        $answer['why'] = 'off';
+    } elseif (!$answer['planAllows']) {
+        $answer['why'] = 'plan';
+    } elseif (!$answer['emailOk']) {
+        $answer['why'] = 'email';
+    } elseif ($answer['held'] === null) {
+        $answer['why'] = 'unreadable';
+    } elseif (evaluateDynamicCodeQuota($answer['held'], $answer['limit'])['allowed'] !== true) {
+        $answer['why'] = 'limit';
+    } else {
+        $answer['mayCreate'] = true;
+    }
+
+    return $answer;
+}
+
+// ==============================================================================
+// 🗣️ Each state in plain words
+// ==============================================================================
+
+/**
+ * 🗣️ A code's state as the member is shown it. PURE.
+ *
+ *   state       - dynamicQrPublicView()'s word (active | switched_off | suspended | not_ready | held | failed)
+ *   label       - a short name for the badge
+ *   badge       - the Bootstrap badge class (colour is never the only sign: the label is always shown)
+ *   explanation - what it means for people who scan it, and what the member can do
+ *   mayChange   - the change and switch forms are offered
+ *   mayPicture  - its picture may be shown, downloaded or drawn again
+ *
+ * @param array<string, mixed> $row     A tblQRRedirects row
+ * @param string               $promise The takedown promise (decision 0034)
+ * @param string               $mailbox The abuse mailbox ('' = none set)
+ * @return array{state: string, label: string, badge: string, explanation: string, mayChange: bool, mayPicture: bool}
+ */
+function dynamicQrMemberStateFacts(array $row, string $promise, string $mailbox): array
+{
+    $view = dynamicQrPublicView($row);
+
+    $facts = [
+        'state'       => (string) $view['state'],
+        'label'       => 'Not made',
+        'badge'       => 'text-bg-secondary',
+        'explanation' => 'The link service did not make this code, so it does not work and does not count towards your limit.',
+        'mayChange'   => false,
+        'mayPicture'  => false,
+    ];
+
+    if ($view['state'] === 'active') {
+        $facts['label']       = 'Working';
+        $facts['badge']       = 'text-bg-success';
+        $facts['explanation'] = 'People who scan it are sent to the destination below. You can change the destination at any time without reprinting.';
+        $facts['mayChange']   = true;
+        $facts['mayPicture']  = true;
+    } elseif ($view['state'] === 'switched_off') {
+        $facts['label']       = 'Switched off';
+        $facts['badge']       = 'text-bg-secondary';
+        $facts['explanation'] = 'People who scan it see a page saying the code is not in use. Switch it back on whenever you like. It still counts towards your limit.';
+        $facts['mayChange']   = true;
+    } elseif ($view['state'] === 'suspended') {
+        $contact = 'contact us';
+        if ($mailbox !== '') {
+            $contact = 'email ' . $mailbox;
+        }
+        $facts['label']       = 'Suspended';
+        $facts['badge']       = 'text-bg-danger';
+        $facts['explanation'] = 'We have stopped this code, after reports or a safety check of its destination. People who scan it see a neutral page that does not show the destination. You cannot change it or switch it back on. If you think this is a mistake, ' . $contact . '. ' . $promise;
+    } elseif ($view['state'] === 'not_ready') {
+        $facts['label']       = 'Being set up';
+        $facts['badge']       = 'text-bg-warning';
+        $facts['explanation'] = 'The link service did not confirm this code in time. We check it again automatically every few minutes. When it is working you can make its picture here. Until then it cannot be printed, and it counts towards your limit.';
+    } elseif ($view['state'] === 'held') {
+        $facts['label']       = 'Waiting for our team';
+        $facts['badge']       = 'text-bg-warning';
+        $facts['explanation'] = 'The link service holds this code, but we could not confirm it, so our team checks it by hand. It cannot be printed or changed until then, and it counts towards your limit.';
+    }
+
+    return $facts;
+}
+
+/**
+ * 📊 A code's total scans in plain words (decision 0033: the total only). PURE.
+ *
+ * @param array<string, mixed> $row      With scanTotal and scanTotalAt
+ * @param string|null          $timezone Zone to show the time in; null = the site's
+ * @return string
+ */
+function dynamicQrMemberScanText(array $row, ?string $timezone = null): string
+{
+    if (!isset($row['scanTotal']) || $row['scanTotal'] === null || !is_numeric($row['scanTotal'])) {
+        return 'Not counted yet. Press "Update scan totals" to count them.';
+    }
+
+    $total = (int) $row['scanTotal'];
+    $words = number_format($total) . ' scans';
+    if ($total === 1) {
+        $words = '1 scan';
+    }
+
+    $when = '';
+    if (isset($row['scanTotalAt']) && is_string($row['scanTotalAt']) && function_exists('siteFormatDatabaseTime')) {
+        $when = siteFormatDatabaseTime($row['scanTotalAt'], 'j M Y, H:i', $timezone);
+    }
+    if ($when === '') {
+        return $words . ' in total.';
+    }
+
+    return $words . ' in total, counted ' . $when . '.';
+}
+
+// ==============================================================================
+// 📊 Scan totals from Go2My.Link
+// ==============================================================================
+
+/**
+ * 📊 Keep the total Go2My.Link just gave for a code (best effort; before
+ *    upgrade 0010 there is nowhere to keep it).
+ *
+ * @param int $redirectId
+ * @param int $total
+ * @return void
+ */
+function dynamicQrNoteScanTotal(int $redirectId, int $total): void
+{
+    if ($total < 0 || !dynamicQrUpgrade0010Ready()) {
+        return;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'UPDATE `tblQRRedirects` SET `scanTotal` = ?, `scanTotalAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?',
+            'ii',
+            [$total, $redirectId]
+        );
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'A dynamic code scan total could not be kept', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+    }
+}
+
+/**
+ * 📊 Ask Go2My.Link for the total scans of this member's codes that it holds
+ *    ("active", switched on or off) and were not counted in the last few
+ *    minutes - at most 25, the longest-ago first. It stops at the first code
+ *    Go2My.Link cannot answer about (no point waiting for every time-out).
+ *
+ * @param int                  $userId
+ * @param array<string, mixed> $options 'go2mylink' (tests)
+ * @return array{ok: bool, problem: string, counted: int, notCounted: int}
+ *         problem: '' | upgrade_waiting | off | not_set_up | unreachable | unreadable
+ */
+function dynamicQrRefreshScanTotals(int $userId, #[\SensitiveParameter] array $options = []): array
+{
+    $summary = ['ok' => false, 'problem' => '', 'counted' => 0, 'notCounted' => 0];
+
+    if (!dynamicQrUpgrade0010Ready()) {
+        $summary['problem'] = 'upgrade_waiting';
+        return $summary;
+    }
+    if (!dynamicQrMasterSwitchOn()) {
+        $summary['problem'] = 'off';
+        return $summary;
+    }
+
+    $go2Options = dynamicQrGo2Options($options);
+    if (go2mylinkSettingsFromOptions($go2Options)['problem'] !== '') {
+        $summary['problem'] = 'not_set_up';
+        return $summary;
+    }
+
+    try {
+        $stmt = dbQuery(
+            "SELECT `redirectID`, `shortCode` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `syncState` = 'active' AND `suspendedAt` IS NULL "
+            . 'AND (`scanTotalAt` IS NULL OR `scanTotalAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? MINUTE)) '
+            . 'ORDER BY `scanTotalAt` IS NOT NULL, `scanTotalAt`, `redirectID` LIMIT ?',
+            'iii',
+            [$userId, CUERCODE_DYNAMIC_SCAN_FRESH_MINUTES, CUERCODE_DYNAMIC_SCAN_REFRESH_BATCH]
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        $summary['problem'] = 'unreadable';
+        return $summary;
+    }
+
+    $summary['ok'] = true;
+    foreach ($rows as $index => $row) {
+        $total = go2mylinkScanTotal((string) $row['shortCode'], $go2Options);
+        if ($total['ok'] !== true) {
+            // 🛑 Go2My.Link cannot answer: the rest are left for later.
+            $summary['problem']    = 'unreachable';
+            $summary['notCounted'] = count($rows) - $index;
+            break;
+        }
+        dynamicQrNoteScanTotal((int) $row['redirectID'], (int) $total['data']['total']);
+        $summary['counted']++;
+    }
+
+    return $summary;
+}
+
+// ==============================================================================
+// 🎨 A picture for a code (also one settled later)
+// ==============================================================================
+
+/**
+ * 🎨 Draw a new picture of one of the caller's codes, in the chosen format.
+ *    For a code whose create answer was lost and which the cron tidy step
+ *    finished later (it has no picture), or for a picture in another format.
+ *    In this order:
+ *      1. the code exists AND belongs to the caller (404 NOT_FOUND otherwise);
+ *      2. the account is active with a confirmed email (403 EMAIL_NOT_CONFIRMED);
+ *      3. the master switch is on (503 DYNAMIC_QR_UNAVAILABLE);
+ *      4. the format is one offered (400 INVALID_FORMAT);
+ *      5. the code is working: suspended 409 REDIRECT_SUSPENDED, anything else
+ *         409 DYNAMIC_CODE_NOT_ACTIVE (only a working code is ever drawn);
+ *      6. dynamicQrDrawPicture() draws it and links it to the code.
+ *
+ * @param int                  $callerUserId Resolved from the sign-in
+ * @param string               $uuid         The code's redirectUUID
+ * @param string               $format       png | svg | pdf
+ * @return array Outcome (dynamicQrOutcome()); row = the code, extra.picture_uuid on success
+ */
+function dynamicQrDrawPictureForOwner(int $callerUserId, string $uuid, string $format): array
+{
+    if (!isValidRedirectUuid($uuid)) {
+        return dynamicQrOutcome(false, ['httpCode' => 404, 'errorCode' => 'NOT_FOUND', 'message' => 'That dynamic code could not be found.']);
+    }
+
+    $row = fetchRedirectRowByUuid($uuid);
+    if ($row === null || !redirectIsWritableBy(dynamicQrOwnerOf($row), null, $callerUserId)) {
+        return dynamicQrOutcome(false, ['httpCode' => 404, 'errorCode' => 'NOT_FOUND', 'message' => 'That dynamic code could not be found.']);
+    }
+
+    if (!dynamicQrAccountMayChangeCodes(dynamicQrLoadAccount($callerUserId))) {
+        return dynamicQrOutcome(false, ['httpCode' => 403, 'errorCode' => 'EMAIL_NOT_CONFIRMED', 'message' => 'Dynamic codes need an active account with a confirmed email address.']);
+    }
+
+    if (!dynamicQrMasterSwitchOn()) {
+        return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => 'Dynamic codes are not available just now. Please try again later.']);
+    }
+
+    if (!in_array($format, CUERCODE_DYNAMIC_PICTURE_FORMATS, true)) {
+        return dynamicQrOutcome(false, ['httpCode' => 400, 'errorCode' => 'INVALID_FORMAT', 'message' => 'Choose PNG, SVG or PDF for the picture.']);
+    }
+
+    if (dynamicQrRowIsSuspended($row)) {
+        return dynamicQrOutcome(false, ['httpCode' => 409, 'errorCode' => 'REDIRECT_SUSPENDED', 'message' => 'This dynamic code has been suspended, so its picture cannot be made.']);
+    }
+    if (!dynamicQrRowIsPrintable($row)) {
+        return dynamicQrOutcome(false, ['httpCode' => 409, 'errorCode' => 'DYNAMIC_CODE_NOT_ACTIVE', 'message' => 'This dynamic code is switched off or not ready yet, so its picture cannot be made.']);
+    }
+
+    loadQRGenerationFunctions();
+    $customization = buildCustomizationFromRequest(['format' => $format]);
+    $problem       = validateCustomization($customization);
+    if ($problem !== null) {
+        return dynamicQrOutcome(false, ['httpCode' => 400, 'errorCode' => 'INVALID_CUSTOMIZATION', 'message' => $problem]);
+    }
+
+    $drawn = dynamicQrDrawPicture($row, $customization);
+    if ($drawn['success'] !== true) {
+        return dynamicQrOutcome(false, ['httpCode' => 500, 'errorCode' => 'GENERATION_FAILED', 'message' => 'The picture could not be made just now. Please try again.']);
+    }
+
+    if (function_exists('logActivity')) {
+        logActivity('dynamic_code_picture', 'Drew a picture of dynamic code ' . (string) $row['redirectUUID'], 'redirect', (int) $row['redirectID'], ['uuid' => (string) $row['redirectUUID'], 'format' => $format]);
+    }
+
+    return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => 'The picture is ready. Download it below.'], ['picture_uuid' => (string) $drawn['uuid']], 0, $row);
+}
+
+// ==============================================================================
+// 📮 The page's form posts
+// ==============================================================================
+
+/**
+ * 📮 Carry out one form post from "My dynamic codes" (or the generator's
+ *    "Dynamic (editable) link" form) for the signed-in member. The caller has
+ *    already checked the CSRF token. Every change goes through the API's own
+ *    flows (see the file header).
+ *
+ *   action=create       destination_url, picture_format
+ *   action=destination  uuid, destination_url
+ *   action=switch_off   uuid
+ *   action=switch_on    uuid
+ *   action=picture      uuid, picture_format
+ *   action=scans        (no fields)
+ *
+ * @param int                  $userId  Resolved from the sign-in (never from the post)
+ * @param array<string, mixed> $post    The form fields
+ * @param array<string, mixed> $options 'go2mylink' and 'linkSafety' (tests only)
+ * @return array{success: bool, text: string, uuid: string, errorCode: string}
+ *         uuid: the code the message is about ('' for none)
+ */
+function dynamicQrMemberAction(int $userId, array $post, #[\SensitiveParameter] array $options = []): array
+{
+    $answer = static function (bool $success, string $text, string $uuid = '', string $errorCode = ''): array {
+        return ['success' => $success, 'text' => $text, 'uuid' => $uuid, 'errorCode' => $errorCode];
+    };
+
+    $action = '';
+    if (isset($post['action']) && is_string($post['action'])) {
+        $action = $post['action'];
+    }
+    $uuid = '';
+    if (isset($post['uuid']) && is_string($post['uuid'])) {
+        $uuid = strtolower(trim($post['uuid']));
+    }
+    $format = 'png';
+    if (isset($post['picture_format']) && is_string($post['picture_format'])) {
+        $format = strtolower(trim($post['picture_format']));
+    }
+    $destination = '';
+    if (isset($post['destination_url']) && is_string($post['destination_url'])) {
+        $destination = trim($post['destination_url']);
+    }
+
+    if ($action === 'create') {
+        if ($destination === '') {
+            return $answer(false, 'Type the web address the code should send people to.', '', 'MISSING_FIELD');
+        }
+        if (!in_array($format, CUERCODE_DYNAMIC_PICTURE_FORMATS, true)) {
+            return $answer(false, 'Choose PNG, SVG or PDF for the picture.', '', 'INVALID_FORMAT');
+        }
+        $made = createDynamicRedirectForOwner($userId, $destination, $options);
+        if ($made['ok'] !== true) {
+            $about = '';
+            if (isset($made['extra']['redirect_uuid']) && is_string($made['extra']['redirect_uuid'])) {
+                $about = $made['extra']['redirect_uuid'];
+            }
+            return $answer(false, (string) $made['message'], $about, (string) $made['errorCode']);
+        }
+        $code    = (string) $made['row']['redirectUUID'];
+        $picture = dynamicQrDrawPictureForOwner($userId, $code, $format);
+        if ($picture['ok'] !== true) {
+            return $answer(true, 'Your dynamic code is working, but its picture could not be made just now. Use "Make the picture" below to try again.', $code);
+        }
+        return $answer(true, 'Your dynamic code is working. Download its picture below.', $code);
+    }
+
+    if ($action === 'destination' || $action === 'switch_off' || $action === 'switch_on') {
+        $body = [];
+        if ($action === 'destination') {
+            if ($destination === '') {
+                return $answer(false, 'Type the new web address the code should send people to.', $uuid, 'MISSING_FIELD');
+            }
+            $body['destination_url'] = $destination;
+        } elseif ($action === 'switch_off') {
+            $body['active'] = false;
+        } else {
+            $body['active'] = true;
+        }
+
+        $changed = dynamicQrChangeForOwner($userId, $uuid, $body, $options);
+        if ($changed['ok'] !== true) {
+            $message = (string) $changed['message'];
+            if ($changed['errorCode'] === 'NOT_FOUND' || $changed['errorCode'] === 'INVALID_UUID') {
+                $message = 'That dynamic code could not be found.';
+            }
+            return $answer(false, $message, $uuid, (string) $changed['errorCode']);
+        }
+        if ($changed['message'] === 'Nothing was different, so nothing was changed.') {
+            return $answer(true, 'Nothing was different, so nothing was changed.', $uuid);
+        }
+        if ($action === 'destination') {
+            return $answer(true, 'The destination is changed. People who scan the code now go to the new address.', $uuid);
+        }
+        if ($action === 'switch_off') {
+            return $answer(true, 'The code is switched off. People who scan it now see a page saying it is not in use.', $uuid);
+        }
+        return $answer(true, 'The code is switched on again. People who scan it go to its destination.', $uuid);
+    }
+
+    if ($action === 'picture') {
+        $picture = dynamicQrDrawPictureForOwner($userId, $uuid, $format);
+        return $answer($picture['ok'] === true, (string) $picture['message'], $uuid, (string) $picture['errorCode']);
+    }
+
+    if ($action === 'scans') {
+        $scans = dynamicQrRefreshScanTotals($userId, $options);
+        if ($scans['ok'] !== true) {
+            if ($scans['problem'] === 'off') {
+                return $answer(false, 'Dynamic codes are not available just now, so the scans could not be counted.', '', 'DYNAMIC_QR_UNAVAILABLE');
+            }
+            return $answer(false, 'The scans could not be counted just now. Please try again later.', '', 'SERVICE_UNAVAILABLE');
+        }
+        if ($scans['problem'] === 'unreachable') {
+            return $answer(false, 'The link service could not be reached, so ' . (int) $scans['notCounted'] . ' code(s) were not counted. Please try again in a few minutes.', '', 'LINK_SERVICE_UNREACHABLE');
+        }
+        if ($scans['counted'] === 0) {
+            return $answer(true, 'The scan totals are up to date.');
+        }
+        return $answer(true, 'The scan totals are updated.');
+    }
+
+    return $answer(false, 'That request was not recognised. Please reload the page and try again.', '', 'INVALID_REQUEST');
+}

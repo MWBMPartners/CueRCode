@@ -377,6 +377,56 @@ if (isset($dqArguments[0]) && $dqArguments[0] === '--render-limits') {
 }
 
 // ==============================================================================
+// 👶 CHILD mode 3: render a REAL member page (scenarios O and P)
+// php <this file> --render-page <db> <base64 json {page, token, method, get, post, csrf}>
+//   page: a path under public_html/ ending in index.php (for example
+//   account/dynamic-codes/index.php); token '' = not signed in.
+// ==============================================================================
+if (isset($dqArguments[0]) && $dqArguments[0] === '--render-page') {
+    if (!isset($dqArguments[1], $dqArguments[2]) || preg_match('/^cuercode_it_[a-z0-9_]+$/', $dqArguments[1]) !== 1) {
+        exit(9);
+    }
+    $dqRequest = json_decode((string) base64_decode($dqArguments[2], true), true);
+    if (!is_array($dqRequest) || preg_match('#^([a-z0-9-]+/)*index\.php$#', (string) $dqRequest['page']) !== 1) {
+        exit(9);
+    }
+    dqDefineDatabase($dqArguments[1]);
+    $dqPagePath = '/' . substr((string) $dqRequest['page'], 0, -strlen('index.php'));
+    $_SERVER['HTTP_HOST']       = 'cuercode.test';
+    $_SERVER['REQUEST_METHOD']  = $dqRequest['method'];
+    $_SERVER['REQUEST_URI']     = $dqPagePath;
+    $_SERVER['SCRIPT_NAME']     = $dqPagePath . 'index.php';
+    $_SERVER['SCRIPT_FILENAME'] = $dqSiteRoot . 'public_html/' . $dqRequest['page'];
+    $_SERVER['REMOTE_ADDR']     = '203.0.113.9';
+    $_SERVER['HTTP_USER_AGENT'] = 'integration-test';
+    require_once $dqSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+    restore_error_handler();
+    restore_exception_handler();
+    ini_set('session.save_path', sys_get_temp_dir());
+    session_id('cuercode' . bin2hex(random_bytes(8)));
+    session_start();
+    if ((string) $dqRequest['token'] !== '') {
+        $_SESSION[CUERCODE_SESSION_TOKEN_KEY] = $dqRequest['token'];
+    }
+    $_SESSION[CUERCODE_CSRF_SESSION_KEY]   = $dqRequest['csrf'];
+    $_SESSION[CUERCODE_CSRF_TIMESTAMP_KEY] = time();
+    $_GET  = $dqRequest['get'];
+    $_POST = $dqRequest['post'];
+    register_shutdown_function(static function (): void {
+        $dqType = '';
+        foreach (headers_list() as $dqHeader) {
+            if (stripos($dqHeader, 'Content-Type:') === 0) {
+                $dqType = trim(substr($dqHeader, 13));
+            }
+        }
+        echo PHP_EOL . '@@STATE@@' . json_encode(['status' => http_response_code(), 'type' => $dqType]) . PHP_EOL;
+    });
+    chdir(dirname((string) $_SERVER['SCRIPT_FILENAME']));
+    require (string) $_SERVER['SCRIPT_FILENAME'];
+    exit(0);
+}
+
+// ==============================================================================
 // 🛡️ Safety, then a fresh database
 // ==============================================================================
 $dqDbName = dqEnv('NAME');
@@ -1108,6 +1158,223 @@ $dqNotAdminToken = bin2hex(random_bytes(32));
 dqExec('INSERT INTO `tblUserSessions` (`sessionID`, `userID`, `expiresAt`) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))', 'si', [$dqNotAdminToken, $dqBob]);
 $dqPage = $dqRender(array_merge($dqBase, ['userID' => $dqBob, 'token' => $dqNotAdminToken]));
 dqCheck(!str_contains($dqPage['html'], 'People\'s own limits') && (int) ($dqPage['state']['status'] ?? 0) === 404, 'an ordinary member gets the same 404 as a missing page');
+
+// ==============================================================================
+// O. The member screens: "My dynamic codes" and the generator option (WP4d, #167)
+// ==============================================================================
+echo PHP_EOL . 'O. The member screens (WP4d)' . PHP_EOL;
+require_once $dqSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+require_once $dqSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_monitor.php';
+dynamicQrUpgrade0010Ready(true);
+
+/**
+ * 👶 Render one real page in a child process (CHILD mode 3).
+ *
+ * @param string               $dqDb
+ * @param array<string, mixed> $dqRequest page, token, method, get, post, csrf
+ * @return array{exit: int, html: string, err: string, status: int}
+ */
+function dqRenderPage(string $dqDb, array $dqRequest): array
+{
+    $dqRequest = array_merge(['token' => '', 'method' => 'GET', 'get' => [], 'post' => [], 'csrf' => str_repeat('c', 64)], $dqRequest);
+    $dqProc = proc_open([PHP_BINARY, __FILE__, '--render-page', $dqDb, base64_encode((string) json_encode($dqRequest))], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $dqPipes, null, getenv());
+    fclose($dqPipes[0]);
+    $dqOut = (string) stream_get_contents($dqPipes[1]);
+    $dqErr = (string) stream_get_contents($dqPipes[2]);
+    fclose($dqPipes[1]);
+    fclose($dqPipes[2]);
+    $dqExit = proc_close($dqProc);
+    $dqHtml   = $dqOut;
+    $dqStatus = 0;
+    $dqAt = strrpos($dqOut, '@@STATE@@');
+    if ($dqAt !== false) {
+        $dqHtml  = substr($dqOut, 0, $dqAt);
+        $dqState = json_decode(trim(substr($dqOut, $dqAt + 9)), true);
+        if (is_array($dqState) && is_int($dqState['status'])) {
+            $dqStatus = $dqState['status'];
+        }
+    }
+    return ['exit' => $dqExit, 'html' => $dqHtml, 'err' => $dqErr, 'status' => $dqStatus];
+}
+
+/**
+ * 🎫 A signed-in session for a member; returns its token.
+ *
+ * @param int $dqUserID
+ * @return string
+ */
+function dqSession(int $dqUserID): string
+{
+    $dqToken = bin2hex(random_bytes(32));
+    dqExec('INSERT INTO `tblUserSessions` (`sessionID`, `userID`, `expiresAt`) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))', 'si', [$dqToken, $dqUserID]);
+    return $dqToken;
+}
+
+$dqOla      = dqUser('ola');
+$dqPia      = dqUser('pia');
+$dqOlaToken = dqSession($dqOla);
+$dqPiaToken = dqSession($dqPia);
+$dqCsrf     = str_repeat('c', 64);
+$dqMembers  = 'account/dynamic-codes/index.php';
+
+// 🚧 O1. Switched off, and Ola has no codes: clearly not available, nothing offered.
+dqSetting('dynamic_qr_enabled', '0');
+$dqAvail = dynamicQrMemberAvailability($dqOla);
+dqCheck($dqAvail['switchOn'] === false && $dqAvail['mayCreate'] === false && $dqAvail['why'] === 'off', 'O1: switched off: nothing may be made (why: off)');
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers, 'token' => $dqOlaToken]);
+dqCheck($dqPage['exit'] === 0 && $dqPage['err'] === '' && str_contains($dqPage['html'], 'Not available yet') && !str_contains($dqPage['html'], 'id="dynamic-create-form"') && substr_count($dqPage['html'], '<h1') === 1, 'O1: the page says "Not available yet", offers no form, one h1, no errors' . substr($dqPage['err'], 0, 300));
+$dqPage = dqRenderPage($dqDbName, ['page' => 'account/index.php', 'token' => $dqOlaToken]);
+dqCheck($dqPage['exit'] === 0 && str_contains($dqPage['html'], 'My account') && !str_contains($dqPage['html'], 'id="dynamic-codes-link"'), 'O1: the account page shows no "Dynamic codes" link');
+$dqPage = dqRenderPage($dqDbName, ['page' => 'index.php', 'token' => $dqOlaToken]);
+dqCheck($dqPage['exit'] === 0 && str_contains($dqPage['html'], 'QR Code Generator') && !str_contains($dqPage['html'], 'id="qr-dynamic-card"'), 'O1: the generator shows no dynamic option');
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers]);
+dqCheck(($dqPage['status'] === 302 || $dqPage['html'] === '' || !str_contains($dqPage['html'], 'My dynamic codes')) && !str_contains($dqPage['html'], 'dynamic-create'), 'O1: signed out, the page shows nothing of it (sent to sign in)');
+
+// ✅ O2. Switched on: the link, the generator option for a signed-in member only.
+dqSetting('dynamic_qr_enabled', '1');
+$dqPage = dqRenderPage($dqDbName, ['page' => 'account/index.php', 'token' => $dqOlaToken]);
+dqCheck(str_contains($dqPage['html'], 'id="dynamic-codes-link"'), 'O2: switched on: the account page links to "Dynamic codes"');
+$dqPage = dqRenderPage($dqDbName, ['page' => 'index.php', 'token' => $dqOlaToken]);
+dqCheck(str_contains($dqPage['html'], 'id="qr-dynamic-card"') && str_contains($dqPage['html'], 'id="qr-dynamic-form"') && str_contains($dqPage['html'], 'action="/account/dynamic-codes/"'), 'O2: the generator offers "Dynamic (editable) link" to a signed-in member, posting to My dynamic codes');
+$dqPage = dqRenderPage($dqDbName, ['page' => 'index.php']);
+dqCheck(str_contains($dqPage['html'], 'QR Code Generator') && !str_contains($dqPage['html'], 'id="qr-dynamic-card"'), 'O2: ...and not to a visitor who is not signed in');
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers, 'token' => $dqOlaToken]);
+dqCheck(str_contains($dqPage['html'], 'id="dynamic-create-form"') && str_contains($dqPage['html'], '0 of 3 used') && str_contains($dqPage['html'], 'You have no dynamic codes yet.'), 'O2: the page offers the form, "0 of 3 used", and an empty list');
+
+// ➕ O3. Making a code from the page's form post: the same create flow, with its picture.
+dqFakeModes([]);
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'create', 'destination_url' => 'https://example.com/ola', 'picture_format' => 'png'], dqOptions());
+$dqOlaCode = fetchRedirectRowByUuid((string) $dqDid['uuid']);
+dqCheck($dqDid['success'] === true && is_array($dqOlaCode) && $dqOlaCode['syncState'] === 'active' && (int) $dqOlaCode['ownerUserID'] === $dqOla && dqFakeSeen() === ['POST urls'], 'O3: made through the page: active, Ola\'s, Go2My.Link asked once');
+$dqOlaPic = dqRows('SELECT `qrUUID`, `qrFilePath`, `qrOutputFormat`, `deletedAt` FROM `tblQRCodes` WHERE `qrID` = ?', 'i', [(int) $dqOlaCode['qrID']]);
+dqCheck(count($dqOlaPic) === 1 && $dqOlaPic[0]['qrOutputFormat'] === 'png' && is_file((string) $dqOlaPic[0]['qrFilePath']) && $dqOlaPic[0]['deletedAt'] === null, 'O3: its PNG picture was drawn and linked to the code');
+$dqOlaPicUuid = (string) $dqOlaPic[0]['qrUUID'];
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'create', 'destination_url' => '', 'picture_format' => 'png'], dqOptions());
+dqCheck($dqDid['success'] === false && $dqDid['errorCode'] === 'MISSING_FIELD' && dynamicQrCountHeldCodes($dqOla) === 1, 'O3: no address typed: refused, nothing made');
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'create', 'destination_url' => 'https://bit.ly/x', 'picture_format' => 'png'], dqOptions());
+dqCheck($dqDid['success'] === false && $dqDid['errorCode'] === 'INVALID_DESTINATION' && dynamicQrCountHeldCodes($dqOla) === 1, 'O3: another short-link service: refused by the same check as the API (decision 0049)');
+
+// 🗂️ O4. The list and the page.
+$dqList = dynamicQrMemberListCodes($dqOla, 20, 0);
+dqCheck(is_array($dqList) && count($dqList) === 1 && $dqList[0]['pictureUUID'] === $dqOlaPicUuid && $dqList[0]['scanTotal'] === null, 'O4: the list has the code with its picture, not counted yet');
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers, 'token' => $dqOlaToken]);
+dqCheck($dqPage['err'] === '' && str_contains($dqPage['html'], 'https://QRmy.Link/' . $dqOlaCode['shortCode']) && str_contains($dqPage['html'], '>Working<') && str_contains($dqPage['html'], 'https://example.com/ola') && str_contains($dqPage['html'], 'Download PNG') && str_contains($dqPage['html'], 'Change destination') && str_contains($dqPage['html'], 'Switch off') && str_contains($dqPage['html'], 'Not counted yet'), 'O4: the page shows the short address, "Working", the destination, the download, the forms and "Not counted yet"');
+dqCheck(!str_contains($dqPage['html'], '<table') && preg_match('/\son[a-z]+="/', $dqPage['html']) === 0 && substr_count($dqPage['html'], 'name="csrf_token"') >= 4, 'O4: no tables, no inline event handlers, every form carries the token');
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers, 'token' => $dqPiaToken]);
+dqCheck(!str_contains($dqPage['html'], (string) $dqOlaCode['shortCode']) && str_contains($dqPage['html'], 'You have no dynamic codes yet.'), 'O4: Pia\'s page never shows Ola\'s code');
+
+// 🖼️ O5. The picture through /account/qr-preview/: the owner only, only while working.
+$dqPic = dqRenderPage($dqDbName, ['page' => 'account/qr-preview/index.php', 'token' => $dqOlaToken, 'get' => ['uuid' => $dqOlaPicUuid]]);
+dqCheck(str_starts_with($dqPic['html'], "\x89PNG"), 'O5: Ola gets her code\'s picture');
+$dqPic = dqRenderPage($dqDbName, ['page' => 'account/qr-preview/index.php', 'token' => $dqPiaToken, 'get' => ['uuid' => $dqOlaPicUuid]]);
+dqCheck($dqPic['status'] === 404 && !str_starts_with($dqPic['html'], "\x89PNG"), 'O5: Pia gets the plain 404');
+$dqPic = dqRenderPage($dqDbName, ['page' => 'account/qr-preview/index.php', 'get' => ['uuid' => $dqOlaPicUuid]]);
+dqCheck($dqPic['status'] === 404, 'O5: nobody signed in: 404');
+
+// ✏️ O6-O7. Change, switch off, switch on.
+dqFakeModes([]);
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'destination', 'uuid' => (string) $dqOlaCode['redirectUUID'], 'destination_url' => 'https://example.com/ola-new'], dqOptions());
+$dqLink = $GLOBALS['dqFake']['links'][strtolower((string) $dqOlaCode['shortCode'])];
+dqCheck($dqDid['success'] === true && $dqLink['destination'] === 'https://example.com/ola-new' && fetchRedirectRowByUuid((string) $dqOlaCode['redirectUUID'])['destinationURL'] === 'https://example.com/ola-new' && dqFakeSeen() === ['PUT urls/' . $dqOlaCode['shortCode']], 'O6: a new destination: Go2My.Link changed, then the row');
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'switch_off', 'uuid' => (string) $dqOlaCode['redirectUUID']], dqOptions());
+$dqLink = $GLOBALS['dqFake']['links'][strtolower((string) $dqOlaCode['shortCode'])];
+dqCheck($dqDid['success'] === true && str_contains($dqLink['destination'], '/unavailable/?code=') && dynamicQrPublicView(fetchRedirectRowByUuid((string) $dqOlaCode['redirectUUID']))['state'] === 'switched_off', 'O7: switched off: Go2My.Link points at /unavailable/');
+$dqPic = dqRenderPage($dqDbName, ['page' => 'account/qr-preview/index.php', 'token' => $dqOlaToken, 'get' => ['uuid' => $dqOlaPicUuid]]);
+dqCheck($dqPic['status'] === 404, 'O7: switched off: not even Ola gets the picture (only a working code\'s picture is given out)');
+$dqPicturesBefore = (int) dqRows('SELECT COUNT(*) AS `c` FROM `tblQRCodes`')[0]['c'];
+loadQRGenerationFunctions();
+$dqDrawn = dynamicQrDrawPicture(fetchRedirectRowByUuid((string) $dqOlaCode['redirectUUID']), buildCustomizationFromRequest(['format' => 'png']));
+dqCheck($dqDrawn['success'] === false && (int) dqRows('SELECT COUNT(*) AS `c` FROM `tblQRCodes`')[0]['c'] === $dqPicturesBefore, 'O7: the one picture step itself draws nothing for a switched-off code');
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers, 'token' => $dqOlaToken]);
+dqCheck(str_contains($dqPage['html'], '>Switched off<') && str_contains($dqPage['html'], 'Switch on') && !str_contains($dqPage['html'], 'Download PNG'), 'O7: the page says "Switched off", offers "Switch on", no download');
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'switch_on', 'uuid' => (string) $dqOlaCode['redirectUUID']], dqOptions());
+dqCheck($dqDid['success'] === true && $GLOBALS['dqFake']['links'][strtolower((string) $dqOlaCode['shortCode'])]['destination'] === 'https://example.com/ola-new', 'O7: switched on: back to its destination');
+
+// 🔐 O8. Someone else's code: the same answer as an unknown one, nothing sent.
+dqFakeModes([]);
+$dqDid = dynamicQrMemberAction($dqPia, ['action' => 'switch_off', 'uuid' => (string) $dqOlaCode['redirectUUID']], dqOptions());
+$dqDid2 = dynamicQrMemberAction($dqPia, ['action' => 'switch_off', 'uuid' => '6f1c2a54-3b9e-4c1d-8e2f-0a1b2c3d4e5f'], dqOptions());
+$dqDid3 = dynamicQrMemberAction($dqPia, ['action' => 'picture', 'uuid' => (string) $dqOlaCode['redirectUUID'], 'picture_format' => 'png'], dqOptions());
+dqCheck($dqDid['errorCode'] === 'NOT_FOUND' && $dqDid['text'] === $dqDid2['text'] && $dqDid3['errorCode'] === 'NOT_FOUND' && dqFakeSeen() === [] && dynamicQrPublicView(fetchRedirectRowByUuid((string) $dqOlaCode['redirectUUID']))['state'] === 'active', 'O8: Pia cannot switch off or redraw Ola\'s code: the same "could not be found" as an unknown code, nothing sent');
+
+// ⏳ O9. A code settled later gets its picture here.
+dqFakeModes(['loseCreate', 'lookupDown']);
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'create', 'destination_url' => 'https://example.com/ola-later', 'picture_format' => 'png'], dqOptions());
+$dqLater = fetchRedirectRowByUuid((string) $dqDid['uuid']);
+dqCheck($dqDid['success'] === false && $dqDid['errorCode'] === 'LINK_NOT_CONFIRMED' && is_array($dqLater) && $dqLater['syncState'] === 'pending' && $dqLater['qrID'] === null, 'O9: the answer was lost: "pending", no picture, the member is told it is checked again');
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers, 'token' => $dqOlaToken]);
+dqCheck(str_contains($dqPage['html'], '>Being set up<') && str_contains($dqPage['html'], 'Short address not ready yet') && str_contains($dqPage['html'], 'only while the code is working'), 'O9: the page says "Being set up", in plain words, with no picture');
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'picture', 'uuid' => (string) $dqLater['redirectUUID'], 'picture_format' => 'png'], dqOptions());
+dqCheck($dqDid['success'] === false && $dqDid['errorCode'] === 'DYNAMIC_CODE_NOT_ACTIVE', 'O9: no picture while it is not working');
+dqFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
+$dqTidy = dynamicQrTidyPendingRows(array_merge(dqOptions(), ['staleMinutes' => 0, 'commandLine' => false]));
+$dqLater = fetchRedirectRowByUuid((string) $dqLater['redirectUUID']);
+dqCheck($dqLater['syncState'] === 'active' && $dqLater['qrID'] === null, 'O9: the tidy step settled it: working, still no picture');
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'picture', 'uuid' => (string) $dqLater['redirectUUID'], 'picture_format' => 'svg'], dqOptions());
+$dqLater = fetchRedirectRowByUuid((string) $dqLater['redirectUUID']);
+$dqLaterPic = dqRows('SELECT `qrID`, `qrOutputFormat` FROM `tblQRCodes` WHERE `qrID` = ?', 'i', [(int) $dqLater['qrID']]);
+dqCheck($dqDid['success'] === true && $dqLater['qrID'] !== null && $dqLaterPic[0]['qrOutputFormat'] === 'svg', 'O9: "Make the picture": an SVG picture, linked to the code');
+$dqFirstPicId = (int) $dqLater['qrID'];
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'picture', 'uuid' => (string) $dqLater['redirectUUID'], 'picture_format' => 'pdf'], dqOptions());
+$dqLater = fetchRedirectRowByUuid((string) $dqLater['redirectUUID']);
+$dqOldPic = dqRows('SELECT `deletedAt` FROM `tblQRCodes` WHERE `qrID` = ?', 'i', [$dqFirstPicId]);
+dqCheck($dqDid['success'] === true && (int) $dqLater['qrID'] !== $dqFirstPicId && $dqOldPic[0]['deletedAt'] !== null, 'O9: a new picture (PDF) replaces it, and the earlier one is set aside');
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'picture', 'uuid' => (string) $dqLater['redirectUUID'], 'picture_format' => 'exe'], dqOptions());
+dqCheck($dqDid['success'] === false && $dqDid['errorCode'] === 'INVALID_FORMAT', 'O9: a format not offered is refused');
+
+// 🚫 O10. A suspended code: explained plainly, nothing can be changed or drawn.
+dqExec('UPDATE `tblQRRedirects` SET `suspendedAt` = UTC_TIMESTAMP(), `suspensionAppliedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?', 'i', [(int) $dqLater['redirectID']]);
+dqFakeModes([]);
+$dqDid  = dynamicQrMemberAction($dqOla, ['action' => 'destination', 'uuid' => (string) $dqLater['redirectUUID'], 'destination_url' => 'https://example.com/ola-around'], dqOptions());
+$dqDid2 = dynamicQrMemberAction($dqOla, ['action' => 'picture', 'uuid' => (string) $dqLater['redirectUUID'], 'picture_format' => 'png'], dqOptions());
+$dqDid3 = dynamicQrMemberAction($dqOla, ['action' => 'switch_on', 'uuid' => (string) $dqLater['redirectUUID']], dqOptions());
+dqCheck($dqDid['errorCode'] === 'REDIRECT_SUSPENDED' && $dqDid2['errorCode'] === 'REDIRECT_SUSPENDED' && $dqDid3['errorCode'] === 'REDIRECT_SUSPENDED' && dqFakeSeen() === [], 'O10: suspended: no change, no switch, no picture; nothing sent');
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers, 'token' => $dqOlaToken]);
+$dqArticle = substr($dqPage['html'], (int) strpos($dqPage['html'], 'id="code-' . $dqLater['redirectUUID'] . '"'), 4000);
+dqCheck(str_contains($dqArticle, '>Suspended<') && str_contains($dqArticle, 'We act on reports within one working day.') && !str_contains($dqArticle, 'ola-later') && !str_contains($dqArticle, 'name="action" value="destination"'), 'O10: the page says "Suspended" with the promise, hides the destination and offers no form');
+
+// 📊 O11. Scan totals (decision 0033): counted on request, never asked again within minutes.
+dqFakeModes([]);
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'scans'], dqOptions());
+$dqCounted = dqRows('SELECT `scanTotal`, `scanTotalAt` FROM `tblQRRedirects` WHERE `redirectID` = ?', 'i', [(int) $dqOlaCode['redirectID']])[0];
+dqCheck($dqDid['success'] === true && (int) $dqCounted['scanTotal'] === 5 && $dqCounted['scanTotalAt'] !== null && dqFakeSeen() === ['GET urls/' . $dqOlaCode['shortCode']], 'O11: "Update scan totals": Go2My.Link\'s total (5) is kept; the suspended code is not asked about');
+dqFakeModes([]);
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'scans'], dqOptions());
+dqCheck($dqDid['success'] === true && $dqDid['text'] === 'The scan totals are up to date.' && dqFakeSeen() === [], 'O11: pressed again at once: up to date, nothing sent');
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers, 'token' => $dqOlaToken]);
+dqCheck(str_contains($dqPage['html'], '5 scans in total, counted'), 'O11: the page shows "5 scans in total, counted ..."');
+dqExec('UPDATE `tblQRRedirects` SET `scanTotalAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR) WHERE `redirectID` = ?', 'i', [(int) $dqOlaCode['redirectID']]);
+dqFakeModes(['down']);
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'scans'], dqOptions());
+dqCheck($dqDid['success'] === false && $dqDid['errorCode'] === 'LINK_SERVICE_UNREACHABLE' && (int) dqRows('SELECT `scanTotal` FROM `tblQRRedirects` WHERE `redirectID` = ?', 'i', [(int) $dqOlaCode['redirectID']])[0]['scanTotal'] === 5, 'O11: Go2My.Link unreachable: told plainly, the last total kept');
+dynamicQrNoteScanTotal((int) $dqOlaCode['redirectID'], 12);
+dqCheck((int) dqRows('SELECT `scanTotal` FROM `tblQRRedirects` WHERE `redirectID` = ?', 'i', [(int) $dqOlaCode['redirectID']])[0]['scanTotal'] === 12, 'O11: the daily comparison\'s total is kept the same way (dynamicQrNoteScanTotal)');
+
+// 🛡️ O12. The real page refuses a post without the right form token.
+$dqBefore = fetchRedirectRowByUuid((string) $dqOlaCode['redirectUUID'])['destinationURL'];
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers, 'token' => $dqOlaToken, 'method' => 'POST', 'post' => ['csrf_token' => 'wrong', 'action' => 'switch_off', 'uuid' => (string) $dqOlaCode['redirectUUID']]]);
+dqCheck(str_contains($dqPage['html'], 'Your session has expired') && dynamicQrPublicView(fetchRedirectRowByUuid((string) $dqOlaCode['redirectUUID']))['state'] === 'active' && fetchRedirectRowByUuid((string) $dqOlaCode['redirectUUID'])['destinationURL'] === $dqBefore, 'O12: a wrong form token: refused, nothing changed');
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers, 'token' => $dqOlaToken, 'method' => 'POST', 'post' => ['csrf_token' => $dqCsrf, 'action' => 'switch_off', 'uuid' => '6f1c2a54-3b9e-4c1d-8e2f-0a1b2c3d4e5f']]);
+dqCheck(str_contains($dqPage['html'], 'That dynamic code could not be found.') && $dqPage['err'] === '', 'O12: the real page answers an unknown code plainly');
+
+// ⏸️ O13. Switched off while Ola has codes: shown read-only, nothing can be changed.
+dqSetting('dynamic_qr_enabled', '0');
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers, 'token' => $dqOlaToken]);
+dqCheck(str_contains($dqPage['html'], 'paused') && str_contains($dqPage['html'], (string) $dqOlaCode['shortCode']) && !str_contains($dqPage['html'], 'name="action" value="destination"') && !str_contains($dqPage['html'], 'id="dynamic-create-form"'), 'O13: switched off: her codes shown, "paused", no form');
+$dqDid = dynamicQrMemberAction($dqOla, ['action' => 'destination', 'uuid' => (string) $dqOlaCode['redirectUUID'], 'destination_url' => 'https://example.com/paused'], dqOptions());
+dqCheck($dqDid['errorCode'] === 'DYNAMIC_QR_UNAVAILABLE', 'O13: ...and a post is refused by the flow itself');
+$dqPage = dqRenderPage($dqDbName, ['page' => 'account/index.php', 'token' => $dqOlaToken]);
+dqCheck(str_contains($dqPage['html'], 'id="dynamic-codes-link"'), 'O13: the account page still links to her codes');
+dqSetting('dynamic_qr_enabled', '1');
+
+// 🔢 O14. At the limit: the form gives way to a plain reason.
+dqFakeModes([]);
+dynamicQrMemberAction($dqOla, ['action' => 'create', 'destination_url' => 'https://ola-three.example.org/', 'picture_format' => 'png'], dqOptions());
+$dqAvail = dynamicQrMemberAvailability($dqOla);
+$dqPage = dqRenderPage($dqDbName, ['page' => $dqMembers, 'token' => $dqOlaToken]);
+dqCheck($dqAvail['why'] === 'limit' && str_contains($dqPage['html'], '3 of 3 used') && str_contains($dqPage['html'], 'You have used all 3') && !str_contains($dqPage['html'], 'id="dynamic-create-form"'), 'O14: at 3 of 3 the page says so, with no form');
+$dqPage = dqRenderPage($dqDbName, ['page' => 'index.php', 'token' => $dqOlaToken]);
+dqCheck(str_contains($dqPage['html'], 'id="qr-dynamic-card"') && !str_contains($dqPage['html'], 'id="qr-dynamic-form"') && str_contains($dqPage['html'], 'See why on My dynamic codes'), 'O14: the generator points to the reason instead of a form');
 
 // ==============================================================================
 // M. Real HTTPS against the stand-in Go2My.Link server

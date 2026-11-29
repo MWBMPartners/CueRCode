@@ -570,15 +570,11 @@ function handleGenerateDynamic(array $inputData, array $customization, array $au
     }
 
     $codeRow = $outcome['row'];
-    $codeId  = (string) $codeRow['redirectUUID'];
 
-    // 🎫 Draw THIS code only, and take the permission back at once.
-    dynamicQrPayloadPermit('grant', $codeId);
-    try {
-        $result = generateQRCode('dynamic_url', ['redirect_uuid' => $codeId], $customization);
-    } finally {
-        dynamicQrPayloadPermit('revoke', $codeId);
-    }
+    // 🎫 Draw THIS code only (dynamicQrDrawPicture(): the permission is
+    //    granted for the drawing and taken back at once, and the picture is
+    //    linked to the code so the download gate can find it).
+    $result = dynamicQrDrawPicture($codeRow, $customization);
 
     if (!$result['success']) {
         // ✅ The code exists and works; only its picture failed. Its id and
@@ -591,8 +587,6 @@ function handleGenerateDynamic(array $inputData, array $customization, array $au
         );
         return; // @codeCoverageIgnore - errorResponse exits
     }
-
-    dynamicQrLinkImage((int) $codeRow['redirectID'], (string) $result['uuid']);
 
     if (isset($customization['format'])) {
         $format = strtolower(trim($customization['format']));

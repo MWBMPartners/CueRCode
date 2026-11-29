@@ -1517,6 +1517,18 @@ The connection sets `time_zone = '+00:00'`, so every `DATETIME` the database wri
 
 **Showing a stored time (#178, 2026-11-28):** use `siteFormatDatabaseTime($stored, 'j M Y')` (`fn_auth.php`, beside the rule above): it reads the value as UTC and writes it in the site's zone (PHP's, set from `site_timezone`; an unknown zone falls back to UTC; anything that is not a real stored date-time shows nothing). The "Saved", "Linked", "Created" and "Last used" dates on `/account/` use it; before, `date(..., strtotime(...))` showed the UTC wall time (with a Tokyo site, 23:30 UTC on 28 November read "28 Nov" instead of "29 Nov"). The admin screens have their own zone setting (`admin_display_timezone`, `adminFormatUtcForDisplay()`). `tests/test_account_ui.php` fails if the account page uses `strtotime()` again.
 
+## 🔗 Dynamic QR: the member screens (2026-11-29, WP4d #167)
+
+**Where things are.** The page is `public_html/account/dynamic-codes/index.php`; its engine is `_functions/fn_dynamic_qr_member.php` (`dynamicQrMemberAction()` for the form posts, `dynamicQrMemberListCodes()`, `dynamicQrMemberAvailability()`, `dynamicQrMemberStateFacts()` for the plain words, `dynamicQrDrawPictureForOwner()`, `dynamicQrRefreshScanTotals()`, `dynamicQrNoteScanTotal()`). The generator's option is a card in `public_html/index.php` (`$generatorDynamic`); the account page's link is `$showDynamicCodesLink`.
+
+**Rules.** The page never writes a code itself: create and change go through `createDynamicRedirectForOwner()` and `dynamicQrChangeForOwner()` (a source test checks it), so every API rule applies unchanged (owner first with the same 404, confirmed email, master switch, plan and limit under the per-person lock, destination and link-safety checks, suspended codes refused). Pictures are drawn only by `dynamicQrDrawPicture()` (`fn_api_redirects.php`), shared with POST `/generate`: a working code only, the payload permission granted and taken back in a `finally`, and an earlier picture set aside. `/account/qr-preview/` now uses `dynamicQrImageGate()` for any picture `dynamicQrPictureNeedsGate()` says is a dynamic code's. The CSRF token is checked before any action and the check fails closed.
+
+**Scan totals** (decision 0033) live in `scanTotal`/`scanTotalAt` (upgrade 0010). They are filled by the member's "Update scan totals" (25 at most, skipping those counted in the last `CUERCODE_DYNAMIC_SCAN_FRESH_MINUTES`, stopping at the first unanswered) and by the daily comparison (`dynamicQrCompareWithGo2MyLink()`). A page view never calls Go2My.Link, so the page is never slow when Go2My.Link is down. `hitCount` stays unused (lead choice L4).
+
+**Upgrade checks.** `dynamicQrUpgradeColumnsReady()` is the one helper for "have these columns been added yet"; new upgrades should use it rather than another copy of the 0008/0009 functions.
+
+**Tests.** `tests/test_dynamic_qr_member.php`; section O of `tests/integration/dynamic_qr_real_mysql.php` (child mode `--render-page` renders any real page as a signed-in member).
+
 ## 🧭 Destinations, Go2My.Link answers and the dynamic scope: lessons from round seven and the third Codex review (2026-11-28, #182, #166)
 
 - **Never run `FILTER_SANITIZE_URL` over a website name.** It deletes every non-English byte and every space, so `bücher.de` became `bcher.de` (someone else's site). `go2mylinkEncodeDestination()` now encodes and filters only the part after the name; `validateRedirectDestination()` step c2 refuses a name or port that `parse_url()` would read differently from what was typed (`parse_url('https://ex.com:8ä0/')` gives port 8).

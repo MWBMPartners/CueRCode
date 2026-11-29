@@ -69,6 +69,10 @@ if (!function_exists('dynamicQrSuspend')) {
 if (!function_exists('abuseReportCategories')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
 }
+// 📊 WP4d (#167): the comparison keeps each code's scan total for the member page.
+if (!function_exists('dynamicQrNoteScanTotal')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+}
 
 // ==============================================================================
 // 🔧 Constants
@@ -234,6 +238,8 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
             $actual     = (string) $lookup['data']['destinationUrl'];
             $difference = dynamicQrRemoteDifference(dynamicQrExpectedRemote($row, dynamicQrUnavailablePageUrl($siteUrl, $shortCode)), $lookup['data']);
             $summary['totals'][] = ['row' => $row, 'total' => (int) $lookup['data']['clickCount']];
+            // 📊 WP4d (#167): kept for "My dynamic codes" (decision 0033).
+            dynamicQrNoteScanTotal((int) $row['redirectID'], (int) $lookup['data']['clickCount']);
         }
 
         if ($difference !== '') {

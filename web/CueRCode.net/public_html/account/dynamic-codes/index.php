@@ -1,0 +1,486 @@
+<?php
+/**
+ * ==============================================================================
+ * 🔗 CueRCode - My dynamic codes (WP4d, #167)
+ * ==============================================================================
+ *
+ * Path: public_html/account/dynamic-codes/index.php
+ *
+ * The member's own page for dynamic QR codes: codes that print a short
+ * QRmy.Link address, whose destination can be changed after printing.
+ *
+ *   - make a code (also reached from the generator's "Dynamic (editable)
+ *     link" form), with a usage badge for the person's limit;
+ *   - the list of their codes: state in plain words (working, switched off,
+ *     suspended, being set up, waiting for our team), destination, total
+ *     scans (decision 0033), picture preview and download;
+ *   - change the destination, switch off and on;
+ *   - make the picture of a code that was settled later (or a new one in
+ *     another format);
+ *   - update the scan totals from Go2My.Link.
+ *
+ * Works WITHOUT JavaScript: every action is a plain <form method="POST">,
+ * checked against the CSRF token, and carried out by dynamicQrMemberAction()
+ * (fn_dynamic_qr_member.php), which uses the SAME flows as the JSON API. The
+ * answer is shown on this same page (role="status" or role="alert").
+ *
+ * While the feature is switched off (dynamic_qr_enabled), the page says so
+ * plainly: a member with no codes is told they are not available yet, and a
+ * member who has codes sees them read-only (nothing can be changed).
+ *
+ * OWN-SCOPED: every action uses the signed-in account's own userID; another
+ * person's code is answered exactly like an unknown one.
+ *
+ * @package     CueRCode
+ * @subpackage  Pages / Account
+ * @copyright   2025–2026 MWBM Partners Ltd
+ * @version     1.0.0
+ * @since       2026-11-29 (WP4d, #167)
+ * @see         _functions/fn_dynamic_qr_member.php - the engine
+ * @see         _functions/fn_api_redirects.php     - the flows (create, change, picture)
+ * @see         docs/decisions/0031, 0033, 0045
+ */
+
+// ==============================================================================
+// 🚀 Load Application Bootstrap and the dynamic-code engine
+// ==============================================================================
+require_once __DIR__ . '/../../../_includes/bootstrap.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php';
+// 📣 The abuse mailbox and the takedown promise, shown with a suspended code.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_takedown.php';
+
+// ==============================================================================
+// 🛡️ Signed in, or off to the sign-in page
+// ==============================================================================
+$dynamicPageUser = null;
+if (function_exists('currentUser')) {
+    $dynamicPageUser = currentUser();
+}
+if ($dynamicPageUser === null) {
+    header('Location: /login/?next=' . rawurlencode('/account/dynamic-codes/'));
+    exit;
+}
+$dynamicPageUserId = (int) $dynamicPageUser['userID'];
+
+// ==============================================================================
+// 📮 A form post (no JavaScript needed)
+// ==============================================================================
+$dynamicPageMessage = null; // ['success' => bool, 'text' => string, 'uuid' => string]
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    $dynamicPageToken = '';
+    if (isset($_POST['csrf_token']) && is_string($_POST['csrf_token'])) {
+        $dynamicPageToken = $_POST['csrf_token'];
+    }
+
+    // 🛡️ Fails closed: no CSRF check available means no action.
+    if (!function_exists('validateCSRFToken') || !validateCSRFToken($dynamicPageToken)) {
+        $dynamicPageMessage = ['success' => false, 'text' => 'Your session has expired. Please reload the page and try again.', 'uuid' => ''];
+    } else {
+        $dynamicPageMessage = dynamicQrMemberAction($dynamicPageUserId, $_POST);
+    }
+}
+
+// ==============================================================================
+// 📚 What to show
+// ==============================================================================
+$dynamicAvailability = dynamicQrMemberAvailability($dynamicPageUserId);
+$dynamicPromise      = dynamicQrTakedownPromise();
+$dynamicMailbox      = dynamicQrAbuseMailbox();
+$dynamicUpgradeUrl   = '/pricing';
+if (function_exists('resolveUpgradeUrl')) {
+    $dynamicUpgradeUrl = resolveUpgradeUrl();
+}
+
+// 📄 ?page=N (a whole number from 1; anything else is page 1).
+$dynamicPageNumberAsked = 1;
+if (isset($_GET['page']) && is_string($_GET['page']) && preg_match('/^[1-9][0-9]{0,5}$/', $_GET['page']) === 1) {
+    $dynamicPageNumberAsked = (int) $_GET['page'];
+}
+$dynamicPaging = [
+    'page'     => $dynamicPageNumberAsked,
+    'per_page' => CUERCODE_DYNAMIC_MEMBER_PAGE_SIZE,
+    'offset'   => ($dynamicPageNumberAsked - 1) * CUERCODE_DYNAMIC_MEMBER_PAGE_SIZE,
+];
+
+$dynamicCodes = dynamicQrMemberListCodes($dynamicPageUserId, $dynamicPaging['per_page'], $dynamicPaging['offset']);
+$dynamicListReadable = ($dynamicCodes !== null);
+if ($dynamicCodes === null) {
+    $dynamicCodes = [];
+}
+
+$dynamicHeld = 0;
+if ($dynamicAvailability['held'] !== null) {
+    $dynamicHeld = (int) $dynamicAvailability['held'];
+}
+$dynamicPages = 1;
+if ($dynamicHeld > 0) {
+    $dynamicPages = (int) ceil($dynamicHeld / $dynamicPaging['per_page']);
+}
+
+// 🔢 "2 of 3 used" (or "2 used, no limit").
+$dynamicLimitText = $dynamicHeld . ' of ' . (int) $dynamicAvailability['limit'] . ' used';
+if ((int) $dynamicAvailability['limit'] === -1) {
+    $dynamicLimitText = $dynamicHeld . ' used (no limit)';
+}
+
+// 🧭 Does any listed code have a scan total to ask Go2My.Link about?
+$dynamicAnyCountable = false;
+foreach ($dynamicCodes as $dynamicCodeRow) {
+    if ((string) $dynamicCodeRow['syncState'] === 'active' && !dynamicQrRowIsSuspended($dynamicCodeRow)) {
+        $dynamicAnyCountable = true;
+    }
+}
+
+$dynamicShowPage = ($dynamicAvailability['switchOn'] || $dynamicHeld > 0);
+
+// 🗨️ A message about one listed code is shown inside that code's box; any
+//    other message (none, or about a code not on this page - unknown, someone
+//    else's, or on another page) is shown at the top, so it is never lost.
+$dynamicMessageAtTop = ($dynamicPageMessage !== null);
+if ($dynamicPageMessage !== null && $dynamicPageMessage['uuid'] !== '') {
+    foreach ($dynamicCodes as $dynamicCodeRow) {
+        if ((string) $dynamicCodeRow['redirectUUID'] === $dynamicPageMessage['uuid']) {
+            $dynamicMessageAtTop = false;
+        }
+    }
+}
+
+// ==============================================================================
+// ⚙️ Page Variables
+// ==============================================================================
+$pageTitle       = 'My dynamic codes';
+$pageDescription = 'Make dynamic QR codes whose destination you can change after printing, and manage the ones you have.';
+$pageNoIndex     = true; // 🚫 Keep out of search results (#137)
+$bodyClass       = 'page-account page-dynamic-codes';
+$pageCSS         = [];
+$pageJS          = [];
+
+require_once CUERCODE_INCLUDES_DIR . 'header.php';
+
+/**
+ * 🧾 Echo a message box (role="status" for good news, role="alert" otherwise).
+ *
+ * @param array{success: bool, text: string} $message
+ * @param string                             $id
+ * @return void
+ */
+function dynamicPageMessageBox(array $message, string $id): void
+{
+    $class = 'alert-danger';
+    $role  = 'alert';
+    $icon  = 'fa-triangle-exclamation';
+    if ($message['success'] === true) {
+        $class = 'alert-success';
+        $role  = 'status';
+        $icon  = 'fa-circle-check';
+    }
+    echo '<div class="alert ' . $class . '" role="' . $role . '" id="' . htmlspecialchars($id, ENT_QUOTES, 'UTF-8') . '">';
+    echo '<i class="fa-solid ' . $icon . ' me-1" aria-hidden="true"></i> ';
+    echo htmlspecialchars((string) $message['text'], ENT_QUOTES, 'UTF-8');
+    echo '</div>';
+}
+?>
+
+    <section class="py-4">
+        <div class="container">
+            <nav aria-label="Breadcrumb" class="mb-2">
+                <ol class="breadcrumb mb-0">
+                    <li class="breadcrumb-item"><a href="/account/">My account</a></li>
+                    <li class="breadcrumb-item active" aria-current="page">Dynamic codes</li>
+                </ol>
+            </nav>
+
+            <h1 class="h3 fw-bold mb-2">My dynamic codes</h1>
+            <p class="text-body-secondary mb-4">
+                A dynamic QR code prints a short address. You can change where that address sends people
+                whenever you like, without printing the code again.
+            </p>
+
+            <?php
+            // 🗨️ The answer to a form post that is not about one listed code.
+            if ($dynamicMessageAtTop) {
+                dynamicPageMessageBox($dynamicPageMessage, 'dynamic-page-message');
+            }
+            ?>
+
+            <?php if (!$dynamicShowPage) { ?>
+            <?php /* 🚧 Switched off, and nothing of theirs to show: clearly not available. */ ?>
+            <div class="card shadow-sm mb-4" id="dynamic-unavailable">
+                <div class="card-body">
+                    <h2 class="h5"><i class="fa-solid fa-clock me-2" aria-hidden="true"></i>Not available yet</h2>
+                    <p class="mb-3">
+                        Dynamic codes are not available yet. When they are, you will be able to make them here.
+                        Until then, the generator makes ordinary QR codes, which always lead to the address printed in them.
+                    </p>
+                    <a href="/" class="btn btn-primary"><i class="fa-solid fa-qrcode me-1" aria-hidden="true"></i> Go to the generator</a>
+                </div>
+            </div>
+            <?php } else { ?>
+
+            <?php if (!$dynamicAvailability['switchOn']) { ?>
+            <div class="alert alert-warning" role="status" id="dynamic-paused">
+                <i class="fa-solid fa-pause me-1" aria-hidden="true"></i>
+                Changes to dynamic codes are paused just now. Your codes keep working as they are, but they
+                cannot be changed, switched off or on, or given a new picture until we switch them back on.
+            </div>
+            <?php } ?>
+
+            <?php /* ================================================================
+                 ➕ Make a dynamic code
+                 ================================================================ */ ?>
+            <div class="card shadow-sm mb-4" id="dynamic-create">
+                <div class="card-header bg-transparent d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <h2 class="h5 mb-0"><i class="fa-solid fa-plus me-2" aria-hidden="true"></i>Make a dynamic code</h2>
+                    <span class="badge text-bg-secondary" id="dynamic-usage-badge"><?php echo htmlspecialchars($dynamicLimitText, ENT_QUOTES, 'UTF-8'); ?></span>
+                </div>
+                <div class="card-body">
+                    <?php if ($dynamicAvailability['mayCreate']) { ?>
+                    <form method="POST" action="/account/dynamic-codes/" class="row g-3" id="dynamic-create-form">
+                        <?php echo csrfField(); ?>
+                        <input type="hidden" name="action" value="create">
+                        <div class="col-md-8">
+                            <label for="dynamic-create-destination" class="form-label">Where should the code send people?</label>
+                            <input type="url" class="form-control" id="dynamic-create-destination" name="destination_url"
+                                   required maxlength="2048" inputmode="url" autocomplete="url"
+                                   placeholder="https://example.com/menu" aria-describedby="dynamic-create-destination-help">
+                            <div class="form-text" id="dynamic-create-destination-help">
+                                A full web address starting with https://. You can change it later.
+                                Other short-link services are not allowed as a destination.
+                            </div>
+                        </div>
+                        <div class="col-md-4">
+                            <label for="dynamic-create-format" class="form-label">Picture format</label>
+                            <select class="form-select" id="dynamic-create-format" name="picture_format">
+                                <option value="png">PNG (for screens and most printing)</option>
+                                <option value="svg">SVG (sharp at any size)</option>
+                                <option value="pdf">PDF (ready to print)</option>
+                            </select>
+                        </div>
+                        <div class="col-12">
+                            <button type="submit" class="btn btn-primary" id="dynamic-create-btn">
+                                <i class="fa-solid fa-link me-1" aria-hidden="true"></i> Make the code
+                            </button>
+                        </div>
+                    </form>
+                    <?php } elseif ($dynamicAvailability['why'] === 'off') { ?>
+                    <p class="mb-0" id="dynamic-create-why">New dynamic codes cannot be made just now. Please try again later.</p>
+                    <?php } elseif ($dynamicAvailability['why'] === 'plan') { ?>
+                    <p class="mb-2" id="dynamic-create-why">Dynamic codes are not included in your plan.</p>
+                    <a href="<?php echo htmlspecialchars($dynamicUpgradeUrl, ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-sm btn-outline-primary">See plans</a>
+                    <?php } elseif ($dynamicAvailability['why'] === 'email') { ?>
+                    <p class="mb-2" id="dynamic-create-why">Dynamic codes need a confirmed email address. Confirm yours, then come back here.</p>
+                    <a href="/resend-verification/" class="btn btn-sm btn-outline-primary">Send the confirmation email again</a>
+                    <?php } elseif ($dynamicAvailability['why'] === 'limit') { ?>
+                    <p class="mb-0" id="dynamic-create-why">
+                        You have used all <?php echo (int) $dynamicAvailability['limit']; ?> of your dynamic codes. Switched-off codes
+                        still count. You can change the destination of a code you already have instead<?php if ($dynamicMailbox !== '') { ?>,
+                        or ask us for more at <a href="mailto:<?php echo htmlspecialchars($dynamicMailbox, ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($dynamicMailbox, ENT_QUOTES, 'UTF-8'); ?></a><?php } ?>.
+                    </p>
+                    <?php } else { ?>
+                    <p class="mb-0" id="dynamic-create-why">Your dynamic codes could not be read just now. Please reload the page in a moment.</p>
+                    <?php } ?>
+                </div>
+            </div>
+
+            <?php /* ================================================================
+                 🗂️ Your codes
+                 ================================================================ */ ?>
+            <div class="card shadow-sm mb-4" id="dynamic-list">
+                <div class="card-header bg-transparent d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <h2 class="h5 mb-0"><i class="fa-solid fa-layer-group me-2" aria-hidden="true"></i>Your dynamic codes</h2>
+                    <?php if ($dynamicAvailability['switchOn'] && $dynamicAnyCountable) { ?>
+                    <form method="POST" action="/account/dynamic-codes/" id="dynamic-scans-form">
+                        <?php echo csrfField(); ?>
+                        <input type="hidden" name="action" value="scans">
+                        <button type="submit" class="btn btn-sm btn-outline-secondary">
+                            <i class="fa-solid fa-arrows-rotate me-1" aria-hidden="true"></i> Update scan totals
+                        </button>
+                    </form>
+                    <?php } ?>
+                </div>
+                <div class="card-body">
+                    <?php if (!$dynamicListReadable) { ?>
+                    <p class="mb-0" role="alert">Your dynamic codes could not be read just now. Please reload the page in a moment.</p>
+                    <?php } elseif ($dynamicCodes === []) { ?>
+                    <div class="text-center py-4" id="dynamic-list-empty">
+                        <p class="mb-3"><i class="fa-solid fa-link fa-3x text-cuercode-primary opacity-75" aria-hidden="true"></i></p>
+                        <p class="fw-semibold mb-1">You have no dynamic codes yet.</p>
+                        <p class="text-body-secondary mb-0">Codes you make above are listed here.</p>
+                    </div>
+                    <?php } else { ?>
+                    <div class="d-flex flex-column gap-3">
+                        <?php foreach ($dynamicCodes as $dynamicCode) { ?>
+                        <?php
+                        $codeUuid  = (string) $dynamicCode['redirectUUID'];
+                        $codeView  = dynamicQrPublicView($dynamicCode);
+                        $codeFacts = dynamicQrMemberStateFacts($dynamicCode, $dynamicPromise, $dynamicMailbox);
+                        $codeTitle = 'Short address not ready yet';
+                        if (is_string($codeView['short_url'])) {
+                            $codeTitle = $codeView['short_url'];
+                        }
+                        $codeIdPart = 'code-' . $codeUuid;
+                        $codeCanAct = ($dynamicAvailability['switchOn'] && $dynamicAvailability['emailOk']);
+                        $codePicture = '';
+                        if (isset($dynamicCode['pictureUUID']) && is_string($dynamicCode['pictureUUID'])) {
+                            $codePicture = $dynamicCode['pictureUUID'];
+                        }
+                        $codePictureFormat = '';
+                        if (isset($dynamicCode['pictureFormat']) && is_string($dynamicCode['pictureFormat'])) {
+                            $codePictureFormat = strtolower($dynamicCode['pictureFormat']);
+                        }
+                        ?>
+                        <article class="border rounded p-3" id="<?php echo htmlspecialchars($codeIdPart, ENT_QUOTES, 'UTF-8'); ?>" aria-labelledby="<?php echo htmlspecialchars($codeIdPart . '-title', ENT_QUOTES, 'UTF-8'); ?>">
+                            <?php
+                            if ($dynamicPageMessage !== null && $dynamicPageMessage['uuid'] === $codeUuid) {
+                                dynamicPageMessageBox($dynamicPageMessage, $codeIdPart . '-message');
+                            }
+                            ?>
+                            <div class="row g-3">
+                                <div class="col-md-8">
+                                    <h3 class="h6 fw-bold mb-1 text-break" id="<?php echo htmlspecialchars($codeIdPart . '-title', ENT_QUOTES, 'UTF-8'); ?>">
+                                        <?php echo htmlspecialchars($codeTitle, ENT_QUOTES, 'UTF-8'); ?>
+                                    </h3>
+                                    <p class="mb-2">
+                                        <span class="badge <?php echo htmlspecialchars($codeFacts['badge'], ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($codeFacts['label'], ENT_QUOTES, 'UTF-8'); ?></span>
+                                    </p>
+                                    <p class="small mb-2"><?php echo htmlspecialchars($codeFacts['explanation'], ENT_QUOTES, 'UTF-8'); ?></p>
+                                    <?php if ($codeFacts['state'] !== 'suspended' && (string) $dynamicCode['destinationURL'] !== '') { ?>
+                                    <p class="small mb-1 text-break">
+                                        <span class="fw-semibold">Destination:</span>
+                                        <?php echo htmlspecialchars((string) $dynamicCode['destinationURL'], ENT_QUOTES, 'UTF-8'); ?>
+                                    </p>
+                                    <?php } ?>
+                                    <p class="small text-body-secondary mb-1">
+                                        Made <?php echo htmlspecialchars(siteFormatDatabaseTime((string) $dynamicCode['createdAt'], 'j M Y'), ENT_QUOTES, 'UTF-8'); ?>
+                                        <?php if (is_string($dynamicCode['destinationUpdatedAt']) && $dynamicCode['destinationUpdatedAt'] !== '') { ?>
+                                        &middot; destination last changed <?php echo htmlspecialchars(siteFormatDatabaseTime($dynamicCode['destinationUpdatedAt'], 'j M Y'), ENT_QUOTES, 'UTF-8'); ?>
+                                        <?php } ?>
+                                    </p>
+                                    <?php if ($codeFacts['state'] === 'active' || $codeFacts['state'] === 'switched_off') { ?>
+                                    <p class="small mb-0">
+                                        <span class="fw-semibold">Scans:</span>
+                                        <?php echo htmlspecialchars(dynamicQrMemberScanText($dynamicCode), ENT_QUOTES, 'UTF-8'); ?>
+                                    </p>
+                                    <?php } ?>
+                                </div>
+
+                                <div class="col-md-4">
+                                    <?php if ($codeFacts['mayPicture'] && $codePicture !== '') { ?>
+                                    <?php if ($codePictureFormat === 'pdf') { ?>
+                                    <p class="mb-2"><i class="fa-solid fa-file-pdf fa-2x" aria-hidden="true"></i> <span class="small">PDF picture</span></p>
+                                    <?php } else { ?>
+                                    <img src="/account/qr-preview/?uuid=<?php echo urlencode($codePicture); ?>"
+                                         alt="QR code picture for <?php echo htmlspecialchars($codeTitle, ENT_QUOTES, 'UTF-8'); ?>"
+                                         class="img-fluid mb-2 d-block dynamic-code-preview" width="140" height="140" loading="lazy">
+                                    <?php } ?>
+                                    <a class="btn btn-sm btn-outline-primary mb-2"
+                                       href="/account/qr-preview/?uuid=<?php echo urlencode($codePicture); ?>&amp;download=1">
+                                        <i class="fa-solid fa-download me-1" aria-hidden="true"></i> Download <?php echo htmlspecialchars(strtoupper($codePictureFormat), ENT_QUOTES, 'UTF-8'); ?>
+                                    </a>
+                                    <?php } elseif ($codeFacts['mayPicture']) { ?>
+                                    <p class="small mb-2">This code has no picture yet.</p>
+                                    <?php } else { ?>
+                                    <p class="small text-body-secondary mb-2">The picture can be downloaded only while the code is working.</p>
+                                    <?php } ?>
+
+                                    <?php if ($codeFacts['mayPicture'] && $codeCanAct) { ?>
+                                    <form method="POST" action="/account/dynamic-codes/#<?php echo htmlspecialchars($codeIdPart, ENT_QUOTES, 'UTF-8'); ?>" class="d-flex flex-wrap gap-2 align-items-end">
+                                        <?php echo csrfField(); ?>
+                                        <input type="hidden" name="action" value="picture">
+                                        <input type="hidden" name="uuid" value="<?php echo htmlspecialchars($codeUuid, ENT_QUOTES, 'UTF-8'); ?>">
+                                        <div>
+                                            <label for="<?php echo htmlspecialchars($codeIdPart . '-format', ENT_QUOTES, 'UTF-8'); ?>" class="form-label small mb-1">Format</label>
+                                            <select class="form-select form-select-sm" id="<?php echo htmlspecialchars($codeIdPart . '-format', ENT_QUOTES, 'UTF-8'); ?>" name="picture_format">
+                                                <option value="png">PNG</option>
+                                                <option value="svg">SVG</option>
+                                                <option value="pdf">PDF</option>
+                                            </select>
+                                        </div>
+                                        <button type="submit" class="btn btn-sm btn-outline-secondary">
+                                            <i class="fa-solid fa-image me-1" aria-hidden="true"></i>
+                                            <?php if ($codePicture === '') { ?>Make the picture<?php } else { ?>Make a new picture<?php } ?>
+                                        </button>
+                                    </form>
+                                    <?php } ?>
+                                </div>
+                            </div>
+
+                            <?php if ($codeFacts['mayChange'] && $codeCanAct) { ?>
+                            <hr>
+                            <div class="row g-3 align-items-end">
+                                <div class="col-lg-8">
+                                    <form method="POST" action="/account/dynamic-codes/#<?php echo htmlspecialchars($codeIdPart, ENT_QUOTES, 'UTF-8'); ?>" class="row g-2 align-items-end">
+                                        <?php echo csrfField(); ?>
+                                        <input type="hidden" name="action" value="destination">
+                                        <input type="hidden" name="uuid" value="<?php echo htmlspecialchars($codeUuid, ENT_QUOTES, 'UTF-8'); ?>">
+                                        <div class="col-sm-8">
+                                            <label for="<?php echo htmlspecialchars($codeIdPart . '-destination', ENT_QUOTES, 'UTF-8'); ?>" class="form-label small mb-1">New destination</label>
+                                            <input type="url" class="form-control form-control-sm" id="<?php echo htmlspecialchars($codeIdPart . '-destination', ENT_QUOTES, 'UTF-8'); ?>"
+                                                   name="destination_url" required maxlength="2048" inputmode="url"
+                                                   value="<?php echo htmlspecialchars((string) $dynamicCode['destinationURL'], ENT_QUOTES, 'UTF-8'); ?>">
+                                        </div>
+                                        <div class="col-sm-4">
+                                            <button type="submit" class="btn btn-sm btn-primary w-100">
+                                                <i class="fa-solid fa-floppy-disk me-1" aria-hidden="true"></i> Change destination
+                                            </button>
+                                        </div>
+                                    </form>
+                                </div>
+                                <div class="col-lg-4">
+                                    <form method="POST" action="/account/dynamic-codes/#<?php echo htmlspecialchars($codeIdPart, ENT_QUOTES, 'UTF-8'); ?>">
+                                        <?php echo csrfField(); ?>
+                                        <input type="hidden" name="uuid" value="<?php echo htmlspecialchars($codeUuid, ENT_QUOTES, 'UTF-8'); ?>">
+                                        <?php if ($codeFacts['state'] === 'active') { ?>
+                                        <input type="hidden" name="action" value="switch_off">
+                                        <button type="submit" class="btn btn-sm btn-outline-danger w-100">
+                                            <i class="fa-solid fa-power-off me-1" aria-hidden="true"></i> Switch off
+                                        </button>
+                                        <?php } else { ?>
+                                        <input type="hidden" name="action" value="switch_on">
+                                        <button type="submit" class="btn btn-sm btn-outline-success w-100">
+                                            <i class="fa-solid fa-power-off me-1" aria-hidden="true"></i> Switch on
+                                        </button>
+                                        <?php } ?>
+                                    </form>
+                                </div>
+                            </div>
+                            <?php } ?>
+                        </article>
+                        <?php } ?>
+                    </div>
+
+                    <?php if ($dynamicPages > 1) { ?>
+                    <nav aria-label="Dynamic codes pages" class="mt-3">
+                        <ul class="pagination justify-content-center flex-wrap">
+                            <?php for ($dynamicPageNumber = 1; $dynamicPageNumber <= $dynamicPages; $dynamicPageNumber++) { ?>
+                            <?php
+                            $dynamicPageItemClass = 'page-item';
+                            $dynamicPageCurrent   = '';
+                            if ($dynamicPageNumber === (int) $dynamicPaging['page']) {
+                                $dynamicPageItemClass = 'page-item active';
+                                $dynamicPageCurrent   = ' aria-current="page"';
+                            }
+                            ?>
+                            <li class="<?php echo $dynamicPageItemClass; ?>">
+                                <a class="page-link" href="/account/dynamic-codes/?page=<?php echo (int) $dynamicPageNumber; ?>#dynamic-list"<?php echo $dynamicPageCurrent; ?>><?php echo (int) $dynamicPageNumber; ?></a>
+                            </li>
+                            <?php } ?>
+                        </ul>
+                    </nav>
+                    <?php } ?>
+                    <?php } ?>
+                </div>
+            </div>
+
+            <p class="small text-body-secondary">
+                Scans are counted by Go2My.Link, the link service that answers the short address. Only the total
+                for each code is shown. See our <a href="/privacy#link-safety">Privacy Policy</a> for what is recorded
+                when a code is scanned, and our <a href="/terms#reporting">Terms</a> for how codes are kept safe.
+            </p>
+            <?php } ?>
+        </div>
+    </section>
+
+<?php
+require_once CUERCODE_INCLUDES_DIR . 'footer.php';

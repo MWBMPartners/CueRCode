@@ -688,6 +688,71 @@ function dynamicQrLinkImage(int $redirectId, string $qrUuid): bool
     return true;
 }
 
+/**
+ * 🎨 Draw the picture of ONE working code and link it to the code (WP4c,
+ *    #166; WP4d, #167). The one place a dynamic code's picture is drawn, used
+ *    by POST /generate (handleGenerateDynamic()) and by the member page
+ *    "My dynamic codes" (a picture for a code settled later, or a new one).
+ *
+ *   - Only a code whose row may be printed (dynamicQrRowIsPrintable(): "active",
+ *     switched on, not suspended) is drawn; anything else draws nothing.
+ *   - Permission to draw this one code is granted for the drawing and taken
+ *     back straight after (dynamicQrPayloadPermit()), so the payload builder
+ *     never prints a code from typed-in details.
+ *   - On success the new picture is linked to the code (so the download gate
+ *     can find it) and the code's earlier picture, if any, is set aside
+ *     (soft-deleted: nothing could give it out any more anyway).
+ *
+ * The caller has already checked who is asking (owner, signed in).
+ *
+ * @param array<string, mixed> $codeRow       The code (tblQRRedirects row)
+ * @param array<string, mixed> $customization Already built and checked
+ * @return array{success: bool, uuid?: string, data?: string, mimeType?: string, error?: string} generateQRCode()'s answer
+ */
+function dynamicQrDrawPicture(array $codeRow, array $customization): array
+{
+    if (!dynamicQrRowIsPrintable($codeRow) || !function_exists('generateQRCode')) {
+        return ['success' => false, 'error' => 'This dynamic code is not working just now, so its picture cannot be made.'];
+    }
+
+    $codeId = (string) $codeRow['redirectUUID'];
+
+    // 🎫 Draw THIS code only, and take the permission back at once.
+    dynamicQrPayloadPermit('grant', $codeId);
+    try {
+        $result = generateQRCode('dynamic_url', ['redirect_uuid' => $codeId], $customization);
+    } finally {
+        dynamicQrPayloadPermit('revoke', $codeId);
+    }
+
+    if ($result['success'] !== true) {
+        return $result;
+    }
+
+    $oldPictureId = null;
+    if (isset($codeRow['qrID']) && $codeRow['qrID'] !== null) {
+        $oldPictureId = (int) $codeRow['qrID'];
+    }
+
+    if (dynamicQrLinkImage((int) $codeRow['redirectID'], (string) $result['uuid']) && $oldPictureId !== null) {
+        // 🧹 The earlier picture is no longer linked; set it aside.
+        try {
+            $retire = dbQuery(
+                'UPDATE `tblQRCodes` SET `deletedAt` = NOW() WHERE `qrID` = ? AND `qrUUID` <> ? AND `deletedAt` IS NULL',
+                'is',
+                [$oldPictureId, (string) $result['uuid']]
+            );
+            $retire->close();
+        } catch (\Throwable $e) {
+            if (function_exists('logError')) {
+                logError('warning', 'An earlier dynamic code picture could not be set aside', 'redirectID: ' . (int) $codeRow['redirectID'] . ' | ' . get_class($e));
+            }
+        }
+    }
+
+    return $result;
+}
+
 // ==============================================================================
 // 🛡️ The link-safety answer on the row (WP4e, #168; upgrade 0008)
 // ==============================================================================

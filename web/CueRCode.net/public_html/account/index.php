@@ -76,6 +76,7 @@ $accountFunctionFiles = [
     'fn_api_qrcodes.php',
     'fn_api_account.php',
     'fn_api_keys.php',
+    'fn_dynamic_qr_member.php', // 🔗 WP4d (#167): the "Dynamic codes" link below
 ];
 
 foreach ($accountFunctionFiles as $accountFile) {
@@ -503,6 +504,18 @@ $apiKeysActiveCount = function_exists('countActiveApiKeysForUser') ? countActive
 $atApiKeysCap       = ($apiKeysLimit !== -1 && $apiKeysActiveCount >= $apiKeysLimit);
 $userApiKeys        = function_exists('listApiKeysForUser') ? listApiKeysForUser($currentUserId) : [];
 
+// 🔗 WP4d (#167): dynamic codes. The "Dynamic codes" link is shown only while
+//    the feature is switched on, or when this member already has codes (so
+//    they can always reach them); otherwise it is hidden.
+$dynamicCodesHeld = null;
+$showDynamicCodesLink = false;
+if (function_exists('dynamicQrCountHeldCodes')) {
+    $dynamicCodesHeld = dynamicQrCountHeldCodes($currentUserId);
+    if (dynamicQrMasterSwitchOn() || ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0)) {
+        $showDynamicCodesLink = true;
+    }
+}
+
 // ==============================================================================
 // 📚 Saved codes library (server-rendered page 1 / ?page=N - no-JS friendly)
 // ==============================================================================
@@ -618,6 +631,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                 <ul class="nav nav-pills">
                     <li class="nav-item"><a class="nav-link" href="#profile-section">Profile</a></li>
                     <li class="nav-item"><a class="nav-link" href="#library-section">Saved codes</a></li>
+                    <?php if ($showDynamicCodesLink) { ?>
+                    <li class="nav-item"><a class="nav-link" href="/account/dynamic-codes/" id="dynamic-codes-link">Dynamic codes</a></li>
+                    <?php } ?>
                     <li class="nav-item"><a class="nav-link" href="#security-section">Security</a></li>
                     <li class="nav-item"><a class="nav-link" href="#sso-section">Linked accounts</a></li>
                     <li class="nav-item"><a class="nav-link" href="#api-keys-section">API keys</a></li>

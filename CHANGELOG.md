@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Member screens for dynamic codes: "My dynamic codes" and the generator option (WP4d, #167, 2026-11-29)
+
+Dynamic codes stay switched off by default and Go2My.Link is not live, so no visitor can see these yet. Database upgrade **0010** is needed (two columns on `tblQRRedirects`: `scanTotal`, `scanTotalAt`).
+
+- **A new page, `/account/dynamic-codes/`** ("My dynamic codes"): make a code (destination and picture format, with an "X of Y used" badge), see each code's short address, destination, state and total scans, download its picture, change its destination, and switch it off and on. Every action is a plain form, so it works without JavaScript; there are no tables; it follows the site's light and dark themes.
+- **Each state is explained in plain words**: Working, Switched off, Suspended (with the takedown promise and where to write; the destination is not shown), Being set up (the create answer was lost and is checked again every few minutes) and Waiting for our team (held). The badge always carries the word, so colour is never the only sign.
+- **A picture for a code settled later**: a code finished by the cron tidy step has no picture; "Make the picture" draws one (PNG, SVG or PDF), and "Make a new picture" replaces it (the earlier picture is set aside). Only a working code is ever drawn.
+- **Total scans only (decision 0033)**: kept on the code from Go2My.Link's count, refreshed by "Update scan totals" (at most 25 codes, none counted in the last 5 minutes, stopping at the first that Go2My.Link cannot answer) and by the daily comparison, which already looks every code up.
+- **The generator** offers "Dynamic (editable) link" to a signed-in member while the feature is on (a short form posting to the new page, or a link to the reason when no code can be made). **The account page** links to "Dynamic codes" only while the feature is on or the member already has codes.
+- **While the feature is off**, the page says "Not available yet" to a member with no codes, and shows a member's existing codes read-only, with a "paused" notice.
+- **Every action goes through the API's own flows** (`createDynamicRedirectForOwner()`, `dynamicQrChangeForOwner()`), so the page can never do what the API refuses. POST `/api/v1/generate` and the page now draw pictures through one step, `dynamicQrDrawPicture()`.
+- **Fixed on the way: `/account/qr-preview/` now applies the dynamic-picture gate** (the owner only, only while the code is working), the same as `GET /api/v1/download/{uuid}`. Before, it used the saved-code rule only; dynamic pictures have no owner on the picture row, so it refused them all, but the rule "only a working code's picture is given out, by any route" was not stated there.
+- Tests: `tests/test_dynamic_qr_member.php` (59) and section O of `tests/integration/dynamic_qr_real_mysql.php` (the real pages rendered in child processes as signed-in members). Five protections were removed one at a time in throwaway copies; each was caught (see the task issue).
+
 ### Fixed - Link safety, abuse reports and takedowns: the eighth-round review, decisions 0048 and 0049, and the ninth-round review (#183, 2026-11-29)
 
 Dynamic codes are still switched off by default and Go2My.Link is not live, so none of these could reach a visitor yet. Database upgrade **0009** is needed (it adds three columns to `tblQRRedirects`, an index on `tblAbuseReports.createdAt` and one seeded setting).

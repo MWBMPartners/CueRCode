@@ -66,6 +66,10 @@ for MariaDB `-e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 mariadb:10.6`), run the
 command above, then `docker stop cuercode-it-ci`. The sections below describe
 each script and how to run one on its own.
 
+## Real-database check (member screens, #167)
+
+Section O of `tests/integration/dynamic_qr_real_mysql.php` renders the real `/account/dynamic-codes/`, `/account/`, `/` and `/account/qr-preview/` pages in child processes as signed-in members (`--render-page`): hidden or "Not available yet" while switched off; the generator option for signed-in members only; making, changing, switching off and on through the page's form posts (the API's own flows, stand-in Go2My.Link); the picture only for the owner and only while working; someone else's code answered like an unknown one; a code settled later by the tidy step getting its picture; a suspended code explained with nothing offered; scan totals counted, not asked again within minutes, and kept when Go2My.Link is down; a wrong form token refused; the read-only view while paused; and the limit.
+
 ## Real-database check (daily monitoring email, #170)
 
 Section L of `tests/integration/dynamic_qr_abuse_real_mysql.php`: the comparison with Go2My.Link (a code pointed elsewhere and a suspended code pointed back at its destination are both found; the suspended one is re-sent and the every-minute step restores the neutral page; the busiest code first; nothing sent without a declared site copy), the seven sections of the report, no clickable harmful address, no owner email address, and one email per 20 hours to the Global Admin and the abuse mailbox (`--force` sends again).

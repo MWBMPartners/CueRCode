@@ -95,11 +95,40 @@ if ($row === null) {
     qrPreviewNotFound();
 }
 
-$ownerUserId = $row['userID'] !== null ? (int) $row['userID'] : null;
-$isPublic    = (bool) $row['isPublic'];
+// ==============================================================================
+// 🔗 A DYNAMIC code's picture (WP4d, #167): the same gate as GET /api/v1/download
+// ==============================================================================
+// Only the code's owner, and only while the code is working ("active", switched
+// on, not suspended) - the one state whose picture any route may give out
+// (fn_api_redirects.php rule 5). A picture is a dynamic code's when its type
+// says so OR a code is linked to it (dynamicQrPictureNeedsGate()). Refused, or
+// the gate cannot be loaded: the same plain 404 as an unknown picture.
+// @see _functions/fn_api_redirects.php - dynamicQrImageGate()
+// ==============================================================================
+$redirectFunctionFile = CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
+if (file_exists($redirectFunctionFile)) {
+    require_once $redirectFunctionFile;
+}
 
-if (!function_exists('qrCodeIsReadableBy') || !qrCodeIsReadableBy($ownerUserId, $isPublic, $callerUserId)) {
+if (!function_exists('dynamicQrPictureNeedsGate')) {
     qrPreviewNotFound();
+}
+
+if (dynamicQrPictureNeedsGate($row)) {
+    if (!function_exists('dynamicQrImageGate')) {
+        qrPreviewNotFound();
+    }
+    $dynamicGate = dynamicQrImageGate((int) $row['qrID'], $callerUserId);
+    if ($dynamicGate['allowed'] !== true) {
+        qrPreviewNotFound();
+    }
+} else {
+    $ownerUserId = $row['userID'] !== null ? (int) $row['userID'] : null;
+    $isPublic    = (bool) $row['isPublic'];
+
+    if (!function_exists('qrCodeIsReadableBy') || !qrCodeIsReadableBy($ownerUserId, $isPublic, $callerUserId)) {
+        qrPreviewNotFound();
+    }
 }
 
 $filePath = (string) $row['qrFilePath'];
