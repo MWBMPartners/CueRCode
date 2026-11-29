@@ -19,6 +19,11 @@
  *       sending the logo again, is refused (400 LOGO_NOT_KEPT), not drawn
  *       without it.
  *
+ *   M2  Every place a code becomes "failed" (never made) forgets its kept
+ *       style; the tidy step and "Download my data" forget older ones; the
+ *       download reads each kept style on its own (the database half, with
+ *       the memory measured, is in the real-database script).
+ *
  *   NO DATABASE IS OPENED: the record is caught by a stand-in dbQuery() in a
  *   child process.
  *
@@ -168,3 +173,20 @@ assertEquals([], migrationValidateDefinition($r13Upgrade, '0019_forget_uploaded_
 assertTrue(count($r13Upgrade['steps']) === 2 && $r13Upgrade['steps'][0]['table'] === 'tblQRCodes' && $r13Upgrade['steps'][1]['table'] === 'tblQRCodes', 'M1: upgrade 0019 has two steps, both on the picture records');
 assertContains("LIKE 'data:%'", $r13Upgrade['steps'][0]['sql'], 'M1: step 1 only matches a logo that is a picture');
 assertContains("JSON_CONTAINS_PATH(`qrOptions`, 'one', '$.logo_data') = 1", $r13Upgrade['steps'][1]['sql'], 'M1: step 2 only matches a record with a second copy');
+
+// ==============================================================================
+// M2. A code that was never made keeps no style
+// ==============================================================================
+$r13Redirects = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php');
+$r13Save      = substr($r13Redirects, (int) strpos($r13Redirects, 'function dynamicQrSaveCreateState('), 2000);
+assertContains("if (\$changed && \$state === 'failed') {", $r13Save, 'M2: saving a create as "failed" ...');
+assertContains('dynamicQrForgetStyleOfFailedCode($redirectId);', $r13Save, 'M2: ... forgets that code\'s style');
+$r13Tidy = substr($r13Redirects, (int) strpos($r13Redirects, 'function dynamicQrTidyPendingRows('), 4000);
+assertContains('dynamicQrForgetStylesOfFailedCodes();', $r13Tidy, 'M2: the every-minute tidy step forgets older ones');
+$r13LinkChecks = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php');
+assertEquals(2, substr_count($r13LinkChecks, "dynamicQrForgetStyleOfFailedCode((int) \$row['redirectID']);"), 'M2: both places the link-check queue marks a waiting code "not made" forget its style');
+assertEquals(substr_count($r13LinkChecks, "SET `syncState` = 'failed'"), substr_count($r13LinkChecks, "dynamicQrForgetStyleOfFailedCode((int) \$row['redirectID']);"), 'M2: ... and there is no other');
+$r13Member = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php');
+$r13Export = substr($r13Member, (int) strpos($r13Member, 'function dynamicQrMemberExportCodes('), 5000);
+assertTrue(!str_contains($r13Export, "'`styleJSON`'") && str_contains($r13Export, 'dynamicQrStyleTextOf((int) $row[\'redirectID\'])'), 'M2: "Download my data" reads each kept style on its own, never all at once');
+assertContains('dynamicQrForgetStylesOfFailedCodes(null, $userId, PHP_INT_MAX);', $r13Export, 'M2: ... after forgetting the member\'s never-made codes\' styles');

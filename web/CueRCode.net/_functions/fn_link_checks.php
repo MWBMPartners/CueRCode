@@ -2442,6 +2442,8 @@ function linkCheckDropForAccount(array $row, string $occasion, string $destinati
                 [(int) $row['redirectID']]
             );
             $failed->close();
+            // 🧹 #195 M2: a code never made keeps no style.
+            dynamicQrForgetStyleOfFailedCode((int) $row['redirectID']);
         } catch (\Throwable $e) {
             if (function_exists('logError')) {
                 logError('error', 'A dropped waiting code could not be marked "not made"', 'redirectID: ' . (int) $row['redirectID'] . ' | ' . get_class($e));
@@ -2480,6 +2482,8 @@ function linkCheckRefuseWaiting(array $row, string $occasion, string $why): void
                 [(int) $row['redirectID']]
             );
             $failed->close();
+            // 🧹 #195 M2: a code never made keeps no style.
+            dynamicQrForgetStyleOfFailedCode((int) $row['redirectID']);
         } catch (\Throwable $e) {
             if (function_exists('logError')) {
                 logError('error', 'A refused waiting code could not be marked "not made"', 'redirectID: ' . (int) $row['redirectID'] . ' | ' . get_class($e));

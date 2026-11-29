@@ -358,6 +358,66 @@ function dynamicQrUpgrade0015Ready(bool $forget = false): bool
     return dynamicQrUpgradeColumnsReady('0015', ['styleJSON'], $forget);
 }
 
+/** @var int Codes never made whose kept style one tidy run forgets at most (#195 M2). */
+if (!defined('CUERCODE_DYNAMIC_STYLE_FORGET_BATCH')) {
+    define('CUERCODE_DYNAMIC_STYLE_FORGET_BATCH', 100);
+}
+
+/**
+ * 🧹 Forget the kept style (and any uploaded logo in it) of codes that were
+ *    never made ("failed") (#195 M2). Such a code never works, does not count
+ *    towards the limit and never has a picture drawn, so nothing needs its
+ *    style; kept, each could hold up to about 2.7 MB for ever, and a member's
+ *    "Download my data" ran out of memory at about 30 of them. Called where
+ *    a code becomes "failed", by the every-minute tidy step (older rows, and
+ *    any missed), and before a member's data is gathered for the download.
+ *    Best effort: never throws; nothing to do before upgrade 0015.
+ *
+ * @param int|null $redirectId  Only this code (null = any)
+ * @param int|null $ownerUserId Only this member's codes (null = anyone's)
+ * @param int      $batch       Most codes at once
+ * @return int How many codes' styles were forgotten
+ */
+function dynamicQrForgetStylesOfFailedCodes(?int $redirectId = null, ?int $ownerUserId = null, int $batch = CUERCODE_DYNAMIC_STYLE_FORGET_BATCH): int
+{
+    if (!function_exists('dbQuery') || $batch < 1 || !dynamicQrUpgrade0015Ready()) {
+        return 0;
+    }
+
+    $where  = '';
+    $types  = '';
+    $params = [];
+    if ($redirectId !== null) {
+        $where   .= ' AND `redirectID` = ?';
+        $types   .= 'i';
+        $params[] = $redirectId;
+    }
+    if ($ownerUserId !== null) {
+        $where   .= ' AND `ownerUserID` = ?';
+        $types   .= 'i';
+        $params[] = $ownerUserId;
+    }
+    $types   .= 'i';
+    $params[] = $batch;
+
+    try {
+        $stmt = dbQuery(
+            "UPDATE `tblQRRedirects` SET `styleJSON` = NULL WHERE `syncState` = 'failed' AND `styleJSON` IS NOT NULL" . $where . ' LIMIT ?',
+            $types,
+            $params
+        );
+        $forgotten = (int) $stmt->affected_rows;
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'The kept style of dynamic codes that were never made could not be forgotten (tried again later)', get_class($e));
+        }
+        return 0;
+    }
+
+    return $forgotten;
+}
+
 /**
  * 💾 A checked style as stored text (null for none, or when it is too big).
  *

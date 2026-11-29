@@ -749,7 +749,28 @@ function dynamicQrSaveCreateState(int $redirectId, string $state, string $reason
         return false;
     }
 
+    // 🧹 #195 M2: a code never made keeps no style (and no uploaded logo).
+    if ($changed && $state === 'failed') {
+        dynamicQrForgetStyleOfFailedCode($redirectId);
+    }
+
     return $changed;
+}
+
+/**
+ * 🧹 #195 M2: forget the kept style of ONE code that has just become
+ *    "failed" (dynamicQrForgetStylesOfFailedCodes(), fn_dynamic_qr_style.php,
+ *    loaded here at call time). Never throws.
+ *
+ * @param int $redirectId
+ * @return void
+ */
+function dynamicQrForgetStyleOfFailedCode(int $redirectId): void
+{
+    if (!function_exists('dynamicQrForgetStylesOfFailedCodes')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_style.php';
+    }
+    dynamicQrForgetStylesOfFailedCodes($redirectId, null, 1);
 }
 
 /**
@@ -2625,6 +2646,13 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
         $summary['skipped'] = 'upgrade_waiting';
         return $summary;
     }
+
+    // 🧹 #195 M2: codes never made keep no style (older rows, and any whose
+    //    style could not be forgotten at the moment they failed).
+    if (!function_exists('dynamicQrForgetStylesOfFailedCodes')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_style.php';
+    }
+    dynamicQrForgetStylesOfFailedCodes();
 
     try {
         $stmt = dbQuery(

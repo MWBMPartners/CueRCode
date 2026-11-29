@@ -212,7 +212,10 @@ function dynamicQrMemberExportCodes(int $userId): array
     }
 
     // 📊 Columns added by later upgrades: NULL stands in until they exist.
-    $extra = ['NULL AS `scanTotal`', 'NULL AS `scanTotalAt`', 'NULL AS `erasureChoice`', 'NULL AS `erasureSwitchOffDueAt`', 'NULL AS `styleJSON`'];
+    //    #195 M2: the kept style is NOT read here: each can be about 2.7 MB,
+    //    so it is read one code at a time below, and codes never made keep
+    //    none (forgotten first).
+    $extra = ['NULL AS `scanTotal`', 'NULL AS `scanTotalAt`', 'NULL AS `erasureChoice`', 'NULL AS `erasureSwitchOffDueAt`', '0 AS `styled`'];
     if (dynamicQrUpgrade0010Ready()) {
         $extra[0] = '`scanTotal`';
         $extra[1] = '`scanTotalAt`';
@@ -222,7 +225,8 @@ function dynamicQrMemberExportCodes(int $userId): array
         $extra[3] = '`erasureSwitchOffDueAt`';
     }
     if (dynamicQrUpgrade0015Ready()) {
-        $extra[4] = '`styleJSON`';
+        $extra[4] = '(`styleJSON` IS NOT NULL) AS `styled`';
+        dynamicQrForgetStylesOfFailedCodes(null, $userId, PHP_INT_MAX);
     }
 
     try {
@@ -273,7 +277,11 @@ function dynamicQrMemberExportCodes(int $userId): array
         $view['account_deletion_switch_off_at'] = $row['erasureSwitchOffDueAt'];
         // 🎨 Decision 0054: the style kept with the code (an uploaded logo
         //    included, as the member's own picture); null = the plain style.
-        $view['style'] = dynamicQrStyleForExport($row['styleJSON']);
+        //    #195 M2: read for this one code only.
+        $view['style'] = null;
+        if ((int) $row['styled'] === 1) {
+            $view['style'] = dynamicQrStyleForExport(dynamicQrStyleTextOf((int) $row['redirectID']));
+        }
         $codes[] = $view;
     }
 

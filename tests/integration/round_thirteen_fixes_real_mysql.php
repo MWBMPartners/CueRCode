@@ -14,6 +14,9 @@
  *       and changes nothing the second time; a dynamic code drawn with an
  *       uploaded logo leaves no copy of the logo's picture in the picture
  *       records, before or after the account is deleted
+ *   M2  a code that was never made keeps no style (at the moment it fails,
+ *       and older rows by the tidy step), and "Download my data" for a member
+ *       with 30 such rows of about 2.6 MB each fits in 64 MB of memory
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process, and the link-safety check is a stand-in too.
@@ -208,6 +211,31 @@ if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-erase') {
     restore_exception_handler();
     $r13Child = eraseUserAccount((int) $r13Arguments[2], 'R13-pass-' . $r13Arguments[3], true, 'switch_off', r13Options(['go2mylink' => ['settings' => ['problem' => 'not_configured']]]));
     echo '@@RESULT@@' . json_encode(['ok' => $r13Child['success'], 'errorCode' => $r13Child['errorCode']]) . PHP_EOL;
+    exit(0);
+}
+
+// ==============================================================================
+// 👶 CHILD: "Download my data" for one member, in 64 MB of memory (M2)
+// php <this file> --child-export <db> <userID>
+// ==============================================================================
+if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-export') {
+    if (!isset($r13Arguments[1], $r13Arguments[2]) || preg_match('/^cuercode_it_[a-z0-9_]+$/', $r13Arguments[1]) !== 1) {
+        exit(9);
+    }
+    r13DefineDatabase($r13Arguments[1]);
+    require_once $r13SiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+    require_once $r13SiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_account.php';
+    restore_error_handler();
+    restore_exception_handler();
+    ini_set('memory_limit', '64M');
+    $r13Export = collectAccountExportData((int) $r13Arguments[2]);
+    $r13Styled = 0;
+    foreach ($r13Export['dynamic_qr_codes'] as $r13Code) {
+        if ($r13Code['style'] !== null) {
+            $r13Styled++;
+        }
+    }
+    echo '@@RESULT@@' . json_encode(['codes' => count($r13Export['dynamic_qr_codes']), 'styled' => $r13Styled, 'bytes' => strlen((string) json_encode($r13Export)), 'peakMb' => (int) round(memory_get_peak_usage(true) / 1048576)]) . PHP_EOL;
     exit(0);
 }
 
@@ -494,6 +522,54 @@ $r13Left = r13Rows(
     [$r13Mia]
 );
 r13Check((int) $r13Left[0]['pictures'] === 0 && (int) $r13Left[0]['styles'] === 0, 'after the deletion no copy of her logo is left anywhere (pictures ' . $r13Left[0]['pictures'] . ', styles ' . $r13Left[0]['styles'] . ')');
+
+// ==============================================================================
+// M2. A code that was never made keeps no style
+// ==============================================================================
+echo PHP_EOL . 'M2. A code that was never made keeps no style' . PHP_EOL;
+$r13Ned = r13User('ned');
+$GLOBALS['r13Fake']['modes'] = ['rejectCreate'];
+$r13Failed = createDynamicRedirectForOwner($r13Ned, 'https://example.com/m2', r13Options(['style' => $r13Style['style']]));
+$GLOBALS['r13Fake']['modes'] = [];
+$r13FailedRow = r13Rows('SELECT `syncState`, `styleJSON` FROM `tblQRRedirects` WHERE `ownerUserID` = ?', 'i', [$r13Ned]);
+r13Check($r13Failed['ok'] === false && count($r13FailedRow) === 1 && $r13FailedRow[0]['syncState'] === 'failed', 'the link service refuses: the code is "failed" (never made)');
+r13Check(count($r13FailedRow) === 1 && $r13FailedRow[0]['styleJSON'] === null, 'its style (with the uploaded logo) is forgotten at once');
+
+// 🧱 Rows from before the fix: 30 never-made codes of about 2.6 MB each, and
+//    one working code with the same big style (kept: it is the member's).
+$r13BigStyle = (string) json_encode(['logo' => 'upload', 'logo_data' => 'data:image/png;base64,' . str_repeat('A', 2600000), 'fg_color' => '#000000'], JSON_UNESCAPED_SLASHES);
+for ($r13I = 0; $r13I < 30; $r13I++) {
+    r13Exec(
+        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) VALUES (?, ?, 'failed', ?, 'https://example.com/old', 1, ?)",
+        'ssis',
+        [generateUUIDv4(), 'F' . sprintf('%06d', $r13I), $r13Ned, $r13BigStyle]
+    );
+}
+r13Exec(
+    "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) VALUES (?, 'Kept001', 'active', ?, 'https://example.com/kept', 1, ?)",
+    'sis',
+    [generateUUIDv4(), $r13Ned, $r13BigStyle]
+);
+$r13Download = r13Child(['--child-export', $r13DbName, (string) $r13Ned]);
+r13Check(is_array($r13Download) && $r13Download['codes'] === 32, '"Download my data" for a member with 30 never-made codes of 2.6 MB each fits in 64 MB of memory (' . json_encode($r13Download) . ')');
+r13Check(is_array($r13Download) && $r13Download['styled'] === 1 && $r13Download['bytes'] > 2600000, '...and it still holds the working code\'s style, uploaded logo included');
+$r13Left = r13Rows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `syncState` = 'failed' AND `styleJSON` IS NOT NULL", 'i', [$r13Ned]);
+r13Check((int) $r13Left[0]['c'] === 0, 'the never-made codes\' styles were forgotten before the download was gathered');
+
+// 🧹 The every-minute tidy step forgets them for everybody.
+$r13Old = r13User('old');
+for ($r13I = 0; $r13I < 3; $r13I++) {
+    r13Exec(
+        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) VALUES (?, ?, 'failed', ?, 'https://example.com/old', 1, ?)",
+        'ssis',
+        [generateUUIDv4(), 'G' . sprintf('%06d', $r13I), $r13Old, (string) json_encode($r13Style['style'], JSON_UNESCAPED_SLASHES)]
+    );
+}
+$r13Tidy = dynamicQrTidyPendingRows(r13Options());
+$r13Left = r13Rows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `syncState` = 'failed' AND `styleJSON` IS NOT NULL");
+r13Check($r13Tidy['ok'] === true && (int) $r13Left[0]['c'] === 0, 'the tidy step forgets the style of every never-made code (none left)');
+$r13Kept = r13Rows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `syncState` = 'active' AND `styleJSON` IS NOT NULL AND `ownerUserID` = ?", 'i', [$r13Ned]);
+r13Check((int) $r13Kept[0]['c'] === 1, '...and never a working code\'s');
 
 // ==============================================================================
 // 🏁 The end
