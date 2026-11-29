@@ -1697,6 +1697,16 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     $state  = $made['state'];
     $saved  = $made['saved'];
 
+    // 🗑️ #195 L1: the member deleted their account while Go2My.Link was
+    //    making this code (the lock is not held during that call, so the
+    //    deletion could finish first). When the deletion means "switch off
+    //    now", it is switched off at once, instead of working until the
+    //    next cron minute; the deletion's choice to keep codes is honoured.
+    if ($state !== 'failed' && dynamicQrErasureStateOf((int) $row['redirectID']) === 'due') {
+        dynamicQrSwitchOffAfterLateErasure($ownerUserId, $options);
+        return dynamicQrOutcome(false, ['httpCode' => 403, 'errorCode' => 'EMAIL_NOT_CONFIRMED', 'message' => 'This account was deleted while the dynamic code was being made, so the code was switched off.']);
+    }
+
     // 🤝 #185: a trusted member's code went live before its check; its
     //    check already waits in the queue (#193 L2: queued under the lock).
     //    A code that was not made at all needs no check.
@@ -1725,6 +1735,39 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     $facts = dynamicQrServiceErrorFacts($result, 'create');
 
     return dynamicQrOutcome(false, $facts, ['redirect_uuid' => (string) $row['redirectUUID'], 'state' => $state], $facts['retryAfter']);
+}
+
+/**
+ * 🗑️ #195 L1: switch off at once the codes of a member whose account
+ *    deletion landed while one of their creates was with Go2My.Link (the
+ *    deletion's own step, dynamicQrApplyErasureSwitchOffs(), limited to this
+ *    member, a few codes and a few seconds; the cron job does the rest, as
+ *    after any deletion). Never throws.
+ *
+ * @param int                  $ownerUserId
+ * @param array<string, mixed> $options The create's options ('go2mylink' in tests)
+ * @return void
+ */
+function dynamicQrSwitchOffAfterLateErasure(int $ownerUserId, #[\SensitiveParameter] array $options): void
+{
+    try {
+        if (!function_exists('dynamicQrApplyErasureSwitchOffs')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+        }
+        $summary = dynamicQrApplyErasureSwitchOffs(array_merge($options, [
+            'userId'             => $ownerUserId,
+            'batch'              => CUERCODE_ERASURE_SWITCH_OFF_AT_ONCE,
+            'stopAtFirstFailure' => true,
+            'timeBudget'         => CUERCODE_DYNAMIC_MEMBER_TIME_BUDGET,
+        ]));
+        if (function_exists('logActivity')) {
+            logActivity('dynamic_code_late_erasure', 'A dynamic code finished after its owner deleted their account was switched off (#195)', 'user', $ownerUserId, ['off' => (int) $summary['off'], 'waiting' => (int) $summary['waiting'], 'failed' => (int) $summary['failed']]);
+        }
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'A code made after its owner deleted their account could not be switched off at once; the cron job will', 'userID: ' . $ownerUserId . ' | ' . get_class($e));
+        }
+    }
 }
 
 /**

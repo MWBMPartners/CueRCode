@@ -19,6 +19,10 @@
  *       with 30 such rows of about 2.6 MB each fits in 64 MB of memory
  *   M3  a dynamic code's PDF picture, drawn from a kept style with an
  *       uploaded logo and a frame, is a real PDF, in the answer and on disk
+ *   L1  a member deletes their account ("switch off") while one of their
+ *       creates is with Go2My.Link: the code is switched off as soon as the
+ *       create's answer arrives (it pointed at the neutral page at once),
+ *       and a "keep" choice still keeps it working
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process, and the link-safety check is a stand-in too.
@@ -216,19 +220,25 @@ function r13Options(array $r13Extra = []): array
 $r13Arguments = array_slice($argv, 1);
 
 // ==============================================================================
-// 👶 CHILD: delete an account (the choice is "switch_off")
-// php <this file> --child-erase <db> <userID> <name>
+// 👶 CHILD: delete an account (the choice is "switch_off" unless given)
+// php <this file> --child-erase <db> <userID> <name> [choice]
+//   Go2My.Link is "not set up" in the child, so the deletion itself sends
+//   nothing; the choice is "switch_off" unless given.
 // ==============================================================================
 if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-erase') {
     if (!isset($r13Arguments[1], $r13Arguments[2], $r13Arguments[3]) || preg_match('/^cuercode_it_[a-z0-9_]+$/', $r13Arguments[1]) !== 1 || preg_match('/^[a-z0-9]+$/', $r13Arguments[3]) !== 1) {
         exit(9);
+    }
+    $r13EraseChoice = 'switch_off';
+    if (isset($r13Arguments[4]) && preg_match('/^[a-z0-9_]+$/', $r13Arguments[4]) === 1) {
+        $r13EraseChoice = $r13Arguments[4];
     }
     r13DefineDatabase($r13Arguments[1]);
     require_once $r13SiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
     require_once $r13SiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_account.php';
     restore_error_handler();
     restore_exception_handler();
-    $r13Child = eraseUserAccount((int) $r13Arguments[2], 'R13-pass-' . $r13Arguments[3], true, 'switch_off', r13Options(['go2mylink' => ['settings' => ['problem' => 'not_configured']]]));
+    $r13Child = eraseUserAccount((int) $r13Arguments[2], 'R13-pass-' . $r13Arguments[3], true, $r13EraseChoice, r13Options(['go2mylink' => ['settings' => ['problem' => 'not_configured']]]));
     echo '@@RESULT@@' . json_encode(['ok' => $r13Child['success'], 'errorCode' => $r13Child['errorCode']]) . PHP_EOL;
     exit(0);
 }
@@ -612,6 +622,34 @@ if (is_string($r13PdfDrawn['filePath']) && is_file($r13PdfDrawn['filePath'])) {
     $r13PdfFile = (string) file_get_contents($r13PdfDrawn['filePath']);
 }
 r13Check(str_starts_with($r13PdfFile, '%PDF-') && $r13PdfFile === $r13PdfAnswer && str_ends_with((string) $r13PdfDrawn['filePath'], '.pdf'), 'the stored .pdf file (what "Download PDF" gives) is that same PDF');
+
+// ==============================================================================
+// L1. A create in flight when the account is deleted
+// ==============================================================================
+echo PHP_EOL . 'L1. A create in flight when the account is deleted' . PHP_EOL;
+foreach (['switch_off' => true, 'keep_90_days' => false] as $r13Choice => $r13WantOff) {
+    $r13Name = 'late' . substr(md5($r13Choice), 0, 6);
+    $r13Late = r13User($r13Name);
+    // ⏱️ While Go2My.Link makes the link, the member deletes their account
+    //    in another process (the create's lock is not held at that moment).
+    $GLOBALS['r13Fake']['onCreate'] = static function () use ($r13DbName, $r13Late, $r13Name, $r13Choice): void {
+        $GLOBALS['r13LateErase'] = r13Child(['--child-erase', $r13DbName, (string) $r13Late, $r13Name, $r13Choice]);
+    };
+    $r13LateOut = createDynamicRedirectForOwner($r13Late, 'https://example.com/late', r13Options());
+    $r13LateRow = r13Rows('SELECT `shortCode`, `isActive`, `syncState`, `erasureSwitchedOffAt`, `destinationURL` FROM `tblQRRedirects` WHERE `ownerUserID` = ?', 'i', [$r13Late]);
+    r13Check(is_array($GLOBALS['r13LateErase']) && $GLOBALS['r13LateErase']['ok'] === true, $r13Choice . ': the deletion finished while the create was with Go2My.Link');
+    $r13LateLink = '';
+    if (count($r13LateRow) === 1 && isset($GLOBALS['r13Fake']['links'][strtolower((string) $r13LateRow[0]['shortCode'])])) {
+        $r13LateLink = (string) $GLOBALS['r13Fake']['links'][strtolower((string) $r13LateRow[0]['shortCode'])]['destination'];
+    }
+    if ($r13WantOff) {
+        r13Check($r13LateOut['ok'] === false && $r13LateOut['httpCode'] === 403, 'switch_off: the late create is answered as refused (the account is gone)');
+        r13Check(count($r13LateRow) === 1 && (int) $r13LateRow[0]['isActive'] === 0 && $r13LateRow[0]['erasureSwitchedOffAt'] !== null && $r13LateRow[0]['destinationURL'] === '', 'switch_off: the code is switched off at once and its destination removed');
+        r13Check(str_contains($r13LateLink, '/unavailable/') && !str_contains($r13LateLink, 'example.com/late'), 'switch_off: Go2My.Link already sends people to the neutral page, not the destination (' . $r13LateLink . ')');
+    } else {
+        r13Check($r13LateOut['ok'] === true && count($r13LateRow) === 1 && (int) $r13LateRow[0]['isActive'] === 1 && $r13LateLink === 'https://example.com/late', 'keep_90_days: the code keeps working, as the member chose');
+    }
+}
 
 // ==============================================================================
 // 🏁 The end

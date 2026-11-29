@@ -32,6 +32,10 @@
  *       data address (a binary PDF cannot travel in JSON as it is). The
  *       pictures were also read by two QR readers outside the repository.
  *
+ *   L1  A create whose call to Go2My.Link was under way when the member
+ *       deleted their account reads the deletion record again and is
+ *       switched off at once (proved in the real-database script).
+ *
  *   NO DATABASE IS OPENED: the record is caught by a stand-in dbQuery() in a
  *   child process.
  *
@@ -272,3 +276,14 @@ $r13Js = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTO
 assertContains('response.data.notes.forEach(function (note) {', $r13Js, 'M3: and shows the answer\'s notes after a download');
 $r13PatchRender = substr($r13PatchSource, (int) strpos($r13PatchSource, 'function regenerateQrOutputForPatch('), 9000);
 assertContains('qrPdfFromPicture($qrOutput)', $r13PatchRender, 'M3: PATCH /qrcodes/{uuid} draws a real PDF the same way');
+
+// ==============================================================================
+// L1. A create finished after its owner deleted the account is switched off
+// ==============================================================================
+$r13Redirects = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php');
+$r13Create    = substr($r13Redirects, (int) strpos($r13Redirects, 'function createDynamicRedirectForOwner('), 9000);
+$r13MadeAt    = strpos($r13Create, '$made = dynamicQrCreateOnGo2MyLink(');
+$r13LateAt    = strpos($r13Create, "dynamicQrErasureStateOf((int) \$row['redirectID']) === 'due'");
+$r13OkAt      = strpos($r13Create, "'Dynamic QR code created successfully.'");
+assertTrue($r13MadeAt !== false && $r13LateAt !== false && $r13OkAt !== false && $r13MadeAt < $r13LateAt && $r13LateAt < $r13OkAt, 'L1: when Go2My.Link has answered, the create reads the deletion record again before it says "made" (the real-database script proves the switch-off)');
+assertContains('dynamicQrSwitchOffAfterLateErasure($ownerUserId, $options);', $r13Create, 'L1: a code due to be switched off is switched off at once');
