@@ -949,6 +949,15 @@ dynamicQrSuspend($daCodeI5, ['type' => 'admin', 'admin' => $daAdminRow], 'Admin 
 $daTwinMail = daEmails('abuse@cuercode.net', $daBefore);
 daCheck(count($daTwinMail) === 1 && str_contains((string) $daTwinMail[0]['paramsJSON'], '1 other working code(s) to the same website') && str_contains((string) $daTwinMail[0]['paramsJSON'], $daTwinCode), '#186 Info 1: the abuse mailbox is told about the owner\'s other working code to the same website (' . $daTwinCode . ')');
 daCheck(dynamicQrOwnerSameWebsiteCodes($daCarol, 'https://carol-i5.example/menu', $daCodeI5) === [$daTwinCode], '#186 Info 1: ...the same list the admin screen shows');
+// 🔢 Round twelve, Info 5 (#193): only codes that really WORK are listed - not
+//    one still waiting for its check ("unlinked") nor one switched off - and
+//    the admin screen reads every listed owner's codes in ONE query.
+daExec("INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) VALUES ('0c1d2e3f-0000-4000-8000-0000000000a1', 'DaWait1', 'unlinked', ?, 'https://carol-i5.example/waiting', 1)", 'i', [$daCarol]);
+daExec("INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `disabledReason`) VALUES ('0c1d2e3f-0000-4000-8000-0000000000a2', 'DaOff01', 'active', ?, 'https://carol-i5.example/off', 0, 'owner')", 'i', [$daCarol]);
+daCheck(dynamicQrOwnerSameWebsiteCodes($daCarol, 'https://carol-i5.example/menu', $daCodeI5) === [$daTwinCode], '#193 I5: a code still waiting for its check and a switched-off one are NOT listed as working');
+$daPreloaded = dynamicQrOwnersWorkingCodes([$daCarol, 999999]);
+daCheck(is_array($daPreloaded) && dynamicQrOwnerSameWebsiteCodes($daCarol, 'https://carol-i5.example/menu', $daCodeI5, $daPreloaded) === [$daTwinCode] && dynamicQrOwnerSameWebsiteCodes(999999, 'https://carol-i5.example/menu', 0, $daPreloaded) === [], '#193 I5: the admin screen\'s one query for every listed owner gives the same lists');
+daExec("DELETE FROM `tblQRRedirects` WHERE `shortCode` IN ('DaWait1', 'DaOff01')");
 daSetting('dynamic_refused_link_hosts', CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS . ', carol-i5.example');
 $GLOBALS['daGo2']['requests'] = [];
 $daI5 = dynamicQrRestore($daCodeI5, $daAdminRow, 'Checked: lifting with a now-refused destination', daOptions(['seenReportID' => 0]));

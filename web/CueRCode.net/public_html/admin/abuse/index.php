@@ -182,6 +182,12 @@ if ($abuseReady) {
     $abuseDealt     = abuseReportList(false, 30);
     $abuseSuspended = abuseSuspendedList(200);
 }
+// 🔢 #193 I5: the working codes of every owner listed below, in ONE query
+//    (not one read of all their codes per suspended code).
+$abuseOwnersCodes = [];
+if (is_array($abuseSuspended) && $abuseSuspended !== []) {
+    $abuseOwnersCodes = dynamicQrOwnersWorkingCodes(array_map('intval', array_filter(array_column($abuseSuspended, 'ownerUserID'), 'is_numeric')));
+}
 $abuseCanEdit    = adminReauthIsCurrent($adminUser);
 $abuseTimezone   = adminDisplayTimezone();
 $abuseTimezoneTx = adminTimezoneLabel($abuseTimezone);
@@ -424,7 +430,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <dd class="col-sm-8 text-break"><?php if ($abuseHeldNote !== '' && $abuseRow['suspensionAppliedAt'] === null) { ?><span class="fw-semibold">Action needed:</span> <?php echo adminEscape($abuseHeldNote); ?><?php } elseif ($abuseRow['suspensionAppliedAt'] === null) { ?>Not confirmed yet - sent again automatically every minute.<?php } else { ?>Confirmed: the short address shows the neutral page.<?php } ?></dd>
                                         <?php
                                         // 👯 #186 Info 1: the owner's other working codes to the same website.
-                                        $abuseTwins = dynamicQrOwnerSameWebsiteCodes(dynamicQrOwnerOf($abuseRow), (string) $abuseRow['destinationURL'], (int) $abuseRow['redirectID']);
+                                        //    #193 I5: from one query for every listed owner (above).
+                                        $abuseTwins = null;
+                                        if ($abuseOwnersCodes !== null) {
+                                            $abuseTwins = dynamicQrOwnerSameWebsiteCodes(dynamicQrOwnerOf($abuseRow), (string) $abuseRow['destinationURL'], (int) $abuseRow['redirectID'], $abuseOwnersCodes);
+                                        }
                                         ?>
                                         <dt class="col-sm-4">Same owner, same website</dt>
                                         <dd class="col-sm-8 text-break"><?php if ($abuseTwins === null) { ?>Could not be read just now.<?php } elseif ($abuseTwins === []) { ?>No other working code.<?php } else { ?><?php echo count($abuseTwins); ?> other working code(s), not suspended: <?php foreach ($abuseTwins as $abuseTwinIndex => $abuseTwin) { ?><?php if ($abuseTwinIndex > 0) { ?>, <?php } ?><code><?php echo adminEscape($abuseTwin); ?></code><?php } ?><?php } ?></dd>

@@ -360,17 +360,67 @@ function dynamicQrOwnerHasSuspendedSameWebsite(int $ownerUserId, string $destina
  *    website as this destination (dynamicQrSameWebsite()), as their short
  *    codes - for the abuse mailbox and /admin/abuse/ when one of them is
  *    suspended (round-ten review, Info 1, #186): an admin can then look at
- *    the "twins" too. Codes never made on Go2My.Link are left out. At most
- *    50. Null when it cannot be read.
+ *    the "twins" too. Only WORKING codes are listed (#193 I5: not one
+ *    waiting for its check, held, switched off or never made). At most 50.
+ *    Null when it cannot be read.
  *
- * @param int|null $ownerUserId
- * @param string   $destination
- * @param int      $excludeRedirectId The suspended code itself
+ * @param int|null   $ownerUserId
+ * @param string     $destination
+ * @param int        $excludeRedirectId The suspended code itself
+ * @param array|null $preloaded         dynamicQrOwnersWorkingCodes() for several owners at once (the admin screen), or null
  * @return array<int, string>|null
  */
-function dynamicQrOwnerSameWebsiteCodes(?int $ownerUserId, string $destination, int $excludeRedirectId): ?array
+function dynamicQrOwnerSameWebsiteCodes(?int $ownerUserId, string $destination, int $excludeRedirectId, ?array $preloaded = null): ?array
 {
     if ($ownerUserId === null) {
+        return [];
+    }
+
+    // 🔢 #193 I5: the admin screen reads every listed owner's codes once
+    //    (dynamicQrOwnersWorkingCodes()); otherwise this owner's are read now.
+    if ($preloaded === null) {
+        $preloaded = dynamicQrOwnersWorkingCodes([$ownerUserId]);
+        if ($preloaded === null) {
+            return null;
+        }
+    }
+    $rows = [];
+    if (isset($preloaded[$ownerUserId])) {
+        $rows = $preloaded[$ownerUserId];
+    }
+
+    $codes = [];
+    foreach ($rows as $row) {
+        if (count($codes) >= 50) {
+            break;
+        }
+        if ((int) $row['redirectID'] !== $excludeRedirectId && dynamicQrSameWebsite((string) $row['destinationURL'], $destination)) {
+            $codes[] = (string) $row['shortCode'];
+        }
+    }
+
+    return $codes;
+}
+
+/**
+ * 🔢 Round-twelve review, Info 5 (#193): the WORKING codes of each of these
+ *    owners - made on Go2My.Link ("active"), switched on, not suspended -
+ *    in ONE query, by owner (a code still waiting for its check, held,
+ *    switched off or never made is not working). For the admin abuse screen
+ *    and the suspension notice's "other working codes to the same website".
+ *
+ * @param array<int, int> $ownerUserIds
+ * @return array<int, array<int, array{redirectID: int, shortCode: string, destinationURL: string}>>|null Null when it cannot be read
+ */
+function dynamicQrOwnersWorkingCodes(array $ownerUserIds): ?array
+{
+    $ids = [];
+    foreach ($ownerUserIds as $ownerUserId) {
+        if (is_int($ownerUserId) && $ownerUserId > 0) {
+            $ids[$ownerUserId] = $ownerUserId;
+        }
+    }
+    if ($ids === []) {
         return [];
     }
     if (!function_exists('dbQuery')) {
@@ -379,9 +429,10 @@ function dynamicQrOwnerSameWebsiteCodes(?int $ownerUserId, string $destination, 
 
     try {
         $stmt = dbQuery(
-            "SELECT `shortCode`, `destinationURL` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `redirectID` <> ? AND `suspendedAt` IS NULL AND `syncState` <> 'failed' ORDER BY `redirectID`",
-            'ii',
-            [$ownerUserId, $excludeRedirectId]
+            "SELECT `redirectID`, `ownerUserID`, `shortCode`, `destinationURL` FROM `tblQRRedirects` WHERE `ownerUserID` IN (" . implode(', ', array_fill(0, count($ids), '?')) . ") "
+            . "AND `syncState` = 'active' AND `isActive` = 1 AND `suspendedAt` IS NULL AND (`disabledReason` IS NULL OR `disabledReason` = '') ORDER BY `ownerUserID`, `redirectID`",
+            str_repeat('i', count($ids)),
+            array_values($ids)
         );
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
@@ -389,17 +440,15 @@ function dynamicQrOwnerSameWebsiteCodes(?int $ownerUserId, string $destination, 
         return null;
     }
 
-    $codes = [];
+    $byOwner = [];
     foreach ($rows as $row) {
-        if (count($codes) >= 50) {
-            break;
+        if (!is_string($row['shortCode'])) {
+            continue;
         }
-        if (is_string($row['shortCode']) && dynamicQrSameWebsite((string) $row['destinationURL'], $destination)) {
-            $codes[] = $row['shortCode'];
-        }
+        $byOwner[(int) $row['ownerUserID']][] = ['redirectID' => (int) $row['redirectID'], 'shortCode' => $row['shortCode'], 'destinationURL' => (string) $row['destinationURL']];
     }
 
-    return $codes;
+    return $byOwner;
 }
 
 /**
