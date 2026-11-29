@@ -575,6 +575,8 @@ function itLaterUpgrades(): array
         '0016_link_check_member_allowance'    => ['steps' => 2, 'redirectPieces' => [], 'tables' => ['tblLinkCheckMemberUsage', 'tblLinkCheckCodeChanges']],
         '0017_dynamic_code_undo_and_cooling_off' => ['steps' => 2, 'redirectPieces' => [], 'tables' => ['tblDynamicCodeChangeHistory', 'tblDynamicCodeCoolingOff']],
         '0018_link_review_flags'              => ['steps' => 1, 'redirectPieces' => [], 'tables' => ['tblLinkReviewFlags']],
+        // 🖼️ #195 M1: two data steps (no new column or table); both always run.
+        '0019_forget_uploaded_logo_pictures'  => ['steps' => 2, 'redirectPieces' => [], 'tables' => []],
     ];
 }
 
