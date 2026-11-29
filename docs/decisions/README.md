@@ -64,3 +64,4 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0052](0052-daily-link-check-cap-queues-the-rest.md) | 2026-11-29 | Owner: daily link-check cap (3,000, admin-adjustable); over the cap, queue and check later | Current; built in 0a89314 |
 | [0053](0053-trusted-members-links-go-live-before-the-queued-check.md) | 2026-11-29 | Owner: trusted members' links go live before a queued check; 3 failures pause trust | Current; built in 0a89314 (automatic trust: #187) |
 | [0054](0054-generator-dynamic-codes-use-the-chosen-style.md) | 2026-11-29 | Owner: a dynamic code made on the generator page uses the chosen style | Current; not yet built |
+| [0055](0055-lead-choices-for-link-check-queue-and-trust.md) | 2026-11-29 | Lead (owner may overrule): details of the link-check queue, trusted members and round-ten fixes | Current (unapproved); built in 0585ca5, 0a89314, 0e7627f |
