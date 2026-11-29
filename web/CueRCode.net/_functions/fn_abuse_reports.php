@@ -466,6 +466,56 @@ function abuseReportSettings(?callable $configGetter = null): array
 }
 
 // ==============================================================================
+// 👁️ Is the report page shown yet?
+// ==============================================================================
+
+/**
+ * 👁️ Is /report/ shown? (Eighth-round review, #183.) Not until dynamic codes
+ *    have been switched on at least once: before that no code can exist that
+ *    anyone could report, so the page answers "not found" and the footer,
+ *    terms and privacy pages do not link to it. Once dynamic codes are on,
+ *    or ANY dynamic code exists (so also after they are switched off again:
+ *    codes already printed must stay reportable), it is shown. When the
+ *    database cannot be asked it is shown too (the safe direction for
+ *    someone trying to report a harmful code). Remembered for the request.
+ *
+ * @param bool $forget True to ask again (tests)
+ * @return bool
+ */
+function abuseReportPageAvailable(bool $forget = false): bool
+{
+    static $known = null;
+
+    if ($forget) {
+        $known = null;
+    }
+    if ($known !== null) {
+        return $known;
+    }
+    if (!function_exists('dbQuery') || !function_exists('getConfig')) {
+        $known = false;
+        return $known;
+    }
+
+    $switch = getConfig('dynamic_qr_enabled', false);
+    if ($switch === true || $switch === 1 || $switch === '1') {
+        $known = true;
+        return $known;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT EXISTS(SELECT 1 FROM `tblQRRedirects`) AS `any`', '', []);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        $known = (is_array($row) && (int) $row['any'] === 1);
+    } catch (\Throwable $e) {
+        $known = true;
+    }
+
+    return $known;
+}
+
+// ==============================================================================
 // 🗄️ Receiving a report
 // ==============================================================================
 

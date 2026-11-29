@@ -38,7 +38,10 @@
  * @since       2026-11-28 (WP4f, #169)
  * @see         _functions/fn_abuse_reports.php - abuseReportCheckInput(), abuseReportSubmit()
  * @see         _functions/fn_human_check.php - humanCheckVerifyRequest(), humanCheckWidgetHtml()
- * @see         docs/decisions/0034, 0038, 0046
+ *   - It is "not found" until dynamic codes have been switched on at least
+ *     once (abuseReportPageAvailable(), #183); after that it stays.
+ *
+ * @see         docs/decisions/0034, 0038, 0046, 0048
  */
 
 // ==============================================================================
@@ -47,6 +50,14 @@
 require_once __DIR__ . '/../../_includes/bootstrap.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_takedown.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_abuse_reports.php';
+
+// 👁️ #183: until dynamic codes have ever been switched on there is no code to
+//    report, so the page is "not found" (the site's own 404 page). Once on,
+//    or once any code exists, it stays (codes already printed stay reportable).
+if (!abuseReportPageAvailable()) {
+    require __DIR__ . '/../error/404.php';
+    exit;
+}
 
 // ==============================================================================
 // 📤 The form, sent the normal way (no JavaScript is needed)

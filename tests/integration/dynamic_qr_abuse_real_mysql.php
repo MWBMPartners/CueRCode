@@ -504,7 +504,10 @@ dynamicQrUpgrade0008Ready(true);
 daCheck(dynamicQrUpgrade0008Ready() === true && urlReputationHitsTableReady() === true, 'upgrade 0008: the takedown and safety columns and tblLinkSafetyHits exist');
 daSetting('site_url', 'https://cuercode.net');
 daSetting('dynamic_redirect_base_url', 'https://QRmy.Link');
+// 👁️ #183: /report/ is hidden until dynamic codes have ever been switched on.
+daCheck(abuseReportPageAvailable(true) === false, 'with dynamic codes never switched on and no code made, the report page is hidden');
 daSetting('dynamic_qr_enabled', '1');
+daCheck(abuseReportPageAvailable(true) === true, '...and shown once dynamic codes are switched on');
 daSetting('email_enabled', '1');
 
 $daAmy   = daUser('amy');
@@ -923,6 +926,11 @@ for ($daI = 0; $daI < 5; $daI++) {
 $daPage = $daRender(array_merge($daPublic, ['method' => 'POST', 'post' => ['csrf_token' => $daCsrf, 'report_submit' => '1', 'code' => 'Pp9Oo9i', 'category' => 'scam'], 'ip' => '198.18.77.1']));
 daCheck(str_contains($daPage['html'], 'Too many reports from your connection') && !str_contains($daPage['html'], 'Thank you.'), '/report/: the 6th report from one address in an hour is refused (5 by default)');
 
+// 👁️ #183: switched off again, the codes already printed stay reportable.
+daSetting('dynamic_qr_enabled', '0');
+$daOffPage = $daRender(array_merge($daPublic, ['get' => []]));
+daSetting('dynamic_qr_enabled', '1');
+daCheck(abuseReportPageAvailable(true) === true && str_contains($daOffPage['html'], 'id="report-form"') && str_contains($daOffPage['html'], 'href="/report/"') && (int) ($daOffPage['state']['status'] ?? 0) !== 404, 'with dynamic codes switched off again but codes made, /report/ still works and the footer still links to it');
 $daPage = $daRender(array_merge($daPublic, ['page' => 'unavailable', 'get' => ['code' => (string) $daRowJ['shortCode']]]));
 daCheck($daPage['exit'] === 0 && str_contains($daPage['html'], 'href="/report/?code=' . rawurlencode((string) $daRowJ['shortCode']) . '"') && str_contains($daPage['html'], 'We act on reports within one working day.') && !str_contains($daPage['html'], 'example.com'), 'the neutral page: the report link with the code, the promise, never the destination');
 $daPageX = $daRender(array_merge($daPublic, ['page' => 'unavailable', 'get' => ['code' => 'Nn5Mm4b']]));

@@ -119,6 +119,8 @@ if (function_exists('humanCheckProvidersInUse')) {
 // 🛡️ #168: how long a "this destination is harmful" answer is kept (the
 //    admin setting the daily dynamic-code job uses).
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_url_reputation.php';
+// 👁️ #183: the report page link only once that page is shown.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_abuse_reports.php';
 $privacyLinkSafetyDays = urlReputationHitsRetentionDays();
 
 $pageTitle       = 'Privacy & Data Protection Policy';
@@ -440,7 +442,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                              wording; the legal review (#38) adds the rest. */ ?>
                         <h3 id="abuse-reports" class="h6 mt-3 mb-2">5.3 Reports About Dynamic QR Codes</h3>
                         <p>
-                            Anyone can tell us on our <a href="/report/">report page</a> about a dynamic QR code that leads
+                            Anyone can tell us on our <?php if (abuseReportPageAvailable()) { ?><a href="/report/">report page</a><?php } else { ?>report page (open once dynamic codes are available)<?php } ?> about a dynamic QR code that leads
                             somewhere harmful. A report holds the code, the kind of harm chosen, what the reporter wrote,
                             and, only if they choose to give it, their email address (stored encrypted). We do not store the
                             reporter&rsquo;s internet address with the report: we keep only two scrambled fingerprints of it

@@ -228,7 +228,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 suspended.
                             </li>
                             <li>
-                                Anyone can report a dynamic code on our <a href="/report/">report page</a><?php if ($termsAbuseMailbox !== '') { ?>
+                                Anyone can report a dynamic code on our <?php if (abuseReportPageAvailable()) { ?><a href="/report/">report page</a><?php } else { ?>report page (open once dynamic codes are available)<?php } ?><?php if ($termsAbuseMailbox !== '') { ?>
                                 or by emailing <a href="mailto:<?php echo htmlspecialchars($termsAbuseMailbox, ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($termsAbuseMailbox, ENT_QUOTES, 'UTF-8'); ?></a><?php } ?>.
                                 <?php echo htmlspecialchars($termsAbusePromise, ENT_QUOTES, 'UTF-8'); ?>
                             </li>

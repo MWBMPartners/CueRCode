@@ -156,6 +156,17 @@ foreach (['failed', 'missing_token', 'expired_or_reused', 'wrong_host', 'rate_li
     assertTrue(!$arOutcome['accepted'] && !$arOutcome['counted'] && $arOutcome['message'] !== '', 'a failed human check (' . $arRefused . ') is refused with its message, so the visitor can try again');
 }
 
+// 👁️ #183: hidden until dynamic codes have ever been switched on.
+assertFalse(abuseReportPageAvailable(true), 'with no database (no code can exist) the report page is hidden');
+$arHide = strpos($arPageFile, 'if (!abuseReportPageAvailable()) {');
+assertTrue($arHide !== false && $arHide < strpos($arPageFile, '$reportStarted  = hrtime(true);') && str_contains(substr($arPageFile, $arHide, 200), "require __DIR__ . '/../error/404.php';"), '/report/: before anything else it answers with the site\'s 404 page while it is hidden');
+$arFooter = (string) file_get_contents(CUERCODE_SITE_ROOT . '_includes' . DIRECTORY_SEPARATOR . 'footer.php');
+assertTrue(strpos($arFooter, 'abuseReportPageAvailable()') < strpos($arFooter, 'href="/report/"'), 'the footer links to /report/ only while it is shown');
+foreach (['terms.php', 'privacy.php'] as $arLegal) {
+    $arLegalText = (string) file_get_contents($arPublic . $arLegal);
+    assertTrue(substr_count($arLegalText, 'href="/report/"') === 1 && str_contains($arLegalText, '<?php if (abuseReportPageAvailable()) { ?><a href="/report/">'), $arLegal . ' links to /report/ only while it is shown');
+}
+
 $arNeutral = (string) file_get_contents($arPublic . 'unavailable' . DIRECTORY_SEPARATOR . 'index.php');
 foreach (['dbQuery(', 'fetchRedirectRow', 'tblQRRedirects', 'destinationURL'] as $arNever) {
     assertFalse(str_contains($arNeutral, $arNever), 'the neutral page never looks a code up or shows a destination (' . $arNever . ')');
