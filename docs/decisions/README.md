@@ -60,3 +60,6 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0048](0048-automatic-suspension-needs-the-human-check.md) | 2026-11-29 | Owner: dynamic codes and automatic suspension need the human check on | Current |
 | [0049](0049-refuse-known-short-link-services.md) | 2026-11-29 | Owner: refuse destinations on known short-link services (editable list) | Current |
 | [0050](0050-account-deletion-member-chooses-what-happens-to-dynamic-codes.md) | 2026-11-29 | Owner: deleting an account, the member chooses what happens to dynamic codes (off by default; keep 30/90 days, 1 year, for ever) | Current |
+| [0051](0051-reports-about-unknown-codes-cleared-after-90-days.md) | 2026-11-29 | Owner: reports about unknown codes lose personal details after 90 days | Current |
+| [0052](0052-daily-link-check-cap-queues-the-rest.md) | 2026-11-29 | Owner: daily link-check cap (3,000, admin-adjustable); over the cap, queue and check later | Current |
+| [0053](0053-trusted-members-links-go-live-before-the-queued-check.md) | 2026-11-29 | Owner: trusted members' links go live before a queued check; 3 failures pause trust | Current |
