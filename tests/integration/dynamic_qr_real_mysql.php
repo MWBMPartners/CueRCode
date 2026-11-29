@@ -1955,7 +1955,9 @@ dqDumpPicture($dqG2, 'S3 uploaded logo svg');
 $dqHeldBefore = dynamicQrCountHeldCodes($dqGil);
 foreach ([
     'STYLE_CONTRAST_TOO_LOW'  => ['fg_color' => '#cccccc', 'bg_color' => '#ffffff'],
-    'STYLE_NOT_SCANNABLE'     => ['pattern' => 'round', 'marker_border' => 'circle', 'marker_center' => 'diamond'],
+    // 🔳 #194: rounded markers with dots are drawn readably now, so the
+    //    unreadable choice tried here is a code with no quiet zone.
+    'STYLE_NOT_SCANNABLE'     => ['quiet_zone' => false],
     'LOGO_NOT_ALLOWED'        => ['logo' => '/etc/passwd'],
     'INVALID_CUSTOMIZATION'   => 'not json at all',
 ] as $dqWant => $dqBadStyle) {
