@@ -114,6 +114,23 @@ if (!defined('CUERCODE_REDIRECT_SHORT_LINK_HOSTS')) {
 }
 
 /**
+ * @var string Decision 0049 (eighth-round review, Low 2, #183): the starting
+ * list of OTHER companies' short-link services and "redirect" addresses a
+ * destination may not be on - a short link there hides where it really goes,
+ * so the link-safety check would only ever see the first hop. The Global
+ * Admin setting dynamic_refused_link_hosts (seeded with exactly this text by
+ * upgrade 0009, editable on /admin/settings/) is what is used; this is the
+ * fallback while that row is missing or cannot be read. An entry is a
+ * website name (the name itself and every name under it) or name/path (only
+ * that path and below it, for "redirect" pages on big sites, such as
+ * google.com/url). The server never visits a destination to follow it
+ * (decision 0049 rules that out).
+ */
+if (!defined('CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS')) {
+    define('CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS', 'bit.ly, bitly.com, bit.do, t.co, tinyurl.com, tiny.cc, tiny.one, t.ly, is.gd, v.gd, ow.ly, buff.ly, goo.gl, cutt.ly, rb.gy, rebrand.ly, shorturl.at, short.gy, s.id, lnkd.in, trib.al, dlvr.it, ift.tt, bl.ink, qrco.de, surl.li, clck.ru, u.to, adf.ly, shorte.st, ouo.io, google.com/url, youtube.com/redirect, linkedin.com/redir, l.facebook.com, lm.facebook.com, l.instagram.com, out.reddit.com, away.vk.com, t.umblr.com, href.li, slack-redir.net, safelinks.protection.outlook.com, urldefense.com, urldefense.proofpoint.com');
+}
+
+/**
  * @var array Name endings a destination (and an admin's discovery or site
  * address, adminSettingsRefusedHostSuffixes()) may never have (round-seven
  * review, Low 2, #182; final review N-3): names that only ever point inside
@@ -399,10 +416,12 @@ function validateRedirectDestination(string $url, array $opts = []): array
     // 🔗 Round-seven review, Info 8 (#182): the short-link address this site
     //    prints (dynamic_redirect_base_url) may be another host; the callers
     //    add it here so it is refused as well.
+    //    Decision 0049 (#183 Low 2): the callers also add the refused
+    //    short-link services, each a website name or name/path.
     if (isset($opts['extra_short_link_hosts']) && is_array($opts['extra_short_link_hosts'])) {
         foreach ($opts['extra_short_link_hosts'] as $extraShortLinkHost) {
             if (is_string($extraShortLinkHost) && $extraShortLinkHost !== '') {
-                $shortLinkHosts[] = rtrim($extraShortLinkHost, '.');
+                $shortLinkHosts[] = $extraShortLinkHost;
             }
         }
     }
@@ -642,14 +661,27 @@ function validateRedirectDestination(string $url, array $opts = []): array
     //     address under it ("alpha.", "www.", ...) are refused; a look-alike
     //     such as notqrmy.link is not.
     // ==================================================================
+    //    Decision 0049: an entry with a path ("google.com/url") refuses only
+    //    that path and below it, compared the way the website reads it
+    //    (dynamicQrPathForMatching()).
+    $pathForMatching = dynamicQrPathForMatching($path);
     foreach ($shortLinkHosts as $shortLinkHost) {
-        $shortLinkHostLower = strtolower((string) $shortLinkHost);
+        $shortLinkEntry = strtolower((string) $shortLinkHost);
+        $shortLinkPath  = '';
+        $entrySlash     = strpos($shortLinkEntry, '/');
+        if ($entrySlash !== false) {
+            $shortLinkPath  = rtrim(substr($shortLinkEntry, $entrySlash), '/');
+            $shortLinkEntry = substr($shortLinkEntry, 0, $entrySlash);
+        }
+        $shortLinkHostLower = rtrim($shortLinkEntry, '.');
         if ($shortLinkHostLower === '') {
             continue;
         }
 
-        if ($host === $shortLinkHostLower || str_ends_with($host, '.' . $shortLinkHostLower)) {
-            return $invalid('Destination URL is a short link (' . $shortLinkHostLower . '). A dynamic code cannot send people on to another short link: use the full address it leads to.');
+        $hostMatches = ($host === $shortLinkHostLower || str_ends_with($host, '.' . $shortLinkHostLower));
+        $pathMatches = ($shortLinkPath === '' || $pathForMatching === $shortLinkPath || str_starts_with($pathForMatching, $shortLinkPath . '/'));
+        if ($hostMatches && $pathMatches) {
+            return $invalid('Destination URL is a short link or a redirect on another service (' . $shortLinkHostLower . $shortLinkPath . '). A dynamic code cannot send people on through another short link: use the full address it leads to.');
         }
     }
 
@@ -704,6 +736,105 @@ function validateRedirectDestination(string $url, array $opts = []): array
     // ==================================================================
 
     return ['valid' => true, 'normalized' => $normalized, 'error' => null];
+}
+
+// ------------------------------------------------------------------------
+// 🔗 Decision 0049: the refused short-link services, read safely
+// ------------------------------------------------------------------------
+
+/**
+ * 🔗 Read a list of refused short-link services (dynamic_refused_link_hosts,
+ *    decision 0049): website names or name/path entries, separated by commas,
+ *    spaces or new lines. Each is tidied the way a browser would see it -
+ *    capitals, one trailing dot, a typed http(s):// and a trailing slash
+ *    removed; an internationalised name becomes its xn-- (Punycode) form -
+ *    and must be a real website name of two or more parts (letters, digits,
+ *    dashes) with, optionally, a path of plain letters, digits and - . _ ~ /.
+ *    Repeats are dropped. PURE.
+ *
+ * @param string $text
+ * @return array{ok: bool, entries: array<int, string>, invalid: array<int, string>, error: string}
+ */
+function dynamicQrParseRefusedHostList(string $text): array
+{
+    $entries = [];
+    $invalid = [];
+
+    $words = preg_split('/[\s,]+/', trim($text), -1, PREG_SPLIT_NO_EMPTY);
+    if (!is_array($words)) {
+        $words = [];
+    }
+
+    foreach ($words as $word) {
+        $entry = (string) preg_replace('~^https?://~i', '', $word);
+        $slash = strpos($entry, '/');
+        $host  = $entry;
+        $path  = '';
+        if ($slash !== false) {
+            $host = substr($entry, 0, $slash);
+            $path = rtrim(strtolower(substr($entry, $slash)), '/');
+        }
+        if (str_ends_with($host, '.')) {
+            $host = substr($host, 0, -1);
+        }
+        if (preg_match('/[^\x20-\x7E]/', $host) === 1) {
+            $ascii = false;
+            if (function_exists('idn_to_ascii')) {
+                $ascii = idn_to_ascii($host, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46);
+            }
+            if (!is_string($ascii) || $ascii === '') {
+                $invalid[] = $word;
+                continue;
+            }
+            $host = $ascii;
+        }
+        $host = strtolower($host);
+
+        $hostOk = (strlen($host) <= 253 && preg_match('/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/D', $host) === 1);
+        $pathOk = ($path === '' || preg_match('~^(?:/[a-z0-9._\~-]+)+$~D', $path) === 1);
+        if (!$hostOk || !$pathOk) {
+            $invalid[] = $word;
+            continue;
+        }
+
+        $canonical = $host . $path;
+        if (!in_array($canonical, $entries, true)) {
+            $entries[] = $canonical;
+        }
+    }
+
+    if ($invalid !== []) {
+        return ['ok' => false, 'entries' => $entries, 'invalid' => $invalid, 'error' => 'These are not website names (or name/path): ' . implode(', ', array_slice($invalid, 0, 3)) . '. Write each like bit.ly or google.com/url, separated by commas.'];
+    }
+
+    return ['ok' => true, 'entries' => $entries, 'invalid' => [], 'error' => ''];
+}
+
+/**
+ * 🧭 A destination's path the way a website most likely reads it, for
+ *    comparing with a refused name/path entry (decision 0049): %XX codes
+ *    decoded once, lower case, repeated slashes as one, and "." and ".."
+ *    parts resolved as a browser does before it sends the address. PURE.
+ *
+ * @param string $path
+ * @return string Always starts with /
+ */
+function dynamicQrPathForMatching(string $path): string
+{
+    $decoded = strtolower(rawurldecode($path));
+    $out = [];
+    foreach (explode('/', $decoded) as $segment) {
+        if ($segment === '' || $segment === '.') {
+            continue;
+        }
+        if ($segment === '..') {
+            array_pop($out);
+            continue;
+        }
+        $out[] = $segment;
+    }
+
+    return '/' . implode('/', $out);
 }
 
 // ------------------------------------------------------------------------

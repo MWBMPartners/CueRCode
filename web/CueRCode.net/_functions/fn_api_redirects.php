@@ -278,6 +278,36 @@ function dynamicQrPrintedShortHosts(): array
 }
 
 /**
+ * 🔗 Every short-link address a destination may not be on, for
+ *    validateRedirectDestination()'s 'extra_short_link_hosts': the host this
+ *    site prints (dynamicQrPrintedShortHosts()) and the other companies'
+ *    short-link services and redirect addresses a Global Admin lists in
+ *    dynamic_refused_link_hosts (decision 0049, eighth-round review Low 2,
+ *    #183). A list that is missing (before upgrade 0009) or cannot be read
+ *    means the starting list (CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS):
+ *    a typo must never switch the refusal off.
+ *
+ * @return array<int, string>
+ */
+function dynamicQrRefusedDestinationHosts(): array
+{
+    $listText = CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS;
+    if (function_exists('getConfig')) {
+        $configured = getConfig('dynamic_refused_link_hosts', CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS);
+        if (is_string($configured)) {
+            $listText = $configured;
+        }
+    }
+
+    $parsed = dynamicQrParseRefusedHostList($listText);
+    if ($parsed['ok'] !== true) {
+        $parsed = dynamicQrParseRefusedHostList(CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS);
+    }
+
+    return array_merge(dynamicQrPrintedShortHosts(), $parsed['entries']);
+}
+
+/**
  * 🆔 A new random UUID v4 for a code (the generator every other record uses).
  *
  * @return string
@@ -935,7 +965,7 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     }
 
     // 🎯 3. The destination.
-    $checked = validateRedirectDestination(dynamicQrPrepareDestination($destinationUrl), ['allow_http' => dynamicQrAllowHttp(), 'extra_short_link_hosts' => dynamicQrPrintedShortHosts()]);
+    $checked = validateRedirectDestination(dynamicQrPrepareDestination($destinationUrl), ['allow_http' => dynamicQrAllowHttp(), 'extra_short_link_hosts' => dynamicQrRefusedDestinationHosts()]);
     if (!$checked['valid']) {
         return dynamicQrOutcome(false, ['httpCode' => 400, 'errorCode' => 'INVALID_DESTINATION', 'message' => (string) $checked['error']]);
     }
@@ -1280,7 +1310,7 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
     $plan = dynamicQrPlanChange($row, $body, [
         'allowHttp'      => dynamicQrAllowHttp(),
         'offPageUrl'     => dynamicQrUnavailablePageUrl($siteUrl, $shortCode),
-        'shortLinkHosts' => dynamicQrPrintedShortHosts(),
+        'shortLinkHosts' => dynamicQrRefusedDestinationHosts(),
     ]);
     if ($plan['ok'] !== true) {
         return dynamicQrOutcome(false, $plan);

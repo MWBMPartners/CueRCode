@@ -156,6 +156,27 @@ assertFalse(validateRedirectDestination('https://links.example.org/x', ['extra_s
 assertFalse(validateRedirectDestination('https://links.example.org./x', ['extra_short_link_hosts' => ['links.example.org.']])['valid'], 'Info 8: ...with or without a trailing dot');
 assertTrue(validateRedirectDestination('https://links.example.org/x')['valid'], 'Info 8: ...and only because the caller added it');
 
+// 🔗 Decision 0049 (#183 Low 2): other companies' short-link services and
+//    "redirect" addresses are refused, from a list a Global Admin edits.
+$dqParsed = dynamicQrParseRefusedHostList("BIT.LY., https://T.co/ , www.Bücher.example\nGoogle.com/URL/, linkedin.com/redir, bit.ly");
+assertTrue($dqParsed['ok'] && $dqParsed['entries'] === ['bit.ly', 't.co', 'www.xn--bcher-kva.example', 'google.com/url', 'linkedin.com/redir'], 'the list is read safely: capitals, a trailing dot, a typed https:// and a trailing slash are tidied, an internationalised name becomes its xn-- form, repeats go: ' . json_encode($dqParsed['entries']));
+foreach (['bad host', 'a..b', '*.bit.ly', 'localhost', 'bit.ly/x?y=1', 'bit.ly:8080', 'https://', '-bad.example'] as $dqBadEntry) {
+    $dqParsed = dynamicQrParseRefusedHostList('bit.ly, ' . $dqBadEntry);
+    assertTrue(!$dqParsed['ok'] && $dqParsed['invalid'] !== [], 'a list entry that is not a website name (or name/path) is refused by name: ' . $dqBadEntry);
+}
+$dqList = dynamicQrParseRefusedHostList(CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS);
+assertTrue($dqList['ok'] && in_array('bit.ly', $dqList['entries'], true) && in_array('t.co', $dqList['entries'], true) && in_array('google.com/url', $dqList['entries'], true), 'the starting list (seeded by upgrade 0009) reads cleanly and holds the common services and google.com/url');
+$dqMigration0009 = require CUERCODE_SITE_ROOT . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . 'migrations' . DIRECTORY_SEPARATOR . '0009_abuse_counting_and_monitoring.php';
+assertContains("'dynamic_refused_link_hosts', '" . CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS . "', 'string'", (string) $dqMigration0009['steps'][5]['sql'], 'upgrade 0009 seeds exactly the same list as the code falls back to');
+$dqRefused = ['extra_short_link_hosts' => ['bit.ly', 't.co', 'xn--bcher-kva.example', 'google.com/url', 'youtube.com/redirect']];
+foreach (['https://bit.ly/3xYz', 'https://BIT.LY./3xYz', 'https://www.bit.ly/3xYz', 'https://t.co/abc', 'https://x.t.co/abc', 'https://bücher.example/', 'https://www.google.com/url?q=https://evil.example', 'https://google.com/URL?q=x', 'https://www.google.com/%75rl?q=x', 'https://www.google.com//url?q=x', 'https://www.google.com/x/../url?q=x', 'https://www.google.com/url/?q=x', 'https://youtube.com/redirect?q=x'] as $dqShort) {
+    $dqResult = validateRedirectDestination($dqShort, $dqRefused);
+    assertTrue(!$dqResult['valid'] && str_contains((string) $dqResult['error'], 'short link'), 'decision 0049: refused: ' . $dqShort);
+}
+foreach (['https://notbit.ly/x', 'https://bit.ly.example.com/x', 'https://www.google.com/search?q=x', 'https://www.google.com/urlshortener', 'https://google.co.uk/maps', 'https://youtube.com/watch?v=x'] as $dqNotShort) {
+    assertTrue(validateRedirectDestination($dqNotShort, $dqRefused)['valid'], 'decision 0049: a look-alike or another page on the same site is still accepted: ' . $dqNotShort);
+}
+
 // ==============================================================================
 // ✅ Section 5: the switched-off page (L2)
 // ==============================================================================
@@ -379,8 +400,8 @@ if ($dqChange !== '') {
     assertFalse(str_contains($dqChange, 'errorResponse(') || str_contains($dqChange, 'successResponse('), 'the change flow never calls a function that exits');
 }
 assertEquals(2, substr_count($dqCode, 'dynamicQrCheckDestinationSafety('), 'the link-safety hook is called in exactly two places: create and change');
-assertContains("'extra_short_link_hosts' => dynamicQrPrintedShortHosts()", $dqCreate, 'Info 8: the create check refuses the printed short-link host');
-assertContains("'shortLinkHosts' => dynamicQrPrintedShortHosts()", $dqChange, 'Info 8: the change check refuses it too');
+assertContains("'extra_short_link_hosts' => dynamicQrRefusedDestinationHosts()", $dqCreate, 'Info 8, decision 0049: the create check refuses the printed short-link host and the refused services');
+assertContains("'shortLinkHosts' => dynamicQrRefusedDestinationHosts()", $dqChange, 'Info 8, decision 0049: the change check refuses them too');
 assertTrue(substr_count($dqCode, "'httpCode' => 404, 'errorCode' => 'NOT_FOUND'") >= 3, 'other people\'s codes answer 404 NOT_FOUND (change flow, its re-read under the lock, and the image gate)');
 
 $dqGenerate = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_generate.php');

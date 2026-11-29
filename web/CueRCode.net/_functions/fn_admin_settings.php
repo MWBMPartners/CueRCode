@@ -122,6 +122,11 @@ if (!function_exists('urlReputationParseProviderList')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_url_reputation.php';
 }
 
+// 🔗 Decision 0049 (#183): the refused short-link services' list reader. Pure on loading.
+if (!function_exists('dynamicQrParseRefusedHostList')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_redirects.php';
+}
+
 // 📣 #169: the abuse-report limits' setting names. Pure on loading.
 if (!function_exists('abuseReportSettings')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
@@ -666,6 +671,14 @@ function adminSettingsRegistry(): array
         'help' => 'Off by default. While on, signed-in members with a confirmed email can make dynamic codes (up to their plan\'s limit, or their own raised number) and change, switch off and switch on their own. It can only be switched on within ' . CUERCODE_ADMIN_DYNAMIC_SWITCH_TEST_MINUTES . ' minutes of a passing "Test connection", with no change to the Go2My.Link settings or the website address since, with the Google Web Risk key saved (decision 0029) and with the human check on (decision 0048: if it is switched off later, reports are still kept and emailed but never suspend a code automatically). Switching it off stops members making new codes and changing, switching off or switching on their codes, at once. It does not stop codes already printed: they keep working (Go2My.Link answers the scans), their owners can still download the pictures of working codes, and the scheduled jobs carry on settling codes whose first answer was lost, sending takedowns and running the daily checks.',
         'confirmText' => 'I understand that members can then make dynamic codes that print a short address on the address above.',
         'description' => 'Master switch for dynamic QR codes (WP4c, #166): 0 = no code can be made or changed; can only be switched on after a passing Go2My.Link connection test',
+    ]);
+    // 🔗 Decision 0049 (#183 Low 2): other companies' short links are refused.
+    $fields[] = adminSettingsField([
+        'key' => 'dynamic_refused_link_hosts', 'section' => 'dynamic', 'kind' => 'host_list', 'group' => 'redirects', 'type' => 'string',
+        'label' => 'Other short-link services a destination may not be on',
+        'help' => 'Website names such as bit.ly, or name/path such as google.com/url, separated by commas. A destination on one of these names or any name under it (www.bit.ly), or under that path, is refused: a short link there hides where it really leads, so the link-safety check would only see the first step. Capitals, a trailing dot and international spellings are matched the way a browser reads them. CueRCode never visits a destination to follow it (decision 0049). The list starts with the common services; at least one is needed.',
+        'allowEmpty' => false, 'maxLength' => 4000,
+        'description' => 'Dynamic codes (decision 0049): other short-link services and redirect addresses a destination may not be on (the name itself and every name under it; name/path refuses only that path), separated by commas.',
     ]);
     // 🛡️ #168 (decisions 0029, 0035): the link-safety check. Dynamic codes
     //    can only be switched on once a provider in the list has a key.
@@ -1310,7 +1323,7 @@ function adminSettingsValidateValue(array $field, #[\SensitiveParameter] string 
     //    or Unicode line separators in any single-line value. The list of
     //    trusted forwarding servers is a multi-line box, so ordinary line
     //    breaks and tabs are fine there (and only there).
-    if ($kind !== 'ip_ranges') {
+    if ($kind !== 'ip_ranges' && $kind !== 'host_list') {
         if (adminSettingsHasHiddenCharacter($text, false)) {
             return ['ok' => false, 'value' => '', 'error' => 'That contains a line break or another hidden character.'];
         }
@@ -1481,6 +1494,20 @@ function adminSettingsValidateValue(array $field, #[\SensitiveParameter] string 
         return ['ok' => true, 'value' => implode(', ', $entries), 'error' => ''];
     }
 
+    if ($kind === 'host_list') {
+        // 🔗 Decision 0049: dynamic_refused_link_hosts - website names or
+        //    name/path entries, tidied, each once, stored as "bit.ly, t.co".
+        //    At least one: decision 0049 rules out accepting them all.
+        $parsed = dynamicQrParseRefusedHostList($text);
+        if (!$parsed['ok']) {
+            return ['ok' => false, 'value' => '', 'error' => $parsed['error']];
+        }
+        if ($parsed['entries'] === []) {
+            return ['ok' => false, 'value' => '', 'error' => 'Name at least one short-link service (decision 0049 rules out accepting them all).'];
+        }
+        return ['ok' => true, 'value' => implode(', ', $parsed['entries']), 'error' => ''];
+    }
+
     if ($kind === 'provider_list') {
         // 🛡️ #168: link_safety_providers - known providers only, each once,
         //    stored as "webrisk" or "webrisk,other" (lower case, commas).
@@ -1585,6 +1612,13 @@ function adminSettingsCanonicalCurrent(array $field, ?string $raw): string
         $parsed = urlReputationParseProviderList($raw);
         if ($parsed['ok']) {
             return implode(',', $parsed['providers']);
+        }
+    }
+
+    if ($kind === 'host_list') {
+        $parsed = dynamicQrParseRefusedHostList($raw);
+        if ($parsed['ok']) {
+            return implode(', ', $parsed['entries']);
         }
     }
 
@@ -3294,7 +3328,7 @@ function adminSettingsFieldIsRequired(array $field, ?array $state = null): bool
         return false;
     }
 
-    if (in_array($kind, ['int', 'decimal', 'choice', 'timezone', 'plan_key', 'https_url', 'site_url', 'scopes', 'currency_list'], true)) {
+    if (in_array($kind, ['int', 'decimal', 'choice', 'timezone', 'plan_key', 'https_url', 'site_url', 'scopes', 'currency_list', 'host_list'], true)) {
         return true;
     }
 
@@ -3542,7 +3576,7 @@ function adminSettingsRenderField(array $field, array $view): string
         $extra = ' autocomplete="off" spellcheck="false" autocapitalize="off"';
     }
 
-    if ($kind === 'ip_ranges') {
+    if ($kind === 'ip_ranges' || $kind === 'host_list') {
         return '<div class="mb-4">'
             . $labelHtml
             . '<textarea class="form-control' . $invalidClass . '" id="' . adminEscape($id) . '" name="' . adminEscape($name) . '" rows="3" spellcheck="false" autocomplete="off"'

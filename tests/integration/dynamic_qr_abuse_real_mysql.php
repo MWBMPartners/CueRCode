@@ -548,6 +548,23 @@ createDynamicRedirectForOwner($daBob, 'https://example.com/bob-while-down', daOp
 daCheck($daLogLines === 1 && count($GLOBALS['daLogged']) === 1 && str_contains($GLOBALS['daLogged'][0], 'did not answer in time'), '...logged once in plain words; the second time within 10 minutes is not logged again (bounded, through tblHumanCheckState)');
 $GLOBALS['daRisk']['down'] = false;
 
+// 🔗 Decision 0049 (#183 Low 2): other companies' short links, from the
+//    admin's list (seeded by upgrade 0009).
+$GLOBALS['daGo2']['requests'] = [];
+$GLOBALS['daRisk']['requests'] = 0;
+foreach (['https://bit.ly/3xYz', 'https://WWW.BIT.LY./3xYz', 'https://www.google.com/url?q=https://evil.example'] as $daShortLink) {
+    $daOut = createDynamicRedirectForOwner($daAmy, $daShortLink, daOptions());
+    daCheck(!$daOut['ok'] && $daOut['httpCode'] === 400 && $daOut['errorCode'] === 'INVALID_DESTINATION' && str_contains($daOut['message'], 'short link'), 'decision 0049: refused as another service\'s short link: ' . $daShortLink);
+}
+daCheck($GLOBALS['daGo2']['requests'] === [] && $GLOBALS['daRisk']['requests'] === 0, '...before anything is sent to Google or Go2My.Link');
+daSetting('dynamic_refused_link_hosts', 'links.example.net, bit.ly');
+$daOut = createDynamicRedirectForOwner($daAmy, 'https://go.links.example.net/x', daOptions());
+daCheck(!$daOut['ok'] && $daOut['errorCode'] === 'INVALID_DESTINATION', 'a name a Global Admin adds to the list is refused too (with every name under it)');
+daSetting('dynamic_refused_link_hosts', 'not a list!');
+$daOut = createDynamicRedirectForOwner($daAmy, 'https://t.co/abc', daOptions());
+daCheck(!$daOut['ok'] && $daOut['errorCode'] === 'INVALID_DESTINATION', 'a saved list that cannot be read means the starting list, so a typo never switches the refusal off');
+daSetting('dynamic_refused_link_hosts', CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS);
+
 // 🚫 #183 Mediums 3 and 4: no working check, or an address Google refuses, is never let through.
 $daAmyCodes = static function () use ($daAmy): int {
     return (int) daRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `ownerUserID` = ?', 'i', [$daAmy])[0]['c'];

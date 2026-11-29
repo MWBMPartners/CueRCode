@@ -351,9 +351,9 @@ assertContains('12 months', $asRegistry['abuse_report_retention_days']['help'] ?
 
 // 🔗 #165: the dynamic QR (Go2My.Link) section.
 assertEquals(
-    ['go2mylink_api_base_url', 'go2mylink_api_key', 'go2mylink_timeout_seconds', 'dynamic_redirect_base_url', 'dynamic_qr_enabled', 'link_safety_providers', 'link_safety_webrisk_api_key', 'link_safety_timeout_seconds'],
+    ['go2mylink_api_base_url', 'go2mylink_api_key', 'go2mylink_timeout_seconds', 'dynamic_redirect_base_url', 'dynamic_qr_enabled', 'dynamic_refused_link_hosts', 'link_safety_providers', 'link_safety_webrisk_api_key', 'link_safety_timeout_seconds'],
     array_keys(adminSettingsFieldsForSection('dynamic')),
-    '#165, #166, #168: the dynamic QR section: API address, API key, waiting time, short-link address, the switch (AFTER the connection settings, so a save that changes them is recorded first), then the link-safety providers, the Web Risk key and its waiting time'
+    '#165, #166, #168: the dynamic QR section: API address, API key, waiting time, short-link address, the switch (AFTER the connection settings, so a save that changes them is recorded first), then the refused short-link services (decision 0049), the link-safety providers, the Web Risk key and its waiting time'
 );
 // 🛡️ #168: the providers list - known names only, never empty (decision 0029).
 $asProviders = adminSettingsValidateValue($asRegistry['link_safety_providers'], ' WebRisk ');
@@ -526,6 +526,17 @@ assertEquals('', adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protec
 $asSwitchSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_admin_settings.php');
 $asSwitchFn = substr($asSwitchSource, (int) strpos($asSwitchSource, 'function adminSettingsDynamicSwitchOnProblem('), 6000);
 assertContains('adminSettingsHumanCheckSwitchProblem(humanCheckReadSettings())', $asSwitchFn, 'decision 0048: the switch-on check asks it, with the site\'s own settings');
+
+// 🔗 Decision 0049 (#183 Low 2): the refused short-link services list.
+$asHosts = $asRegistry['dynamic_refused_link_hosts'];
+$asHostsOk = adminSettingsValidateValue($asHosts, "BIT.LY.\nt.co,  Google.com/URL/");
+assertTrue($asHostsOk['ok'] && $asHostsOk['value'] === 'bit.ly, t.co, google.com/url', 'decision 0049: the list is tidied and stored as "bit.ly, t.co, google.com/url" (several lines allowed)');
+$asHostsBad = adminSettingsValidateValue($asHosts, 'bit.ly, not a host');
+assertTrue(!$asHostsBad['ok'] && str_contains($asHostsBad['error'], 'not'), 'decision 0049: an entry that is not a website name is refused by name');
+assertFalse(adminSettingsValidateValue($asHosts, '')['ok'], 'decision 0049: the list cannot be emptied (0049 rules out accepting them all)');
+assertFalse(adminSettingsValidateValue($asHosts, "bit.ly\u{202E}")['ok'], '...and a hidden character is refused');
+assertEquals('bit.ly, t.co', adminSettingsCanonicalCurrent($asHosts, "bit.ly,t.co"), '...a saved list is compared in the same shape');
+assertContains('<textarea', adminSettingsRenderField($asHosts, ['state' => ['exists' => true, 'hasValue' => true, 'value' => 'bit.ly, t.co', 'updatedAt' => null], 'posted' => null, 'error' => '']), '...and it is edited in a box of several lines');
 
 // 🛡️ #183 Medium 3 (decision 0029): the Web Risk key cannot be removed while
 //    dynamic codes are switched on, unless they are switched off in the
@@ -1022,7 +1033,8 @@ if (function_exists('curl_init')) {
 foreach ($asRegistry as $asKey => $asField) {
     $asBox = adminSettingsRenderField($asField, ['state' => ['exists' => true, 'hasValue' => false, 'value' => '', 'updatedAt' => null], 'error' => '', 'planChoices' => ['pro']]);
     // 💱 'currency_list' (billing_currencies, task 7n Phase 2) is required too.
-    $asKindIsRequired = in_array($asField['kind'], ['int', 'decimal', 'choice', 'timezone', 'plan_key', 'https_url', 'site_url', 'scopes', 'currency_list'], true);
+    //    🔗 Decision 0049 (#183): 'host_list' (dynamic_refused_link_hosts) too.
+    $asKindIsRequired = in_array($asField['kind'], ['int', 'decimal', 'choice', 'timezone', 'plan_key', 'https_url', 'site_url', 'scopes', 'currency_list', 'host_list'], true);
     // 📣 #169: a text or email box that may not be emptied (the abuse mailbox
     //    and the takedown promise) is required too.
     if (in_array($asField['kind'], ['text', 'email', 'ip_ranges'], true) && $asField['allowEmpty'] === false) {

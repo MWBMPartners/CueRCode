@@ -119,10 +119,7 @@ return [
             'table' => 'tblSettings',
             'label' => 'setting dynamic_refused_link_hosts',
             'sql'   => 'INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settingType`, `isSensitive`, `isEditable`, `description`)'
-                . ' VALUES (\'redirects\', \'dynamic_refused_link_hosts\','
-                . ' \'bit.ly, bitly.com, bit.do, t.co, tinyurl.com, tiny.cc, tiny.one, t.ly, is.gd, v.gd, ow.ly, buff.ly, goo.gl, cutt.ly, rb.gy, rebrand.ly, shorturl.at, short.gy, s.id, lnkd.in, trib.al, dlvr.it, ift.tt, bl.ink, qrco.de, surl.li, clck.ru, u.to, adf.ly, shorte.st, ouo.io,'
-                . ' google.com/url, youtube.com/redirect, linkedin.com/redir, l.facebook.com, lm.facebook.com, l.instagram.com, out.reddit.com, away.vk.com, t.umblr.com, href.li, slack-redir.net, safelinks.protection.outlook.com, urldefense.com, urldefense.proofpoint.com\','
-                . ' \'string\', 0, 1, \'Dynamic codes (decision 0049): other short-link services and redirect addresses a destination may not be on (the name itself and every name under it; name/path refuses only that path), separated by commas.\')'
+                . ' VALUES (\'redirects\', \'dynamic_refused_link_hosts\', \'bit.ly, bitly.com, bit.do, t.co, tinyurl.com, tiny.cc, tiny.one, t.ly, is.gd, v.gd, ow.ly, buff.ly, goo.gl, cutt.ly, rb.gy, rebrand.ly, shorturl.at, short.gy, s.id, lnkd.in, trib.al, dlvr.it, ift.tt, bl.ink, qrco.de, surl.li, clck.ru, u.to, adf.ly, shorte.st, ouo.io, google.com/url, youtube.com/redirect, linkedin.com/redir, l.facebook.com, lm.facebook.com, l.instagram.com, out.reddit.com, away.vk.com, t.umblr.com, href.li, slack-redir.net, safelinks.protection.outlook.com, urldefense.com, urldefense.proofpoint.com\', \'string\', 0, 1, \'Dynamic codes (decision 0049): other short-link services and redirect addresses a destination may not be on (the name itself and every name under it; name/path refuses only that path), separated by commas.\')'
                 . ' ON DUPLICATE KEY UPDATE `settingKey` = `settingKey`',
         ],
     ],
