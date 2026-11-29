@@ -65,7 +65,8 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0053](0053-trusted-members-links-go-live-before-the-queued-check.md) | 2026-11-29 | Owner: trusted members' links go live before a queued check; 3 failures pause trust | Current; built in 0a89314 (automatic trust: #187) |
 | [0054](0054-generator-dynamic-codes-use-the-chosen-style.md) | 2026-11-29 | Owner: a dynamic code made on the generator page uses the chosen style | Current; built in d694880 |
 | [0055](0055-lead-choices-for-link-check-queue-and-trust.md) | 2026-11-29 | Lead (owner may overrule): details of the link-check queue, trusted members and round-ten fixes | Current (unapproved); built in 0585ca5, 0a89314, 0e7627f |
-| [0056](0056-trusted-member-earlier-link-fails-after-replacement.md) | 2026-11-29 | Owner: if a replaced earlier link fails, the safe one stays; the member is flagged and warned and admins told | Current; not yet built |
-| [0057](0057-daily-link-check-limits-per-person.md) | 2026-11-29 | Owner: daily link checks per person: trusted 100, other members 25, signed-out 10, all admin settings | Current; not yet built |
-| [0058](0058-trusted-links-go-live-when-the-checker-is-down.md) | 2026-11-29 | Owner: trusted links go live and are checked later when the checking service is down | Current; built in 0a89314 |
-| [0059](0059-limit-changing-a-code-back-and-forth.md) | 2026-11-29 | Owner: one undo a day per code; the third in 30 days locks the code for 7 days | Current; not yet built |
+| [0056](0056-trusted-member-earlier-link-fails-after-replacement.md) | 2026-11-29 | Owner: if a replaced earlier link fails, the safe one stays; the member is flagged and warned and admins told | Current; built in 913f678, 7816053 |
+| [0057](0057-daily-link-check-limits-per-person.md) | 2026-11-29 | Owner: daily link checks per person: trusted 100, other members 25, signed-out 10, all admin settings | Current; built in 723d983 |
+| [0058](0058-trusted-links-go-live-when-the-checker-is-down.md) | 2026-11-29 | Owner: trusted links go live and are checked later when the checking service is down | Current; built in 0a89314; kept and tested in 913f678 |
+| [0059](0059-limit-changing-a-code-back-and-forth.md) | 2026-11-29 | Owner: one undo a day per code; the third in 30 days locks the code for 7 days | Current; built in c1020d8 |
+| [0060](0060-lead-choices-for-change-limits-and-code-styles.md) | 2026-11-29 | Lead (owner may overrule): details of change limits, queue and code drawing | Current (unapproved); built in c1020d8, 84690fd, b0c81ea, 9844165 |
