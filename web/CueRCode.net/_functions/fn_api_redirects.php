@@ -2320,11 +2320,12 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
     //    counted BEFORE the check, so changing it back and forth cannot use
     //    up the day's checks. Switching off is never limited.
     $switchesOn = ($plan['activeChanged'] === true && $plan['newActive'] === true);
+    $countedDay = '';
     if (($plan['destinationChanged'] === true || $switchesOn) && $replacesWaiting) {
         if (!function_exists('linkCheckCountCodeChange')) {
             require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
         }
-        $counted = linkCheckCountCodeChange($redirectId);
+        $counted = linkCheckCountCodeChange($redirectId, null, $countedDay);
         if ($counted === 'limit') {
             $perDay = (int) linkCheckSettings()['changesPerDay'];
             return dynamicQrOutcome(false, ['httpCode' => 429, 'errorCode' => 'DAILY_CHANGES_LIMIT_REACHED', 'message' => 'This code has been changed ' . $perDay . ' time(s) today (a new destination, or switching it on), the most allowed in one day. You can change it again after midnight (UTC). Nothing was changed; switching the code off still works.'], [], dynamicQrSecondsToUtcMidnight());
@@ -2334,225 +2335,246 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
         }
     }
 
-    // 🛡️ The link-safety hook, on the destination about to go live (#168).
-    //    The queue job applying a destination that has just passed its
-    //    check gives that answer instead ('checkedSafety', #185).
-    $safety    = null;
-    $liveFirst = false;
-    if ($plan['checkDestination'] !== '') {
-        if (isset($options['checkedSafety']) && is_array($options['checkedSafety'])) {
-            $safety = $options['checkedSafety'];
-        } else {
-            $safety = dynamicQrCheckDestinationSafety($plan['checkDestination'], 'change', dynamicQrSafetyOptions($options, $callerUserId, $redirectId));
-        }
-        if (isset($safety['deferred']) && $safety['deferred'] === true) {
-            // ⏳ #185, decisions 0052 and 0053: it cannot be checked now. A
-            //    trusted member's destination that this change makes LIVE
-            //    goes live first and is checked later; anything else waits,
-            //    and the code keeps its checked destination meanwhile.
-            if (!function_exists('linkTrustMayGoLiveFirst')) {
-                require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
-            }
-            $makesLive = ($plan['remoteTarget'] !== null && $plan['remoteTarget'] === $plan['checkDestination']);
-            if (!$makesLive || $safety['reason'] === 'member_allowance' || !linkTrustMayGoLiveFirst($callerUserId)) {
-                return dynamicQrQueueChangeForCheck($callerUserId, $redirectId, $plan, $body, (string) $safety['reason'], $go2Options, $options, $undo);
-            }
-            $liveFirst = true;
-        } elseif ($safety['allowed'] !== true) {
-            return dynamicQrOutcome(false, ['httpCode' => $safety['httpCode'], 'errorCode' => $safety['errorCode'], 'message' => $safety['message'] . ' Nothing was changed.']);
-        }
-    }
-
-    // 🌐 Go2My.Link FIRST, and only a confirmed change counts.
-    $remoteChanged = false;
-    $target        = '';
-    if ($plan['remoteTarget'] !== null) {
-        $settings = go2mylinkSettingsFromOptions($go2Options);
-        if ($settings['problem'] !== '') {
-            return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE]);
-        }
-
-        $target    = (string) $plan['remoteTarget'];
-        $result    = go2mylinkUpdateDestination($shortCode, $target, $go2Options);
-        $confirmed = ($result['ok'] === true && $result['data']['destinationUrl'] === $target);
-
-        if (!$confirmed && ($result['ok'] === true || $result['outcomeUnknown'] === true)) {
-            // 🤷 The answer was lost or odd: look the link up to see where it points.
-            $lookup = go2mylinkLookupLink($shortCode, $go2Options);
-            if ($lookup['ok'] === true && $lookup['data']['destinationUrl'] === $target) {
-                $confirmed = true;
-            } elseif ($result['ok'] === true) {
-                $result = go2mylinkFailure('bad_reply', true);
-            }
-        }
-
-        if (!$confirmed) {
-            if ($result['outcomeUnknown'] === true) {
-                // 📝 Round-seven review, Low 4 (#182): the answer and the
-                //    look-up were both lost, so this address MAY now be live
-                //    on Go2My.Link. It is kept in the activity log (the row
-                //    keeps what CueRCode knows), and the daily comparison
-                //    with Go2My.Link (WP4g) shows any difference. Round-nine
-                //    review, Low 1: the row is marked out of step, so the next
-                //    change is always sent and the daily re-check checks it.
-                dynamicQrNoteSyncError($redirectId, CUERCODE_DYNAMIC_CHANGE_UNCONFIRMED);
-                dynamicQrLogChangeTarget('dynamic_code_change_unconfirmed', $row, $target, (string) $result['reason']);
-            } elseif (!dynamicQrRowIsOutOfStep($row)) {
-                // 🧭 A definite refusal never clears an out-of-step mark.
-                dynamicQrNoteSyncError($redirectId, (string) $result['reason']);
-            }
-            $facts = dynamicQrServiceErrorFacts($result, 'change');
-            return dynamicQrOutcome(false, $facts, [], $facts['retryAfter']);
-        }
-        $remoteChanged = true;
-    }
-
-    // 💾 Then the row here (previousDestinationURL before destinationURL:
-    //    MySQL and MariaDB apply SET left to right).
-    $setClauses = [];
-    $types      = '';
-    $values     = [];
-    if ($plan['destinationChanged'] === true) {
-        $setClauses[] = '`previousDestinationURL` = `destinationURL`';
-        $setClauses[] = '`destinationURL` = ?';
-        $types       .= 's';
-        $values[]     = $plan['newDestination'];
-        $setClauses[] = '`destinationUpdatedAt` = NOW()';
-        $setClauses[] = '`updatedByUserID` = ?';
-        $types       .= 'i';
-        $values[]     = $callerUserId;
-    }
-    if ($plan['activeChanged'] === true) {
-        $setClauses[] = '`isActive` = ?';
-        $types       .= 'i';
-        $disabledReason = 'owner';
-        if ($plan['newActive'] === true) {
-            $values[]       = 1;
-            $disabledReason = null;
-        } else {
-            $values[] = 0;
-        }
-        $setClauses[] = '`disabledReason` = ?';
-        $types       .= 's';
-        $values[]     = $disabledReason;
-    }
-    $setClauses[] = '`lastSyncError` = NULL';
-    $setClauses[] = '`updatedAt` = NOW()';
-
-    $types   .= 'ii';
-    $values[] = $redirectId;
-    $values[] = $callerUserId;
-
+    // ↩️ #196 L2: a change counted above but NOT made (refused by the
+    //    safety check, the link service refused it, a database problem, an
+    //    exception) is given back, so failed changes do not use up the
+    //    code's changes for the day. One that went to the link service, or
+    //    may have (its answer was lost), or that waits for its check, stays
+    //    counted.
+    $progress = ['made' => false, 'remoteMaybeChanged' => false];
     try {
-        $stmt = dbQuery(
-            'UPDATE `tblQRRedirects` SET ' . implode(', ', $setClauses)
-            . " WHERE `redirectID` = ? AND `ownerUserID` = ? AND `syncState` = 'active' AND `suspendedAt` IS NULL"
-            . " AND (`disabledReason` IS NULL OR `disabledReason` = 'owner')",
-            $types,
-            $values
-        );
-        $changedRows = (int) $stmt->affected_rows;
-        $stmt->close();
-    } catch (\Throwable $e) {
-        if (!$remoteChanged) {
-            throw $e;
-        }
-        // 🧭 Round-seven review, Low 4: Go2My.Link HAS the change, this
-        //    database refused it. Marked, never reported as done.
-        if (function_exists('logError')) {
-            logError('error', 'Dynamic code change confirmed by Go2My.Link but not saved here', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
-        }
-        return dynamicQrMarkOutOfStep($row, $target);
-    }
-
-    $fresh = fetchRedirectRowById($redirectId);
-    if ($fresh === null) {
-        if ($remoteChanged) {
-            return dynamicQrMarkOutOfStep($row, $target);
-        }
-        return dynamicQrOutcome(false, ['httpCode' => 500, 'errorCode' => 'UPDATE_FAILED', 'message' => 'The dynamic code could not be changed. Please try again.']);
-    }
-
-    // 🚫 Rule 12: suspended while this change was on its way to Go2My.Link.
-    //    The owner's change may have landed AFTER the takedown, so the
-    //    takedown is sent again now - this request still holds the owner's
-    //    lock, so nothing else can change the link meanwhile.
-    if ($changedRows !== 1) {
-        if (dynamicQrRowIsSuspended($fresh)) {
-            if ($plan['remoteTarget'] !== null) {
-                dynamicQrTakedownAfterOwnerRace($redirectId, $go2Options);
+        // 🛡️ The link-safety hook, on the destination about to go live (#168).
+        //    The queue job applying a destination that has just passed its
+        //    check gives that answer instead ('checkedSafety', #185).
+        $safety    = null;
+        $liveFirst = false;
+        if ($plan['checkDestination'] !== '') {
+            if (isset($options['checkedSafety']) && is_array($options['checkedSafety'])) {
+                $safety = $options['checkedSafety'];
+            } else {
+                $safety = dynamicQrCheckDestinationSafety($plan['checkDestination'], 'change', dynamicQrSafetyOptions($options, $callerUserId, $redirectId));
             }
-            return dynamicQrOutcome(false, ['httpCode' => 409, 'errorCode' => 'REDIRECT_SUSPENDED', 'message' => 'This dynamic code has been suspended and cannot be changed. Contact support if you believe this is a mistake.']);
+            if (isset($safety['deferred']) && $safety['deferred'] === true) {
+                // ⏳ #185, decisions 0052 and 0053: it cannot be checked now. A
+                //    trusted member's destination that this change makes LIVE
+                //    goes live first and is checked later; anything else waits,
+                //    and the code keeps its checked destination meanwhile.
+                if (!function_exists('linkTrustMayGoLiveFirst')) {
+                    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+                }
+                $makesLive = ($plan['remoteTarget'] !== null && $plan['remoteTarget'] === $plan['checkDestination']);
+                if (!$makesLive || $safety['reason'] === 'member_allowance' || !linkTrustMayGoLiveFirst($callerUserId)) {
+                    $waits = dynamicQrQueueChangeForCheck($callerUserId, $redirectId, $plan, $body, (string) $safety['reason'], $go2Options, $options, $undo);
+                    // ⏳ Accepted to wait: it stays counted (decision 0059).
+                    $progress['made'] = ($waits['ok'] === true);
+                    return $waits;
+                }
+                $liveFirst = true;
+            } elseif ($safety['allowed'] !== true) {
+                return dynamicQrOutcome(false, ['httpCode' => $safety['httpCode'], 'errorCode' => $safety['errorCode'], 'message' => $safety['message'] . ' Nothing was changed.']);
+            }
         }
-        if ($remoteChanged) {
-            // 🧭 Round-seven review, Low 4: the row changed under us (not a
-            //    suspension) after Go2My.Link took the change. Marked as out
-            //    of step, never reported as "updated".
+
+        // 🌐 Go2My.Link FIRST, and only a confirmed change counts.
+        $remoteChanged = false;
+        $target        = '';
+        if ($plan['remoteTarget'] !== null) {
+            $settings = go2mylinkSettingsFromOptions($go2Options);
+            if ($settings['problem'] !== '') {
+                return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE]);
+            }
+
+            $target    = (string) $plan['remoteTarget'];
+            $result    = go2mylinkUpdateDestination($shortCode, $target, $go2Options);
+            $confirmed = ($result['ok'] === true && $result['data']['destinationUrl'] === $target);
+
+            if (!$confirmed && ($result['ok'] === true || $result['outcomeUnknown'] === true)) {
+                // 🤷 The answer was lost or odd: look the link up to see where it points.
+                $lookup = go2mylinkLookupLink($shortCode, $go2Options);
+                if ($lookup['ok'] === true && $lookup['data']['destinationUrl'] === $target) {
+                    $confirmed = true;
+                } elseif ($result['ok'] === true) {
+                    $result = go2mylinkFailure('bad_reply', true);
+                }
+            }
+
+            if (!$confirmed) {
+                if ($result['outcomeUnknown'] === true) {
+                    // 🤷 #196 L2: it MAY be live, so it stays counted.
+                    $progress['remoteMaybeChanged'] = true;
+                    // 📝 Round-seven review, Low 4 (#182): the answer and the
+                    //    look-up were both lost, so this address MAY now be live
+                    //    on Go2My.Link. It is kept in the activity log (the row
+                    //    keeps what CueRCode knows), and the daily comparison
+                    //    with Go2My.Link (WP4g) shows any difference. Round-nine
+                    //    review, Low 1: the row is marked out of step, so the next
+                    //    change is always sent and the daily re-check checks it.
+                    dynamicQrNoteSyncError($redirectId, CUERCODE_DYNAMIC_CHANGE_UNCONFIRMED);
+                    dynamicQrLogChangeTarget('dynamic_code_change_unconfirmed', $row, $target, (string) $result['reason']);
+                } elseif (!dynamicQrRowIsOutOfStep($row)) {
+                    // 🧭 A definite refusal never clears an out-of-step mark.
+                    dynamicQrNoteSyncError($redirectId, (string) $result['reason']);
+                }
+                $facts = dynamicQrServiceErrorFacts($result, 'change');
+                return dynamicQrOutcome(false, $facts, [], $facts['retryAfter']);
+            }
+            $remoteChanged = true;
+            $progress['remoteMaybeChanged'] = true;
+        }
+
+        // 💾 Then the row here (previousDestinationURL before destinationURL:
+        //    MySQL and MariaDB apply SET left to right).
+        $setClauses = [];
+        $types      = '';
+        $values     = [];
+        if ($plan['destinationChanged'] === true) {
+            $setClauses[] = '`previousDestinationURL` = `destinationURL`';
+            $setClauses[] = '`destinationURL` = ?';
+            $types       .= 's';
+            $values[]     = $plan['newDestination'];
+            $setClauses[] = '`destinationUpdatedAt` = NOW()';
+            $setClauses[] = '`updatedByUserID` = ?';
+            $types       .= 'i';
+            $values[]     = $callerUserId;
+        }
+        if ($plan['activeChanged'] === true) {
+            $setClauses[] = '`isActive` = ?';
+            $types       .= 'i';
+            $disabledReason = 'owner';
+            if ($plan['newActive'] === true) {
+                $values[]       = 1;
+                $disabledReason = null;
+            } else {
+                $values[] = 0;
+            }
+            $setClauses[] = '`disabledReason` = ?';
+            $types       .= 's';
+            $values[]     = $disabledReason;
+        }
+        $setClauses[] = '`lastSyncError` = NULL';
+        $setClauses[] = '`updatedAt` = NOW()';
+
+        $types   .= 'ii';
+        $values[] = $redirectId;
+        $values[] = $callerUserId;
+
+        try {
+            $stmt = dbQuery(
+                'UPDATE `tblQRRedirects` SET ' . implode(', ', $setClauses)
+                . " WHERE `redirectID` = ? AND `ownerUserID` = ? AND `syncState` = 'active' AND `suspendedAt` IS NULL"
+                . " AND (`disabledReason` IS NULL OR `disabledReason` = 'owner')",
+                $types,
+                $values
+            );
+            $changedRows = (int) $stmt->affected_rows;
+            $stmt->close();
+        } catch (\Throwable $e) {
+            if (!$remoteChanged) {
+                throw $e;
+            }
+            // 🧭 Round-seven review, Low 4: Go2My.Link HAS the change, this
+            //    database refused it. Marked, never reported as done.
+            if (function_exists('logError')) {
+                logError('error', 'Dynamic code change confirmed by Go2My.Link but not saved here', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+            }
             return dynamicQrMarkOutOfStep($row, $target);
         }
-        return dynamicQrOutcome(false, ['httpCode' => 500, 'errorCode' => 'UPDATE_FAILED', 'message' => 'The dynamic code could not be changed. Please try again.']);
-    }
 
-    // 🛡️ What the link-safety check said about the destination now live.
-    if ($safety !== null) {
-        dynamicQrNoteSafety($redirectId, $safety['verdict']);
-    }
+        $fresh = fetchRedirectRowById($redirectId);
+        if ($fresh === null) {
+            if ($remoteChanged) {
+                return dynamicQrMarkOutOfStep($row, $target);
+            }
+            return dynamicQrOutcome(false, ['httpCode' => 500, 'errorCode' => 'UPDATE_FAILED', 'message' => 'The dynamic code could not be changed. Please try again.']);
+        }
 
-    // 🔁 Round-twelve review, Medium 1 (#193): this change is made, so an
-    //    older change of this code still waiting for its check is replaced
-    //    (including when this one only switched the code off).
-    $checkNote = '';
-    if ($replacesWaiting && dynamicQrReplaceWaitingChanges($redirectId) > 0) {
-        $checkNote = ' ' . CUERCODE_DYNAMIC_REPLACED_WAITING_NOTE;
-    }
+        // 🚫 Rule 12: suspended while this change was on its way to Go2My.Link.
+        //    The owner's change may have landed AFTER the takedown, so the
+        //    takedown is sent again now - this request still holds the owner's
+        //    lock, so nothing else can change the link meanwhile.
+        if ($changedRows !== 1) {
+            if (dynamicQrRowIsSuspended($fresh)) {
+                if ($plan['remoteTarget'] !== null) {
+                    dynamicQrTakedownAfterOwnerRace($redirectId, $go2Options);
+                }
+                return dynamicQrOutcome(false, ['httpCode' => 409, 'errorCode' => 'REDIRECT_SUSPENDED', 'message' => 'This dynamic code has been suspended and cannot be changed. Contact support if you believe this is a mistake.']);
+            }
+            if ($remoteChanged) {
+                // 🧭 Round-seven review, Low 4: the row changed under us (not a
+                //    suspension) after Go2My.Link took the change. Marked as out
+                //    of step, never reported as "updated".
+                return dynamicQrMarkOutOfStep($row, $target);
+            }
+            return dynamicQrOutcome(false, ['httpCode' => 500, 'errorCode' => 'UPDATE_FAILED', 'message' => 'The dynamic code could not be changed. Please try again.']);
+        }
 
-    // ↩️ Decision 0059: the member's change goes into the code's history
-    //    (an undo may start a cooling-off, which the member is told about).
-    if ($replacesWaiting) {
-        $coolingNote = dynamicQrRecordMemberChange($row, $plan, $undo);
-        if ($coolingNote !== '') {
-            $checkNote .= ' ' . $coolingNote;
+        // 🛡️ What the link-safety check said about the destination now live.
+        if ($safety !== null) {
+            dynamicQrNoteSafety($redirectId, $safety['verdict']);
+        }
+
+        // 🔁 Round-twelve review, Medium 1 (#193): this change is made, so an
+        //    older change of this code still waiting for its check is replaced
+        //    (including when this one only switched the code off).
+        $checkNote = '';
+        if ($replacesWaiting && dynamicQrReplaceWaitingChanges($redirectId) > 0) {
+            $checkNote = ' ' . CUERCODE_DYNAMIC_REPLACED_WAITING_NOTE;
+        }
+
+        // ↩️ Decision 0059: the member's change goes into the code's history
+        //    (an undo may start a cooling-off, which the member is told about).
+        if ($replacesWaiting) {
+            $coolingNote = dynamicQrRecordMemberChange($row, $plan, $undo);
+            if ($coolingNote !== '') {
+                $checkNote .= ' ' . $coolingNote;
+            }
+        }
+
+        // 🤝 #185: a trusted member's destination went live before its check:
+        //    the check waits in the queue.
+        if ($liveFirst) {
+            $occasion = 'switch_on';
+            if ($plan['destinationChanged'] === true) {
+                $occasion = 'change';
+            }
+            linkCheckEnqueueQuietly($redirectId, (string) $plan['checkDestination'], $occasion, null, true, $callerUserId);
+            $checkNote .= ' The destination is checked for safety as soon as the check is available.';
+        }
+
+        // 📝 The change, with the old and new values (design section 1.4).
+        if (function_exists('logActivity')) {
+            $previousDestination = null;
+            $newDestination      = null;
+            if ($plan['destinationChanged'] === true) {
+                $previousDestination = (string) $row['destinationURL'];
+                $newDestination      = $plan['newDestination'];
+            }
+            logActivity(
+                'redirect_destination_changed',
+                'Changed dynamic code ' . (string) $row['redirectUUID'],
+                'redirect',
+                $redirectId,
+                [
+                    'uuid'                => (string) $row['redirectUUID'],
+                    'destinationChanged'  => $plan['destinationChanged'],
+                    'activeChanged'       => $plan['activeChanged'],
+                    'previousDestination' => $previousDestination,
+                    'newDestination'      => $newDestination,
+                    'newIsActive'         => $plan['newActive'],
+                    'sentToGo2MyLink'     => ($plan['remoteTarget'] !== null),
+                    'safety'              => dynamicQrSafetyVerdictOf($safety),
+                ]
+            );
+        }
+
+        $progress['made'] = true;
+
+        return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => 'Dynamic redirect destination updated successfully.' . $checkNote], [], 0, $fresh);
+    } finally {
+        if ($countedDay !== '' && $progress['made'] !== true && $progress['remoteMaybeChanged'] !== true) {
+            linkCheckUncountCodeChange($redirectId, $countedDay);
         }
     }
-
-    // 🤝 #185: a trusted member's destination went live before its check:
-    //    the check waits in the queue.
-    if ($liveFirst) {
-        $occasion = 'switch_on';
-        if ($plan['destinationChanged'] === true) {
-            $occasion = 'change';
-        }
-        linkCheckEnqueueQuietly($redirectId, (string) $plan['checkDestination'], $occasion, null, true, $callerUserId);
-        $checkNote .= ' The destination is checked for safety as soon as the check is available.';
-    }
-
-    // 📝 The change, with the old and new values (design section 1.4).
-    if (function_exists('logActivity')) {
-        $previousDestination = null;
-        $newDestination      = null;
-        if ($plan['destinationChanged'] === true) {
-            $previousDestination = (string) $row['destinationURL'];
-            $newDestination      = $plan['newDestination'];
-        }
-        logActivity(
-            'redirect_destination_changed',
-            'Changed dynamic code ' . (string) $row['redirectUUID'],
-            'redirect',
-            $redirectId,
-            [
-                'uuid'                => (string) $row['redirectUUID'],
-                'destinationChanged'  => $plan['destinationChanged'],
-                'activeChanged'       => $plan['activeChanged'],
-                'previousDestination' => $previousDestination,
-                'newDestination'      => $newDestination,
-                'newIsActive'         => $plan['newActive'],
-                'sentToGo2MyLink'     => ($plan['remoteTarget'] !== null),
-                'safety'              => dynamicQrSafetyVerdictOf($safety),
-            ]
-        );
-    }
-
-    return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => 'Dynamic redirect destination updated successfully.' . $checkNote], [], 0, $fresh);
 }
 
 /**

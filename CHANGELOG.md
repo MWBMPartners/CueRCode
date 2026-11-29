@@ -25,12 +25,12 @@ Dynamic codes stay switched off by default. Database upgrade **0019** cleans old
 - **Colours:** the QR standard's fixed "dark module" beside the bottom-left corner marker was always drawn black; it now takes the code's colour (seen while checking the PDFs).
 - Tests: new `tests/test_round13_review_fixes.php` and `tests/integration/round_thirteen_fixes_real_mysql.php` (each part failed on the commit before its fix).
 
-### Fixed - Every style the generator offers draws a readable QR code (#194, 2026-11-29)
+### Fixed - Every style the generator offers draws a QR code that two readers could read in our tests (#194, 2026-11-29)
 
 - **Round or dotted modules with rounded corner markers** were drawn with the markers broken into separate dots, so phones could not find the code (PNG, SVG and PDF). The markers are now drawn as solid shapes. Circle and extra-rounded borders are drawn rounded, and a diamond centre as a rounded square, because the fully round and diamond shapes measured unreadable by one of two readers; the generator page says so.
 - **SVG with round or dotted modules** now has a solid background (the gaps showed whatever page it sat on). **Framed SVGs** draw the code at the size asked for (it had shrunk to two fifths of the frame).
-- **Logos of 35% and 40%** made PNGs unreadable: a logo is now drawn at most 35% wide, and above 30% the white space round it is smaller (logos up to 30% are unchanged); the generator page says so.
-- Measured with zxing-cpp and OpenCV at 8 picture sizes: before, 115 of 213 styles were read by both; after, 213 of 213 (and 243 of 243 in JPEG, GIF and WebP). Styles that already worked are drawn exactly as before. Dynamic codes may now use rounded corner markers. New `tests/test_qr_drawing.php` (50 checks).
+- **Logos of 35% and 40%** made PNGs unreadable: a logo is now drawn at most 35% wide, and above 30% the white space round it is smaller (logos up to 30% are unchanged); the generator page says so. Measured with plain test logos only: a busy or detailed logo can still make a code harder to read, and the page now says so too (#196 L4).
+- Measured with zxing-cpp and OpenCV at 8 picture sizes: before, 115 of 213 styles were read by both; after, 213 of 213 (and 243 of 243 in JPEG, GIF and WebP). Dynamic codes may now use rounded corner markers. New `tests/test_qr_drawing.php` (50 checks). (Corrected by #196 L4: this entry used to say styles that already worked are drawn exactly as before. Not so: SVGs with round or dotted modules now have a solid background, framed SVGs are drawn at the size asked for, and logos above 30% have less white space round them.)
 
 ### Added - Trusted members: a replaced link that fails keeps the safe one, and the member is flagged for a review (decision 0056; also 0058, #185, 2026-11-29)
 

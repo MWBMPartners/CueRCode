@@ -485,7 +485,8 @@ if (!defined('CUERCODE_QR_LOGO_MAX_COVER_PCT')) {
 }
 /** @var string What the generator says about large logos (#194). */
 if (!defined('CUERCODE_QR_LOGO_ADJUSTED_NOTE')) {
-    define('CUERCODE_QR_LOGO_ADJUSTED_NOTE', 'Large logos are drawn at most 35% of the code\'s width, and above 30% the white space round the logo is made smaller, so phones can still read the code.');
+    // 🗣️ #196 L4: measured with plain logos only, so a busy logo is not promised to read.
+    define('CUERCODE_QR_LOGO_ADJUSTED_NOTE', 'Large logos are drawn at most 35% of the code\'s width, and above 30% the white space round the logo is made smaller, which helps phones read the code. A busy or detailed logo can still make a code harder to read: scan it with a phone before you print it.');
 }
 
 /**

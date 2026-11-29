@@ -523,13 +523,16 @@ function linkCheckBudget(string $action, string $occasion, string $day = '', ?ar
  *    setting, 10 a day by default), BEFORE it is checked: one statement that adds one only while the limit is not
  *    reached. Called while the owner's lock is held.
  *
- * @param int        $redirectId
- * @param array|null $settings linkCheckSettings() (tests)
+ * @param int         $redirectId
+ * @param array|null  $settings   linkCheckSettings() (tests)
+ * @param string|null $countedDay Set to the day (UTC, Y-m-d) the change was counted on, '' when none
+ *                                was counted (#196 L2: linkCheckUncountCodeChange() gives it back)
  * @return string 'ok' (counted, or nothing to count before upgrade 0016), 'limit' (today's limit reached)
  *                or 'unreadable' (the count could not be read or changed: the change is not made)
  */
-function linkCheckCountCodeChange(int $redirectId, ?array $settings = null): string
+function linkCheckCountCodeChange(int $redirectId, ?array $settings = null, ?string &$countedDay = null): string
 {
+    $countedDay = '';
     if (!function_exists('dbQuery') || !linkCheckUpgrade0016Ready()) {
         return 'ok';
     }
@@ -557,8 +560,37 @@ function linkCheckCountCodeChange(int $redirectId, ?array $settings = null): str
     if (!$counted) {
         return 'limit';
     }
+    $countedDay = $today;
 
     return 'ok';
+}
+
+/**
+ * ↩️ #196 L2: give back one change counted by linkCheckCountCodeChange()
+ *    when the change was NOT made (refused by the safety check, the link
+ *    service refused it, a database problem), so failed changes do not use
+ *    up the code's changes for the day. Only on the day it was counted, and
+ *    never below 0. Never throws: a problem is logged (at worst the code has
+ *    one change fewer that day).
+ *
+ * @param int    $redirectId
+ * @param string $day The day linkCheckCountCodeChange() gave
+ * @return void
+ */
+function linkCheckUncountCodeChange(int $redirectId, string $day): void
+{
+    if (preg_match('/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/D', $day) !== 1 || !function_exists('dbQuery')) {
+        return;
+    }
+
+    try {
+        $stmt = dbQuery('UPDATE `tblLinkCheckCodeChanges` SET `changes` = `changes` - 1 WHERE `redirectID` = ? AND `changeDate` = ? AND `changes` > 0', 'is', [$redirectId, $day]);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'A change that was not made could not be given back to the code\'s daily count', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+    }
 }
 
 /**

@@ -27,6 +27,13 @@
  *       the queue); harmful means a suspension; when it cannot be checked
  *       now it stays live, first in line, and the administrators are told.
  *
+ *   L1  A lifted never-made code is marked "checked safe" only when the
+ *       lift's own check said so (it was also marked when no check was made).
+ *   L2  A change counted against the code's daily limit but not made is
+ *       given back (one sent to the link service, or maybe sent, stays).
+ *   L4  The logo note no longer promises every logo reads; the #194
+ *       changelog entry no longer says older styles are drawn as before.
+ *
  *   NO DATABASE IS OPENED.
  *
  * @package     CueRCode
@@ -40,6 +47,7 @@
 requireFn('fn_redirects.php');
 requireFn('fn_go2mylink.php');
 requireFn('fn_migrations.php');
+requireFn('fn_qr_options.php');
 
 /**
  * 📄 One site file's text (for the checks on where something is used).
@@ -147,3 +155,17 @@ assertTrue(str_contains($r14Links, "if (\$newer['verdict'] !== 'unsafe') {\n    
 assertTrue(str_contains($r14Links, "\$safety = dynamicQrCheckDestinationSafety(\$current, 'queued', \$safetyOptions);") && !str_contains(substr($r14Links, (int) strpos($r14Links, 'function linkCheckReplacementNow('), 3000), 'budgetMember'), 'M3: the newer address is checked as a waiting check (the room kept for the queue), not against the member\'s own allowance (it is live)');
 assertTrue(str_contains($r14Links, "if (\$waiting === [] && linkCheckCodeVerdict(\$redirectId) === 'safe') {"), 'M3: only an address that passed its own check (and has none waiting) is not checked again');
 assertTrue(str_contains($r14Links, "linkCheckEnqueueQuietly(\$redirectId, \$current, 'change', null, true, \$ownerId);") && str_contains($r14Links, 'could NOT be checked just now'), 'M3: when it cannot be checked now it is queued (live) if nothing waits for it, and the administrators are told plainly');
+
+// ==============================================================================
+// L1, L2, L4
+// ==============================================================================
+
+$r14Takedown = r14Source('_functions/fn_dynamic_qr_takedown.php');
+assertTrue(str_contains($r14Takedown, "} else {\n            \$checkedSafe = true;\n        }") && str_contains($r14Takedown, 'if ($checkedSafe) {') && !str_contains($r14Takedown, 'if (!$checkWaits) {'), 'L1: a lifted never-made code is marked "checked safe" only after the lift\'s own check said safe');
+$r14Api = r14Source('_functions/fn_api_redirects.php');
+assertTrue(str_contains($r14Api, 'linkCheckCountCodeChange($redirectId, null, $countedDay)') && str_contains($r14Api, "if (\$countedDay !== '' && \$progress['made'] !== true && \$progress['remoteMaybeChanged'] !== true) {\n            linkCheckUncountCodeChange(\$redirectId, \$countedDay);"), 'L2: a counted change that was not made (and never reached the link service) is given back, in a finally block (exceptions too)');
+assertTrue(substr_count($r14Api, "\$progress['remoteMaybeChanged'] = true;") === 2 && str_contains($r14Api, "\$progress['made'] = (\$waits['ok'] === true);"), 'L2: a change the link service took (or may have) and one accepted to wait stay counted');
+assertTrue(function_exists('linkCheckUncountCodeChange') || str_contains(r14Source('_functions/fn_link_checks.php'), 'function linkCheckUncountCodeChange(int $redirectId, string $day): void'), 'L2: the give-back exists');
+assertTrue(str_contains(CUERCODE_QR_LOGO_ADJUSTED_NOTE, 'A busy or detailed logo can still make a code harder to read') && !str_contains(CUERCODE_QR_LOGO_ADJUSTED_NOTE, 'so phones can still read the code'), 'L4: the generator page no longer promises that every logo reads');
+$r14Changelog = (string) file_get_contents(CUERCODE_TEST_REPO_ROOT . 'CHANGELOG.md');
+assertTrue(!str_contains($r14Changelog, 'Styles that already worked are drawn exactly as before.') && !str_contains($r14Changelog, '### Fixed - Every style the generator offers draws a readable QR code'), 'L4: the #194 changelog entry no longer over-states');

@@ -869,6 +869,8 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
     $ownerGone    = (dynamicQrErasureStateOf($redirectId) === 'due');
     $ownerHadItOn = (!$ownerGone && (int) $row['isActive'] === 1 && ($row['disabledReason'] === null || in_array($row['disabledReason'], ['abuse', 'admin'], true)));
     $checkWaits   = false;
+    // ✅ #196 L1: true only when THIS lift's own check said "safe" just now.
+    $checkedSafe  = false;
     $shortCode    = (string) $row['shortCode'];
     $target       = dynamicQrUnavailablePageUrl((string) humanCheckText(humanCheckSiteConfig('site_url', '')), $shortCode);
     if ($ownerHadItOn) {
@@ -898,6 +900,8 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
         } elseif ($safety['allowed'] !== true) {
             dynamicQrNoteSafety($redirectId, $safety['verdict']);
             return ['ok' => false, 'outcome' => 'unsafe', 'message' => $safety['message'] . ' The code stays suspended; nothing was changed.'];
+        } else {
+            $checkedSafe = true;
         }
         dynamicQrNoteSafety($redirectId, $safety['verdict']);
     }
@@ -1002,7 +1006,9 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
     //    live to lift: it goes back in the queue as a new code waiting for
     //    its check, asked for by its owner, and is made once it passes. When
     //    the lift's own check just said "safe", that answer is kept for the
-    //    queue job (no second check is spent).
+    //    queue job (no second check is spent). #196 L1: ONLY then - a lift
+    //    that made no check (the code was not on, so nothing was checked)
+    //    or could not make one leaves it to be checked by the queue job.
     $neverMadeOwner = dynamicQrOwnerOf($row);
     if ((string) $row['syncState'] === 'unlinked' && !$ownerGone && $neverMadeOwner !== null) {
         if (!function_exists('linkCheckEnqueue')) {
@@ -1011,7 +1017,7 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
         $requeued = false;
         try {
             $queueId = linkCheckEnqueue($redirectId, (string) $row['destinationURL'], 'create', null, false, $neverMadeOwner);
-            if (!$checkWaits) {
+            if ($checkedSafe) {
                 $safeStmt = dbQuery('UPDATE `tblLinkCheckQueue` SET `safeAt` = UTC_TIMESTAMP() WHERE `queueID` = ?', 'i', [$queueId]);
                 $safeStmt->close();
             }

@@ -1727,6 +1727,48 @@ linkCheckProcessQueue(lcOptions(['batch' => 1]));
 lcCheck(lcCode($lcZ6)['suspendedAt'] === null && $GLOBALS['lcRisk']['requests'] === 0 && lcQueue($lcZ6)[0]['lastReason'] === 'listed_replaced', '...the earlier one is found harmful: the code keeps the checked address, and no second check is spent on it');
 
 // ==============================================================================
+// Z3. Round fourteen, L1 and L2 (#196): a lifted never-made code is never
+//     taken as "checked safe" without a check; a change that was not made
+//     does not use up the code's changes for the day
+// ==============================================================================
+echo PHP_EOL . 'Z3. No "checked" without a check; failed changes are not counted (#196 L1, L2)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcExec('DELETE FROM `tblLinkSafetyHits`');
+$GLOBALS['lcRisk']['listed'] = [];
+$lcLiz = lcUser('liz');
+lcSetUsage(10, 0);
+$lcZ7 = (int) createDynamicRedirectForOwner($lcLiz, 'https://z3-never.example/a', lcOptions())['row']['redirectID'];
+dynamicQrSuspend($lcZ7, ['type' => 'admin', 'admin' => $lcAdminRow], 'Admin test: #196 L1', lcOptions(['notify' => false]));
+// 🔌 Not "on" at the lift, so the lift itself makes no check.
+lcExec("UPDATE `tblQRRedirects` SET `isActive` = 0, `disabledReason` = 'owner' WHERE `redirectID` = ?", 'i', [$lcZ7]);
+lcSetUsage(0, 0);
+$GLOBALS['lcRisk']['requests'] = 0;
+$lcLift = dynamicQrRestore($lcZ7, $lcAdminRow, 'Test: lifted, no check made', lcOptions(['seenReportID' => 0]));
+$lcZ7Last = lcRows("SELECT `status`, `safeAt` FROM `tblLinkCheckQueue` WHERE `redirectID` = ? ORDER BY `queueID` DESC LIMIT 1", 'i', [$lcZ7])[0];
+lcCheck($lcLift['ok'] && $GLOBALS['lcRisk']['requests'] === 0 && $lcZ7Last['status'] === 'waiting' && $lcZ7Last['safeAt'] === null, 'a never-made code lifted while not "on" (no check made by the lift) waits for its check, NOT marked "checked safe"');
+$GLOBALS['lcRisk']['listed'] = ['https://z3-never.example/a'];
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions());
+lcCheck(lcCode($lcZ7)['syncState'] === 'failed' && lcRemote(lcCode($lcZ7)) === '', '...so the queue job really checks it: harmful, never made');
+$GLOBALS['lcRisk']['listed'] = [];
+
+lcSetting('dynamic_code_changes_per_day', '2');
+lcSetUsage(0, 0);
+$lcZ8 = (int) createDynamicRedirectForOwner($lcLiz, 'https://example.com/z3-start', lcOptions())['row']['redirectID'];
+$lcZ8Uuid = (string) lcCode($lcZ8)['redirectUUID'];
+$GLOBALS['lcRisk']['listed'] = ['https://z3-bad.example/one', 'https://z3-bad.example/two'];
+$lcRefused = [];
+foreach (['https://z3-bad.example/one', 'https://z3-bad.example/two'] as $lcBadUrl) {
+    $lcRefused[] = (string) dynamicQrChangeForOwner($lcLiz, $lcZ8Uuid, ['destination_url' => $lcBadUrl], lcOptions())['errorCode'];
+}
+$GLOBALS['lcRisk']['listed'] = [];
+$lcZ8Count = lcRows('SELECT COALESCE(MAX(`changes`), 0) AS `c` FROM `tblLinkCheckCodeChanges` WHERE `redirectID` = ? AND `changeDate` = UTC_DATE()', 'i', [$lcZ8]);
+lcCheck($lcRefused === ['DESTINATION_UNSAFE', 'DESTINATION_UNSAFE'] && (int) $lcZ8Count[0]['c'] === 0, 'two changes refused by the safety check (limit 2 a day) use none of the code\'s changes for the day');
+$lcOut = dynamicQrChangeForOwner($lcLiz, $lcZ8Uuid, ['destination_url' => 'https://example.com/z3-good'], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && lcRemote(lcCode($lcZ8)) === 'https://example.com/z3-good', '...so the member\'s next, good change is made (it was refused with 429 before)');
+lcSetting('dynamic_code_changes_per_day', '10');
+
+// ==============================================================================
 // 🔐 No secret anywhere, then clean up
 // ==============================================================================
 $lcLogText = (string) file_get_contents($lcErrorLog);
