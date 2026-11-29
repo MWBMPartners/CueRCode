@@ -148,6 +148,19 @@ if (!defined('CUERCODE_DYNAMIC_QR_UNAVAILABLE_PATH')) {
     define('CUERCODE_DYNAMIC_QR_UNAVAILABLE_PATH', '/unavailable/');
 }
 
+/**
+ * @var array Round-nine review, Medium 1: the reasons a HELD ("unconfirmed")
+ * code may have whose Go2My.Link link was still PROVED ours (its QR id was
+ * checked first; only the domain, or the link being switched on, could not
+ * be confirmed). Every other held reason - link_not_proven, code_mismatch,
+ * already_linked, code_not_kept, or an answer that was lost - means the link
+ * under that short code may be someone else's, so CueRCode never sends it a
+ * change (dynamicQrRemoteLinkIsOurs()).
+ */
+if (!defined('CUERCODE_DYNAMIC_QR_PROVED_HELD_REASONS')) {
+    define('CUERCODE_DYNAMIC_QR_PROVED_HELD_REASONS', ['domain_unconfirmed', 'wrong_short_domain', 'link_switched_off']);
+}
+
 /** @var string The only syncState whose code may ever be drawn, downloaded or changed (fn_go2mylink.php go2mylinkSyncStateFor()). */
 if (!defined('CUERCODE_DYNAMIC_QR_STATE_ACTIVE')) {
     define('CUERCODE_DYNAMIC_QR_STATE_ACTIVE', 'active');
@@ -984,6 +997,63 @@ function dynamicQrRowIsSuspended(array $row): bool
     }
 
     return false;
+}
+
+/**
+ * 🔗 May CueRCode send a change (a takedown, or a lift) to the Go2My.Link
+ *    link under this row's short code? Only when that link is PROVED ours:
+ *    an "active" row, or a held ("unconfirmed") row whose reason comes after
+ *    the QR-id check (CUERCODE_DYNAMIC_QR_PROVED_HELD_REASONS). Round-nine
+ *    review, Medium 1: otherwise the change could land on another link that
+ *    only shares the code. PURE.
+ *
+ * @param array<string, mixed> $row A tblQRRedirects row (syncState, lastSyncError)
+ * @return bool
+ */
+function dynamicQrRemoteLinkIsOurs(array $row): bool
+{
+    $state = '';
+    if (isset($row['syncState']) && is_string($row['syncState'])) {
+        $state = $row['syncState'];
+    }
+    if ($state === CUERCODE_DYNAMIC_QR_STATE_ACTIVE) {
+        return true;
+    }
+    if ($state !== 'unconfirmed') {
+        return false;
+    }
+
+    return isset($row['lastSyncError']) && in_array($row['lastSyncError'], CUERCODE_DYNAMIC_QR_PROVED_HELD_REASONS, true);
+}
+
+/**
+ * 🧑‍🔧 For a held code whose link is NOT proved ours: what an admin must do on
+ *    the Go2My.Link dashboard, in plain words; '' for every other row
+ *    (round-nine review, Medium 1). PURE.
+ *
+ * @param array<string, mixed> $row
+ * @return string
+ */
+function dynamicQrHeldLinkNote(array $row): string
+{
+    if (!isset($row['syncState']) || $row['syncState'] !== 'unconfirmed' || dynamicQrRemoteLinkIsOurs($row)) {
+        return '';
+    }
+
+    $code = '';
+    if (isset($row['shortCode']) && is_string($row['shortCode'])) {
+        $code = $row['shortCode'];
+    }
+    $qrId = '';
+    if (isset($row['redirectUUID']) && is_string($row['redirectUUID'])) {
+        $qrId = $row['redirectUUID'];
+    }
+
+    if (isset($row['lastSyncError']) && $row['lastSyncError'] === 'code_not_kept') {
+        return 'Go2My.Link was NOT changed: it made this code\'s link under another short code of its own, so the live link may be under another short code, not ' . $code . '. Find it on the Go2My.Link dashboard by its QR id ' . $qrId . ' and deal with it there by hand.';
+    }
+
+    return 'Go2My.Link was NOT changed: the link under the short code ' . $code . ' is not proved to be CueRCode\'s (it may be another link that uses the same code). Check it on the Go2My.Link dashboard (QR id ' . $qrId . ') and deal with it there by hand.';
 }
 
 /**

@@ -260,6 +260,12 @@ function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, s
         'Destination (written so it is not a link - do not open it on an unprotected computer): ' . dynamicQrDefangUrl((string) $row['destinationURL']),
         'The owner has been told. Only an admin can lift a suspension, with a written reason.',
     ];
+    // 🧑‍🔧 Round-nine review, Medium 1: a held link not proved ours is never
+    //    sent the takedown; an admin must deal with it on the dashboard.
+    $heldNote = dynamicQrHeldLinkNote($row);
+    if ($heldNote !== '') {
+        $abuseLines[] = 'ACTION NEEDED: ' . $heldNote;
+    }
 
     return [
         'owner' => ['subject' => 'Your CueRCode dynamic QR code has been suspended', 'lines' => $ownerLines],
@@ -850,10 +856,14 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
         }
     }
 
-    // 🌐 3. Go2My.Link FIRST, when it holds the link.
+    // 🌐 3. Go2My.Link FIRST, when it holds the link AND the link is proved
+    //    ours (round-nine review, Medium 1: never a change to a link that may
+    //    be someone else's; then only CueRCode's row changes, and the admin
+    //    is told to check the dashboard).
     $go2Options = dynamicQrGo2Options($options);
     $remoteChanged = false;
-    if (in_array((string) $row['syncState'], ['active', 'unconfirmed'], true)) {
+    $heldNote = dynamicQrHeldLinkNote($row);
+    if (dynamicQrRemoteLinkIsOurs($row)) {
         if ($target === '') {
             return ['ok' => false, 'outcome' => 'failed', 'message' => 'The website address (site_url) is not an https address, so Go2My.Link cannot be updated. Nothing was changed.'];
         }
@@ -868,7 +878,9 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
             $confirmed = ($lookup['ok'] === true && $lookup['data']['destinationUrl'] === go2mylinkEncodeDestination($target));
         }
         if (!$confirmed) {
-            dynamicQrNoteSyncError($redirectId, (string) $result['reason']);
+            if ((string) $row['syncState'] === 'active') {
+                dynamicQrNoteSyncError($redirectId, (string) $result['reason']);
+            }
             // 🔁 The neutral page may be gone already (a lost answer): send it again.
             dynamicQrMarkSuspensionUnapplied($redirectId);
             return ['ok' => false, 'outcome' => 'failed', 'message' => 'Go2My.Link did not confirm the change (' . (string) $result['reason'] . '), so the code stays suspended. Please try again later.'];
@@ -933,6 +945,10 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
 
     if (function_exists('logActivity')) {
         logActivity('dynamic_code_restored', 'Lifted the suspension of dynamic code ' . (string) $row['redirectUUID'], 'redirect', $redirectId, ['uuid' => (string) $row['redirectUUID'], 'by' => (string) $admin['email']]);
+    }
+
+    if ($heldNote !== '') {
+        return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted here. ' . $heldNote];
     }
 
     return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. Go2My.Link points the code at its destination again (or at the neutral page if its owner had switched it off).'];
@@ -1013,6 +1029,13 @@ function dynamicQrApplySuspensionLocked(int $redirectId, #[\SensitiveParameter] 
         dynamicQrMarkSuspensionApplied($redirectId);
         return ['outcome' => 'not_needed', 'reason' => 'nothing_on_go2mylink'];
     }
+    if (!dynamicQrRemoteLinkIsOurs($row)) {
+        // 🧑‍🔧 Round-nine review, Medium 1: the link under this code is not
+        //    proved ours, so nothing is sent (it could be someone else's).
+        //    Suspended here, NOT marked applied, and flagged for an admin on
+        //    the Go2My.Link dashboard (dynamicQrHeldLinkNote()).
+        return ['outcome' => 'needs_admin', 'reason' => (string) $row['lastSyncError']];
+    }
 
     $shortCode = '';
     if (isset($row['shortCode']) && is_string($row['shortCode'])) {
@@ -1036,7 +1059,9 @@ function dynamicQrApplySuspensionLocked(int $redirectId, #[\SensitiveParameter] 
 
     if (!$confirmed && $result['ok'] !== true && $result['reason'] === 'not_found') {
         // 🤷 Go2My.Link has no such link: nothing sends people anywhere.
-        dynamicQrNoteSyncError($redirectId, 'not_found');
+        if ($state === 'active') {
+            dynamicQrNoteSyncError($redirectId, 'not_found');
+        }
         dynamicQrMarkSuspensionApplied($redirectId);
         return ['outcome' => 'not_found', 'reason' => 'not_found'];
     }
@@ -1050,7 +1075,10 @@ function dynamicQrApplySuspensionLocked(int $redirectId, #[\SensitiveParameter] 
     }
 
     if (!$confirmed) {
-        dynamicQrNoteSyncError($redirectId, (string) $result['reason']);
+        // 📝 A held row keeps its reason (it decides whether the link is ours).
+        if ($state === 'active') {
+            dynamicQrNoteSyncError($redirectId, (string) $result['reason']);
+        }
         return ['outcome' => 'failed', 'reason' => (string) $result['reason']];
     }
 
@@ -1121,11 +1149,18 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
         $orderSql = '`suspensionTriedAt` IS NOT NULL, `suspensionTriedAt`, `suspendedAt`, `redirectID`';
     }
 
+    // 🧑‍🔧 Round-nine review, Medium 1: a held code whose link is not proved
+    //    ours is never sent (it waits for an admin), so it is not picked.
+    $proved       = CUERCODE_DYNAMIC_QR_PROVED_HELD_REASONS;
+    $placeholders = implode(', ', array_fill(0, count($proved), '?'));
+
     try {
         $stmt = dbQuery(
-            'SELECT `redirectID` FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL ORDER BY ' . $orderSql . ' LIMIT ?',
-            'i',
-            [$batch]
+            'SELECT `redirectID` FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL '
+            . "AND NOT (`syncState` = 'unconfirmed' AND COALESCE(`lastSyncError`, '') NOT IN (" . $placeholders . ')) '
+            . 'ORDER BY ' . $orderSql . ' LIMIT ?',
+            str_repeat('s', count($proved)) . 'i',
+            array_merge($proved, [$batch])
         );
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();

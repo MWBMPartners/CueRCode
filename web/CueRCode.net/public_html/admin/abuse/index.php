@@ -87,7 +87,10 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
             if ($abuseDone['ok'] === true) {
                 adminReauthTouch($adminUser);
                 $abuseNote = $abuseDone['message'];
-                if ($abuseDone['outcome'] === 'suspended' && $abuseDone['applied'] !== 'applied' && $abuseDone['applied'] !== 'not_needed') {
+                if ($abuseDone['outcome'] === 'suspended' && $abuseDone['applied'] === 'needs_admin') {
+                    // 🧑‍🔧 Round-nine review, Medium 1: never sent to a link not proved ours.
+                    $abuseNote .= ' Go2My.Link was NOT told, because the link under this code is not proved to be CueRCode\'s: see "Suspended codes" below for what to do on the Go2My.Link dashboard.';
+                } elseif ($abuseDone['outcome'] === 'suspended' && $abuseDone['applied'] !== 'applied' && $abuseDone['applied'] !== 'not_needed') {
                     $abuseNote .= ' Go2My.Link has not confirmed it yet; it is sent again automatically every minute.';
                 }
                 adminFlashAdd('success', $abuseNote);
@@ -411,7 +414,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <dt class="col-sm-4">Why</dt>
                                         <dd class="col-sm-8 text-break"><?php echo adminEscape((string) $abuseRow['suspensionNote']); ?></dd>
                                         <dt class="col-sm-4">On Go2My.Link</dt>
-                                        <dd class="col-sm-8"><?php if ($abuseRow['suspensionAppliedAt'] === null) { ?>Not confirmed yet - sent again automatically every minute.<?php } else { ?>Confirmed: the short address shows the neutral page.<?php } ?></dd>
+                                        <?php $abuseHeldNote = dynamicQrHeldLinkNote($abuseRow); ?>
+                                        <dd class="col-sm-8 text-break"><?php if ($abuseHeldNote !== '' && $abuseRow['suspensionAppliedAt'] === null) { ?><span class="fw-semibold">Action needed:</span> <?php echo adminEscape($abuseHeldNote); ?><?php } elseif ($abuseRow['suspensionAppliedAt'] === null) { ?>Not confirmed yet - sent again automatically every minute.<?php } else { ?>Confirmed: the short address shows the neutral page.<?php } ?></dd>
                                     </dl>
                                     <?php if ($abuseCanEdit) { ?>
                                     <form method="POST" action="/admin/abuse/" novalidate>

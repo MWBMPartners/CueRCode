@@ -1150,6 +1150,38 @@ daCheck($daRetry['applied'] === 1 && daCode($daStuck['fresh-c'])['suspensionAppl
 dynamicQrApplyPendingSuspensions(daOptions());
 
 // ==============================================================================
+// N. Round-nine review, Medium 1: a held link never proved ours is never changed
+// ==============================================================================
+echo PHP_EOL . 'N. A held code whose link is not proved ours: suspended here, flagged, never sent' . PHP_EOL;
+foreach (['link_not_proven', 'code_mismatch', 'already_linked', 'code_not_kept'] as $daHeldReason) {
+    $daHeldOut = createDynamicRedirectForOwner($daBob, 'https://example.com/held-' . str_replace('_', '-', $daHeldReason), daOptions());
+    $daHeldId  = (int) $daHeldOut['row']['redirectID'];
+    $daHeldRow = daCode($daHeldId);
+    // 🎭 Go2My.Link's link under this code is SOMEONE ELSE's (the state the create and tidy flows give a found link today).
+    $GLOBALS['daGo2']['links'][strtolower((string) $daHeldRow['shortCode'])]['destination'] = 'https://other-team.example/menu';
+    daExec("UPDATE `tblQRRedirects` SET `syncState` = 'unconfirmed', `lastSyncError` = ? WHERE `redirectID` = ?", 'si', [$daHeldReason, $daHeldId]);
+    $GLOBALS['daGo2']['requests'] = [];
+    $daBefore = daLastEmailId();
+    $daHeldSuspend = dynamicQrSuspend($daHeldId, ['type' => 'admin', 'admin' => $daAdminRow], 'Admin test: held link', daOptions());
+    $daHeldNow = daRows('SELECT `suspendedAt`, `suspensionAppliedAt`, `syncState`, `lastSyncError` FROM `tblQRRedirects` WHERE `redirectID` = ?', 'i', [$daHeldId])[0];
+    daCheck($daHeldSuspend['outcome'] === 'suspended' && $daHeldSuspend['applied'] === 'needs_admin' && $daHeldNow['suspendedAt'] !== null && $daHeldNow['suspensionAppliedAt'] === null && $daHeldNow['lastSyncError'] === $daHeldReason, $daHeldReason . ': suspended HERE, not marked "applied", the held reason kept');
+    daCheck(!in_array('PUT urls/' . $daHeldRow['shortCode'], $GLOBALS['daGo2']['requests'], true) && daRemote($daHeldRow) === 'https://other-team.example/menu', $daHeldReason . ': NOTHING sent to Go2My.Link: the other link still goes where it went');
+    $daHeldMail = daEmails('abuse@cuercode.net', $daBefore);
+    $daHeldWords = dynamicQrHeldLinkNote(daCode($daHeldId) + ['lastSyncError' => $daHeldReason, 'syncState' => 'unconfirmed']);
+    daCheck($daHeldWords !== '' && count($daHeldMail) === 1 && str_contains((string) $daHeldMail[0]['paramsJSON'], 'Go2My.Link dashboard') && ($daHeldReason !== 'code_not_kept' || str_contains($daHeldWords, 'under another short code')), $daHeldReason . ': flagged for an admin on the Go2My.Link dashboard, in the abuse-mailbox email' . ($daHeldReason === 'code_not_kept' ? ' (saying the live link may be under another code)' : ''));
+    $daHeldCron = dynamicQrApplyPendingSuspensions(daOptions());
+    daCheck($daHeldCron['ok'] && !in_array('PUT urls/' . $daHeldRow['shortCode'], $GLOBALS['daGo2']['requests'], true) && daCode($daHeldId)['suspensionAppliedAt'] === null, $daHeldReason . ': the every-minute step does not send it either');
+    $daHeldLift = dynamicQrRestore($daHeldId, $daAdminRow, 'Checked on the dashboard', daOptions());
+    daCheck($daHeldLift['ok'] && daCode($daHeldId)['suspendedAt'] === null && !in_array('PUT urls/' . $daHeldRow['shortCode'], $GLOBALS['daGo2']['requests'], true) && daRemote($daHeldRow) === 'https://other-team.example/menu' && str_contains($daHeldLift['message'], 'NOT changed'), $daHeldReason . ': a lift changes only CueRCode\'s row, never the other link, and says so');
+}
+// ✅ A held link proved ours (the QR id matched; only the domain could not be confirmed) is still taken down.
+$daProvedOut = createDynamicRedirectForOwner($daBob, 'https://example.com/held-proved', daOptions());
+$daProvedId  = (int) $daProvedOut['row']['redirectID'];
+daExec("UPDATE `tblQRRedirects` SET `syncState` = 'unconfirmed', `lastSyncError` = 'domain_unconfirmed' WHERE `redirectID` = ?", 'i', [$daProvedId]);
+$daProved = dynamicQrSuspend($daProvedId, ['type' => 'admin', 'admin' => $daAdminRow], 'Admin test: held but ours', daOptions(['notify' => false]));
+daCheck($daProved['applied'] === 'applied' && daRemote(daCode($daProvedId)) === 'https://cuercode.net/unavailable/?code=' . daCode($daProvedId)['shortCode'], 'a held link that IS proved ours (domain_unconfirmed) is still taken down on Go2My.Link');
+
+// ==============================================================================
 // 🔐 No secret anywhere, then clean up
 // ==============================================================================
 $daLogText = (string) file_get_contents($daErrorLog) . implode("\n", $GLOBALS['daLogged']);

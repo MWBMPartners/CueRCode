@@ -1096,7 +1096,7 @@ function abuseSuspendedList(int $limit): ?array
 {
     try {
         $stmt = dbQuery(
-            'SELECT `r`.`redirectID`, `r`.`redirectUUID`, `r`.`shortCode`, `r`.`ownerUserID`, `r`.`destinationURL`, `r`.`isActive`, `r`.`disabledReason`, '
+            'SELECT `r`.`redirectID`, `r`.`redirectUUID`, `r`.`shortCode`, `r`.`ownerUserID`, `r`.`destinationURL`, `r`.`isActive`, `r`.`disabledReason`, `r`.`syncState`, `r`.`lastSyncError`, '
             . '`r`.`suspendedAt`, `r`.`suspensionNote`, `r`.`suspensionAppliedAt`, `r`.`suspendedByUserID`, `s`.`email` AS `suspendedByEmail`, `o`.`email` AS `ownerEmail`, '
             . '(SELECT COALESCE(MAX(`x`.`reportID`), 0) FROM `tblAbuseReports` AS `x` WHERE `x`.`redirectID` = `r`.`redirectID`) AS `lastReportID` '
             . 'FROM `tblQRRedirects` AS `r` LEFT JOIN `tblUsers` AS `s` ON `s`.`userID` = `r`.`suspendedByUserID` '

@@ -156,6 +156,21 @@ assertFalse(validateRedirectDestination('https://links.example.org/x', ['extra_s
 assertFalse(validateRedirectDestination('https://links.example.org./x', ['extra_short_link_hosts' => ['links.example.org.']])['valid'], 'Info 8: ...with or without a trailing dot');
 assertTrue(validateRedirectDestination('https://links.example.org/x')['valid'], 'Info 8: ...and only because the caller added it');
 
+// 🧑‍🔧 Round-nine review, Medium 1: a change is only ever sent to a link proved ours.
+assertTrue(dynamicQrRemoteLinkIsOurs(['syncState' => 'active', 'lastSyncError' => null]), 'an active code\'s link is ours');
+foreach (['domain_unconfirmed', 'wrong_short_domain', 'link_switched_off'] as $dqProved) {
+    assertTrue(dynamicQrRemoteLinkIsOurs(['syncState' => 'unconfirmed', 'lastSyncError' => $dqProved]), 'a held code whose QR id was checked first is ours: ' . $dqProved);
+    assertEquals('', dynamicQrHeldLinkNote(['syncState' => 'unconfirmed', 'lastSyncError' => $dqProved, 'shortCode' => 'Ab3dE9x', 'redirectUUID' => 'u']), '...and needs no dashboard note: ' . $dqProved);
+}
+foreach (['link_not_proven', 'code_mismatch', 'already_linked', 'code_not_kept', 'timeout', null] as $dqUnproved) {
+    assertFalse(dynamicQrRemoteLinkIsOurs(['syncState' => 'unconfirmed', 'lastSyncError' => $dqUnproved]), 'a held code whose link is NOT proved ours is never sent a change: ' . var_export($dqUnproved, true));
+    assertContains('Go2My.Link dashboard', dynamicQrHeldLinkNote(['syncState' => 'unconfirmed', 'lastSyncError' => $dqUnproved, 'shortCode' => 'Ab3dE9x', 'redirectUUID' => 'u']), '...and it is flagged for an admin on the dashboard: ' . var_export($dqUnproved, true));
+}
+assertContains('under another short code', dynamicQrHeldLinkNote(['syncState' => 'unconfirmed', 'lastSyncError' => 'code_not_kept', 'shortCode' => 'Ab3dE9x', 'redirectUUID' => 'u']), 'code_not_kept: the note says the live link may be under another code');
+foreach (['pending', 'failed', 'unlinked'] as $dqNone) {
+    assertFalse(dynamicQrRemoteLinkIsOurs(['syncState' => $dqNone, 'lastSyncError' => null]), 'no link to send to: ' . $dqNone);
+}
+
 // 🔗 Decision 0049 (#183 Low 2): other companies' short-link services and
 //    "redirect" addresses are refused, from a list a Global Admin edits.
 $dqParsed = dynamicQrParseRefusedHostList("BIT.LY., https://T.co/ , www.Bücher.example\nGoogle.com/URL/, linkedin.com/redir, bit.ly");
