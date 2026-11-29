@@ -12,12 +12,14 @@
  *     CUERCODE_SITE_COPY=live /usr/local/php84/bin/php /home/<user>/<path>/CueRCode.net/_includes/cron/dynamic_qr_daily.php --quiet
  *
  * What it does, in order:
- *   1. The link-safety re-check (dynamicQrRecheckSafety(),
+ *   1. The link-safety re-check (dynamicQrRecheckAllDue(),
  *      fn_dynamic_qr_takedown.php): every dynamic code in use is checked
- *      again with Google Web Risk, the oldest check first, at most 200 a run;
- *      a destination now listed as unsafe is suspended automatically and its
- *      owner and the abuse mailbox are emailed. (Running it more than once a
- *      day is harmless: a code checked in the last 20 hours is skipped.)
+ *      again with Google Web Risk, the oldest check first, 200 at a time
+ *      until none is due (within 15 minutes; if that is not enough it says
+ *      how many are left, #183 Medium 5); a destination now listed as unsafe
+ *      is suspended automatically and its owner and the abuse mailbox are
+ *      emailed. (Running it more than once a day is harmless: a code checked
+ *      in the last 20 hours is skipped.)
  *   2. Old link-safety records (tblLinkSafetyHits) are deleted after the
  *      keeping period (link_safety_hits_retention_days, 90 by default).
  *   3. The comparison with Go2My.Link (WP4g, #170, lead choice L5): every
@@ -122,12 +124,11 @@ set_exception_handler(static function (\Throwable $exception): void {
 // ==============================================================================
 // 🔒 Step 3: one run at a time (a MySQL session lock, released at the end)
 // ==============================================================================
+// 🔒 #183 Low 3: the lock's name includes the database's, so the alpha, beta
+//    and live jobs on one database server never block each other.
 $dailyLocked = false;
 try {
-    $dailyLockStmt = dbQuery('SELECT GET_LOCK(?, 0) AS `lockResult`', 's', ['cuercode_dynamic_daily']);
-    $dailyLockRow  = $dailyLockStmt->get_result()->fetch_assoc();
-    $dailyLockStmt->close();
-    $dailyLocked = (is_array($dailyLockRow) && (int) $dailyLockRow['lockResult'] === 1);
+    $dailyLocked = dynamicQrDailyLock(true);
 } catch (\Throwable $exception) {
     fwrite(STDERR, 'CueRCode daily dynamic-code job: the database could not be reached.' . PHP_EOL);
     define('CUERCODE_DYNAMIC_DAILY_FINISHED', true);
@@ -146,9 +147,9 @@ $dailyLines    = [];
 // ==============================================================================
 // 🛡️ Step 4: the link-safety re-check
 // ==============================================================================
-$dailyRecheck = dynamicQrRecheckSafety();
+$dailyRecheck = dynamicQrRecheckAllDue();
 foreach (dynamicQrRecheckLines($dailyRecheck) as $dailyLine) {
-    if ($dailyRecheck['ok'] !== true || $dailyRecheck['skipped'] === 'copy_unknown' || $dailyRecheck['skipped'] === 'not_configured' || $dailyRecheck['stoppedEarly'] === true) {
+    if ($dailyRecheck['ok'] !== true || $dailyRecheck['skipped'] === 'copy_unknown' || $dailyRecheck['skipped'] === 'not_configured' || $dailyRecheck['stoppedEarly'] === true || $dailyRecheck['timeUp'] === true) {
         $dailyProblems[] = $dailyLine;
     } else {
         $dailyLines[] = $dailyLine;
@@ -206,12 +207,7 @@ if ($dailySend['skipped'] === 'no_recipients') {
 // ==============================================================================
 // 🏁 Step 7: let the lock go, say what happened, exit
 // ==============================================================================
-try {
-    $dailyReleaseStmt = dbQuery('SELECT RELEASE_LOCK(?) AS `releaseResult`', 's', ['cuercode_dynamic_daily']);
-    $dailyReleaseStmt->close();
-} catch (\Throwable $exception) {
-    // The lock belongs to this connection and ends with it anyway.
-}
+dynamicQrDailyLock(false);
 
 foreach ($dailyProblems as $dailyLine) {
     fwrite(STDERR, $dailyLine . PHP_EOL);

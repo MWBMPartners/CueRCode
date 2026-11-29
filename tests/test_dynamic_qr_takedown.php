@@ -136,7 +136,10 @@ $tdQueue = (string) file_get_contents(CUERCODE_INCLUDES_DIR . 'cron' . DIRECTORY
 assertContains('dynamicQrApplyPendingSuspensions()', $tdQueue, 'the every-minute cron job sends waiting takedowns again');
 $tdDaily = (string) file_get_contents(CUERCODE_INCLUDES_DIR . 'cron' . DIRECTORY_SEPARATOR . 'dynamic_qr_daily.php');
 assertTrue(str_starts_with(trim(substr($tdDaily, (int) strpos($tdDaily, '*/') + 2)), "// ==") && strpos($tdDaily, "if (PHP_SAPI !== 'cli')") < strpos($tdDaily, 'require_once'), 'the daily job refuses anything but the command line before loading anything');
-assertContains('dynamicQrRecheckSafety()', $tdDaily, 'the daily job runs the link-safety re-check');
+assertContains('dynamicQrRecheckAllDue()', $tdDaily, 'the daily job runs the WHOLE link-safety re-check, batch after batch (#183 Medium 5)');
+assertContains('dynamicQrDailyLock(true)', $tdDaily, 'the daily job takes its per-database lock (#183 Low 3)');
+assertFalse(str_contains($tdDaily, "'cuercode_dynamic_daily'"), '...never one fixed name shared by every database on the server');
+assertEquals("CONCAT(?, LEFT(SHA2(COALESCE(DATABASE(), ''), 256), 32))", CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL, '...named like the email queue\'s lock: the prefix and the database\'s own hash');
 assertContains('urlReputationPurgeOldHits(', $tdDaily, 'the daily job deletes old link-safety records');
 assertTrue(is_file(CUERCODE_EMAIL_TEMPLATES_DIR . 'dynamic_qr_notice.php') && isValidEmailTemplateKey('dynamic_qr_notice'), 'the notice email template exists and is allowed');
 [$tdSubject, $tdBody] = renderEmailTemplate('dynamic_qr_notice', ['subject' => 'Test <b>', 'lines' => ['A line with <script>'], 'linkUrl' => 'javascript:alert(1)']);

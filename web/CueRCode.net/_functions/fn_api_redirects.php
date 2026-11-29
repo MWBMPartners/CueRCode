@@ -1658,10 +1658,23 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
             continue;
         }
 
+        // 🚫 #183 Low 4: a code suspended while still pending is settled
+        //    pointing at the neutral page, never at its destination (the
+        //    takedown step then confirms it). No usable page: wait.
+        $settleTo = (string) $row['destinationURL'];
+        if (dynamicQrRowIsSuspended($row)) {
+            $settleTo = dynamicQrUnavailablePageUrl((string) getConfig('site_url', ''), $shortCode);
+            if ($settleTo === '') {
+                dynamicQrNoteSyncError($redirectId, 'no_site_url');
+                $summary['waiting']++;
+                continue;
+            }
+        }
+
         $result = go2mylinkCreateLinkSafely([
             'redirectID'     => $redirectId,
             'redirectUUID'   => (string) $row['redirectUUID'],
-            'destinationUrl' => (string) $row['destinationURL'],
+            'destinationUrl' => $settleTo,
             'shortCode'      => $shortCode,
         ], $go2Options);
         $state  = go2mylinkSyncStateFor($result);

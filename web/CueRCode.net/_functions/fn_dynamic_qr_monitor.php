@@ -145,7 +145,7 @@ function dynamicQrRemoteDifference(string $expected, array $remote): string
 
 /**
  * 🌐 Look every working or suspended code up on Go2My.Link (at most 500 a
- *    run), note each difference, collect the scan totals, and mark a
+ *    run, the ones compared longest ago first, #183 Low 5), note each difference, collect the scan totals, and mark a
  *    suspended code that Go2My.Link points elsewhere so its takedown is sent
  *    again. Stops after three look-ups in a row that could not answer.
  *
@@ -160,7 +160,7 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
     if (!function_exists('dbQuery')) {
         return $summary;
     }
-    if (!dynamicQrUpgrade0008Ready()) {
+    if (!dynamicQrUpgrade0008Ready() || !dynamicQrUpgrade0009Ready()) {
         $summary['ok']      = true;
         $summary['skipped'] = 'upgrade_waiting';
         return $summary;
@@ -176,7 +176,9 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         $total = (int) $countStmt->get_result()->fetch_assoc()['total'];
         $countStmt->close();
         $stmt = dbQuery(
-            'SELECT ' . CUERCODE_TAKEDOWN_ROW_COLUMNS . " FROM `tblQRRedirects` WHERE `syncState` = 'active' ORDER BY `redirectID` LIMIT ?",
+            // 🔍 #183 Low 5: the codes compared longest ago (never: first) come
+            //    first, so every code is reached over a few days.
+            'SELECT ' . CUERCODE_TAKEDOWN_ROW_COLUMNS . " FROM `tblQRRedirects` WHERE `syncState` = 'active' ORDER BY `monitorComparedAt`, `redirectID` LIMIT ?",
             'i',
             [$cap]
         );
@@ -224,6 +226,7 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         }
         $unansweredInARow = 0;
         $summary['compared']++;
+        dynamicQrMonitorNoteCompared((int) $row['redirectID']);
 
         $difference = 'missing on Go2My.Link';
         $actual     = '';
@@ -252,6 +255,25 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
     $summary['totals'] = array_slice($summary['totals'], 0, 10);
 
     return $summary;
+}
+
+/**
+ * 🕒 Note that the comparison has just looked a code up (monitorComparedAt,
+ *    upgrade 0009; #183 Low 5). Best effort.
+ *
+ * @param int $redirectId
+ * @return void
+ */
+function dynamicQrMonitorNoteCompared(int $redirectId): void
+{
+    try {
+        $stmt = dbQuery('UPDATE `tblQRRedirects` SET `monitorComparedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?', 'i', [$redirectId]);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'A comparison time could not be noted', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+    }
 }
 
 // ==============================================================================
@@ -302,10 +324,30 @@ function dynamicQrMonitorTrim(array $lines): array
 }
 
 /**
+ * 🏷️ The daily email's subject, naming the copy of the site (eighth-round
+ *    review, Info 3, #183): a test copy's email goes to the same abuse
+ *    mailbox by default, so it must never look like live's. PURE.
+ *
+ * @param string $siteCopy go2mylinkSiteCopyMarker(): live, alpha, beta, or '' when not declared
+ * @param int    $now      Unix time
+ * @return string
+ */
+function dynamicQrMonitorSubject(string $siteCopy, int $now): string
+{
+    $copyWords = 'copy NOT declared';
+    if (in_array($siteCopy, ['live', 'alpha', 'beta'], true)) {
+        $copyWords = $siteCopy . ' copy';
+    }
+
+    return 'CueRCode daily dynamic-code report - ' . $copyWords . ' (' . gmdate('j M Y', $now) . ')';
+}
+
+/**
  * 📊 Everything the daily email says, as sections of plain lines.
  *
- * @param array<string, mixed> $runs 'recheck' (dynamicQrRecheckSafety()), 'compare'
- *                                   (dynamicQrCompareWithGo2MyLink()), 'copy' ('' or 'copy_unknown')
+ * @param array<string, mixed> $runs 'recheck' (dynamicQrRecheckAllDue()), 'compare'
+ *                                   (dynamicQrCompareWithGo2MyLink()), 'copy' ('' or 'copy_unknown'),
+ *                                   'siteCopy' (tests; otherwise read from the cron line)
  * @return array{ok: bool, subject: string, lines: array<int, string>, sections: array<int, array{title: string, lines: array<int, string>}>}
  */
 function dynamicQrMonitorReport(array $runs): array
@@ -486,9 +528,14 @@ function dynamicQrMonitorReport(array $runs): array
         $intro[] = 'Part of this report could not be read from the database (see the error log).';
     }
 
+    $siteCopy = go2mylinkSiteCopyMarker($_SERVER);
+    if (isset($runs['siteCopy']) && is_string($runs['siteCopy'])) {
+        $siteCopy = $runs['siteCopy'];
+    }
+
     return [
         'ok'       => $ok,
-        'subject'  => 'CueRCode daily dynamic-code report (' . gmdate('j M Y') . ')',
+        'subject'  => dynamicQrMonitorSubject($siteCopy, time()),
         'lines'    => $intro,
         'sections' => $sections,
     ];

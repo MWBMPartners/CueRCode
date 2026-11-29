@@ -34,12 +34,14 @@
  *   The owner and the abuse mailbox (abuse@cuercode.net, decision 0034) are
  *   emailed about every suspension. Only an admin can lift one (WP4f, #169).
  *
- *   THE DAILY RE-CHECK (dynamicQrRecheckSafety(), run by
+ *   THE DAILY RE-CHECK (dynamicQrRecheckAllDue(), run by
  *   _includes/cron/dynamic_qr_daily.php): every code in use is checked again
- *   through the link-safety hook, oldest check first, a limited number per
- *   run. A destination now listed as unsafe is SUSPENDED automatically (the
- *   must-list item b, "also on a link-safety hit"). If the provider cannot
- *   answer three times in a row the run stops early (it is down) and says so.
+ *   through the link-safety hook, oldest check first, batch after batch
+ *   until none is due (within a time limit; #183 Medium 5), so every code
+ *   really is checked every day. A destination now listed as unsafe is
+ *   SUSPENDED automatically (the must-list item b, "also on a link-safety
+ *   hit"). If the provider cannot answer three times in a row the run stops
+ *   early (it is down) and says so.
  *
  * House rules: full multi-line PHP; MySQLi prepared statements through
  * dbQuery(); every SQL name back-quoted. Loading defines functions only.
@@ -91,9 +93,30 @@ if (!defined('CUERCODE_TAKEDOWN_REAPPLY_BATCH')) {
     define('CUERCODE_TAKEDOWN_REAPPLY_BATCH', 25);
 }
 
+/** @var string Fixed first part of the daily job's lock name; the rest is the database's (#183 Low 3). */
+if (!defined('CUERCODE_DYNAMIC_DAILY_LOCK_PREFIX')) {
+    define('CUERCODE_DYNAMIC_DAILY_LOCK_PREFIX', 'cuercode_dynamic_daily:');
+}
+
+/**
+ * @var string The daily job's lock name, worked out inside MySQL (eighth-round
+ * review, Low 3, #183): the prefix (a bound ?) and part of a hash of the
+ * database's name, as the email queue's lock does. Alpha, beta and live on
+ * one database server each have their own lock. Fixed text only - nothing
+ * from outside is joined into SQL.
+ */
+if (!defined('CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL')) {
+    define('CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL', "CONCAT(?, LEFT(SHA2(COALESCE(DATABASE(), ''), 256), 32))");
+}
+
 /** @var int Most codes the daily re-check asks about in one run. */
 if (!defined('CUERCODE_TAKEDOWN_RECHECK_BATCH')) {
     define('CUERCODE_TAKEDOWN_RECHECK_BATCH', 200);
+}
+
+/** @var int Seconds the daily job keeps running re-check batches before it stops and says how many are left (#183 Medium 5). */
+if (!defined('CUERCODE_TAKEDOWN_RECHECK_TIME_LIMIT_SECONDS')) {
+    define('CUERCODE_TAKEDOWN_RECHECK_TIME_LIMIT_SECONDS', 900);
 }
 
 /** @var int A code is due for the daily re-check when its last check is older than this many hours. */
@@ -1066,7 +1089,8 @@ function dynamicQrCronCopyProblem(array $options): string
 
 /**
  * 🔁 The email-queue cron job's step: send every takedown Go2My.Link has not
- *    confirmed yet (oldest first, at most 25 a run).
+ *    confirmed yet (the one tried longest ago first, never-tried before all
+ *    others, #183 Low 6; at most 25 a run).
  *
  * @param array<string, mixed> $options 'go2mylink', 'batch', 'server', 'commandLine' (tests)
  * @return array{ok: bool, skipped: string, looked: int, applied: int, waiting: int, failed: int}
@@ -1089,9 +1113,17 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
         $batch = $options['batch'];
     }
 
+    // 🔁 #183 Low 6: the one waiting longest since it was last TRIED goes
+    //    first (never tried before all others), so a few that keep failing
+    //    cannot block every newer takedown (upgrade 0009's suspensionTriedAt).
+    $orderSql = '`suspendedAt`, `redirectID`';
+    if (dynamicQrUpgrade0009Ready()) {
+        $orderSql = '`suspensionTriedAt` IS NOT NULL, `suspensionTriedAt`, `suspendedAt`, `redirectID`';
+    }
+
     try {
         $stmt = dbQuery(
-            'SELECT `redirectID` FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL ORDER BY `suspendedAt`, `redirectID` LIMIT ?',
+            'SELECT `redirectID` FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL ORDER BY ' . $orderSql . ' LIMIT ?',
             'i',
             [$batch]
         );
@@ -1125,6 +1157,7 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
 
     foreach ($rows as $row) {
         $summary['looked']++;
+        dynamicQrNoteSuspensionTried((int) $row['redirectID']);
         $step = dynamicQrApplySuspension((int) $row['redirectID'], $options);
         if (in_array($step['outcome'], ['applied', 'not_needed', 'not_found'], true)) {
             $summary['applied']++;
@@ -1136,6 +1169,29 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
     }
 
     return $summary;
+}
+
+/**
+ * 🕒 Note that a takedown was just tried (suspensionTriedAt, upgrade 0009;
+ *    #183 Low 6). Best effort; before upgrade 0009 there is nothing to note.
+ *
+ * @param int $redirectId
+ * @return void
+ */
+function dynamicQrNoteSuspensionTried(int $redirectId): void
+{
+    if (!dynamicQrUpgrade0009Ready()) {
+        return;
+    }
+
+    try {
+        $stmt = dbQuery('UPDATE `tblQRRedirects` SET `suspensionTriedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?', 'i', [$redirectId]);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'A takedown attempt could not be noted', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+    }
 }
 
 /**
@@ -1162,6 +1218,33 @@ function dynamicQrApplyPendingLines(array $summary): array
     }
 
     return [];
+}
+
+/**
+ * 🔒 Take (true) or let go of (false) the daily job's one-run-at-a-time lock,
+ *    named per database (CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL). Throws on a
+ *    database problem when taking it (the caller reports it).
+ *
+ * @param bool $take
+ * @return bool Taking: true when this run holds it; letting go: always true
+ */
+function dynamicQrDailyLock(bool $take): bool
+{
+    if (!$take) {
+        try {
+            $releaseStmt = dbQuery('SELECT RELEASE_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ') AS `releaseResult`', 's', [CUERCODE_DYNAMIC_DAILY_LOCK_PREFIX]);
+            $releaseStmt->close();
+        } catch (\Throwable $e) {
+            // The lock belongs to this connection and ends with it anyway.
+        }
+        return true;
+    }
+
+    $lockStmt = dbQuery('SELECT GET_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ', 0) AS `lockResult`', 's', [CUERCODE_DYNAMIC_DAILY_LOCK_PREFIX]);
+    $lockRow  = $lockStmt->get_result()->fetch_assoc();
+    $lockStmt->close();
+
+    return is_array($lockRow) && (int) $lockRow['lockResult'] === 1;
 }
 
 // ==============================================================================
@@ -1311,6 +1394,63 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
 }
 
 /**
+ * 🔁 The WHOLE daily re-check (eighth-round review, Medium 5, #183): runs
+ *    dynamicQrRecheckSafety() batch after batch until no code is due, so
+ *    "every code in use is checked again every day" stays true however many
+ *    codes there are (Google allows 6000 look-ups a minute). It stops early
+ *    when a batch was skipped, the provider is down (stoppedEarly), a batch
+ *    checked nothing, or the time limit (15 minutes by default) is reached -
+ *    then 'timeUp' is true and the lines say how many are still due, so the
+ *    owner sees it in the cron email.
+ *
+ * @param array<string, mixed> $options As for dynamicQrRecheckSafety(), plus 'timeLimitSeconds' (tests)
+ * @return array<string, mixed> The summed summary, plus batches (int) and timeUp (bool)
+ */
+function dynamicQrRecheckAllDue(#[\SensitiveParameter] array $options = []): array
+{
+    $timeLimit = CUERCODE_TAKEDOWN_RECHECK_TIME_LIMIT_SECONDS;
+    if (isset($options['timeLimitSeconds']) && is_int($options['timeLimitSeconds']) && $options['timeLimitSeconds'] >= 0) {
+        $timeLimit = $options['timeLimitSeconds'];
+    }
+    $started = microtime(true);
+
+    $total = null;
+    $batches = 0;
+    $timeUp = false;
+    while (true) {
+        $batch = dynamicQrRecheckSafety($options);
+        $batches++;
+        if ($total === null) {
+            $total = $batch;
+        } else {
+            foreach (['checked', 'safe', 'unsafe', 'unchecked', 'notCheckable', 'suspended'] as $countKey) {
+                $total[$countKey] += $batch[$countKey];
+            }
+            $total['ok']           = ($total['ok'] && $batch['ok']);
+            $total['skipped']      = $batch['skipped'];
+            $total['stoppedEarly'] = $batch['stoppedEarly'];
+            $total['left']         = $batch['left'];
+            if ($batch['reason'] !== '') {
+                $total['reason'] = $batch['reason'];
+            }
+        }
+
+        if ($batch['ok'] !== true || $batch['skipped'] !== '' || $batch['stoppedEarly'] === true || $batch['checked'] === 0 || $batch['left'] === 0) {
+            break;
+        }
+        if ((microtime(true) - $started) >= $timeLimit) {
+            $timeUp = true;
+            break;
+        }
+    }
+
+    $total['batches'] = $batches;
+    $total['timeUp']  = $timeUp;
+
+    return $total;
+}
+
+/**
  * 🔢 How many codes are still due for the re-check (0 when it cannot be read).
  *
  * @param string $due        The WHERE condition (one ? for the hours)
@@ -1363,6 +1503,9 @@ function dynamicQrRecheckLines(array $summary): array
     }
     if ($summary['stoppedEarly'] === true) {
         $lines[] = 'Link-safety re-check: stopped early - the provider could not answer ' . CUERCODE_TAKEDOWN_RECHECK_STOP_AFTER . ' times in a row (' . urlReputationReasonText((string) $summary['reason']) . ').';
+    }
+    if (isset($summary['timeUp']) && $summary['timeUp'] === true) {
+        $lines[] = 'Link-safety re-check: stopped at its time limit with ' . (int) $summary['left'] . ' code(s) still due, so not every code was checked today. The next run carries on with them; if this happens often, run the job more often (it is safe to run every hour).';
     }
 
     return $lines;

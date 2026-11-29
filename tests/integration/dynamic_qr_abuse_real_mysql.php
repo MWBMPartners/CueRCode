@@ -658,6 +658,16 @@ daCheck($daStopped['ok'] && $daStopped['stoppedEarly'] === true && $daStopped['u
 $GLOBALS['daRisk']['down'] = false;
 daExec('UPDATE `tblQRRedirects` SET `safetyCheckedAt` = UTC_TIMESTAMP()');
 
+// 🔁 #183 Medium 5: "every code in use is checked every day" is true past one batch.
+daExec("UPDATE `tblQRRedirects` SET `safetyCheckedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 DAY) WHERE `suspendedAt` IS NULL AND `syncState` = 'active' AND `isActive` = 1");
+$daDueNow = (int) daRows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `suspendedAt` IS NULL AND `syncState` = 'active' AND `isActive` = 1 AND `disabledReason` IS NULL")[0]['c'];
+$daAll = dynamicQrRecheckAllDue(daOptions(['batch' => 2]));
+daCheck($daDueNow >= 5 && $daAll['ok'] && $daAll['checked'] === $daDueNow && $daAll['left'] === 0 && $daAll['timeUp'] === false && $daAll['batches'] >= 3, 'with batches of 2, ONE daily run still checks every one of the ' . $daDueNow . ' codes in use (' . json_encode($daAll) . ')');
+daExec("UPDATE `tblQRRedirects` SET `safetyCheckedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 DAY) WHERE `suspendedAt` IS NULL AND `syncState` = 'active' AND `isActive` = 1");
+$daTimeUp = dynamicQrRecheckAllDue(daOptions(['batch' => 2, 'timeLimitSeconds' => 0]));
+daCheck($daTimeUp['ok'] && $daTimeUp['checked'] === 2 && $daTimeUp['left'] === $daDueNow - 2 && $daTimeUp['timeUp'] === true && str_contains(implode(' ', dynamicQrRecheckLines($daTimeUp)), 'time limit'), '...and when its time limit is reached it stops and SAYS how many are still due');
+daExec('UPDATE `tblQRRedirects` SET `safetyCheckedAt` = UTC_TIMESTAMP()');
+
 // 🧾 #183 Medium 4: three codes whose address Google refuses come first in the
 //    queue; they no longer stop the run, so the listed code behind them is reached.
 $daBadIds = [];
@@ -1082,6 +1092,62 @@ $daForced = dynamicQrMonitorSend($daReport, true);
 daCheck($daForced['sent'] === 2, '--force sends it again');
 [$daMailSubject, $daMailBody] = renderEmailTemplate('dynamic_qr_notice', json_decode((string) $daAbuseMail[0]['paramsJSON'], true));
 daCheck(str_contains($daMailBody, '<ul') && str_contains($daMailBody, 'Busiest codes') && !str_contains($daMailBody, 'href="https://evil'), 'the email renders: sections as lists, no link to a harmful address');
+
+// ==============================================================================
+// M. Eighth-round review Lows 3 to 6 (#183)
+// ==============================================================================
+echo PHP_EOL . 'M. The daily job\'s lock, the tidy step, the comparison order, the takedown retry order' . PHP_EOL;
+// 🔒 Low 3: the daily job's lock belongs to this database only.
+daCheck(dynamicQrDailyLock(true) === true, 'Low 3: the daily job takes its lock');
+$daOtherDbName = $daDbName . '_other';
+$daOther = new \mysqli(daEnv('HOST'), daEnv('USER'), daEnv('PASS'), '', (int) $daPort);
+$daOther->query('CREATE DATABASE IF NOT EXISTS `' . $daOtherDbName . '`');
+$daOther->select_db($daOtherDbName);
+$daOtherStmt = $daOther->prepare('SELECT GET_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ', 0) AS `got`');
+$daPrefix = CUERCODE_DYNAMIC_DAILY_LOCK_PREFIX;
+$daOtherStmt->bind_param('s', $daPrefix);
+$daOtherStmt->execute();
+$daOtherGot = (int) $daOtherStmt->get_result()->fetch_assoc()['got'];
+$daOtherStmt->close();
+daCheck($daOtherGot === 1, 'Low 3: ...and the daily job of ANOTHER database on the same server (alpha, beta, live) can take its own at the same time');
+$daOther->query('DROP DATABASE IF EXISTS `' . $daOtherDbName . '`');
+$daOther->close();
+dynamicQrDailyLock(false);
+
+// 🧹 Low 4: a code suspended while still "pending" is never made live by the tidy step.
+$daOutP  = createDynamicRedirectForOwner($daCarol, 'https://example.com/carol-pending', daOptions());
+$daCodeP = (int) $daOutP['row']['redirectID'];
+$daRowP  = daCode($daCodeP);
+daExec("UPDATE `tblQRRedirects` SET `syncState` = 'pending', `updatedAt` = DATE_SUB(NOW(), INTERVAL 1 HOUR) WHERE `redirectID` = ?", 'i', [$daCodeP]);
+dynamicQrSuspend($daCodeP, ['type' => 'admin', 'admin' => $daAdminRow], 'Admin test: suspended while pending', daOptions(['notify' => false, 'applyNow' => false]));
+$daTidy = dynamicQrTidyPendingRows(daOptions(['staleMinutes' => 0]));
+daCheck($daTidy['ok'] && daRemote($daRowP) === 'https://cuercode.net/unavailable/?code=' . $daRowP['shortCode'], 'Low 4: the tidy step settles a suspended pending code pointing at the neutral page, never at its destination (' . daRemote($daRowP) . ')');
+dynamicQrApplyPendingSuspensions(daOptions());
+
+// 🔍 Low 5: the comparison with Go2My.Link looks at the codes compared longest ago first.
+daExec('UPDATE `tblQRRedirects` SET `monitorComparedAt` = NULL');
+$daFirst  = dynamicQrCompareWithGo2MyLink(daOptions(['cap' => 2]));
+$daStamped = (int) daRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `monitorComparedAt` IS NOT NULL')[0]['c'];
+$daSecond = dynamicQrCompareWithGo2MyLink(daOptions(['cap' => 2]));
+$daStampedAgain = (int) daRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `monitorComparedAt` IS NOT NULL')[0]['c'];
+daCheck($daFirst['compared'] === 2 && $daStamped === 2 && $daSecond['compared'] === 2 && $daStampedAgain === 4, 'Low 5: with room for 2 a run, the next run compares 2 OTHER codes (the oldest compared first), so every code is reached over a few days');
+
+// 🔁 Low 6: takedowns that keep failing cannot block newer ones.
+$daStuck = [];
+foreach (['stuck-a', 'stuck-b', 'fresh-c'] as $daStuckName) {
+    $daStuckOut = createDynamicRedirectForOwner($daBob, 'https://example.com/' . $daStuckName, daOptions());
+    $daStuck[$daStuckName] = (int) $daStuckOut['row']['redirectID'];
+}
+$GLOBALS['daGo2']['modes'] = ['putDown'];
+foreach ($daStuck as $daStuckId) {
+    dynamicQrSuspend($daStuckId, ['type' => 'system', 'label' => 'test'], 'Test: Go2My.Link refuses', daOptions(['notify' => false, 'applyNow' => false]));
+}
+daExec('UPDATE `tblQRRedirects` SET `suspendedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 HOUR) WHERE `redirectID` IN (?, ?)', 'ii', [$daStuck['stuck-a'], $daStuck['stuck-b']]);
+dynamicQrApplyPendingSuspensions(daOptions(['batch' => 2]));
+$GLOBALS['daGo2']['modes'] = [];
+$daRetry = dynamicQrApplyPendingSuspensions(daOptions(['batch' => 1]));
+daCheck($daRetry['applied'] === 1 && daCode($daStuck['fresh-c'])['suspensionAppliedAt'] !== null && daCode($daStuck['stuck-a'])['suspensionAppliedAt'] === null, 'Low 6: after the two oldest failed, the next run (room for 1) tries the newer takedown that was never tried, not the same two again');
+dynamicQrApplyPendingSuspensions(daOptions());
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

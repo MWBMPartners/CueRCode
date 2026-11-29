@@ -54,10 +54,10 @@ assertEquals(['a', 'b'], dynamicQrMonitorTrim(['a', 'b']), 'a short section is l
 // ✅ Section 3: source checks
 // ==============================================================================
 $moDaily = (string) file_get_contents(CUERCODE_INCLUDES_DIR . 'cron' . DIRECTORY_SEPARATOR . 'dynamic_qr_daily.php');
-foreach (['dynamicQrRecheckSafety()', 'dynamicQrCompareWithGo2MyLink()', 'dynamicQrMonitorReport(', 'dynamicQrMonitorSend($dailyReport, $dailyForce)'] as $moStep) {
+foreach (['dynamicQrRecheckAllDue()', 'dynamicQrCompareWithGo2MyLink()', 'dynamicQrMonitorReport(', 'dynamicQrMonitorSend($dailyReport, $dailyForce)'] as $moStep) {
     assertContains($moStep, $moDaily, 'the daily job runs ' . $moStep);
 }
-assertTrue(strpos($moDaily, '$dailyRecheck = dynamicQrRecheckSafety();') < strpos($moDaily, '$dailyCompare = dynamicQrCompareWithGo2MyLink();') && strpos($moDaily, '$dailyCompare = dynamicQrCompareWithGo2MyLink();') < strpos($moDaily, '$dailyReport = dynamicQrMonitorReport('), '...in order: re-check, compare, then the report (so the email tells today\'s results)');
+assertTrue(strpos($moDaily, '$dailyRecheck = dynamicQrRecheckAllDue();') < strpos($moDaily, '$dailyCompare = dynamicQrCompareWithGo2MyLink();') && strpos($moDaily, '$dailyCompare = dynamicQrCompareWithGo2MyLink();') < strpos($moDaily, '$dailyReport = dynamicQrMonitorReport('), '...in order: re-check, compare, then the report (so the email tells today\'s results)');
 assertEquals(72000, CUERCODE_MONITOR_EMAIL_GAP_SECONDS, 'at most one daily email per 20 hours');
 assertEquals(500, CUERCODE_MONITOR_COMPARE_CAP, 'at most 500 codes compared with Go2My.Link a day');
 
@@ -68,4 +68,10 @@ assertContains('dynamicQrMarkSuspensionUnapplied(', $moCompare, 'a suspended cod
 $moReport = substr($moSource, (int) strpos($moSource, 'function dynamicQrMonitorReport('), 12000);
 assertTrue(substr_count($moReport, 'dynamicQrDefangUrl(') === 5 && substr_count($moReport, "\$row['destinationURL']") === substr_count($moReport, "dynamicQrDefangUrl((string) \$row['destinationURL'])"), 'every destination in the email is defanged (new, changed from and to, hits, differences)');
 assertFalse(str_contains($moReport, '`o`.`email`') || str_contains($moReport, 'ownerEmail'), 'owners are named by account number only, never by email address');
+// 🏷️ #183 Info 3: the subject names the copy of the site, so a test copy's email is never mistaken for live's.
+$moNow = gmmktime(6, 0, 0, 11, 29, 2026);
+assertEquals('CueRCode daily dynamic-code report - alpha copy (29 Nov 2026)', dynamicQrMonitorSubject('alpha', $moNow), 'the daily email\'s subject names the alpha copy');
+assertEquals('CueRCode daily dynamic-code report - live copy (29 Nov 2026)', dynamicQrMonitorSubject('live', $moNow), '...and the live one');
+assertEquals('CueRCode daily dynamic-code report - copy NOT declared (29 Nov 2026)', dynamicQrMonitorSubject('', $moNow), '...and says so when the cron line does not declare it');
+assertContains("dynamicQrMonitorSubject(\$siteCopy, time())", $moSource, 'the report uses it');
 assertContains("\$due('log:dynamic_qr_daily_email', CUERCODE_MONITOR_EMAIL_GAP_SECONDS)", $moSource, 'the once-a-day rule uses the shared bounded record (one statement, so two runs cannot both send)');
