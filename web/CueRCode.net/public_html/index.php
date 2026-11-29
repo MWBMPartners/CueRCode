@@ -557,13 +557,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <?php echo csrfField(); ?>
                                 <input type="hidden" name="action" value="create">
                                 <input type="hidden" name="picture_format" value="png">
-                                <div class="col-sm-8">
+                                <div class="col-12">
                                     <label for="qr-dynamic-destination" class="form-label">Web address to send people to</label>
                                     <input type="url" class="form-control" id="qr-dynamic-destination" name="destination_url"
                                            required maxlength="2048" inputmode="url" placeholder="https://example.com/menu">
                                 </div>
-                                <div class="col-sm-4">
-                                    <button type="submit" class="btn btn-outline-primary w-100">
+                                <div class="col-12">
+                                    <button type="submit" class="btn btn-outline-primary">
                                         <i class="fa-solid fa-plus me-1" aria-hidden="true"></i> Make a dynamic code
                                     </button>
                                 </div>

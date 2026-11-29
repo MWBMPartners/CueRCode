@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Browser pass of the dynamic-code screens (#167, #137, 2026-11-29)
+
+- **Dark-mode outline buttons now meet WCAG 2.1 AA** on every page: on the dark background their text was about 3.1-3.4:1 (teal, grey, red, green), 2.3-2.6:1 in the colour-blind palettes; normal text needs 4.5:1. Dark mode now uses Bootstrap's own dark "emphasis" colours for grey, red and green (6.1-6.7:1) and the near-white body colour for the primary outline (its border keeps the palette's colour), with white text on hover (`cuercode.css`). Light mode is unchanged.
+- **The generator's "Dynamic (editable) link" box** puts the address on its own line and the button below it (the button's text wrapped onto two lines in the narrow column).
+- What was checked: the new and changed pages (My dynamic codes with every state and a very long destination, the same page with no codes, the account page with the deletion choice, the generator, terms, privacy, the developer recipe and pricing) in Microsoft Edge with every outside host blocked, at true widths of 320, 375, 768, 1024, 1366 and 1920 px in light and dark: no page wider than the screen, no broken pictures, no page errors, every new text and button at 4.5:1 or more. Remaining, not changed here (they are older): the cookie notice's "Privacy Policy" link in dark mode (3.1:1) and the "Section 7" link in the delete-account warning in light mode (4.1:1).
+
 ### Changed - Documents and wording for dynamic QR codes, shown as available only while switched on (WP4i, #171, 2026-11-29)
 
 - **Decisions 0022 and 0028: "available" only while dynamic codes are switched on.** The pricing page shows "Dynamic QR codes" and "Dynamic (editable) QR codes" as available (with each plan's number) only while `dynamic_qr_enabled` is on, and "Coming soon" otherwise, read on every page view (`pricingDynamicQrSwitchedOn()`, the same switch the flows obey). The terms, the privacy page and the developer pages (recipes, the developer home and the integrations page) do the same.
