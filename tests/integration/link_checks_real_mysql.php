@@ -1076,7 +1076,7 @@ lcCheck((int) lcCode($lcQ2)['isActive'] === 0 && lcRemote($lcQ2Row) === 'https:/
 // ==============================================================================
 echo PHP_EOL . 'R. One member cannot use up the shared daily checks (#193 M2)' . PHP_EOL;
 lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
-lcSetting('link_check_member_daily_allowance', '5');
+lcSetting('link_check_allowance_member_per_day', '5');
 lcSetting('link_check_queue_reserve_percent', '20');
 lcSetting('dynamic_code_address_changes_per_day', '4');
 $lcRex = lcUser('rex');
@@ -1116,8 +1116,36 @@ linkCheckProcessQueue(lcOptions());
 lcCheck(lcCode($lcR2)['syncState'] === 'active', 'the next day his waiting code is checked and made');
 $lcOut = dynamicQrChangeForOwner($lcRex, $lcR1Uuid, ['destination_url' => 'https://example.com/r-next-day'], lcOptions());
 lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200, '...and his code\'s address can be changed again');
-lcSetting('link_check_member_daily_allowance', '100');
 lcSetting('dynamic_code_address_changes_per_day', '10');
+
+// 👤 Decision 0057: a TRUSTED member has their own, larger allowance; past it
+//    their links wait too (the lead's reading, reported as an open point).
+//    Decision 0058: when the checking service is down, a trusted member's
+//    link goes live first and is checked later.
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+$lcVera = lcUser('vera');
+adminLinkTrustChange($lcAdminRow, $lcVera, 'grant', 'Test: decision 0057 allowance');
+lcSetting('link_check_allowance_trusted_per_day', '7');
+lcSetUsage(0, 0);
+$lcVeraHttp = [];
+for ($lcI = 0; $lcI < 6; $lcI++) {
+    $lcVeraHttp[] = (int) createDynamicRedirectForOwner($lcVera, 'https://example.com/v-' . $lcI, lcOptions())['httpCode'];
+}
+lcCheck($lcVeraHttp === [200, 200, 200, 200, 200, 200] && (int) lcRows('SELECT `checks` FROM `tblLinkCheckMemberUsage` WHERE `userID` = ? AND `usageDate` = UTC_DATE()', 'i', [$lcVera])[0]['checks'] === 6, 'decision 0057: a trusted member has the trusted allowance (7 here), not the other members\' (5 here): 6 codes checked at once');
+lcSetUsage(10, 0);
+$lcOut = createDynamicRedirectForOwner($lcVera, 'https://example.com/v-shared-cap', lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && (int) lcQueue((int) $lcOut['row']['redirectID'])[0]['wentLive'] === 1, 'decision 0056 item 1: the SHARED daily checks used up, within her own allowance: her link goes live first and is checked later');
+lcSetUsage(0, 0);
+createDynamicRedirectForOwner($lcVera, 'https://example.com/v-7th', lcOptions());
+$lcOut = createDynamicRedirectForOwner($lcVera, 'https://example.com/v-over-own', lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202 && lcCode((int) $lcOut['row']['redirectID'])['syncState'] === 'unlinked' && str_contains($lcOut['message'], 'your account'), 'past her OWN daily allowance, even a trusted member\'s link waits (not live first)');
+$GLOBALS['lcRisk']['down'] = true;
+lcExec('DELETE FROM `tblLinkCheckMemberUsage` WHERE `userID` = ?', 'i', [$lcVera]);
+$lcOut = createDynamicRedirectForOwner($lcVera, 'https://example.com/v-outage', lcOptions());
+$GLOBALS['lcRisk']['down'] = false;
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && lcCode((int) $lcOut['row']['redirectID'])['syncState'] === 'active' && (int) lcQueue((int) $lcOut['row']['redirectID'])[0]['wentLive'] === 1, 'decision 0058: the checking service down: a trusted member\'s link goes live and is checked later');
+lcSetting('link_check_allowance_trusted_per_day', '100');
+lcSetting('link_check_allowance_member_per_day', '25');
 
 // ==============================================================================
 // S. Round twelve, Low 1 (#193): an address the link-safety service never

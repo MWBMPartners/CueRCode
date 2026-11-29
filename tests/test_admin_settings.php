@@ -337,7 +337,7 @@ assertEquals(
         'no_script_route_password_per_day',
         'link_safety_timeout_seconds',
         'link_check_cap_per_day', 'link_check_recheck_share_percent', 'link_check_queue_reserve_percent',
-        'link_check_member_daily_allowance', 'dynamic_code_address_changes_per_day',
+        'link_check_allowance_trusted_per_day', 'link_check_allowance_member_per_day', 'link_check_allowance_visitor_per_day', 'dynamic_code_address_changes_per_day',
         'link_trust_failure_limit', 'link_trust_failure_window_days', 'link_trust_waiting_max',
         'abuse_report_ip_per_hour', 'abuse_report_emails_per_hour', 'abuse_report_network_per_hour', 'abuse_report_uncounted_per_hour',
         'trusted_proxy_ips',
@@ -355,7 +355,7 @@ assertContains('12 months', $asRegistry['abuse_report_retention_days']['help'] ?
 
 // 🔗 #165: the dynamic QR (Go2My.Link) section.
 assertEquals(
-    ['go2mylink_api_base_url', 'go2mylink_api_key', 'go2mylink_timeout_seconds', 'dynamic_redirect_base_url', 'dynamic_qr_enabled', 'dynamic_refused_link_hosts', 'link_safety_providers', 'link_safety_webrisk_api_key', 'link_safety_timeout_seconds', 'link_check_cap_per_day', 'link_check_recheck_share_percent', 'link_check_queue_reserve_percent', 'link_check_member_daily_allowance', 'dynamic_code_address_changes_per_day', 'link_trust_failure_limit', 'link_trust_failure_window_days', 'link_trust_waiting_max'],
+    ['go2mylink_api_base_url', 'go2mylink_api_key', 'go2mylink_timeout_seconds', 'dynamic_redirect_base_url', 'dynamic_qr_enabled', 'dynamic_refused_link_hosts', 'link_safety_providers', 'link_safety_webrisk_api_key', 'link_safety_timeout_seconds', 'link_check_cap_per_day', 'link_check_recheck_share_percent', 'link_check_queue_reserve_percent', 'link_check_allowance_trusted_per_day', 'link_check_allowance_member_per_day', 'link_check_allowance_visitor_per_day', 'dynamic_code_address_changes_per_day', 'link_trust_failure_limit', 'link_trust_failure_window_days', 'link_trust_waiting_max'],
     array_keys(adminSettingsFieldsForSection('dynamic')),
     '#165, #166, #168: the dynamic QR section: API address, API key, waiting time, short-link address, the switch (AFTER the connection settings, so a save that changes them is recorded first), then the refused short-link services (decision 0049), the link-safety providers, the Web Risk key and its waiting time, then the daily link-check cap and the re-check\'s share (decision 0052), the queue\'s kept room, the per-member allowance and the per-code address changes (#193), and the three trust settings (decision 0053)'
 );

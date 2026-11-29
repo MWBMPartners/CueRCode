@@ -142,13 +142,29 @@ if (!defined('CUERCODE_SETTING_LINK_TRUST_WAITING_MAX')) {
 if (!defined('CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT')) {
     define('CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT', 20);
 }
-/** @var string tblSettings key - link-safety checks one member may use a day (#193 M2; no seeded row). */
-if (!defined('CUERCODE_SETTING_LINK_CHECK_MEMBER_ALLOWANCE')) {
-    define('CUERCODE_SETTING_LINK_CHECK_MEMBER_ALLOWANCE', 'link_check_member_daily_allowance');
+/** @var string tblSettings key - link-safety checks a TRUSTED member may use a day (decision 0057; no seeded row). */
+if (!defined('CUERCODE_SETTING_LINK_ALLOWANCE_TRUSTED')) {
+    define('CUERCODE_SETTING_LINK_ALLOWANCE_TRUSTED', 'link_check_allowance_trusted_per_day');
 }
-/** @var int A member's daily allowance until a Global Admin saves another (provisional, #193: the owner is asked). */
-if (!defined('CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_DEFAULT')) {
-    define('CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_DEFAULT', 100);
+/** @var int A trusted member's daily allowance (decision 0057: "100/day for verified members"; verified = trusted). */
+if (!defined('CUERCODE_LINK_ALLOWANCE_TRUSTED_DEFAULT')) {
+    define('CUERCODE_LINK_ALLOWANCE_TRUSTED_DEFAULT', 100);
+}
+/** @var string tblSettings key - link-safety checks any other member (confirmed email) may use a day (decision 0057; no seeded row). */
+if (!defined('CUERCODE_SETTING_LINK_ALLOWANCE_MEMBER')) {
+    define('CUERCODE_SETTING_LINK_ALLOWANCE_MEMBER', 'link_check_allowance_member_per_day');
+}
+/** @var int Any other member's daily allowance (decision 0057: "25/day unverified signed-in members"). */
+if (!defined('CUERCODE_LINK_ALLOWANCE_MEMBER_DEFAULT')) {
+    define('CUERCODE_LINK_ALLOWANCE_MEMBER_DEFAULT', 25);
+}
+/** @var string tblSettings key - link-safety checks a signed-out visitor may use a day (decision 0057; stored, nothing uses it today). */
+if (!defined('CUERCODE_SETTING_LINK_ALLOWANCE_VISITOR')) {
+    define('CUERCODE_SETTING_LINK_ALLOWANCE_VISITOR', 'link_check_allowance_visitor_per_day');
+}
+/** @var int A signed-out visitor's daily allowance (decision 0057: "10/day un-signed-in users"; only members can make dynamic codes today). */
+if (!defined('CUERCODE_LINK_ALLOWANCE_VISITOR_DEFAULT')) {
+    define('CUERCODE_LINK_ALLOWANCE_VISITOR_DEFAULT', 10);
 }
 /** @var string tblSettings key - per cent of the new-link share kept for the waiting queue (#193 M2; no seeded row). */
 if (!defined('CUERCODE_SETTING_LINK_CHECK_QUEUE_RESERVE')) {
@@ -210,7 +226,7 @@ if (!defined('CUERCODE_LINK_TRUST_FAILURE_OCCASIONS')) {
  *    daily allowance and each code's daily address changes are read here too.
  *
  * @param callable|null $configGetter Stand-in for getConfig() (tests)
- * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, queueReservePercent: int, queueReserve: int, directLimit: int, memberAllowance: int, addressChangesPerDay: int, failureLimit: int, failureWindowDays: int, waitingMax: int}
+ * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, queueReservePercent: int, queueReserve: int, directLimit: int, allowanceTrusted: int, allowanceMember: int, allowanceVisitor: int, addressChangesPerDay: int, failureLimit: int, failureWindowDays: int, waitingMax: int}
  */
 function linkCheckSettings(?callable $configGetter = null): array
 {
@@ -239,7 +255,10 @@ function linkCheckSettings(?callable $configGetter = null): array
         'queueReservePercent'  => $reservePct,
         'queueReserve'         => $queueReserve,
         'directLimit'          => $newLimit - $queueReserve,
-        'memberAllowance'      => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_CHECK_MEMBER_ALLOWANCE, CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_DEFAULT, 1, 100000),
+        // 👤 Decision 0057: each person's own daily allowance, by kind.
+        'allowanceTrusted'     => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_ALLOWANCE_TRUSTED, CUERCODE_LINK_ALLOWANCE_TRUSTED_DEFAULT, 1, 100000),
+        'allowanceMember'      => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_ALLOWANCE_MEMBER, CUERCODE_LINK_ALLOWANCE_MEMBER_DEFAULT, 1, 100000),
+        'allowanceVisitor'     => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_ALLOWANCE_VISITOR, CUERCODE_LINK_ALLOWANCE_VISITOR_DEFAULT, 1, 100000),
         'addressChangesPerDay' => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_ADDRESS_CHANGES_PER_DAY, CUERCODE_ADDRESS_CHANGES_PER_DAY_DEFAULT, 1, 1000),
         'failureLimit'         => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT, CUERCODE_LINK_TRUST_FAILURE_LIMIT_DEFAULT, 1, 100),
         'failureWindowDays'    => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_WINDOW_DAYS, CUERCODE_LINK_TRUST_FAILURE_WINDOW_DEFAULT, 1, 365),
@@ -444,11 +463,17 @@ function linkCheckBudget(string $action, string $occasion, string $day = '', ?ar
             return '';
         }
 
-        // 👤 1. The member's own allowance (one statement, as the cap).
+        // 👤 1. The member's own allowance (one statement, as the cap):
+        //    decision 0057 - a trusted member's (100 a day by default) or any
+        //    other member's (25). Trust that cannot be read means "member".
         if ($countMember) {
+            $allowance = (int) $settings['allowanceMember'];
+            if (linkTrustIsTrusted($memberId)) {
+                $allowance = (int) $settings['allowanceTrusted'];
+            }
             $ensureMember = dbQuery('INSERT INTO `tblLinkCheckMemberUsage` (`userID`, `usageDate`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `usageDate` = `usageDate`', 'is', [$memberId, $today]);
             $ensureMember->close();
-            $countMemberStmt = dbQuery('UPDATE `tblLinkCheckMemberUsage` SET `checks` = `checks` + 1 WHERE `userID` = ? AND `usageDate` = ? AND `checks` < ?', 'isi', [$memberId, $today, (int) $settings['memberAllowance']]);
+            $countMemberStmt = dbQuery('UPDATE `tblLinkCheckMemberUsage` SET `checks` = `checks` + 1 WHERE `userID` = ? AND `usageDate` = ? AND `checks` < ?', 'isi', [$memberId, $today, $allowance]);
             $memberCounted = ($countMemberStmt->affected_rows === 1);
             $countMemberStmt->close();
             if (!$memberCounted) {
