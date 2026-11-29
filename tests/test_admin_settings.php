@@ -506,6 +506,27 @@ assertTrue($asG2SameSite['errors'] === [] && count($asG2SameSite['changes']) ===
 $asG2NoKey = adminSettingsProcessSection('dynamic', ['f' => ['go2mylink_api_base_url' => 'https://alpha.go2my.link/api/v1']], ['go2mylink_api_base_url' => $asState(['value' => 'https://go2my.link/api/v1']), 'go2mylink_api_key' => $asState(['hasValue' => false])]);
 assertTrue($asG2NoKey['errors'] === [] && count($asG2NoKey['changes']) === 1, 'M2: with no saved key the address may change freely');
 
+// 🤖 Decision 0048 (#183 Medium 7): dynamic codes can only be switched on
+//    while the human check is ON (a provider with both keys readable).
+$asHcSettings = static function (array $asValues, string $asStored = 'missing'): array {
+    return humanCheckReadSettings(static function (string $asKey, mixed $asDefault) use ($asValues): mixed {
+        if (array_key_exists($asKey, $asValues)) {
+            return $asValues[$asKey];
+        }
+        return $asDefault;
+    }, static function (string $asKey) use ($asStored): string {
+        return $asStored;
+    });
+};
+$asHcOff = adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protection_provider' => 'none']));
+assertTrue(str_contains($asHcOff, '0048') && str_contains($asHcOff, 'human check'), 'decision 0048: with the human check switched off, dynamic codes cannot be switched on');
+assertTrue(adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protection_provider' => 'auto'])) !== '', '...nor with no provider keys saved (the check is off until keys exist)');
+assertTrue(adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protection_provider' => 'auto', 'turnstile_site_key' => '0x4AAAAAAAtest', 'turnstile_secret_key' => ''], 'unreadable')) !== '', '...nor while saved keys cannot be read (the check is broken)');
+assertEquals('', adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protection_provider' => 'auto', 'turnstile_site_key' => '0x4AAAAAAAtest', 'turnstile_secret_key' => '0x4AAAAAAAsecret'])), '...and it is allowed once a provider is on');
+$asSwitchSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_admin_settings.php');
+$asSwitchFn = substr($asSwitchSource, (int) strpos($asSwitchSource, 'function adminSettingsDynamicSwitchOnProblem('), 6000);
+assertContains('adminSettingsHumanCheckSwitchProblem(humanCheckReadSettings())', $asSwitchFn, 'decision 0048: the switch-on check asks it, with the site\'s own settings');
+
 // 🛡️ #183 Medium 3 (decision 0029): the Web Risk key cannot be removed while
 //    dynamic codes are switched on, unless they are switched off in the
 //    same save; with them off it may be removed freely.

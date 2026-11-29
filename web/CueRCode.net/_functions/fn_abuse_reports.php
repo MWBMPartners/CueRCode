@@ -34,10 +34,11 @@
  * HOW "3 DIFFERENT PEOPLE IN 24 HOURS" IS COUNTED (decision 0034; both
  * numbers are Global Admin settings), and why it is hard for ONE person with
  * many internet addresses to do it alone:
- *   1. only a report that PASSED the human check counts (or while the check
- *      is switched off site-wide); a report sent without it - no JavaScript,
- *      or the provider unreachable - is kept, emailed and read by a person,
- *      but never counted (countedForSuspension, upgrade 0008);
+ *   1. only a report that PASSED the human check counts; a report sent
+ *      without it - no JavaScript, the provider unreachable, or the check
+ *      switched off or not set up (decision 0048) - is kept, emailed and
+ *      read by a person, but never counted (countedForSuspension, upgrade
+ *      0008; abuseReportCheckOutcome());
  *   2. the reports must come from that many different addresses (an IPv6
  *      address counts as its /64) AND that many different wider networks
  *      (an IPv4 /24, an IPv6 /48), so addresses from one provider's block
@@ -340,6 +341,46 @@ function abuseReportShouldSuspend(int $addresses, int $networks, int $threshold)
 }
 
 /**
+ * 🤖 What the human check's answer means for one report (decision 0048,
+ *    eighth-round review Medium 7, #183). PURE.
+ *
+ *   - passed: kept, and it COUNTS towards automatic suspension;
+ *   - the check switched off or never set up ("off"), or not working
+ *     (unavailable, misconfigured, store_unavailable - for example the
+ *     provider cannot be reached): kept, emailed and read by a person, but
+ *     it NEVER counts. Without a working check a script could pretend to be
+ *     three people;
+ *   - anything else (failed, missing, expired, used twice, too many tries):
+ *     refused with the check's own message, so the visitor can try again.
+ *   Only a real pass counts; nothing else ever does.
+ *
+ * @param array{ok: bool, reason: string, message: string} $check From humanCheckVerifyRequest()
+ * @return array{accepted: bool, counted: bool, message: string}
+ */
+function abuseReportCheckOutcome(array $check): array
+{
+    $reason = '';
+    if (isset($check['reason']) && is_string($check['reason'])) {
+        $reason = $check['reason'];
+    }
+
+    if ($reason === 'passed' && isset($check['ok']) && $check['ok'] === true) {
+        return ['accepted' => true, 'counted' => true, 'message' => ''];
+    }
+
+    if (in_array($reason, ['off', 'outage_signin', 'unavailable', 'misconfigured', 'store_unavailable'], true)) {
+        return ['accepted' => true, 'counted' => false, 'message' => ''];
+    }
+
+    $message = 'The human check did not pass. Please try it again.';
+    if (isset($check['message']) && is_string($check['message']) && $check['message'] !== '') {
+        $message = $check['message'];
+    }
+
+    return ['accepted' => false, 'counted' => false, 'message' => $message];
+}
+
+/**
  * ⚙️ A whole-number setting within its bounds, otherwise its default.
  *
  * @param callable $configGetter
@@ -415,8 +456,8 @@ function abuseReportRateAllowed(string $ip, int $limit): bool
  *    caller always gives the reporter the same answer, whatever this returns.
  *
  * @param array{code: string, category: string, details: string, email: string} $report From abuseReportCheckInput()
- * @param array<string, mixed> $context 'ip' (getClientIP()), 'counted' (passed the human check, or the
- *                                      check is off), 'settings' (abuseReportSettings(), tests),
+ * @param array<string, mixed> $context 'ip' (getClientIP()), 'counted' (passed the human check,
+ *                                      abuseReportCheckOutcome()), 'settings' (abuseReportSettings(), tests),
  *                                      and 'takedown' (options for dynamicQrSuspend(), tests)
  * @return array{stored: bool, reportID: int, known: bool, suspended: bool}
  */
@@ -518,7 +559,9 @@ function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context)
             }
         }
 
-        if ($row['suspendedAt'] === null && abuseReportShouldSuspend($people, $networks, (int) $settings['autoSuspendReports'])) {
+        // 🤖 Decision 0048: only a report that passed the human check can
+        //    tip a code into an automatic suspension.
+        if ($counted && $row['suspendedAt'] === null && abuseReportShouldSuspend($people, $networks, (int) $settings['autoSuspendReports'])) {
             // 👥 "Different people": the smaller of the two counts.
             $people = min($people, $networks);
             if (!function_exists('dynamicQrSuspend')) {
@@ -592,7 +635,7 @@ function abuseReportNotify(array $report, ?array $row, array $result, bool $coun
         if ($counted) {
             $lines[] = 'The reporter passed the human check, so the report counts towards automatic suspension.';
         } else {
-            $lines[] = 'The reporter did NOT pass the human check (no JavaScript, or the check could not be reached), so the report is not counted towards automatic suspension.';
+            $lines[] = 'The reporter did NOT pass the human check (no JavaScript, the check could not be reached, or it is switched off), so the report is not counted towards automatic suspension.';
         }
         if ($result['suspended']) {
             $lines[] = 'With this report the code reached the limit for automatic suspension and has been suspended.';

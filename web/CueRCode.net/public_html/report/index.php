@@ -24,7 +24,8 @@
  *     kept, emailed to the abuse mailbox and read by a person, but it is NOT
  *     counted automatically - a script could otherwise skip the check and
  *     suspend anyone's code. The same applies when the provider cannot be
- *     reached. While the check is switched off site-wide, reports count.
+ *     reached, and while the check is switched off or not set up (decision
+ *     0048): only a real pass counts (abuseReportCheckOutcome()).
  *   - The reporter's email is optional, stored encrypted, and never emailed
  *     to anyone but the abuse mailbox (nothing is sent TO the reporter, so the
  *     form cannot be used to email somebody else).
@@ -83,27 +84,19 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST' &
     } elseif (!abuseReportRateAllowed(getClientIP(), abuseReportSettings()['ipPerHour'])) {
         $reportProblem = 'Too many reports from your connection in the last hour. Please try again later, or email us instead (the address is below).';
     } else {
-        // 🤖 The human check decides whether the report COUNTS automatically.
-        $reportCounted  = false;
-        $reportAccepted = false;
+        // 🤖 The human check decides whether the report COUNTS automatically:
+        //    only a real pass does (decision 0048, abuseReportCheckOutcome()).
         if (humanCheckEmailRouteChosen($_POST) && humanCheckIsOn()) {
             // 🚶 No JavaScript: kept and read by a person, never counted.
-            $reportAccepted = true;
+            $reportOutcome = ['accepted' => true, 'counted' => false, 'message' => ''];
         } else {
-            $reportCheck = humanCheckVerifyRequest($_POST, ['purpose' => 'report']);
-            if ($reportCheck['ok'] === true) {
-                $reportAccepted = true;
-                $reportCounted  = true;
-            } elseif (in_array($reportCheck['reason'], ['unavailable', 'misconfigured', 'store_unavailable'], true)) {
-                // 🩺 The check itself is not working: kept, never counted.
-                $reportAccepted = true;
-            } else {
-                $reportProblem = $reportCheck['message'];
-            }
+            $reportOutcome = abuseReportCheckOutcome(humanCheckVerifyRequest($_POST, ['purpose' => 'report']));
         }
 
-        if ($reportAccepted) {
-            abuseReportSubmit($reportInput, ['ip' => getClientIP(), 'counted' => $reportCounted]);
+        if (!$reportOutcome['accepted']) {
+            $reportProblem = $reportOutcome['message'];
+        } else {
+            abuseReportSubmit($reportInput, ['ip' => getClientIP(), 'counted' => $reportOutcome['counted']]);
             // 🤝 The same answer whatever happened (the report was stored or
             //    not, the code exists or not, it was suspended or not).
             $reportSent = true;

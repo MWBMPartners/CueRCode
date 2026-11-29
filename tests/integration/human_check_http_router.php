@@ -55,6 +55,15 @@ define('DB_PASS', (string) getenv('CUERCODE_IT_DB_PASS'));
 define('DB_NAME', $hcrDbName);
 define('ENCRYPTION_KEY', (string) getenv('CUERCODE_IT_ENCRYPTION_KEY'));
 
+// 🛡️ #183: a test may point the link-safety check at its own stand-in Web
+//    Risk server on this machine (never anywhere else), so nothing is sent
+//    to Google. fn_url_reputation.php only defines the real address when
+//    this has not been defined first.
+$hcrWebRisk = (string) getenv('CUERCODE_IT_WEBRISK_ENDPOINT');
+if (preg_match('#^https://127\.0\.0\.1:[0-9]{1,5}/[a-z]+/v1/uris:search$#D', $hcrWebRisk) === 1) {
+    define('CUERCODE_URL_REPUTATION_WEBRISK_ENDPOINT', $hcrWebRisk);
+}
+
 $hcrPath = (string) parse_url((string) $_SERVER['REQUEST_URI'], PHP_URL_PATH);
 
 // 🌐 The JSON API.

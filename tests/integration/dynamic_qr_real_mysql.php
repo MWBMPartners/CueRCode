@@ -296,6 +296,18 @@ function dqOptions(array $dqExtra = []): array
                 $GLOBALS['dqLogged'][] = $dqLine;
             },
         ],
+        // 🛡️ #183 Medium 3: with no working link-safety check every create is
+        //    refused (decision 0029), so the flows get a stand-in Web Risk
+        //    that always answers "not listed". Nothing is sent to Google.
+        'linkSafety' => [
+            'settings'  => ['providers' => ['webrisk' => ['key' => 'AIzaItTestKey' . str_repeat('s', 26), 'unreadable' => false]], 'timeout' => 2, 'listProblem' => ''],
+            'transport' => static function (array $dqRequest, int $dqTimeout): array {
+                return ['ok' => true, 'status' => 200, 'body' => '{}', 'errno' => 0, 'sent' => true];
+            },
+            'cache'     => static function (string $dqUrl): ?array {
+                return null;
+            },
+        ],
     ], $dqExtra);
 }
 $GLOBALS['dqLogged'] = [];
@@ -962,9 +974,17 @@ dqCheck($dqSave['ok'] === false && str_contains($dqSave['message'], 'link-safety
 $dqKeySave = adminSaveSetting(['key' => 'link_safety_webrisk_api_key'], 'AIzaItTestKey' . str_repeat('w', 26), $dqAdmin);
 clearConfigCache();
 dqCheck($dqKeySave['ok'] === true, 'the Web Risk key is saved (stored encrypted)');
+// 🤖 Decision 0048 (#183 Medium 7): no dynamic codes without the human check.
 $dqSave = adminSaveSetting(['key' => 'dynamic_qr_enabled'], '1', $dqAdmin);
 clearConfigCache();
-dqCheck($dqSave['ok'] === true && dynamicQrMasterSwitchOn() === true, 'a passing test just now and the key saved: switched on');
+dqCheck($dqSave['ok'] === false && str_contains($dqSave['message'], '0048') && dynamicQrMasterSwitchOn() === false, 'decision 0048: a passing test and the key, but the human check is off: refused');
+adminSaveSetting(['key' => 'turnstile_site_key'], '0x4AAAAAAAItTestSite', $dqAdmin);
+adminSaveSetting(['key' => 'turnstile_secret_key'], '0x4AAAAAAAItTestSecret', $dqAdmin);
+clearConfigCache();
+dqCheck(humanCheckActive() !== null, '...the human check is set up (Turnstile keys saved; nothing is sent to Cloudflare here)');
+$dqSave = adminSaveSetting(['key' => 'dynamic_qr_enabled'], '1', $dqAdmin);
+clearConfigCache();
+dqCheck($dqSave['ok'] === true && dynamicQrMasterSwitchOn() === true, 'a passing test just now, the key saved and the human check on: switched on');
 dqCheck(count(dqRows("SELECT `auditID` FROM `tblAdminAuditLog` WHERE `action` = 'setting.update' AND `entityKey` = 'dynamic_qr_enabled'")) === 1, '...and it is in the admin change log');
 $dqSave = adminSaveSetting(['key' => 'dynamic_qr_enabled'], '0', $dqAdmin);
 clearConfigCache();
@@ -1001,11 +1021,17 @@ $dqSaved = adminSettingsSaveSection($dqAdmin, 'dynamic', adminSettingsSectionFin
 clearConfigCache();
 dqCheck($dqProcessed['errors'] === [] && $dqSaved['ok'] === true && dynamicQrMasterSwitchOn() === true, 'switched on through the section save after a fresh passing test');
 // 🧹 The test key is removed again, so nothing later in this script could
-//    ever send a request to Google (the link-safety check then says
-//    "not_configured" and lets destinations through).
+//    ever send a request to Google (#183 Medium 3: only with dynamic codes
+//    switched off first; the later steps switch them back on directly).
 $dqKeyClear = adminSaveSetting(['key' => 'link_safety_webrisk_api_key'], '', $dqAdmin);
 clearConfigCache();
-dqCheck($dqKeyClear['ok'] === true && urlReputationHasUsableProvider(urlReputationReadSettings()) === false && dynamicQrMasterSwitchOn() === true, 'the test Web Risk key is removed (dynamic codes stay on; no later step can call Google)');
+dqCheck($dqKeyClear['ok'] === false && $dqKeyClear['outcome'] === 'refused' && str_contains($dqKeyClear['message'], '0029') && urlReputationHasUsableProvider(urlReputationReadSettings()) === true, '#183: removing the Web Risk key while dynamic codes are on is refused, even through the save itself');
+adminSaveSetting(['key' => 'dynamic_qr_enabled'], '0', $dqAdmin);
+$dqKeyClear = adminSaveSetting(['key' => 'link_safety_webrisk_api_key'], '', $dqAdmin);
+dqSetting('dynamic_qr_enabled', '1');
+dqSetting('turnstile_site_key', '');
+dqSetting('turnstile_secret_key', '');
+dqCheck($dqKeyClear['ok'] === true && urlReputationHasUsableProvider(urlReputationReadSettings()) === false && dynamicQrMasterSwitchOn() === true, '...but allowed once they are off (the test key is gone; no later step can call Google)');
 
 // ==============================================================================
 // L. The /admin/limits/ screen
@@ -1085,7 +1111,7 @@ if ($dqTls['ok'] && is_resource($dqStand)) {
 }
 dqCheck($dqStandPort > 0, 'the stand-in server listens on 127.0.0.1 (port ' . $dqStandPort . ')');
 $dqReal = static function (string $dqScenario) use ($dqStandPort, $dqKeyReal, $dqTls): array {
-    return ['go2mylink' => ['settings' => ['apiBaseUrl' => 'https://127.0.0.1:' . $dqStandPort . '/' . $dqScenario . '/api/v1', 'apiKey' => $dqKeyReal, 'keyUnreadable' => false, 'timeout' => 2, 'shortLinkBase' => 'https://QRmy.Link', 'problem' => ''], 'caFile' => $dqTls['caFile']]];
+    return ['go2mylink' => ['settings' => ['apiBaseUrl' => 'https://127.0.0.1:' . $dqStandPort . '/' . $dqScenario . '/api/v1', 'apiKey' => $dqKeyReal, 'keyUnreadable' => false, 'timeout' => 2, 'shortLinkBase' => 'https://QRmy.Link', 'problem' => ''], 'caFile' => $dqTls['caFile']], 'linkSafety' => dqOptions()['linkSafety']];
 };
 if ($dqStandPort > 0) {
     $dqFay = dqUser('fay');
@@ -1141,6 +1167,24 @@ if ($dqStandPort > 0) {
     dqSetting('go2mylink_api_base_url', 'https://127.0.0.1:' . $dqStandPort . '/ok/api/v1');
     adminSaveSetting(['key' => 'go2mylink_api_key'], $dqKeyReal, $dqAdmin);
     dqSetting('dynamic_qr_enabled', '1');
+    // 🛡️ #183 Medium 3: the routes need a working link-safety check, so the
+    //    site gets a Web Risk key and the web server a stand-in Web Risk on
+    //    this machine (tests/lib/webrisk_standin_server.php, "safe"): nothing
+    //    is sent to Google.
+    $dqRiskKey  = 'AIzaItTestKey' . str_repeat('n', 26);
+    $dqRiskLog  = tempnam(sys_get_temp_dir(), 'cuercode_it_dqrisk_');
+    $dqRiskPipes = [];
+    $dqRisk = proc_open([PHP_BINARY, dirname(__DIR__) . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATOR . 'webrisk_standin_server.php', $dqTls['certFile'], $dqTls['keyFile'], $dqRiskLog, $dqRiskKey], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $dqRiskPipes);
+    $dqRiskPort = 0;
+    if (is_resource($dqRisk)) {
+        stream_set_timeout($dqRiskPipes[1], 10);
+        if (preg_match('/^PORT (\d+)/', (string) fgets($dqRiskPipes[1]), $dqRiskMatch) === 1) {
+            $dqRiskPort = (int) $dqRiskMatch[1];
+        }
+    }
+    adminSaveSetting(['key' => 'link_safety_webrisk_api_key'], $dqRiskKey, $dqAdmin);
+    clearConfigCache();
+    dqCheck($dqRiskPort > 0 && urlReputationHasUsableProvider(urlReputationReadSettings()), 'the stand-in Web Risk listens on 127.0.0.1 (port ' . $dqRiskPort . ') and the site has a Web Risk key');
     dqExec("UPDATE `tblSettings` SET `settingValue` = '1000' WHERE `settingKey` IN ('api_rate_limit_anonymous_per_min', 'api_rate_limit_anonymous_per_day')");
 
     $dqProbe = stream_socket_server('tcp://127.0.0.1:0');
@@ -1150,7 +1194,7 @@ if ($dqStandPort > 0) {
     $dqWeb = itWebServerStart(
         ['-d', 'curl.cainfo=' . $dqTls['caFile'], '-d', 'openssl.cafile=' . $dqTls['caFile'], '-d', 'display_errors=0', '-d', 'log_errors=1', '-d', 'error_log=' . $dqWebLog, '-S', '127.0.0.1:' . $dqHttpPort, '-t', $dqSiteRoot . 'public_html', __DIR__ . DIRECTORY_SEPARATOR . 'human_check_http_router.php'],
         $dqWebLog . '.out',
-        ['CUERCODE_IT_HC_DB' => $dqDbName, 'CUERCODE_IT_ENCRYPTION_KEY' => ENCRYPTION_KEY] + getenv()
+        ['CUERCODE_IT_HC_DB' => $dqDbName, 'CUERCODE_IT_ENCRYPTION_KEY' => ENCRYPTION_KEY, 'CUERCODE_IT_WEBRISK_ENDPOINT' => 'https://127.0.0.1:' . $dqRiskPort . '/safe/v1/uris:search'] + getenv()
     );
     $dqUp = false;
     $dqWait = microtime(true) + 15;
@@ -1258,6 +1302,15 @@ if ($dqStandPort > 0) {
     if ($dqWeb !== null) {
         itWebServerStop($dqWeb);
     }
+    $dqRiskSaw = (string) @file_get_contents($dqRiskLog);
+    dqCheck(str_contains($dqRiskSaw, '"keyHeader":"ok"'), '...the routes asked the stand-in Web Risk (with the key in its header), never Google');
+    if (is_resource($dqRisk)) {
+        fclose($dqRiskPipes[0]);
+        fclose($dqRiskPipes[1]);
+        fclose($dqRiskPipes[2]);
+        proc_close($dqRisk);
+    }
+    @unlink($dqRiskLog);
     $dqWebLogText = (string) @file_get_contents($dqWebLog) . (string) @file_get_contents($dqWebLog . '.out');
     dqCheck(!str_contains($dqWebLogText, $dqKeyReal) && !str_contains($dqWebLogText, 'Fatal'), 'the web server log has no key and no fatal error');
     @unlink($dqWebLog);

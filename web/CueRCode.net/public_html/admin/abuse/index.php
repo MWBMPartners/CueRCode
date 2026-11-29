@@ -247,7 +247,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                             <?php if ((int) $abuseRow['countedForSuspension'] === 1) { ?>
                                                 Passed: it counts towards the automatic suspension.
                                             <?php } else { ?>
-                                                Not passed (no JavaScript, or the check could not be reached): it does not count automatically.
+                                                Not passed (no JavaScript, the check could not be reached, or it was switched off): it does not count automatically.
                                             <?php } ?>
                                         </dd>
                                         <dt class="col-sm-4">What they wrote</dt>

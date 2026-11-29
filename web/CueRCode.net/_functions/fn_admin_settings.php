@@ -319,7 +319,7 @@ function adminSettingsSections(): array
             'saveLabel' => 'Save abuse report settings',
             'title' => 'Abuse reports and takedowns',
             'icon'  => 'fa-solid fa-flag',
-            'intro' => 'Anyone can report a dynamic QR code that leads somewhere harmful on the public /report/ page. Every report is emailed to the abuse mailbox (up to the hourly number below) and listed on /admin/abuse/, where you suspend a code, lift a suspension with a written reason, or mark a report as dealt with. A code is suspended automatically when enough different people report it within the window below (decision 0034); only reports that passed the human check count, and the reporters must come from different addresses and different networks. The takedown promise is shown on the report page, the suspended-code page and in the emails.',
+            'intro' => 'Anyone can report a dynamic QR code that leads somewhere harmful on the public /report/ page. Every report is emailed to the abuse mailbox (up to the hourly number below) and listed on /admin/abuse/, where you suspend a code, lift a suspension with a written reason, or mark a report as dealt with. A code is suspended automatically when enough different people report it within the window below (decision 0034); only reports that passed the human check count (none count while it is switched off, decision 0048), and the reporters must come from different addresses and different networks. The takedown promise is shown on the report page, the suspended-code page and in the emails.',
         ],
         'paypal' => [
             'saveLabel' => 'Save PayPal settings',
@@ -663,7 +663,7 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => 'dynamic_qr_enabled', 'section' => 'dynamic', 'kind' => 'bool', 'group' => 'redirects', 'type' => 'boolean',
         'label' => 'Dynamic codes switched on',
-        'help' => 'Off by default. While on, signed-in members with a confirmed email can make dynamic codes (up to their plan\'s limit, or their own raised number) and change, switch off and switch on their own. It can only be switched on within ' . CUERCODE_ADMIN_DYNAMIC_SWITCH_TEST_MINUTES . ' minutes of a passing "Test connection", with no change to the Go2My.Link settings or the website address since. Switching it off stops members making new codes and changing, switching off or switching on their codes, at once. It does not stop codes already printed: they keep working (Go2My.Link answers the scans), their owners can still download the pictures of working codes, and the scheduled jobs carry on settling codes whose first answer was lost, sending takedowns and running the daily checks.',
+        'help' => 'Off by default. While on, signed-in members with a confirmed email can make dynamic codes (up to their plan\'s limit, or their own raised number) and change, switch off and switch on their own. It can only be switched on within ' . CUERCODE_ADMIN_DYNAMIC_SWITCH_TEST_MINUTES . ' minutes of a passing "Test connection", with no change to the Go2My.Link settings or the website address since, with the Google Web Risk key saved (decision 0029) and with the human check on (decision 0048: if it is switched off later, reports are still kept and emailed but never suspend a code automatically). Switching it off stops members making new codes and changing, switching off or switching on their codes, at once. It does not stop codes already printed: they keep working (Go2My.Link answers the scans), their owners can still download the pictures of working codes, and the scheduled jobs carry on settling codes whose first answer was lost, sending takedowns and running the daily checks.',
         'confirmText' => 'I understand that members can then make dynamic codes that print a short address on the address above.',
         'description' => 'Master switch for dynamic QR codes (WP4c, #166): 0 = no code can be made or changed; can only be switched on after a passing Go2My.Link connection test',
     ]);
@@ -1854,6 +1854,27 @@ function adminSettingsGo2MyLinkKeyMustBeRetyped(#[\SensitiveParameter] array $ch
 }
 
 /**
+ * 🤖 Decision 0048 (eighth-round review, Medium 7, #183): may dynamic codes
+ *    be switched on as far as the human check goes? Only while it is ON (a
+ *    provider with both keys saved and readable). Off, not set up, or keys
+ *    that cannot be read: refused, because three reports from a script
+ *    could otherwise suspend any code. (If it is switched off later,
+ *    reports are still kept and emailed but never suspend anything:
+ *    abuseReportCheckOutcome().) PURE given the settings.
+ *
+ * @param array $settings From humanCheckReadSettings()
+ * @return string '' when fine, otherwise the message for the switch
+ */
+function adminSettingsHumanCheckSwitchProblem(#[\SensitiveParameter] array $settings): string
+{
+    if (humanCheckPlan($settings)['state'] === 'on') {
+        return '';
+    }
+
+    return 'Dynamic codes need the human check (decision 0048): set up a provider and its keys under "Human check (bot protection)" on this page first, so that only reports from real people can suspend a code. Then switch dynamic codes on.';
+}
+
+/**
  * 🛡️ Eighth-round review, Medium 3 (#183; decision 0029 rules out dynamic
  *    codes with no automatic check): does this save remove the Google Web
  *    Risk key while dynamic codes stay switched on? Then it is refused, so
@@ -1885,6 +1906,35 @@ function adminSettingsLinkSafetyKeyRemovalProblem(#[\SensitiveParameter] array $
     }
 
     return 'Dynamic codes are switched on, and they may not run without the link-safety check (decision 0029). Switch dynamic codes off in the same save (or first), then remove the key. To change the key, type the new one instead.';
+}
+
+/**
+ * 🔎 Is dynamic_qr_enabled on in the database right now (read fresh, never
+ *    from the request cache, so a change earlier in the same transaction is
+ *    seen)? A value that cannot be read counts as on: the safe answer for
+ *    the one caller, which then refuses to remove the link-safety key.
+ *
+ * @return bool
+ */
+function adminSettingsDynamicSwitchedOnNow(): bool
+{
+    if (!function_exists('dbQuery')) {
+        return true;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = ? LIMIT 1', 's', ['dynamic_qr_enabled']);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return true;
+    }
+
+    if (!is_array($row)) {
+        return false;
+    }
+
+    return adminSettingsCanonicalCurrent(['kind' => 'bool'], (string) $row['settingValue']) === '1';
 }
 
 /**
@@ -2023,6 +2073,13 @@ function adminSettingsDynamicSwitchOnProblem(): string
     //    provider in the list must have a key that can be read (#168).
     if (!urlReputationHasUsableProvider(urlReputationReadSettings())) {
         return 'Dynamic codes need the link-safety check (decision 0029): enter the Google Web Risk API key under "Link-safety check" on this page and save it first, then switch dynamic codes on.';
+    }
+
+    // 🤖 Decision 0048 (#183 Medium 7): reports suspend a code automatically
+    //    only when people passed the human check, so it must be on first.
+    $humanCheckProblem = adminSettingsHumanCheckSwitchProblem(humanCheckReadSettings());
+    if ($humanCheckProblem !== '') {
+        return $humanCheckProblem;
     }
 
     return '';
@@ -2534,6 +2591,14 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
         if ($switchProblem !== '') {
             return $refuse($switchProblem);
         }
+    }
+
+    // 🛡️ 7c. Eighth-round review, Medium 3 (#183; decision 0029): the
+    //      link-safety key is never removed while dynamic codes are on
+    //      (whatever page or tool asks). Read fresh inside this transaction,
+    //      so a section save that switches them off first is seen.
+    if ($key === 'link_safety_webrisk_api_key' && $value === '' && adminSettingsDynamicSwitchedOnNow()) {
+        return $refuse(adminSettingsLinkSafetyKeyRemovalProblem([['key' => $key, 'action' => 'clear', 'value' => '']], ['dynamic_qr_enabled' => ['value' => '1']]));
     }
 
     // 🧾 8. The audit entry (what changed, with secrets reduced to a marker).

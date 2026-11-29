@@ -123,13 +123,30 @@ assertEquals(1, substr_count($arPage, 'Thank you. Your report has been received'
 assertFalse(str_contains($arPage, "['known']") || str_contains($arPage, "['suspended']") || str_contains($arPage, "['stored']"), '/report/: the page never looks at whether the code was known, stored or suspended');
 assertContains('padResponseToMinimumDuration($reportStarted, CUERCODE_ABUSE_REPORT_MIN_MICROSECONDS)', $arPage, '/report/: every answer takes at least the same time');
 assertTrue(CUERCODE_ABUSE_REPORT_MIN_MICROSECONDS >= 250000, '...at least a quarter of a second');
-assertContains("in_array(\$reportCheck['reason'], ['unavailable', 'misconfigured', 'store_unavailable'], true)", $arPage, '/report/: a human check that is not working keeps the report, uncounted');
 assertContains("humanCheckWidgetHtml(null, 'report')", $arPageFile, '/report/: the human check with its no-JavaScript route');
 $arAccepted = substr($arPage, (int) strpos($arPage, 'if (humanCheckEmailRouteChosen($_POST) && humanCheckIsOn())'), 1200);
 $arRouteBranch = substr($arAccepted, 0, (int) strpos($arAccepted, '} else {'));
-assertTrue(str_contains($arRouteBranch, '$reportAccepted = true;') && !str_contains($arRouteBranch, 'reportCounted'), '/report/: a report sent without JavaScript is accepted but never made to count');
-$arCheckBranch = substr($arAccepted, (int) strpos($arAccepted, '} else {'));
-assertTrue(substr_count($arCheckBranch, '$reportCounted  = true;') === 1 && strpos($arCheckBranch, "if (\$reportCheck['ok'] === true) {") < strpos($arCheckBranch, '$reportCounted  = true;') && strpos($arCheckBranch, '$reportCounted  = true;') < strpos($arCheckBranch, '} elseif ('), '/report/: only a passed (or switched-off) human check makes a report count');
+assertTrue(str_contains($arRouteBranch, "'accepted' => true, 'counted' => false") && !str_contains($arRouteBranch, "'counted' => true"), '/report/: a report sent without JavaScript is accepted but never made to count');
+assertContains('abuseReportCheckOutcome(humanCheckVerifyRequest(', $arPage, '/report/: otherwise the human check\'s answer decides, through abuseReportCheckOutcome() (tested below)');
+assertTrue(strpos($arPage, "'counted' => \$reportOutcome['counted']") !== false && substr_count($arPage, "'counted' =>") === 2, '/report/: the report is stored as counted ONLY from that decision');
+
+// ==============================================================================
+// ✅ Section 8: which reports count (decision 0048, #183 Medium 7 and Low 7 M1)
+// ==============================================================================
+$arOutcome = abuseReportCheckOutcome(humanCheckResult('passed', 'turnstile'));
+assertTrue($arOutcome['accepted'] && $arOutcome['counted'] && $arOutcome['message'] === '', 'a report that PASSED the human check is kept and counts towards automatic suspension');
+$arOutcome = abuseReportCheckOutcome(humanCheckResult('off', ''));
+assertTrue($arOutcome['accepted'] && !$arOutcome['counted'], 'decision 0048: with the human check switched off (or never set up) a report is kept and emailed but NEVER counts');
+foreach (['unavailable', 'misconfigured', 'store_unavailable'] as $arBroken) {
+    $arOutcome = abuseReportCheckOutcome(humanCheckResult($arBroken, 'turnstile'));
+    assertTrue($arOutcome['accepted'] && !$arOutcome['counted'], 'decision 0048: a human check that is not working (' . $arBroken . ', for example the provider unreachable) keeps the report but never counts it');
+}
+$arOutcome = abuseReportCheckOutcome(humanCheckResult('outage_signin', 'turnstile'));
+assertTrue(!$arOutcome['counted'], 'only a real pass counts: the sign-in outage let-through never makes a report count');
+foreach (['failed', 'missing_token', 'expired_or_reused', 'wrong_host', 'rate_limited'] as $arRefused) {
+    $arOutcome = abuseReportCheckOutcome(humanCheckResult($arRefused, 'turnstile'));
+    assertTrue(!$arOutcome['accepted'] && !$arOutcome['counted'] && $arOutcome['message'] !== '', 'a failed human check (' . $arRefused . ') is refused with its message, so the visitor can try again');
+}
 
 $arNeutral = (string) file_get_contents($arPublic . 'unavailable' . DIRECTORY_SEPARATOR . 'index.php');
 foreach (['dbQuery(', 'fetchRedirectRow', 'tblQRRedirects', 'destinationURL'] as $arNever) {

@@ -837,6 +837,8 @@ daCheck($daAnswers['unknown']['main'] !== '' && $daAnswers['unknown']['main'] ==
 daCheck($daAnswers['unknown']['status'] === $daAnswers['working']['status'] && $daAnswers['working']['status'] === $daAnswers['suspended']['status'] && $daAnswers['unknown']['status'] < 400, '...with the same status, not an error (' . $daAnswers['unknown']['status'] . '; 0 = none set, which is 200)');
 daCheck($daAnswers['unknown']['seconds'] >= 0.4 && $daAnswers['working']['seconds'] >= 0.4 && $daAnswers['suspended']['seconds'] >= 0.4, '...and each took at least 0.4 seconds (' . round($daAnswers['unknown']['seconds'], 2) . ', ' . round($daAnswers['working']['seconds'], 2) . ', ' . round($daAnswers['suspended']['seconds'], 2) . ')');
 daCheck(!str_contains(implode('', array_column($daAnswers, 'main')), 'example.com'), '...and never shows a destination');
+$daPageReports = daRows("SELECT `countedForSuspension` FROM `tblAbuseReports` WHERE `details` = 'Fake shop.'");
+daCheck(count($daPageReports) === 3 && array_sum(array_map('intval', array_column($daPageReports, 'countedForSuspension'))) === 0, 'decision 0048: with the human check switched off, the three reports sent through the page are stored and emailed but NONE counts towards automatic suspension');
 $daPage = $daRender(array_merge($daPublic, ['method' => 'POST', 'post' => ['csrf_token' => 'wrong', 'report_submit' => '1', 'code' => $daCodeJ, 'category' => 'scam']]));
 daCheck(str_contains($daPage['html'], 'session has expired') && !str_contains($daPage['html'], 'Thank you.'), '/report/: a wrong form token is refused');
 $daPage = $daRender(array_merge($daPublic, ['method' => 'POST', 'post' => ['csrf_token' => $daCsrf, 'report_submit' => '1', 'code' => 'https://evil.example/x', 'category' => 'nope']]));
