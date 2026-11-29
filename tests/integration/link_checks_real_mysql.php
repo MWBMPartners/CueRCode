@@ -46,6 +46,8 @@
  *      waiting for its check (also a switch-off), so it is never applied over it
  *   R  #193 M2: one member cannot use up the shared daily checks: their own
  *      daily allowance, room kept for the queue, a daily limit per code
+ *   S  #193 L1: an address the service never answers for does not hold up
+ *      the queue: the run moves on, and it goes to the back next time
  *
  * Nothing is sent to Google, Go2My.Link or anywhere else: scripted stand-ins
  * answer in-process.
@@ -118,7 +120,7 @@ function lcDefineDatabase(string $lcDbName, string $lcKey): void
 // 🎭 A scripted Go2My.Link and a scripted Google Web Risk, in-process
 // ==============================================================================
 $GLOBALS['lcGo2']  = ['links' => [], 'requests' => []];
-$GLOBALS['lcRisk'] = ['listed' => [], 'bad' => [], 'down' => false, 'requests' => 0];
+$GLOBALS['lcRisk'] = ['listed' => [], 'bad' => [], 'silent' => [], 'down' => false, 'requests' => 0];
 
 /**
  * 🎭 The transport fn_go2mylink.php calls instead of the network.
@@ -182,6 +184,10 @@ function lcRiskTransport(array $lcRequest, int $lcTimeout): array
     $lcUri = '';
     if (preg_match('/[?&]uri=([^&]*)/', (string) $lcRequest['url'], $lcMatch) === 1) {
         $lcUri = rawurldecode($lcMatch[1]);
+    }
+    // 🤐 #193 L1: an address the service never answers for (a timeout).
+    if (in_array($lcUri, $GLOBALS['lcRisk']['silent'], true)) {
+        return ['ok' => false, 'status' => 0, 'body' => '', 'errno' => 28, 'sent' => true];
     }
     if (in_array($lcUri, $GLOBALS['lcRisk']['bad'], true)) {
         return ['ok' => true, 'status' => 400, 'body' => '{"error": {"code": 400, "status": "INVALID_ARGUMENT"}}', 'errno' => 0, 'sent' => true];
@@ -1098,6 +1104,41 @@ $lcOut = dynamicQrChangeForOwner($lcRex, $lcR1Uuid, ['destination_url' => 'https
 lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200, '...and his code\'s address can be changed again');
 lcSetting('link_check_member_daily_allowance', '100');
 lcSetting('dynamic_code_address_changes_per_day', '10');
+
+// ==============================================================================
+// S. Round twelve, Low 1 (#193): an address the link-safety service never
+//    answers for does not block everything waiting behind it
+// ==============================================================================
+echo PHP_EOL . 'S. One unanswered address does not hold up the queue (#193 L1)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+$lcSid = lcUser('sid');
+lcSetUsage(10, 0);
+$lcSilent = (int) createDynamicRedirectForOwner($lcSid, 'https://example.com/s-silent', lcOptions())['row']['redirectID'];
+$lcAfter1 = (int) createDynamicRedirectForOwner($lcSid, 'https://example.com/s-after-1', lcOptions())['row']['redirectID'];
+$lcAfter2 = (int) createDynamicRedirectForOwner($lcSid, 'https://example.com/s-after-2', lcOptions())['row']['redirectID'];
+lcCheck(lcQueue($lcSilent)[0]['status'] === 'waiting' && lcQueue($lcAfter2)[0]['status'] === 'waiting', 'setup: three new codes wait, the first one at an address the service never answers for');
+$GLOBALS['lcRisk']['silent'] = ['https://example.com/s-silent'];
+lcSetUsage(0, 0);
+$lcRun = linkCheckProcessQueue(lcOptions());
+lcCheck(lcCode($lcAfter1)['syncState'] === 'active' && lcCode($lcAfter2)['syncState'] === 'active', 'the queue job moves on past it: the two behind it are checked and made in the same run (' . json_encode($lcRun) . ')');
+lcCheck(lcCode($lcSilent)['syncState'] === 'unlinked' && lcQueue($lcSilent)[0]['status'] === 'waiting' && lcQueue($lcSilent)[0]['lastReason'] === 'timeout', '...and the unanswered one still waits (never let through), its try noted');
+$lcLater = (int) createDynamicRedirectForOwner($lcSid, 'https://example.com/s-later', lcOptions(['linkSafety' => ['budget' => static function (string $a, string $o, string $d): string {
+    return '';
+}]]))['row']['redirectID'];
+$lcRun = linkCheckProcessQueue(lcOptions(['batch' => 1]));
+lcCheck(lcCode($lcLater)['syncState'] === 'active' && lcQueue($lcSilent)[0]['status'] === 'waiting', 'next time it goes to the BACK: with room for one look per run, the newer waiting code is checked first (' . json_encode($lcRun) . ')');
+lcExec('UPDATE `tblLinkCheckQueue` SET `triedAt` = NULL WHERE `status` = \'waiting\'');
+$GLOBALS['lcRisk']['down'] = true;
+for ($lcI = 0; $lcI < 4; $lcI++) {
+    createDynamicRedirectForOwner($lcSid, 'https://example.com/s-down-' . $lcI, lcOptions(['linkSafety' => ['budget' => static function (string $a, string $o, string $d): string {
+        return '';
+    }]]));
+}
+$GLOBALS['lcRisk']['requests'] = 0;
+$lcRun = linkCheckProcessQueue(lcOptions());
+$GLOBALS['lcRisk']['down'] = false;
+$GLOBALS['lcRisk']['silent'] = [];
+lcCheck($lcRun['looked'] === 3 && $GLOBALS['lcRisk']['requests'] === 3 && $lcRun['reason'] === 'timeout', 'a real outage (nothing answers) still stops the run, after 3 tries in a row, not one per waiting link (' . json_encode($lcRun) . ')');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

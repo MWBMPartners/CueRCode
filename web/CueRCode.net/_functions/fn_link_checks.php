@@ -174,6 +174,10 @@ if (!defined('CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED')) {
 if (!defined('CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS')) {
     define('CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS', 2);
 }
+/** @var int Waiting checks in a row the service could not answer before the run stops (#193 L1: one silent address never stops it). */
+if (!defined('CUERCODE_LINK_CHECK_QUEUE_STOP_AFTER')) {
+    define('CUERCODE_LINK_CHECK_QUEUE_STOP_AFTER', 3);
+}
 /** @var int Most waiting checks the every-minute job looks at in one run (bounds the calls). */
 if (!defined('CUERCODE_LINK_CHECK_QUEUE_BATCH')) {
     define('CUERCODE_LINK_CHECK_QUEUE_BATCH', 25);
@@ -1484,7 +1488,7 @@ function linkCheckProcessQueueLocked(#[\SensitiveParameter] array $options, #[\S
         $stmt = dbQuery(
             "SELECT `queueID`, `redirectID`, `destinationURL`, `occasion`, `wantActive`, `wentLive`, `requestedByUserID`, "
             . "(`safeAt` IS NOT NULL AND `safeAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR)) AS `safeRecently` FROM `tblLinkCheckQueue` "
-            . "WHERE `status` = 'waiting'" . $liveOnlySql . ' ORDER BY `wentLive` DESC, `queuedAt`, `queueID` LIMIT ?',
+            . "WHERE `status` = 'waiting'" . $liveOnlySql . " ORDER BY `wentLive` DESC, COALESCE(`triedAt`, '1000-01-01 00:00:00'), `queuedAt`, `queueID` LIMIT ?",
             'ii',
             [CUERCODE_TAKEDOWN_RECHECK_AFTER_HOURS, $batch]
         );
@@ -1503,16 +1507,29 @@ function linkCheckProcessQueueLocked(#[\SensitiveParameter] array $options, #[\S
         $safetyBase = $options['linkSafety'];
     }
 
+    // 🤐 #193 L1: a check the service could not answer (an outage word)
+    //    does not stop the run at once - one address it never answers for
+    //    would otherwise hold up everything behind it. The run stops after
+    //    CUERCODE_LINK_CHECK_QUEUE_STOP_AFTER in a row (a real outage), and
+    //    at once when the day's share is used up or there is no working check.
+    $unansweredInARow = 0;
     foreach ($entries as $entry) {
         $summary['looked']++;
         $step = linkCheckProcessEntry($entry, $safetyBase, $go2Options, $options);
         if (isset($summary[$step['count']])) {
             $summary[$step['count']]++;
         }
+        if ($step['stop'] === true && urlReputationReasonIsOutage($step['reason'])) {
+            $unansweredInARow++;
+            if ($unansweredInARow < CUERCODE_LINK_CHECK_QUEUE_STOP_AFTER) {
+                continue;
+            }
+        }
         if ($step['stop'] === true) {
             $summary['reason'] = $step['reason'];
             break;
         }
+        $unansweredInARow = 0;
     }
 
     return $summary;
