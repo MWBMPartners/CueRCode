@@ -44,6 +44,10 @@
  *       the member's lock; the limit is a Global Admin setting (the race
  *       itself is proved with six processes in the real-database script).
  *
+ *   L4  Only error 1054 or 1146 means "upgrade not applied, no codes"; a
+ *       database account that may not read the table is "could not tell"
+ *       (proved with a real restricted account in the real-database script).
+ *
  *   NO DATABASE IS OPENED: the record is caught by a stand-in dbQuery() in a
  *   child process.
  *
@@ -323,3 +327,11 @@ assertFalse(str_contains(substr($r13ForOwner, 0, (int) strpos($r13ForOwner, 'dyn
 requireFn('fn_admin_settings.php');
 $r13Fields = adminSettingsFieldsForSection('dynamic');
 assertTrue(isset($r13Fields['dynamic_code_pictures_per_hour']) && $r13Fields['dynamic_code_pictures_per_hour']['default'] === 30 && $r13Fields['dynamic_code_pictures_per_hour']['min'] === 1 && $r13Fields['dynamic_code_pictures_per_hour']['max'] === 1000 && $r13Fields['dynamic_code_pictures_per_hour']['section'] === 'dynamic', 'L3: a Global Admin sets the hourly picture limit (1 to 1000, 30 until saved)');
+
+// ==============================================================================
+// L4. "Missing" only from the database's own error number
+// ==============================================================================
+assertTrue(dynamicQrErrorMeansMissing(new \mysqli_sql_exception('Unknown column', 1054)) && dynamicQrErrorMeansMissing(new \mysqli_sql_exception('No such table', 1146)), 'L4: error 1054 (no such column) or 1146 (no such table) means the upgrade is not applied');
+assertFalse(dynamicQrErrorMeansMissing(new \mysqli_sql_exception('SELECT command denied', 1142)) || dynamicQrErrorMeansMissing(new \mysqli_sql_exception('Server has gone away', 2006)) || dynamicQrErrorMeansMissing(new \RuntimeException('x', 1146)), 'L4: a missing permission, a lost connection or any other failure is "could not tell", never "no codes"');
+$r13Count = substr($r13Redirects, (int) strpos($r13Redirects, 'function dynamicQrCountHeldCodes('), 2500);
+assertTrue(str_contains($r13Count, 'dynamicQrErrorMeansMissing($e)') && !str_contains($r13Count, 'INFORMATION_SCHEMA'), 'L4: the count of codes decides "missing" from the error, never from the dictionary of columns (which hides a table the account may not read)');

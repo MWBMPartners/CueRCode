@@ -635,7 +635,13 @@ function dynamicQrCountHeldCodes(int $userId): ?int
         $stmt->close();
     } catch (\Throwable $e) {
         // 🧱 Low 1: upgrade 0007 not applied yet - nothing can be held.
-        if (dynamicQrUpgradeColumnsMissing(['syncState'])) {
+        //    #195 L4: decided from the database's own error number only:
+        //    1054 (no such column) or 1146 (no such table). A database account
+        //    that may not read the table gets a different error (1142), and
+        //    the dictionary of columns simply hides such a table, which used
+        //    to read as "no codes" - and let an account with codes be deleted
+        //    as if it had none.
+        if (dynamicQrErrorMeansMissing($e)) {
             return 0;
         }
         if (function_exists('logError')) {
@@ -1227,17 +1233,18 @@ function dynamicQrCountColumns(array $columns): ?int
 }
 
 /**
- * 🧱 Is at least one of these tblQRRedirects columns CONFIRMED missing (its
- *    upgrade not applied yet)? False when it cannot be told (#190 Low 1).
+ * 🧱 Does this database error say the table or column is not there (its
+ *    upgrade not applied yet)? Only error 1054 (unknown column) or 1146 (no
+ *    such table) does (#195 L4, the same rule as SECURITY.md F-051); any
+ *    other error - a missing permission, a lost connection - is "could not
+ *    tell". PURE.
  *
- * @param array<int, string> $columns
+ * @param \Throwable $error
  * @return bool
  */
-function dynamicQrUpgradeColumnsMissing(array $columns): bool
+function dynamicQrErrorMeansMissing(\Throwable $error): bool
 {
-    $found = dynamicQrCountColumns($columns);
-
-    return ($found !== null && $found < count($columns));
+    return $error instanceof \mysqli_sql_exception && in_array((int) $error->getCode(), [1054, 1146], true);
 }
 
 /**

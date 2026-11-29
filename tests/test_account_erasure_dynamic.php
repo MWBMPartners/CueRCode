@@ -169,7 +169,7 @@ assertContains("`destinationURL` = ''", $aeLift, '...and removes a departed owne
 
 // 🧱 #190 Low 1: before upgrade 0007 the count is 0, not "unreadable".
 $aeCount = aeFunctionBody($aeApi, 'dynamicQrCountHeldCodes');
-assertContains("dynamicQrUpgradeColumnsMissing(['syncState'])", $aeCount, 'the count answers 0 when the syncState column is confirmed missing (upgrade 0007 not applied)');
+assertContains('dynamicQrErrorMeansMissing($e)', $aeCount, 'the count answers 0 when the syncState column is confirmed missing (upgrade 0007 not applied; #195 L4: from the error number only)');
 assertTrue($aeReleaseAt < $aeSwitchAt, 'Go2My.Link is only called after the transaction and the lock');
 assertEquals(1, substr_count($aeErase, 'dynamicQrApplyErasureSwitchOffs('), '...and only there');
 $aeSwitchCall = substr($aeErase, (int) $aeSwitchAt - 300, 600);

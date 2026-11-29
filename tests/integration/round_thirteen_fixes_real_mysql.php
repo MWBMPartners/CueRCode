@@ -26,6 +26,10 @@
  *   L3  six requests for a new picture at the same moment (six processes)
  *       never pass the hourly picture limit; the limit is a Global Admin
  *       setting
+ *   L4  a database account that may not read tblQRRedirects counts the
+ *       codes as "could not tell" (never "none"), so a member with codes is
+ *       not deleted as if they had none; a really missing column still
+ *       reads as none
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process, and the link-safety check is a stand-in too.
@@ -291,6 +295,27 @@ if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-picture') {
     }
     $r13Child = dynamicQrDrawPictureForOwner((int) $r13Arguments[2], $r13Arguments[3], 'png');
     echo '@@RESULT@@' . json_encode(['ok' => $r13Child['ok'], 'errorCode' => $r13Child['errorCode']]) . PHP_EOL;
+    exit(0);
+}
+
+// ==============================================================================
+// 👶 CHILD: count a member's codes and try to delete their account, as a
+//    database account that may not read tblQRRedirects (L4)
+// php <this file> --child-limited <db> <userID> <name>
+// ==============================================================================
+if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-limited') {
+    if (!isset($r13Arguments[1], $r13Arguments[2], $r13Arguments[3]) || preg_match('/^cuercode_it_[a-z0-9_]+$/', $r13Arguments[1]) !== 1 || preg_match('/^[a-z0-9]+$/', $r13Arguments[3]) !== 1) {
+        exit(9);
+    }
+    r13DefineDatabase($r13Arguments[1], 'r13limited', 'R13-limited-pass');
+    require_once $r13SiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+    require_once $r13SiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_account.php';
+    require_once $r13SiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+    restore_error_handler();
+    restore_exception_handler();
+    $r13Count = dynamicQrCountHeldCodes((int) $r13Arguments[2]);
+    $r13Erase = eraseUserAccount((int) $r13Arguments[2], 'R13-pass-' . $r13Arguments[3], true, 'switch_off', r13Options(['go2mylink' => ['settings' => ['problem' => 'not_configured']]]));
+    echo '@@RESULT@@' . json_encode(['count' => $r13Count, 'ok' => $r13Erase['success'], 'errorCode' => $r13Erase['errorCode']]) . PHP_EOL;
     exit(0);
 }
 
@@ -724,6 +749,37 @@ r13Check($r13More['ok'] === true, 'a Global Admin raises it to 40: the next one 
 r13Setting('dynamic_code_pictures_per_hour', '5');
 $r13More = dynamicQrDrawPictureForOwner($r13Quinn, (string) $r13QuinnCode['row']['redirectUUID'], 'png');
 r13Check($r13More['ok'] === false && str_contains($r13More['message'], 'made 5 new pictures'), 'lowered to 5: refused, and the message gives the number set');
+
+// ==============================================================================
+// L4. A database account that may not read the codes table
+// ==============================================================================
+echo PHP_EOL . 'L4. A database account that may not read the codes table' . PHP_EOL;
+$r13Rae = r13User('rae');
+$r13RaeCode = createDynamicRedirectForOwner($r13Rae, 'https://example.com/l4', r13Options());
+r13Check($r13RaeCode['ok'] === true && dynamicQrCountHeldCodes($r13Rae) === 1, 'Rae holds one working code');
+// 🔐 An account with every right on every table except tblQRRedirects.
+$r13Server->query("DROP USER IF EXISTS 'r13limited'@'%'");
+$r13Server->query("CREATE USER 'r13limited'@'%' IDENTIFIED BY 'R13-limited-pass'");
+foreach (r13Rows('SHOW TABLES') as $r13TableRow) {
+    $r13Table = (string) array_values($r13TableRow)[0];
+    if ($r13Table !== 'tblQRRedirects' && preg_match('/^[A-Za-z0-9_]+$/', $r13Table) === 1) {
+        $r13Server->query('GRANT SELECT, INSERT, UPDATE, DELETE ON `' . $r13DbName . '`.`' . $r13Table . "` TO 'r13limited'@'%'");
+    }
+}
+$r13Limited = r13Child(['--child-limited', $r13DbName, (string) $r13Rae, 'rae']);
+r13Check(is_array($r13Limited) && $r13Limited['count'] === null, 'the count is "could not tell" (null), never "no codes" (' . json_encode($r13Limited) . ')');
+r13Check(is_array($r13Limited) && $r13Limited['ok'] === false && $r13Limited['errorCode'] === 'SERVICE_UNAVAILABLE', 'so the deletion is refused (503), not done as if she had no codes');
+$r13RaeNow = r13Rows('SELECT `status` FROM `tblUsers` WHERE `userID` = ?', 'i', [$r13Rae]);
+r13Check($r13RaeNow[0]['status'] === 'active', 'and nothing was changed: her account is still active');
+$r13Server->query("DROP USER IF EXISTS 'r13limited'@'%'");
+// 🧱 A column really missing (upgrade 0007 not applied) still reads as none.
+$r13MissingError = null;
+try {
+    r13Rows('SELECT `noSuchColumn` FROM `tblQRRedirects` LIMIT 1');
+} catch (\Throwable $r13Caught) {
+    $r13MissingError = $r13Caught;
+}
+r13Check($r13MissingError !== null && dynamicQrErrorMeansMissing($r13MissingError), 'an unknown column (error ' . ($r13MissingError === null ? '-' : (string) $r13MissingError->getCode()) . ') means "upgrade not applied": none held');
 
 // ==============================================================================
 // 🏁 The end
