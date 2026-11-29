@@ -556,6 +556,12 @@ function dynamicQrLoadAccount(int $userId): ?array
  *    is REFUSED (a count that silently said 0 could hand out codes past the
  *    limit).
  *
+ *    Round-eleven review, Low 1 (#190): before upgrade 0007 there is no
+ *    `syncState` column, so no dynamic code can exist yet: the answer is 0
+ *    (not null), and deleting an account works on such a database. Only a
+ *    column that is CONFIRMED missing answers 0; any other failure is still
+ *    null.
+ *
  * @param int $userId
  * @return int|null
  */
@@ -574,6 +580,10 @@ function dynamicQrCountHeldCodes(int $userId): ?int
         $row = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {
+        // 🧱 Low 1: upgrade 0007 not applied yet - nothing can be held.
+        if (dynamicQrUpgradeColumnsMissing(['syncState'])) {
+            return 0;
+        }
         if (function_exists('logError')) {
             logError('error', 'Dynamic code count failed', 'userID: ' . $userId . ' | ' . get_class($e));
         }
@@ -756,16 +766,49 @@ function dynamicQrLinkImage(int $redirectId, string $qrUuid): bool
  *
  * The caller has already checked who is asking (owner, signed in).
  *
+ * Round-eleven review, Medium 1 (#190): the drawing runs under the owner's
+ * per-person lock, with the code and the account read AGAIN inside it, so a
+ * picture can never be made (and linked) for a code whose owner's account was
+ * deleted, suspended or lost its confirmed email while the request waited.
+ *
  * @param array<string, mixed> $codeRow       The code (tblQRRedirects row)
  * @param array<string, mixed> $customization Already built and checked
  * @return array{success: bool, uuid?: string, data?: string, mimeType?: string, error?: string} generateQRCode()'s answer
  */
 function dynamicQrDrawPicture(array $codeRow, array $customization): array
 {
-    if (!dynamicQrRowIsPrintable($codeRow) || !function_exists('generateQRCode')) {
-        return ['success' => false, 'error' => 'This dynamic code is not working just now, so its picture cannot be made.'];
+    $notWorking = ['success' => false, 'error' => 'This dynamic code is not working just now, so its picture cannot be made.'];
+    $ownerId    = dynamicQrOwnerOf($codeRow);
+    if ($ownerId === null || !function_exists('generateQRCode')) {
+        return $notWorking;
+    }
+    if (!acquireDynamicCodeLimitLock($ownerId)) {
+        return ['success' => false, 'error' => 'Another request for this account is being dealt with. Please try again in a moment.', 'busy' => true];
     }
 
+    try {
+        $fresh = fetchRedirectRowById((int) $codeRow['redirectID']);
+        if ($fresh === null || dynamicQrOwnerOf($fresh) !== $ownerId || !dynamicQrRowIsPrintable($fresh)
+            || !dynamicQrOwnerMayActNow($ownerId) || dynamicQrErasureStateOf((int) $fresh['redirectID']) !== 'none'
+        ) {
+            return $notWorking;
+        }
+        return dynamicQrDrawPictureLocked($fresh, $customization);
+    } finally {
+        releaseDynamicCodeLimitLock($ownerId);
+    }
+}
+
+/**
+ * 🎨 dynamicQrDrawPicture()'s work, called ONLY while the owner's lock is
+ *    held and the code has just been read again and found printable.
+ *
+ * @param array<string, mixed> $codeRow       The code, read under the lock
+ * @param array<string, mixed> $customization Already built and checked
+ * @return array generateQRCode()'s answer
+ */
+function dynamicQrDrawPictureLocked(array $codeRow, array $customization): array
+{
     $codeId = (string) $codeRow['redirectUUID'];
 
     // 🎫 Draw THIS code only, and take the permission back at once.
@@ -794,6 +837,8 @@ function dynamicQrDrawPicture(array $codeRow, array $customization): array
                 [$oldPictureId, (string) $result['uuid']]
             );
             $retire->close();
+            // 🧹 Round-eleven review, Low 5 (#190): and its file is removed.
+            dynamicQrRemovePictureFiles([$oldPictureId]);
         } catch (\Throwable $e) {
             if (function_exists('logError')) {
                 logError('warning', 'An earlier dynamic code picture could not be set aside', 'redirectID: ' . (int) $codeRow['redirectID'] . ' | ' . get_class($e));
@@ -802,6 +847,93 @@ function dynamicQrDrawPicture(array $codeRow, array $customization): array
     }
 
     return $result;
+}
+
+/**
+ * 🧹 Remove the stored files of pictures that have been set aside (#190
+ *    Low 5: an earlier picture of a code, and a departed owner's pictures),
+ *    and forget their paths. Only a picture already set aside (deletedAt) is
+ *    touched, and only a file inside the site's own picture folder
+ *    (_uploads/qrcodes/, the same containment rule as the logo and download
+ *    paths): a path pointing anywhere else is never deleted. Best effort.
+ *
+ * @param array<int, int> $pictureIds tblQRCodes.qrID values
+ * @return int How many files were removed
+ */
+function dynamicQrRemovePictureFiles(array $pictureIds): int
+{
+    $ids = [];
+    foreach ($pictureIds as $pictureId) {
+        if (is_int($pictureId) && $pictureId > 0) {
+            $ids[] = $pictureId;
+        }
+    }
+    if ($ids === [] || !function_exists('dbQuery') || !defined('CUERCODE_UPLOADS_DIR')) {
+        return 0;
+    }
+    $folder = realpath(CUERCODE_UPLOADS_DIR . 'qrcodes');
+    if ($folder === false) {
+        return 0;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT `qrID`, `qrFilePath` FROM `tblQRCodes` WHERE `deletedAt` IS NOT NULL AND `qrFilePath` IS NOT NULL AND `qrID` IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')',
+            str_repeat('i', count($ids)),
+            $ids
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return 0;
+    }
+
+    $removed = 0;
+    foreach ($rows as $row) {
+        $real = realpath((string) $row['qrFilePath']);
+        if ($real !== false && is_file($real) && str_starts_with($real, rtrim($folder, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)) {
+            if (@unlink($real)) {
+                $removed++;
+            }
+        }
+        if ($real === false || !is_file($real)) {
+            try {
+                $forget = dbQuery('UPDATE `tblQRCodes` SET `qrFilePath` = NULL WHERE `qrID` = ? AND `deletedAt` IS NOT NULL', 'i', [(int) $row['qrID']]);
+                $forget->close();
+            } catch (\Throwable $e) {
+                // 📌 The path only names a file that no longer exists.
+            }
+        }
+    }
+
+    return $removed;
+}
+
+/**
+ * 🧹 Remove the files of every set-aside picture of one owner's dynamic
+ *    codes (after their account deletion, #190 Low 5): those linked to their
+ *    codes, and earlier dynamic-code pictures saved under their account.
+ *
+ * @param int $userId
+ * @return int How many files were removed
+ */
+function dynamicQrRemoveOwnerPictureFiles(int $userId): int
+{
+    try {
+        $stmt = dbQuery(
+            'SELECT `q`.`qrID` FROM `tblQRCodes` AS `q` LEFT JOIN `tblQRCodeTypes` AS `t` ON `t`.`typeID` = `q`.`qrTypeID` '
+            . 'WHERE `q`.`deletedAt` IS NOT NULL AND `q`.`qrFilePath` IS NOT NULL '
+            . "AND (`q`.`qrID` IN (SELECT `r`.`qrID` FROM `tblQRRedirects` AS `r` WHERE `r`.`ownerUserID` = ? AND `r`.`qrID` IS NOT NULL) OR (`q`.`userID` = ? AND `t`.`typeName` = 'dynamic_url'))",
+            'ii',
+            [$userId, $userId]
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return 0;
+    }
+
+    return dynamicQrRemovePictureFiles(array_map('intval', array_column($rows, 'qrID')));
 }
 
 // ==============================================================================
@@ -923,6 +1055,156 @@ function dynamicQrUpgrade0009Ready(bool $forget = false): bool
     $ready = (is_array($row) && (int) $row['found'] === 3);
 
     return $ready;
+}
+
+/**
+ * 🔎 Do all these tblQRRedirects columns exist yet? Remembered per upgrade
+ *    once they do (an upgrade is never undone). (Moved here from
+ *    fn_dynamic_qr_member.php for #190, so the flows in this file can ask
+ *    about upgrade 0011 without loading the member page's engine.)
+ *
+ * @param string             $upgradeKey A name to remember the answer under
+ * @param array<int, string> $columns
+ * @param bool               $forget     True to ask again (tests, after an upgrade)
+ * @return bool
+ */
+function dynamicQrUpgradeColumnsReady(string $upgradeKey, array $columns, bool $forget = false): bool
+{
+    static $ready = [];
+
+    if ($forget) {
+        unset($ready[$upgradeKey]);
+    }
+    if (isset($ready[$upgradeKey])) {
+        return true;
+    }
+
+    $found = dynamicQrCountColumns($columns);
+    if ($found !== null && $found === count($columns) && $columns !== []) {
+        $ready[$upgradeKey] = true;
+        return true;
+    }
+
+    return false;
+}
+
+/**
+ * 🔢 How many of these tblQRRedirects columns exist (null when the question
+ *    itself cannot be asked).
+ *
+ * @param array<int, string> $columns
+ * @return int|null
+ */
+function dynamicQrCountColumns(array $columns): ?int
+{
+    if (!function_exists('dbQuery') || $columns === []) {
+        return null;
+    }
+
+    $placeholders = implode(', ', array_fill(0, count($columns), '?'));
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` IN (' . $placeholders . ')',
+            str_repeat('s', count($columns) + 1),
+            array_merge(['tblQRRedirects'], $columns)
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return (int) $row['found'];
+}
+
+/**
+ * 🧱 Is at least one of these tblQRRedirects columns CONFIRMED missing (its
+ *    upgrade not applied yet)? False when it cannot be told (#190 Low 1).
+ *
+ * @param array<int, string> $columns
+ * @return bool
+ */
+function dynamicQrUpgradeColumnsMissing(array $columns): bool
+{
+    $found = dynamicQrCountColumns($columns);
+
+    return ($found !== null && $found < count($columns));
+}
+
+/**
+ * 🔎 Has upgrade 0011 (the deletion choice on each code, decision 0050) been
+ *    applied? (Moved here from fn_dynamic_qr_member.php for #190.)
+ *
+ * @param bool $forget
+ * @return bool
+ */
+function dynamicQrUpgrade0011Ready(bool $forget = false): bool
+{
+    return dynamicQrUpgradeColumnsReady('0011', ['ownerErasedAt', 'erasureChoice', 'erasureSwitchOffDueAt', 'erasureSwitchedOffAt'], $forget);
+}
+
+/**
+ * 👤 May this owner still make or change a dynamic code RIGHT NOW? Read
+ *    fresh, and called ONLY while their per-person lock is held (round-eleven
+ *    review, Medium 1, #190). Account deletion takes the same lock and marks
+ *    the account deleted in its transaction, so a request that passed the
+ *    first check before the lock (it may have waited for the lock while the
+ *    account was being deleted, suspended or lost its confirmed email) is
+ *    refused here and nothing is made or changed after the fact.
+ *
+ * @param int $ownerUserId
+ * @return bool
+ */
+function dynamicQrOwnerMayActNow(int $ownerUserId): bool
+{
+    return dynamicQrAccountMayChangeCodes(dynamicQrLoadAccount($ownerUserId));
+}
+
+/**
+ * 🗑️ What the owner's account deletion means for one code now (decision
+ *    0050), read fresh:
+ *      'none' - its owner has not deleted their account (or upgrade 0011 is
+ *               not applied, so no deletion can be recorded);
+ *      'kept' - deleted, and the member chose to keep it working for now;
+ *      'due'  - deleted, and its time is up (or it was already switched off
+ *               for the deletion): it must not send people to its destination.
+ *    An unreadable row answers 'due' (the safe side: never live again by mistake).
+ *
+ * @param int $redirectId
+ * @return string none | kept | due
+ */
+function dynamicQrErasureStateOf(int $redirectId): string
+{
+    if (!dynamicQrUpgrade0011Ready()) {
+        return 'none';
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT `ownerErasedAt`, `erasureSwitchedOffAt`, (`erasureSwitchOffDueAt` IS NOT NULL AND `erasureSwitchOffDueAt` <= UTC_TIMESTAMP()) AS `due` '
+            . 'FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1',
+            'i',
+            [$redirectId]
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return 'due';
+    }
+
+    if (!is_array($row) || $row['ownerErasedAt'] === null) {
+        return 'none';
+    }
+    if ($row['erasureSwitchedOffAt'] !== null || (int) $row['due'] === 1) {
+        return 'due';
+    }
+
+    return 'kept';
 }
 
 /**
@@ -1441,6 +1723,14 @@ function dynamicQrCreateOnGo2MyLink(array $row, string $destination, array $safe
  */
 function dynamicQrReserveRow(int $ownerUserId, string $destination, bool $waitForCheck = false): array
 {
+    // 👤 Round-eleven review, Medium 1 (#190): the account is read AGAIN
+    //    under the lock. The first check (step 1) ran before this request
+    //    waited for the lock, and the account may have been deleted,
+    //    suspended or lost its confirmed email meanwhile - then nothing is made.
+    if (!dynamicQrOwnerMayActNow($ownerUserId)) {
+        return dynamicQrOutcome(false, ['httpCode' => 403, 'errorCode' => 'EMAIL_NOT_CONFIRMED', 'message' => 'Dynamic codes need an active account with a confirmed email address. No dynamic code was made.']);
+    }
+
     if (!function_exists('featureEnabled') || !featureEnabled('dynamic_qr', $ownerUserId)) {
         $upgrade = [];
         if (function_exists('resolveUpgradeUrl')) {
@@ -1657,6 +1947,15 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
     $row = fetchRedirectRowById($redirectId);
     if ($row === null || dynamicQrOwnerOf($row) !== $callerUserId) {
         return dynamicQrOutcome(false, ['httpCode' => 404, 'errorCode' => 'NOT_FOUND', 'message' => 'QR code not found.']);
+    }
+
+    // 👤 Round-eleven review, Medium 1 (#190): the account, and the code's
+    //    own deletion record, read AGAIN under the lock. A change that passed
+    //    the first check and then waited for the lock while the account was
+    //    deleted (or suspended, or lost its confirmed email) is refused, and
+    //    so is a waiting change the queue job is applying for such an owner.
+    if (!dynamicQrOwnerMayActNow($callerUserId) || dynamicQrErasureStateOf($redirectId) !== 'none') {
+        return dynamicQrOutcome(false, ['httpCode' => 403, 'errorCode' => 'EMAIL_NOT_CONFIRMED', 'message' => 'Changing dynamic codes needs an active account with a confirmed email address. Nothing was changed.']);
     }
 
     $siteUrl = '';
@@ -2130,8 +2429,23 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
         // 🚫 #183 Low 4: a code suspended while still pending is settled
         //    pointing at the neutral page, never at its destination (the
         //    takedown step then confirms it). No usable page: wait.
+        //    Round-eleven review, Medium 1 (#190): the same for a code whose
+        //    owner has since deleted their account and whose time is up
+        //    (decision 0050; the deletion step then finishes it), or whose
+        //    owner may no longer make codes (account suspended, or its email
+        //    no longer confirmed): it is settled switched off, pointing at
+        //    the neutral page, and never goes live after the fact. A code
+        //    the departed member chose to keep working is settled as usual.
         $settleTo = (string) $row['destinationURL'];
-        if (dynamicQrRowIsSuspended($row)) {
+        $offAfter = false;
+        $ownerId  = dynamicQrOwnerOf($row);
+        $erasure  = dynamicQrErasureStateOf($redirectId);
+        if (!dynamicQrRowIsSuspended($row)
+            && ($erasure === 'due' || ($erasure === 'none' && $ownerId !== null && !dynamicQrOwnerMayActNow($ownerId)))
+        ) {
+            $offAfter = true;
+        }
+        if (dynamicQrRowIsSuspended($row) || $offAfter) {
             $settleTo = dynamicQrUnavailablePageUrl((string) getConfig('site_url', ''), $shortCode);
             if ($settleTo === '') {
                 dynamicQrNoteSyncError($redirectId, 'no_site_url');
@@ -2161,6 +2475,9 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
         }
 
         dynamicQrSaveCreateState($redirectId, $state, $reason, $shortCode);
+        if ($offAfter && $state === CUERCODE_DYNAMIC_QR_STATE_ACTIVE) {
+            dynamicQrTidyMarkOff($redirectId);
+        }
         if ($state === CUERCODE_DYNAMIC_QR_STATE_ACTIVE) {
             $summary['active']++;
         } elseif ($state === 'unconfirmed') {
@@ -2171,6 +2488,30 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
     }
 
     return $summary;
+}
+
+/**
+ * 🔌 Mark a code the tidy step settled pointing at the neutral page as
+ *    switched off here too (#190 Medium 1), keeping any reason it already has.
+ *    Best effort: the daily comparison with Go2My.Link shows a difference.
+ *
+ * @param int $redirectId
+ * @return void
+ */
+function dynamicQrTidyMarkOff(int $redirectId): void
+{
+    try {
+        $stmt = dbQuery(
+            "UPDATE `tblQRRedirects` SET `isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner') WHERE `redirectID` = ?",
+            'i',
+            [$redirectId]
+        );
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A code the tidy step switched off could not be marked off here', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+    }
 }
 
 /**

@@ -1859,11 +1859,14 @@ function buildErasedAccountEmail(int $userID): string
  * 🔗 DYNAMIC CODES (decision 0050, #184): the member chooses what happens to
  * ALL their dynamic codes - "switch_off" (the default), "keep_30_days",
  * "keep_90_days", "keep_1_year" or "keep_forever". Anything else is refused
- * (400 INVALID_DYNAMIC_CODES_CHOICE) before anything is changed. When the
- * member has codes: the database upgrade 0011 must be applied (503
- * UPGRADE_WAITING otherwise), and their per-person dynamic-code lock is held
- * across the transaction (429 DYNAMIC_LOCK_BUSY when a change of theirs is
- * being sent), so no change of theirs can land after the deletion. Inside the
+ * (400 INVALID_DYNAMIC_CODES_CHOICE) before anything is changed. Their
+ * per-person dynamic-code lock is ALWAYS held across the transaction (429
+ * DYNAMIC_LOCK_BUSY when a request of theirs is being dealt with; #190
+ * Medium 1), and the codes are counted only once it is held; every create
+ * and change reads the account again inside that lock, so nothing of theirs
+ * can land after the deletion. When the member has codes, the database
+ * upgrade 0011 must be applied (503 UPGRADE_WAITING otherwise). With no codes,
+ * it works on a database with any upgrade missing (#190 Low 1). Inside the
  * transaction each code records the deletion and the choice
  * (dynamicQrMarkOwnerErased()); Go2My.Link is never called inside it. Straight
  * after, for "switch_off", a few codes are switched off at once; the rest,
@@ -2032,24 +2035,39 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     }
 
     // ------------------------------------------------------------------
-    // 🔗 Step 1c (decision 0050): the member's dynamic codes. With codes,
-    // upgrade 0011 must be in place (the choice is kept on each code) and
-    // their per-person lock is held until the transaction has finished, so
-    // a change of theirs that is still being sent cannot land afterwards.
+    // 🔗 Step 1c (decision 0050): the member's dynamic codes. Their
+    // per-person lock is ALWAYS taken first and held until the transaction
+    // has finished (round-eleven review, Medium 1, #190: before, it was taken
+    // only when the member already had codes, so a create of a first code
+    // that was waiting for the lock could land after the deletion and stay
+    // live for ever). Every create and change re-reads the account inside
+    // the same lock, so none of theirs can land afterwards. The codes are
+    // counted only once the lock is held; with codes, upgrade 0011 must be
+    // in place (the choice is kept on each code).
     // ------------------------------------------------------------------
-    $dynamicCodesHeld = dynamicQrCountHeldCodes($userID);
-    if ($dynamicCodesHeld === null) {
+    if (!acquireDynamicCodeLimitLock($userID)) {
         return [
+            'success'   => false,
+            'httpCode'  => 429,
+            'errorCode' => 'DYNAMIC_LOCK_BUSY',
+            'message'   => 'A change to one of your dynamic codes is being dealt with. Nothing was changed. Please try again in a moment.',
+            'data'      => [],
+        ];
+    }
+    $dynamicLockHeld  = true;
+    $dynamicCodesHeld = dynamicQrCountHeldCodes($userID);
+    $dynamicReady     = dynamicQrUpgrade0011Ready();
+    $dynamicRefusal   = null;
+    if ($dynamicCodesHeld === null) {
+        $dynamicRefusal = [
             'success'   => false,
             'httpCode'  => 503,
             'errorCode' => 'SERVICE_UNAVAILABLE',
             'message'   => 'Your dynamic codes could not be read, so your account was NOT erased. Please try again later.',
             'data'      => [],
         ];
-    }
-    $dynamicReady = dynamicQrUpgrade0011Ready();
-    if ($dynamicCodesHeld > 0 && !$dynamicReady) {
-        return [
+    } elseif ($dynamicCodesHeld > 0 && !$dynamicReady) {
+        $dynamicRefusal = [
             'success'   => false,
             'httpCode'  => 503,
             'errorCode' => 'UPGRADE_WAITING',
@@ -2057,18 +2075,9 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
             'data'      => [],
         ];
     }
-    $dynamicLockHeld = false;
-    if ($dynamicCodesHeld > 0) {
-        if (!acquireDynamicCodeLimitLock($userID)) {
-            return [
-                'success'   => false,
-                'httpCode'  => 429,
-                'errorCode' => 'DYNAMIC_LOCK_BUSY',
-                'message'   => 'A change to one of your dynamic codes is being dealt with. Nothing was changed. Please try again in a moment.',
-                'data'      => [],
-            ];
-        }
-        $dynamicLockHeld = true;
+    if ($dynamicRefusal !== null) {
+        releaseDynamicCodeLimitLock($userID);
+        return $dynamicRefusal;
     }
     $erasedAtTime = time();
 
@@ -2305,13 +2314,16 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     }
 
     // ------------------------------------------------------------------
-    // 🔗 Step 2b (decision 0050): "switch off" - switch a few codes off at
-    // once (stopping at the first Go2My.Link cannot take). The every-minute
-    // cron job does the rest, so this can never undo or block the erasure.
+    // 🔗 Step 2b (decision 0050): switch a few codes that are due now off at
+    // once (stopping at the first Go2My.Link cannot take) - all of them for
+    // "switch off", and, whatever the choice, codes the member had already
+    // switched off or that were never made (#190 Low 4: nothing to keep
+    // working, so their destinations go now). The every-minute cron job does
+    // the rest, so this can never undo or block the erasure.
     // ------------------------------------------------------------------
-    if ($dynamicReady && $dynamicCodesHeld > 0 && $dynamicCodesChoice === CUERCODE_ERASURE_DYNAMIC_DEFAULT) {
+    if ($dynamicReady && $dynamicCodesHeld > 0) {
         try {
-            dynamicQrApplyErasureSwitchOffs(array_merge($options, ['userId' => $userID, 'batch' => CUERCODE_ERASURE_SWITCH_OFF_AT_ONCE, 'stopAtFirstFailure' => true]));
+            dynamicQrApplyErasureSwitchOffs(array_merge($options, ['userId' => $userID, 'batch' => CUERCODE_ERASURE_SWITCH_OFF_AT_ONCE, 'stopAtFirstFailure' => true, 'timeBudget' => CUERCODE_DYNAMIC_MEMBER_TIME_BUDGET]));
         } catch (\Throwable $e) {
             if (function_exists('logError')) {
                 logError('warning', 'Account erasure: switching dynamic codes off at once failed; the cron job will do it', 'userID: ' . $userID . ' | ' . get_class($e));
@@ -2325,6 +2337,12 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     // every other avatar-removal call site in this file).
     // ------------------------------------------------------------------
     deleteUserAvatarFiles($userID);
+
+    // 🧹 Round-eleven review, Low 5 (#190): and the files of their dynamic
+    //    codes' pictures, set aside in the transaction (best effort).
+    if ($dynamicCodesHeld > 0) {
+        dynamicQrRemoveOwnerPictureFiles($userID);
+    }
 
     // ------------------------------------------------------------------
     // 📝 Step 4: PII-free audit log entry - userID (entityID) ONLY, never

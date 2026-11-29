@@ -537,7 +537,18 @@ function dynamicQrMonitorReport(array $runs): array
     }
     $sections[] = ['title' => 'Differences between CueRCode and Go2My.Link', 'lines' => $lines];
 
-    $intro = ['What happened to dynamic QR codes in the last 24 hours. This email is sent every day, even when nothing happened: if it stops arriving, the daily job is not running.'];
+    // 🗑️ 7. Round-eleven review, Low 3 (#190): codes of deleted accounts
+    //    whose switch-off is overdue (decision 0050) - above all the held
+    //    ones not proved CueRCode's, which only a person can deal with.
+    $erasureSection = dynamicQrMonitorErasureSection();
+    if ($erasureSection !== null) {
+        if ($erasureSection['ok'] !== true) {
+            $ok = false;
+        }
+        $sections[] = ['title' => $erasureSection['title'], 'lines' => $erasureSection['lines']];
+    }
+
+    $intro =['What happened to dynamic QR codes in the last 24 hours. This email is sent every day, even when nothing happened: if it stops arriving, the daily job is not running.'];
     if (isset($runs['copy']) && $runs['copy'] === 'copy_unknown') {
         $intro[] = 'WARNING: the cron line does not declare CUERCODE_SITE_COPY, so nothing was sent to Google or Go2My.Link today.';
     }
@@ -556,6 +567,52 @@ function dynamicQrMonitorReport(array $runs): array
         'lines'    => $intro,
         'sections' => $sections,
     ];
+}
+
+/**
+ * 🗑️ The daily email's part about codes of deleted accounts that should
+ *    have been switched off more than an hour ago and are not (decision 0050;
+ *    #190 Low 3), each with what is holding it up in plain words. Null before
+ *    upgrade 0011 (no deletion can be recorded).
+ *
+ * @return array{ok: bool, title: string, lines: array<int, string>}|null
+ */
+function dynamicQrMonitorErasureSection(): ?array
+{
+    if (!dynamicQrUpgrade0011Ready()) {
+        return null;
+    }
+
+    $title = 'Codes of deleted accounts still to switch off';
+    $rows  = dynamicQrMonitorRows(
+        'SELECT `shortCode`, `redirectUUID`, `ownerUserID`, `syncState`, `lastSyncError`, `suspendedAt`, `disabledReason`, `erasureSwitchOffDueAt` FROM `tblQRRedirects` '
+        . 'WHERE `erasureSwitchOffDueAt` IS NOT NULL AND `erasureSwitchOffDueAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR) AND `erasureSwitchedOffAt` IS NULL '
+        . 'ORDER BY `erasureSwitchOffDueAt`, `redirectID`'
+    );
+    if ($rows === null) {
+        return ['ok' => false, 'title' => $title, 'lines' => ['Could not be read (see the error log).']];
+    }
+
+    $lines = [];
+    foreach ($rows as $row) {
+        $reason = 'none noted';
+        if ($row['lastSyncError'] !== null && (string) $row['lastSyncError'] !== '') {
+            $reason = (string) $row['lastSyncError'];
+        }
+        $why  = 'Go2My.Link has not taken the switch-off yet (last reason: ' . $reason . '); it is tried again every minute.';
+        $held = dynamicQrHeldLinkNote($row);
+        if ($held !== '') {
+            $why = 'ACTION NEEDED: ' . $held . ' Then switch the link off on Go2My.Link: its owner has deleted their account.';
+        } elseif ((string) $row['syncState'] === 'pending') {
+            $why = 'Still being set up: the tidy step settles it first, then it is switched off.';
+        }
+        $lines[] = dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . ', due ' . (string) $row['erasureSwitchOffDueAt'] . ' UTC): ' . $why;
+    }
+    if ($lines === []) {
+        $lines[] = 'None: every code of a deleted account that is due has been switched off.';
+    }
+
+    return ['ok' => true, 'title' => $title . ' (' . count($rows) . ')', 'lines' => dynamicQrMonitorTrim($lines)];
 }
 
 /**

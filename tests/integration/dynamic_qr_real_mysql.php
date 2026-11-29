@@ -335,6 +335,25 @@ if (isset($dqArguments[0]) && $dqArguments[0] === '--child-create') {
 }
 
 // ==============================================================================
+// 👶 CHILD mode 1b: delete an account, at the same moment as a create (#190 R1)
+// php <this file> --child-erase <db> <userID> <name>
+//   The password is the one dqUser() gives <name>; the choice is "switch_off".
+// ==============================================================================
+if (isset($dqArguments[0]) && $dqArguments[0] === '--child-erase') {
+    if (!isset($dqArguments[1], $dqArguments[2], $dqArguments[3]) || preg_match('/^cuercode_it_[a-z0-9_]+$/', $dqArguments[1]) !== 1 || preg_match('/^[a-z0-9]+$/', $dqArguments[3]) !== 1) {
+        exit(9);
+    }
+    dqDefineDatabase($dqArguments[1]);
+    require_once $dqSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+    require_once $dqSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_account.php';
+    restore_error_handler();
+    restore_exception_handler();
+    $dqChild = eraseUserAccount((int) $dqArguments[2], 'Dq-pass-' . $dqArguments[3], true, 'switch_off', dqOptions(['commandLine' => false]));
+    echo '@@RESULT@@' . json_encode(['ok' => $dqChild['success'], 'errorCode' => $dqChild['errorCode']]) . PHP_EOL;
+    exit(0);
+}
+
+// ==============================================================================
 // 👶 CHILD mode 2: render the REAL /admin/limits/ page (scenario L)
 // php <this file> --render-limits <db> <base64 json {userID, token, method, get, post, reauth, csrf}>
 // ==============================================================================
@@ -1568,6 +1587,256 @@ $dqUnaToken = dqSession($dqUna);
 $dqU1       = dqMakeCode($dqUna, 'https://una.example.net/');
 $dqPage = dqRenderPage($dqDbName, ['page' => 'account/index.php', 'token' => $dqUnaToken, 'method' => 'POST', 'post' => ['csrf_token' => $dqCsrf, 'erase_account_submit' => '1', 'erase_current_password' => 'Dq-pass-una', 'erase_acknowledge' => '1', 'erase_confirm_phrase' => 'DELETE', 'erase_dynamic_codes' => 'keep_for_a_while']]);
 dqCheck(dqRows('SELECT `status` FROM `tblUsers` WHERE `userID` = ?', 'i', [$dqUna])[0]['status'] === 'active' && dqErasureRow($dqU1)['ownerErasedAt'] === null && str_contains($dqPage['html'], 'Choose what happens to your dynamic codes'), 'P10: a made-up choice posted to the page: refused, nothing erased');
+
+// ==============================================================================
+// R. Round eleven, Medium 1 (#190): nothing is made or changed for an owner
+//    after their account is deleted (or suspended)
+// ==============================================================================
+echo PHP_EOL . 'R. Nothing lands after an account deletion (#190 Medium 1)' . PHP_EOL;
+
+/**
+ * 👶 Start one child process of this script; returns [process, pipes].
+ *
+ * @param array<int, string> $dqChildArgs
+ * @return array{0: resource, 1: array}
+ */
+function dqStartChild(array $dqChildArgs): array
+{
+    $dqPipes = [];
+    $dqProc  = proc_open(array_merge([PHP_BINARY, __FILE__], $dqChildArgs), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $dqPipes, null, getenv());
+    fclose($dqPipes[0]);
+    return [$dqProc, $dqPipes];
+}
+
+/**
+ * 👶 Wait for a child and read its @@RESULT@@ line ('crash:...' when none).
+ *
+ * @param array{0: resource, 1: array} $dqChild
+ * @return string made | an error code | crash:...
+ */
+function dqFinishChild(array $dqChild): string
+{
+    $dqOut = (string) stream_get_contents($dqChild[1][1]);
+    $dqErr = (string) stream_get_contents($dqChild[1][2]);
+    fclose($dqChild[1][1]);
+    fclose($dqChild[1][2]);
+    proc_close($dqChild[0]);
+    $dqMarker = strrpos($dqOut, '@@RESULT@@');
+    if ($dqMarker === false) {
+        return 'crash:' . substr($dqErr . $dqOut, 0, 300);
+    }
+    $dqDecoded = json_decode(trim(substr($dqOut, $dqMarker + 10)), true);
+    if ($dqDecoded['ok'] === true) {
+        return 'made';
+    }
+    return (string) $dqDecoded['errorCode'];
+}
+
+/**
+ * ⏳ Wait (up to 5 s) until this many connections are waiting in GET_LOCK().
+ *
+ * @param int $dqWaiting
+ * @return bool
+ */
+function dqWaitForLockWaiters(int $dqWaiting): bool
+{
+    $dqUntil = microtime(true) + 5;
+    while (microtime(true) < $dqUntil) {
+        $dqNow = (int) dqRows("SELECT COUNT(*) AS `c` FROM `INFORMATION_SCHEMA`.`PROCESSLIST` WHERE `INFO` LIKE 'SELECT GET_LOCK(%'")[0]['c'];
+        if ($dqNow >= $dqWaiting) {
+            return true;
+        }
+        usleep(50000);
+    }
+    return false;
+}
+
+/**
+ * 🔎 The codes of one owner that still send people to their destination
+ *    (made, switched on, not suspended, not switched off for a deletion).
+ *
+ * @param int $dqUserID
+ * @return int
+ */
+function dqLiveCodes(int $dqUserID): int
+{
+    return (int) dqRows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `syncState` = 'active' AND `isActive` = 1 AND `suspendedAt` IS NULL AND `erasureSwitchedOffAt` IS NULL", 'i', [$dqUserID])[0]['c'];
+}
+
+// 🏁 R1. The race the review reproduced: Vic has NO codes; her first create
+//    passes the account check and waits for her lock; meanwhile she deletes
+//    her account. Before the fix the deletion did not take the lock (no codes
+//    yet), finished at once, and the create then made a code that nobody
+//    owned and nothing would ever switch off.
+$dqVic   = dqUser('vic');
+$dqOther = new \mysqli(dqEnv('HOST'), dqEnv('USER'), dqEnv('PASS'), $dqDbName, (int) $dqPort);
+$dqOther->query("SELECT GET_LOCK('" . CUERCODE_DYNAMIC_LOCK_NAME_PREFIX . $dqVic . "', 0)");
+$dqCreateChild = dqStartChild(['--child-create', $dqDbName, (string) $dqVic]);
+$dqCreateWaits = dqWaitForLockWaiters(1);
+$dqEraseChild  = dqStartChild(['--child-erase', $dqDbName, (string) $dqVic, 'vic']);
+usleep(800000);
+$dqOther->query("SELECT RELEASE_LOCK('" . CUERCODE_DYNAMIC_LOCK_NAME_PREFIX . $dqVic . "')");
+$dqOther->close();
+$dqCreateSaid = dqFinishChild($dqCreateChild);
+$dqEraseSaid  = dqFinishChild($dqEraseChild);
+dqCheck($dqCreateWaits && $dqEraseSaid === 'made' && dqRows('SELECT `status` FROM `tblUsers` WHERE `userID` = ?', 'i', [$dqVic])[0]['status'] === 'deleted', 'R1: the create waited for Vic\'s lock while her account was deleted (create: ' . $dqCreateSaid . ', deletion: ' . $dqEraseSaid . ')');
+$dqVicRows = dqRows('SELECT `redirectID`, `ownerErasedAt` FROM `tblQRRedirects` WHERE `ownerUserID` = ?', 'i', [$dqVic]);
+$dqVicUnmarked = 0;
+foreach ($dqVicRows as $dqVicRow) {
+    if ($dqVicRow['ownerErasedAt'] === null) {
+        $dqVicUnmarked++;
+    }
+}
+dqCheck($dqVicUnmarked === 0, 'R1: no code of hers escapes the deletion: either none was made, or it records the deletion (' . count($dqVicRows) . ' code(s), ' . $dqVicUnmarked . ' unmarked)');
+dqFakeModes([]);
+$dqCron();
+dqCheck(dqLiveCodes($dqVic) === 0, 'R1: after the deletion and one cron run, nothing of hers still sends people anywhere');
+
+// 🧮 R2. The same, step by step: a create that passed the first check before
+//    the deletion reaches the locked step after it - refused, nothing saved.
+$dqWyn = dqUser('wyn');
+$dqOut = eraseUserAccount($dqWyn, 'Dq-pass-wyn', true, 'switch_off', dqOptions(['commandLine' => false]));
+dqFakeModes([]);
+$dqLate = dynamicQrReserveRow($dqWyn, 'https://wyn.example.net/', false);
+dqCheck($dqOut['success'] === true && !$dqLate['ok'] && $dqLate['httpCode'] === 403 && dqStates($dqWyn) === [] && dqFakeSeen() === [], 'R2: a create\'s locked step after the deletion: 403, no row saved, nothing sent');
+
+// ✏️ R3. A change of Xan's that passed its first check before she deleted her
+//    account, and reaches the locked step after it (her code already switched
+//    off for the deletion): before the fix it switched the code back on at a
+//    new destination, live for ever with nobody able to change it.
+$dqXan  = dqUser('xan');
+$dqX1   = dqMakeCode($dqXan, 'https://xan.example.net/');
+dqFakeModes([]);
+$dqOut  = eraseUserAccount($dqXan, 'Dq-pass-xan', true, 'switch_off', dqOptions(['commandLine' => false]));
+$dqRowX = dqErasureRow($dqX1);
+dqCheck($dqOut['success'] === true && $dqRowX['erasureSwitchedOffAt'] !== null && str_contains(dqRemoteOf((string) $dqRowX['shortCode']), '/unavailable/?code='), 'R3 setup: Xan deleted her account; her code was switched off at once');
+dqFakeModes([]);
+$dqLate = dynamicQrApplyChange($dqXan, $dqX1, ['destination_url' => 'https://xan.example.net/after', 'active' => true], dynamicQrGo2Options(dqOptions()), dqOptions());
+dqCheck(!$dqLate['ok'] && $dqLate['httpCode'] === 403 && dqFakeSeen() === [] && str_contains(dqRemoteOf((string) $dqRowX['shortCode']), '/unavailable/?code=') && dqErasureRow($dqX1)['destinationURL'] === '', 'R3: the change\'s locked step after the deletion: 403, nothing sent, the code stays off with no destination');
+
+// 🧹 R4. The tidy step: a code still being set up when its owner left, and
+//    one whose owner's account was suspended meanwhile, are settled pointing
+//    at the neutral page and switched off - never live after the fact.
+$dqYul  = dqUser('yul');
+$dqY1   = dqMakeCode($dqYul, 'https://yul.example.net/', ['loseCreate', 'lookupDown']);
+$dqZed  = dqUser('zed');
+$dqZ1   = dqMakeCode($dqZed, 'https://zed.example.net/', ['loseCreate', 'lookupDown']);
+dqFakeModes(['down']);
+eraseUserAccount($dqYul, 'Dq-pass-yul', true, 'switch_off', dqOptions(['commandLine' => false]));
+dqExec("UPDATE `tblUsers` SET `status` = 'suspended' WHERE `userID` = ?", 'i', [$dqZed]);
+dqCheck(dqErasureRow($dqY1)['syncState'] === 'pending' && dqErasureRow($dqZ1)['syncState'] === 'pending', 'R4 setup: both codes are still being set up');
+dqFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
+dynamicQrTidyPendingRows(array_merge(dqOptions(), ['staleMinutes' => 0, 'commandLine' => false]));
+$dqRowY = dqErasureRow($dqY1);
+$dqRowZ = dqErasureRow($dqZ1);
+dqCheck($dqRowY['syncState'] === 'active' && (int) $dqRowY['isActive'] === 0 && str_contains(dqRemoteOf((string) $dqRowY['shortCode']), '/unavailable/?code='), 'R4: the departed owner\'s code is settled at the neutral page and switched off, never at its destination');
+dqCheck($dqRowZ['syncState'] === 'active' && (int) $dqRowZ['isActive'] === 0 && $dqRowZ['disabledReason'] === 'owner' && str_contains(dqRemoteOf((string) $dqRowZ['shortCode']), '/unavailable/?code='), 'R4: the suspended account\'s code is settled the same way (its owner can switch it on once the account is back)');
+dqFakeModes([]);
+$dqCron();
+dqCheck(dqErasureRow($dqY1)['erasureSwitchedOffAt'] !== null && dqErasureRow($dqY1)['destinationURL'] === '', 'R4: the next deletion step finishes the departed owner\'s code (destination removed)');
+dqExec("UPDATE `tblUsers` SET `status` = 'active' WHERE `userID` = ?", 'i', [$dqZed]);
+
+// ↩️ R5. A lift after the owner left and their code's time came (the cron
+//    step had not run yet): it stays off and its destination is removed.
+$dqAbe  = dqUser('abe');
+$dqA1   = dqMakeCode($dqAbe, 'https://abe.example.net/');
+dqExec('UPDATE `tblQRRedirects` SET `suspendedAt` = UTC_TIMESTAMP(), `suspensionAppliedAt` = UTC_TIMESTAMP(), `suspensionNote` = ? WHERE `redirectID` = ?', 'si', ['Reported', $dqA1]);
+$GLOBALS['dqFake']['links'][strtolower((string) fetchRedirectRowById($dqA1)['shortCode'])]['destination'] = dynamicQrUnavailablePageUrl('https://cuercode.net', (string) fetchRedirectRowById($dqA1)['shortCode']);
+dqFakeModes([]);
+eraseUserAccount($dqAbe, 'Dq-pass-abe', true, 'keep_30_days', dqOptions(['commandLine' => false]));
+dqExec('UPDATE `tblQRRedirects` SET `erasureSwitchOffDueAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 MINUTE) WHERE `redirectID` = ?', 'i', [$dqA1]);
+dqFakeModes([]);
+$dqLift = dynamicQrRestore($dqA1, $dqAdmin, 'Checked after the owner left', dqOptions());
+$dqRowA = dqErasureRow($dqA1);
+dqCheck($dqLift['ok'] === true && $dqRowA['suspendedAt'] === null && str_contains(dqRemoteOf((string) $dqRowA['shortCode']), '/unavailable/?code=') && (int) $dqRowA['isActive'] === 0, 'R5: lifted: it still points at the neutral page, never back at its destination');
+dqCheck($dqRowA['destinationURL'] === '' && $dqRowA['erasureSwitchedOffAt'] !== null && $dqRowA['disabledReason'] === 'owner', 'R5: ...its destination is removed and it is marked off for the deletion (#190 Low 4)');
+
+// 🖼️ R6. No new picture for a departed owner's code (one they chose to keep).
+$dqBea   = dqUser('bea');
+$dqB1    = dqMakeCode($dqBea, 'https://bea.example.net/');
+eraseUserAccount($dqBea, 'Dq-pass-bea', true, 'keep_forever', dqOptions(['commandLine' => false]));
+$dqPicturesBefore = (int) dqRows('SELECT COUNT(*) AS `c` FROM `tblQRCodes`')[0]['c'];
+$dqDrawn = dynamicQrDrawPicture(fetchRedirectRowById($dqB1), buildCustomizationFromRequest(['format' => 'png']));
+dqCheck($dqDrawn['success'] === false && (int) dqRows('SELECT COUNT(*) AS `c` FROM `tblQRCodes`')[0]['c'] === $dqPicturesBefore && dqLiveCodes($dqBea) === 1, 'R6: the kept code keeps working, but no picture of it can be made any more');
+
+// 🔁 R7 (#190 Low 2). A code Go2My.Link refuses goes to the back of the line.
+$dqCyd = dqUser('cyd');
+$dqC1  = dqMakeCode($dqCyd, 'https://cyd-1.example.net/');
+$dqC2  = dqMakeCode($dqCyd, 'https://cyd-2.example.net/');
+eraseUserAccount($dqCyd, 'Dq-pass-cyd', true, 'keep_forever', dqOptions(['commandLine' => false]));
+dqExec('UPDATE `tblQRRedirects` SET `erasureSwitchOffDueAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 HOUR) WHERE `ownerUserID` = ? AND `erasureSwitchedOffAt` IS NULL', 'i', [$dqCyd]);
+dqExec('UPDATE `tblQRRedirects` SET `erasureSwitchOffDueAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 3 HOUR) WHERE `redirectID` = ?', 'i', [$dqC1]);
+dqFakeModes(['updateDown']);
+$dqStep = $dqCron(['userId' => $dqCyd, 'batch' => 1]);
+dqCheck($dqStep['failed'] === 1 && dqFakeSeen() === ['PUT urls/' . dqErasureRow($dqC1)['shortCode']] && dqRows('SELECT `erasureSwitchOffTriedAt` FROM `tblQRRedirects` WHERE `redirectID` = ?', 'i', [$dqC1])[0]['erasureSwitchOffTriedAt'] !== null, 'R7: the longest-due code is tried first; Go2My.Link refuses it and the try is noted');
+dqFakeModes([]);
+$dqStep = $dqCron(['userId' => $dqCyd, 'batch' => 1]);
+dqCheck($dqStep['off'] === 1 && dqErasureRow($dqC2)['erasureSwitchedOffAt'] !== null && dqErasureRow($dqC1)['erasureSwitchedOffAt'] === null, 'R7: the next run (room for one) switches off the code never tried, instead of trying the refused one again');
+$dqStep = $dqCron(['userId' => $dqCyd, 'batch' => 1]);
+dqCheck($dqStep['off'] === 1 && dqErasureRow($dqC1)['erasureSwitchedOffAt'] !== null, 'R7: ...and the refused one is tried again after it');
+
+// 🗓️ R8 (#190 Low 4). "Keep for 90 days" with one code already switched off:
+//    nothing keeps that one working, so it is due at once and its destination
+//    goes now; the working code is kept.
+$dqDot = dqUser('dot');
+$dqD1  = dqMakeCode($dqDot, 'https://dot-on.example.net/');
+$dqD2  = dqMakeCode($dqDot, 'https://dot-off.example.net/');
+dqFakeModes([]);
+dynamicQrChangeForOwner($dqDot, (string) fetchRedirectRowById($dqD2)['redirectUUID'], ['active' => false], dqOptions());
+dqFakeModes([]);
+$dqOut  = eraseUserAccount($dqDot, 'Dq-pass-dot', true, 'keep_90_days', dqOptions(['commandLine' => false]));
+$dqRowD1 = dqErasureRow($dqD1);
+$dqRowD2 = dqErasureRow($dqD2);
+dqCheck($dqOut['success'] === true && (int) $dqRowD1['isActive'] === 1 && $dqRowD1['erasureSwitchedOffAt'] === null && $dqRowD1['destinationURL'] === 'https://dot-on.example.net/', 'R8: the working code keeps working for the 90 days, with its destination');
+dqCheck($dqRowD2['erasureSwitchedOffAt'] !== null && $dqRowD2['destinationURL'] === '', 'R8: the code she had switched off is finished at once: no destination kept for 90 days (privacy notice 7.2)');
+
+// 📧 R9 (#190 Low 3). The daily email lists a deleted account's held code
+//    that only a person can deal with (Quinn's, from P6), with what to do.
+require_once $dqSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_monitor.php';
+dqExec('UPDATE `tblQRRedirects` SET `erasureSwitchOffDueAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 HOUR) WHERE `redirectID` = ?', 'i', [$dqQe]);
+$dqSection = dynamicQrMonitorErasureSection();
+$dqSectionText = implode(' ', $dqSection['lines']);
+dqCheck($dqSection['ok'] === true && str_contains($dqSection['title'], 'Codes of deleted accounts still to switch off') && str_contains($dqSectionText, (string) dqErasureRow($dqQe)['shortCode']) && str_contains($dqSectionText, 'ACTION NEEDED') && str_contains($dqSectionText, 'Go2My.Link dashboard'), 'R9: the held code of a deleted account is in the daily email, with what a person must do');
+dqCheck(str_contains(implode(' ', dynamicQrApplyErasureSwitchOffLines(['ok' => true, 'skipped' => '', 'looked' => 0, 'off' => 0, 'waiting' => 0, 'admin' => 0, 'failed' => 0, 'stuck' => 1])), 'listed in the daily dynamic-codes email') && !str_contains(implode(' ', dynamicQrApplyErasureSwitchOffLines(['ok' => true, 'skipped' => '', 'looked' => 0, 'off' => 0, 'waiting' => 0, 'admin' => 0, 'failed' => 0, 'stuck' => 1])), '/admin/abuse/'), 'R9: the cron line points to where they really are listed');
+
+// 🧾 R10 (#190 Info 1). A list posted as the choice is refused quietly.
+$dqEla      = dqUser('ela');
+$dqElaToken = dqSession($dqEla);
+dqMakeCode($dqEla, 'https://ela.example.net/');
+$dqPage = dqRenderPage($dqDbName, ['page' => 'account/index.php', 'token' => $dqElaToken, 'method' => 'POST', 'post' => ['csrf_token' => $dqCsrf, 'erase_account_submit' => '1', 'erase_current_password' => 'Dq-pass-ela', 'erase_acknowledge' => '1', 'erase_confirm_phrase' => 'DELETE', 'erase_dynamic_codes' => ['keep_forever']]]);
+dqCheck(dqRows('SELECT `status` FROM `tblUsers` WHERE `userID` = ?', 'i', [$dqEla])[0]['status'] === 'active' && str_contains($dqPage['html'], 'Choose what happens to your dynamic codes') && !str_contains($dqPage['err'] . $dqPage['html'], 'Array to string'), 'R10: a list posted as the choice: refused like any made-up choice, with no PHP warning');
+
+// 🖼️ R11 (#190 Low 5). "Make a new picture": the earlier picture's file is
+//    removed; an hourly limit per member; and the files go with the account.
+/**
+ * 🖼️ The stored picture of a code: [qrID, file path or ''].
+ *
+ * @param int $dqId
+ * @return array{0: int, 1: string}
+ */
+function dqPictureOf(int $dqId): array
+{
+    $dqRow = dqRows('SELECT `q`.`qrID`, `q`.`qrFilePath` FROM `tblQRRedirects` AS `r` INNER JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `r`.`qrID` WHERE `r`.`redirectID` = ?', 'i', [$dqId])[0];
+    return [(int) $dqRow['qrID'], (string) $dqRow['qrFilePath']];
+}
+$dqFlo  = dqUser('flo');
+$dqF1   = dqMakeCode($dqFlo, 'https://fay.example.net/');
+$dqFirst = dqPictureOf($dqF1);
+$dqDid  = dynamicQrMemberAction($dqFlo, ['action' => 'picture', 'uuid' => (string) fetchRedirectRowById($dqF1)['redirectUUID'], 'picture_format' => 'svg'], dqOptions());
+$dqSecond = dqPictureOf($dqF1);
+$dqFirstAfter = dqRows('SELECT `deletedAt`, `qrFilePath` FROM `tblQRCodes` WHERE `qrID` = ?', 'i', [$dqFirst[0]])[0];
+dqCheck($dqFirst[1] !== '' && $dqDid['success'] === true && $dqSecond[0] !== $dqFirst[0] && is_file($dqSecond[1]) && !is_file($dqFirst[1]) && $dqFirstAfter['deletedAt'] !== null && $dqFirstAfter['qrFilePath'] === null, 'R11: a new picture: the earlier one is set aside AND its file is removed (the new file is there)');
+for ($dqI = 0; $dqI < CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT; $dqI++) {
+    dqExec("INSERT INTO `tblActivityLog` (`activityType`, `activityDetail`, `entityType`, `entityID`) VALUES ('dynamic_code_picture', 'test: an earlier picture', 'redirect', ?)", 'i', [$dqF1]);
+}
+$dqDid = dynamicQrMemberAction($dqFlo, ['action' => 'picture', 'uuid' => (string) fetchRedirectRowById($dqF1)['redirectUUID'], 'picture_format' => 'png'], dqOptions());
+dqCheck($dqDid['success'] === false && $dqDid['errorCode'] === 'PICTURE_LIMIT_REACHED' && dqPictureOf($dqF1)[0] === $dqSecond[0] && str_contains($dqDid['text'], 'pictures you already made can still be downloaded'), 'R11: past ' . CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT . ' new pictures in an hour: refused in plain words, the picture she has is kept');
+dqExec("UPDATE `tblActivityLog` SET `createdAt` = DATE_SUB(NOW(), INTERVAL 2 HOUR) WHERE `activityType` = 'dynamic_code_picture' AND `entityID` = ?", 'i', [$dqF1]);
+$dqDid = dynamicQrMemberAction($dqFlo, ['action' => 'picture', 'uuid' => (string) fetchRedirectRowById($dqF1)['redirectUUID'], 'picture_format' => 'png'], dqOptions());
+$dqThird = dqPictureOf($dqF1);
+dqCheck($dqDid['success'] === true && !is_file($dqSecond[1]) && is_file($dqThird[1]), 'R11: an hour later she can again (and the previous file is removed)');
+eraseUserAccount($dqFlo, 'Dq-pass-flo', true, 'keep_forever', dqOptions(['commandLine' => false]));
+dqCheck(!is_file($dqThird[1]) && dqRows('SELECT `qrFilePath` FROM `tblQRCodes` WHERE `qrID` = ?', 'i', [$dqThird[0]])[0]['qrFilePath'] === null && dqLiveCodes($dqFlo) === 1, 'R11: deleting the account removes the picture file too (the kept code still works)');
 
 // ==============================================================================
 // Q. The wording follows the switch: "coming soon" while off, available while on (WP4i, #171)

@@ -438,9 +438,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             //    choice is offered only to a member who has codes; without the
             //    field the default (switched off) applies. eraseUserAccount()
             //    refuses anything that is not one of its five words.
+            //    Round-eleven review, Info 1 (#190): a list posted instead of
+            //    one word (erase_dynamic_codes[]=...) is passed on as an
+            //    empty word, which is refused like any other made-up choice,
+            //    instead of being turned into "Array" with a PHP warning.
             $eraseDynamicChoice = 'switch_off';
             if (isset($_POST['erase_dynamic_codes'])) {
-                $eraseDynamicChoice = (string) $_POST['erase_dynamic_codes'];
+                $eraseDynamicChoice = '';
+                if (is_string($_POST['erase_dynamic_codes'])) {
+                    $eraseDynamicChoice = $_POST['erase_dynamic_codes'];
+                }
             }
 
             if (!$eraseAcknowledged || $eraseTypedPhrase !== 'DELETE') {

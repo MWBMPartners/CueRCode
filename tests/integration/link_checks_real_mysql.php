@@ -947,6 +947,34 @@ $lcTiaExport = (string) json_encode(collectAccountExportData($lcTia));
 lcCheck(str_contains($lcTiaExport, 'f-live') && str_contains($lcTiaExport, '"suspended_at":"') && !str_contains($lcTiaExport, 'Admin note: internal wording'), 'a suspended code: when it was suspended, but never the administrator\'s wording');
 
 // ==============================================================================
+// O. Round eleven, Medium 1 (#190): the queue job never makes or changes a
+//    code for an owner who has deleted their account
+// ==============================================================================
+echo PHP_EOL . 'O. Nothing waiting is applied for a departed owner (#190)' . PHP_EOL;
+$lcOwen = lcUser('owen');
+lcSetUsage(0, 0);
+$lcOut  = createDynamicRedirectForOwner($lcOwen, 'https://example.com/o-live', lcOptions());
+$lcO2   = (int) $lcOut['row']['redirectID'];
+lcSetUsage(10, 0);
+$lcOut  = createDynamicRedirectForOwner($lcOwen, 'https://example.com/o-waiting', lcOptions());
+$lcO1   = (int) $lcOut['row']['redirectID'];
+dynamicQrChangeForOwner($lcOwen, (string) lcCode($lcO2)['redirectUUID'], ['destination_url' => 'https://example.com/o-changed'], lcOptions());
+lcCheck(lcCode($lcO1)['syncState'] === 'unlinked' && lcQueue($lcO1)[0]['status'] === 'waiting' && lcQueue($lcO2)[0]['status'] === 'waiting' && lcRemote(lcCode($lcO2)) === 'https://example.com/o-live', 'setup: a new code and a change of Owen\'s are waiting for their check');
+$lcErase = eraseUserAccount($lcOwen, 'Lc-pass-owen', true, 'keep_forever', lcOptions());
+lcCheck($lcErase['success'] === true && lcQueue($lcO1)[0]['status'] === 'cancelled' && lcQueue($lcO2)[0]['status'] === 'cancelled', 'Owen deletes his account ("keep for ever"): what was waiting is cancelled');
+// 🧮 The queue job had read both entries (and Owen's account) BEFORE the
+//    deletion and reaches its locked steps after it:
+$lcSafe = ['allowed' => true, 'deferred' => false, 'verdict' => 'safe', 'reason' => '', 'provider' => 'webrisk', 'threatTypes' => [], 'httpCode' => 200, 'errorCode' => '', 'message' => ''];
+$GLOBALS['lcGo2']['requests'] = [];
+$lcLate = linkCheckApplyWaitingCreate(fetchRedirectRowById($lcO1), 'https://example.com/o-waiting', $lcSafe, dynamicQrGo2Options(lcOptions()));
+lcCheck($lcLate['ok'] === false && $lcLate['reason'] === 'not_changeable' && lcCode($lcO1)['syncState'] === 'unlinked' && $GLOBALS['lcGo2']['requests'] === [] && lcRemote(lcCode($lcO1)) === '', 'the waiting new code\'s locked step after the deletion: never made (nothing sent to Go2My.Link)');
+$lcLate = dynamicQrApplyChange($lcOwen, $lcO2, ['destination_url' => 'https://example.com/o-changed'], dynamicQrGo2Options(lcOptions()), lcOptions(['checkedSafety' => $lcSafe, 'queuedApply' => true]));
+lcCheck(!$lcLate['ok'] && $lcLate['httpCode'] === 403 && $GLOBALS['lcGo2']['requests'] === [] && lcRemote(lcCode($lcO2)) === 'https://example.com/o-live' && lcCode($lcO2)['destinationURL'] === 'https://example.com/o-live', 'the waiting change\'s locked step after the deletion: refused, the kept code still goes where it went (nobody can change it now)');
+lcSetUsage(0, 0);
+$lcRun = linkCheckProcessQueue(lcOptions());
+lcCheck($lcRun['ok'] && lcCode($lcO1)['syncState'] === 'unlinked' && lcRemote(lcCode($lcO2)) === 'https://example.com/o-live', 'the queue job itself applies nothing of his');
+
+// ==============================================================================
 // 🔐 No secret anywhere, then clean up
 // ==============================================================================
 $lcLogText = (string) file_get_contents($lcErrorLog);

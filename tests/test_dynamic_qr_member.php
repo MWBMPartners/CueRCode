@@ -133,7 +133,7 @@ $dmAction = substr($dmAction, 0, (int) strpos($dmAction, "\n}\n"));
 assertContains('createDynamicRedirectForOwner($userId, $destination, $options)', $dmAction, 'the page makes codes through the API\'s own create flow');
 assertContains('dynamicQrChangeForOwner($userId, $uuid, $body, $options)', $dmAction, 'the page changes and switches codes through the API\'s own change flow');
 assertFalse(str_contains($dmAction, 'UPDATE `tblQRRedirects`') || str_contains($dmAction, 'INSERT INTO'), 'the dispatcher never writes a code itself (so it can never skip a check the API makes)');
-assertEquals(3, substr_count($dmMember, 'UPDATE `tblQRRedirects`'), 'the only writes to codes in this file are the scan total and, for decision 0050, the deletion mark and the switch-off mark');
+assertEquals(4, substr_count($dmMember, 'UPDATE `tblQRRedirects`'), 'the only writes to codes in this file are the scan total and, for decision 0050, the deletion mark, the switch-off mark and the switch-off try time (#190)');
 $dmMemberCode = '';
 foreach (token_get_all($dmMember) as $dmToken) {
     if (is_array($dmToken) && in_array($dmToken[0], [T_COMMENT, T_DOC_COMMENT], true)) {
@@ -148,13 +148,24 @@ foreach (token_get_all($dmMember) as $dmToken) {
 assertFalse(str_contains($dmMemberCode, 'errorResponse(') || str_contains($dmMemberCode, 'successResponse('), 'nothing here calls a function that exits (comments aside)');
 
 $dmApi = $dmRead('_functions/fn_api_redirects.php');
-$dmDraw = substr($dmApi, (int) strpos($dmApi, 'function dynamicQrDrawPicture('));
+$dmOuter = substr($dmApi, (int) strpos($dmApi, 'function dynamicQrDrawPicture('));
+$dmOuter = substr($dmOuter, 0, (int) strpos($dmOuter, "\n}\n"));
+$dmDraw = substr($dmApi, (int) strpos($dmApi, 'function dynamicQrDrawPictureLocked('));
 $dmDraw = substr($dmDraw, 0, (int) strpos($dmDraw, "\n}\n"));
 $dmGrant  = strpos($dmDraw, "dynamicQrPayloadPermit('grant'");
 $dmMake   = strpos($dmDraw, "generateQRCode('dynamic_url'");
 $dmRevoke = strpos($dmDraw, "dynamicQrPayloadPermit('revoke'");
-$dmPrintableAt = strpos($dmDraw, 'if (!dynamicQrRowIsPrintable($codeRow)');
-assertTrue($dmPrintableAt !== false && $dmGrant !== false && $dmMake !== false && $dmRevoke !== false && $dmPrintableAt < $dmGrant && $dmGrant < $dmMake && $dmMake < $dmRevoke && str_contains($dmDraw, 'finally'), 'the picture step: working state first, permission granted, drawn, and taken back in a finally');
+// 🔒 #190 Medium 1: the owner's lock first, then the code and the account
+//    read again and found working, then the drawing, and the lock let go.
+$dmLockAt      = strpos($dmOuter, 'acquireDynamicCodeLimitLock($ownerId)');
+$dmPrintableAt = strpos($dmOuter, '!dynamicQrRowIsPrintable($fresh)');
+$dmAccountAt   = strpos($dmOuter, '!dynamicQrOwnerMayActNow($ownerId)');
+$dmLockedAt    = strpos($dmOuter, 'dynamicQrDrawPictureLocked($fresh, $customization)');
+$dmReleaseAt   = strpos($dmOuter, 'releaseDynamicCodeLimitLock($ownerId)');
+assertTrue($dmLockAt !== false && $dmPrintableAt !== false && $dmAccountAt !== false && $dmLockedAt !== false && $dmReleaseAt !== false
+    && $dmLockAt < $dmPrintableAt && $dmPrintableAt < $dmLockedAt && $dmAccountAt < $dmLockedAt && $dmLockedAt < $dmReleaseAt && str_contains($dmOuter, 'finally'),
+    'the picture step: the owner\'s lock, then the code and the account read again, then the drawing, and the lock let go in a finally (#190)');
+assertTrue($dmGrant !== false && $dmMake !== false && $dmRevoke !== false && $dmGrant < $dmMake && $dmMake < $dmRevoke && str_contains($dmDraw, 'finally'), 'the drawing: permission granted, drawn, and taken back in a finally');
 $dmGenerate = $dmRead('_functions/fn_api_generate.php');
 $dmGenerateDynamic = substr($dmGenerate, (int) strpos($dmGenerate, 'function handleGenerateDynamic('));
 $dmGenerateDynamic = substr($dmGenerateDynamic, 0, (int) strpos($dmGenerateDynamic, "\n}\n"));

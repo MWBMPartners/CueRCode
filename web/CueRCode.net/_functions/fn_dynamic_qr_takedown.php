@@ -860,7 +860,14 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
 
     // 🎯 1. Where Go2My.Link must point again. A code switched off by an admin
     //    or for abuse in the older way counts as the owner's "on".
-    $ownerHadItOn = ((int) $row['isActive'] === 1 && ($row['disabledReason'] === null || in_array($row['disabledReason'], ['abuse', 'admin'], true)));
+    //    Round-eleven review, Medium 1 and Low 4 (#190): a code whose owner
+    //    has deleted their account and whose time is up (decision 0050)
+    //    never goes back to its destination: it stays pointing at the neutral
+    //    page, is marked switched off for the deletion, and its destination
+    //    is removed now (it was kept only as part of the abuse record, which
+    //    this lift closes; privacy notice section 7.2).
+    $ownerGone    = (dynamicQrErasureStateOf($redirectId) === 'due');
+    $ownerHadItOn = (!$ownerGone && (int) $row['isActive'] === 1 && ($row['disabledReason'] === null || in_array($row['disabledReason'], ['abuse', 'admin'], true)));
     $checkWaits   = false;
     $shortCode    = (string) $row['shortCode'];
     $target       = dynamicQrUnavailablePageUrl((string) humanCheckText(humanCheckSiteConfig('site_url', '')), $shortCode);
@@ -931,7 +938,11 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
     try {
         getDB()->begin_transaction();
         $clearDisabled = '';
-        if (in_array($row['disabledReason'], ['abuse', 'admin'], true)) {
+        if ($ownerGone) {
+            // 🗑️ #190: off for the owner's deletion, destination removed.
+            $clearDisabled = ", `isActive` = 0, `disabledReason` = 'owner', `destinationURL` = '', `previousDestinationURL` = NULL, "
+                . '`erasureSwitchedOffAt` = COALESCE(`erasureSwitchedOffAt`, UTC_TIMESTAMP())';
+        } elseif (in_array($row['disabledReason'], ['abuse', 'admin'], true)) {
             $clearDisabled = ', `disabledReason` = NULL';
         }
         // 🧮 #183 Medium 1: no report up to $reportsUpTo counts again,
@@ -995,6 +1006,9 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
 
     if ($heldNote !== '') {
         return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted here. ' . $heldNote . $checkNote];
+    }
+    if ($ownerGone) {
+        return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. Its owner has deleted their account and, by the choice they made then, it is due to be switched off, so it stays switched off (it points at the neutral page) and its destination has been removed.'];
     }
 
     return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. Go2My.Link points the code at its destination again (or at the neutral page if its owner had switched it off).' . $checkNote];

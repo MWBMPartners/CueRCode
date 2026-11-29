@@ -1487,8 +1487,21 @@ function linkCheckApplyWaitingCreate(array $row, string $destination, array $saf
         return ['ok' => false, 'retry' => true, 'reason' => 'switched_off'];
     }
 
+    // 👤 Round-eleven review, Medium 1 (#190): the owner, read AGAIN under
+    //    their lock. A waiting new code whose owner has since deleted their
+    //    account (or been suspended, or lost their confirmed email) is never
+    //    made; the claim below also refuses a code that records a deletion.
+    $ownerId = dynamicQrOwnerOf($row);
+    if ($ownerId === null || !dynamicQrOwnerMayActNow($ownerId)) {
+        return ['ok' => false, 'retry' => false, 'reason' => 'not_changeable'];
+    }
+    $notErasedSql = '';
+    if (dynamicQrUpgrade0011Ready()) {
+        $notErasedSql = ' AND `ownerErasedAt` IS NULL';
+    }
+
     $claim = dbQuery(
-        "UPDATE `tblQRRedirects` SET `syncState` = 'pending', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked' AND `suspendedAt` IS NULL AND `destinationURL` = ?",
+        "UPDATE `tblQRRedirects` SET `syncState` = 'pending', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked' AND `suspendedAt` IS NULL AND `destinationURL` = ?" . $notErasedSql,
         'is',
         [(int) $row['redirectID'], $destination]
     );

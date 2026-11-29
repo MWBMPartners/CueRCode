@@ -96,54 +96,22 @@ if (!defined('CUERCODE_DYNAMIC_SCAN_REFRESH_BATCH')) {
     define('CUERCODE_DYNAMIC_SCAN_REFRESH_BATCH', 25);
 }
 
+/** @var int Most new pictures of their dynamic codes one member may have drawn in an hour (#190 Low 5). */
+if (!defined('CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT')) {
+    define('CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT', 30);
+}
+
+/** @var int Seconds a member waits at most for calls to Go2My.Link made while they wait (#190 Info 3: scan totals, deletion); the rest are left for later. */
+if (!defined('CUERCODE_DYNAMIC_MEMBER_TIME_BUDGET')) {
+    define('CUERCODE_DYNAMIC_MEMBER_TIME_BUDGET', 8);
+}
+
 // ==============================================================================
 // 🧱 Database upgrades this file needs
 // ==============================================================================
 
-/**
- * 🔎 Do all these tblQRRedirects columns exist yet? Remembered per upgrade
- *    once they do (an upgrade is never undone).
- *
- * @param string             $upgradeKey A name to remember the answer under
- * @param array<int, string> $columns
- * @param bool               $forget     True to ask again (tests, after an upgrade)
- * @return bool
- */
-function dynamicQrUpgradeColumnsReady(string $upgradeKey, array $columns, bool $forget = false): bool
-{
-    static $ready = [];
-
-    if ($forget) {
-        unset($ready[$upgradeKey]);
-    }
-    if (isset($ready[$upgradeKey])) {
-        return true;
-    }
-    if (!function_exists('dbQuery') || $columns === []) {
-        return false;
-    }
-
-    $placeholders = implode(', ', array_fill(0, count($columns), '?'));
-
-    try {
-        $stmt = dbQuery(
-            'SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` IN (' . $placeholders . ')',
-            str_repeat('s', count($columns) + 1),
-            array_merge(['tblQRRedirects'], $columns)
-        );
-        $row = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
-    } catch (\Throwable $e) {
-        return false;
-    }
-
-    if (is_array($row) && (int) $row['found'] === count($columns)) {
-        $ready[$upgradeKey] = true;
-        return true;
-    }
-
-    return false;
-}
+// 📌 dynamicQrUpgradeColumnsReady() and dynamicQrUpgrade0011Ready() live in
+//    fn_api_redirects.php (#190), which this file loads first.
 
 /**
  * 🔎 Has upgrade 0010 (the scan totals) been applied?
@@ -477,7 +445,7 @@ function dynamicQrNoteScanTotal(int $redirectId, int $total): void
  * @param int                  $userId
  * @param array<string, mixed> $options 'go2mylink' (tests)
  * @return array{ok: bool, problem: string, counted: int, notCounted: int}
- *         problem: '' | upgrade_waiting | off | not_set_up | unreachable | unreadable
+ *         problem: '' | upgrade_waiting | off | not_set_up | unreachable | slow (#190 Info 3) | unreadable
  */
 function dynamicQrRefreshScanTotals(int $userId, #[\SensitiveParameter] array $options = []): array
 {
@@ -514,7 +482,16 @@ function dynamicQrRefreshScanTotals(int $userId, #[\SensitiveParameter] array $o
     }
 
     $summary['ok'] = true;
+    // ⏱️ Round-eleven review, Info 3 (#190): a slow (but answering) link
+    //    service cannot keep the member waiting for 25 answers: after
+    //    CUERCODE_DYNAMIC_MEMBER_TIME_BUDGET seconds the rest wait for the next press.
+    $deadline = microtime(true) + CUERCODE_DYNAMIC_MEMBER_TIME_BUDGET;
     foreach ($rows as $index => $row) {
+        if ($index > 0 && microtime(true) > $deadline) {
+            $summary['problem']    = 'slow';
+            $summary['notCounted'] = count($rows) - $index;
+            break;
+        }
         $total = go2mylinkScanTotal((string) $row['shortCode'], $go2Options);
         if ($total['ok'] !== true) {
             // 🛑 Go2My.Link cannot answer: the rest are left for later.
@@ -574,6 +551,14 @@ function dynamicQrDrawPictureForOwner(int $callerUserId, string $uuid, string $f
         return dynamicQrOutcome(false, ['httpCode' => 400, 'errorCode' => 'INVALID_FORMAT', 'message' => 'Choose PNG, SVG or PDF for the picture.']);
     }
 
+    // 🚦 Round-eleven review, Low 5 (#190): at most
+    //    CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT new pictures an hour for one
+    //    member (each is drawn and stored on the server).
+    $drawnLastHour = dynamicQrPicturesDrawnLastHour($callerUserId);
+    if ($drawnLastHour !== null && $drawnLastHour >= CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT) {
+        return dynamicQrOutcome(false, ['httpCode' => 429, 'errorCode' => 'PICTURE_LIMIT_REACHED', 'message' => 'You have made ' . CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT . ' new pictures in the last hour, which is the most at a time. Your codes keep working, and the pictures you already made can still be downloaded. Please try again later.'], [], 600);
+    }
+
     if (dynamicQrRowIsSuspended($row)) {
         return dynamicQrOutcome(false, ['httpCode' => 409, 'errorCode' => 'REDIRECT_SUSPENDED', 'message' => 'This dynamic code has been suspended, so its picture cannot be made.']);
     }
@@ -590,6 +575,9 @@ function dynamicQrDrawPictureForOwner(int $callerUserId, string $uuid, string $f
 
     $drawn = dynamicQrDrawPicture($row, $customization);
     if ($drawn['success'] !== true) {
+        if (isset($drawn['busy']) && $drawn['busy'] === true) {
+            return dynamicQrOutcome(false, ['httpCode' => 429, 'errorCode' => 'DYNAMIC_LOCK_BUSY', 'message' => 'Another request for your account is being dealt with. Please try again in a moment.'], [], CUERCODE_DYNAMIC_LOCK_RETRY_AFTER_SECONDS);
+        }
         return dynamicQrOutcome(false, ['httpCode' => 500, 'errorCode' => 'GENERATION_FAILED', 'message' => 'The picture could not be made just now. Please try again.']);
     }
 
@@ -598,6 +586,37 @@ function dynamicQrDrawPictureForOwner(int $callerUserId, string $uuid, string $f
     }
 
     return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => 'The picture is ready. Download it below.'], ['picture_uuid' => (string) $drawn['uuid']], 0, $row);
+}
+
+/**
+ * 🔢 How many pictures of this member's dynamic codes were drawn in the last
+ *    hour (from the activity log's "dynamic_code_picture" entries, one per
+ *    picture), or null when it cannot be read (then the limit is not applied:
+ *    a picture is no danger to anyone, and drawing would fail too).
+ *
+ * @param int $userId
+ * @return int|null
+ */
+function dynamicQrPicturesDrawnLastHour(int $userId): ?int
+{
+    try {
+        $stmt = dbQuery(
+            "SELECT COUNT(*) AS `drawn` FROM `tblActivityLog` AS `a` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `a`.`entityID` "
+            . "WHERE `a`.`activityType` = 'dynamic_code_picture' AND `a`.`entityType` = 'redirect' AND `r`.`ownerUserID` = ? AND `a`.`createdAt` >= DATE_SUB(NOW(), INTERVAL 1 HOUR)",
+            'i',
+            [$userId]
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return (int) $row['drawn'];
 }
 
 // ==============================================================================
@@ -727,6 +746,9 @@ function dynamicQrMemberAction(int $userId, array $post, #[\SensitiveParameter] 
         if ($scans['problem'] === 'unreachable') {
             return $answer(false, 'The link service could not be reached, so ' . (int) $scans['notCounted'] . ' code(s) were not counted. Please try again in a few minutes.', '', 'LINK_SERVICE_UNREACHABLE');
         }
+        if ($scans['problem'] === 'slow') {
+            return $answer(true, 'The link service was slow, so ' . (int) $scans['notCounted'] . ' code(s) were not counted this time. Press "Update scan totals" again to count the rest.');
+        }
         if ($scans['counted'] === 0) {
             return $answer(true, 'The scan totals are up to date.');
         }
@@ -794,17 +816,6 @@ if (!defined('CUERCODE_ERASURE_SWITCH_OFF_BATCH')) {
 /** @var int Most codes switched off at once while the member waits for the deletion to finish (the rest go to the cron step). */
 if (!defined('CUERCODE_ERASURE_SWITCH_OFF_AT_ONCE')) {
     define('CUERCODE_ERASURE_SWITCH_OFF_AT_ONCE', 3);
-}
-
-/**
- * 🔎 Has upgrade 0011 (the deletion choice on each code) been applied?
- *
- * @param bool $forget
- * @return bool
- */
-function dynamicQrUpgrade0011Ready(bool $forget = false): bool
-{
-    return dynamicQrUpgradeColumnsReady('0011', ['ownerErasedAt', 'erasureChoice', 'erasureSwitchOffDueAt', 'erasureSwitchedOffAt'], $forget);
 }
 
 /**
@@ -880,6 +891,16 @@ function dynamicQrErasureDueAt(string $choice, int $now): ?string
  *     the destination in use is needed to forward scans;
  *   - every picture of these codes is set aside (nobody can download it now).
  *
+ * Due NOW, whatever the choice (round-eleven review, Low 4, #190): a code
+ * there is nothing to keep working for - one its owner had switched off
+ * (nobody can switch it on again), and one never made or still waiting for
+ * its first check (its waiting check is cancelled below) - so its
+ * destination is removed by the next switch-off step, as privacy notice
+ * section 7.2 says, instead of being kept for the chosen period.
+ * "Now" is the DATABASE's clock (UTC_TIMESTAMP(); Info 2): the switch-off
+ * step compares with that clock, so a web server whose clock runs ahead can
+ * no longer leave a "switch off now" code waiting.
+ *
  * @param int    $userId
  * @param string $choice A word from CUERCODE_ERASURE_DYNAMIC_CHOICES
  * @param int    $now    Unix time of the deletion
@@ -887,13 +908,20 @@ function dynamicQrErasureDueAt(string $choice, int $now): ?string
  */
 function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
 {
-    $due = dynamicQrErasureDueAt($choice, $now);
+    $due    = dynamicQrErasureDueAt($choice, $now);
+    $offNow = 0;
+    if (dynamicQrErasureChoiceFrom($choice) === CUERCODE_ERASURE_DYNAMIC_DEFAULT) {
+        $offNow = 1;
+    }
 
     $stmt = dbQuery(
-        'UPDATE `tblQRRedirects` SET `ownerErasedAt` = ?, `erasureChoice` = ?, `erasureSwitchOffDueAt` = ?, `previousDestinationURL` = NULL '
+        'UPDATE `tblQRRedirects` SET `ownerErasedAt` = ?, `erasureChoice` = ?, '
+        . "`erasureSwitchOffDueAt` = CASE WHEN ? = 1 OR (`isActive` = 0 AND `suspendedAt` IS NULL AND COALESCE(`disabledReason`, '') = 'owner') "
+        . "OR `syncState` NOT IN ('active', 'pending', 'unconfirmed') THEN UTC_TIMESTAMP() ELSE ? END, "
+        . '`previousDestinationURL` = NULL '
         . 'WHERE `ownerUserID` = ? AND `ownerErasedAt` IS NULL',
-        'sssi',
-        [gmdate('Y-m-d H:i:s', $now), $choice, $due, $userId]
+        'ssisi',
+        [gmdate('Y-m-d H:i:s', $now), $choice, $offNow, $due, $userId]
     );
     $marked = (int) $stmt->affected_rows;
     $stmt->close();
@@ -1101,7 +1129,7 @@ function dynamicQrApplyErasureSwitchOffLocked(int $redirectId, #[\SensitiveParam
  *    the site (CUERCODE_SITE_COPY, #181) and Go2My.Link is set up; codes that
  *    need no call are still switched off here.
  *
- * @param array<string, mixed> $options 'userId' (only this owner's codes), 'batch', 'stopAtFirstFailure' (bool),
+ * @param array<string, mixed> $options 'userId' (only this owner's codes), 'batch', 'stopAtFirstFailure' (bool), 'timeBudget' (seconds, #190),
  *                                      'go2mylink', 'server', 'commandLine' (tests)
  * @return array{ok: bool, skipped: string, looked: int, off: int, waiting: int, admin: int, failed: int, stuck: int}
  *         stuck: due codes left for the tidy step or an admin
@@ -1142,9 +1170,18 @@ function dynamicQrApplyErasureSwitchOffs(#[\SensitiveParameter] array $options =
     $movableSql = " AND (`suspendedAt` IS NOT NULL OR COALESCE(`disabledReason`, '') IN ('abuse', 'admin') OR (`syncState` <> 'pending' "
         . "AND NOT (`syncState` = 'unconfirmed' AND COALESCE(`lastSyncError`, '') NOT IN (" . $placeholders . '))))';
 
+    // 🔁 Round-eleven review, Low 2 (#190): codes never tried first, then the
+    //    ones tried longest ago (upgrade 0014), so codes Go2My.Link keeps
+    //    refusing can no longer hold up every code behind them.
+    $orderSql = ' ORDER BY `erasureSwitchOffDueAt`, `redirectID`';
+    $noteTries = dynamicQrUpgrade0014Ready();
+    if ($noteTries) {
+        $orderSql = ' ORDER BY `erasureSwitchOffTriedAt` IS NOT NULL, `erasureSwitchOffTriedAt`, `erasureSwitchOffDueAt`, `redirectID`';
+    }
+
     try {
         $stmt = dbQuery(
-            'SELECT `redirectID`, `ownerUserID` FROM `tblQRRedirects` WHERE ' . $dueSql . $movableSql . ' ORDER BY `erasureSwitchOffDueAt`, `redirectID` LIMIT ?',
+            'SELECT `redirectID`, `ownerUserID` FROM `tblQRRedirects` WHERE ' . $dueSql . $movableSql . $orderSql . ' LIMIT ?',
             $types . str_repeat('s', count($proved)) . 'i',
             array_merge($parameters, $proved, [$batch])
         );
@@ -1178,8 +1215,17 @@ function dynamicQrApplyErasureSwitchOffs(#[\SensitiveParameter] array $options =
     }
 
     $stopAtFirstFailure = (isset($options['stopAtFirstFailure']) && $options['stopAtFirstFailure'] === true);
+    // ⏱️ #190 Info 3: the deletion (the member is waiting) stops after a few
+    //    seconds of slow answers; the cron job does the rest.
+    $deadline = null;
+    if (isset($options['timeBudget']) && is_int($options['timeBudget']) && $options['timeBudget'] > 0) {
+        $deadline = microtime(true) + $options['timeBudget'];
+    }
 
     foreach ($rows as $row) {
+        if ($deadline !== null && $summary['looked'] > 0 && microtime(true) > $deadline) {
+            break;
+        }
         $summary['looked']++;
         $redirectId = (int) $row['redirectID'];
         $ownerId    = null;
@@ -1204,6 +1250,10 @@ function dynamicQrApplyErasureSwitchOffs(#[\SensitiveParameter] array $options =
             }
         }
 
+        if ($step['outcome'] !== 'off' && $step['outcome'] !== 'not_due' && $noteTries) {
+            dynamicQrNoteErasureTried($redirectId);
+        }
+
         if ($step['outcome'] === 'off') {
             $summary['off']++;
             if (function_exists('logActivity')) {
@@ -1222,6 +1272,37 @@ function dynamicQrApplyErasureSwitchOffs(#[\SensitiveParameter] array $options =
     }
 
     return $summary;
+}
+
+/**
+ * 🔎 Has upgrade 0014 (when switching off a deleted account's code was last
+ *    tried, #190 Low 2) been applied?
+ *
+ * @param bool $forget
+ * @return bool
+ */
+function dynamicQrUpgrade0014Ready(bool $forget = false): bool
+{
+    return dynamicQrUpgradeColumnsReady('0014', ['erasureSwitchOffTriedAt'], $forget);
+}
+
+/**
+ * 🔁 Note that switching one code off was tried and could not be done, so it
+ *    goes to the back of the line (#190 Low 2). Best effort.
+ *
+ * @param int $redirectId
+ * @return void
+ */
+function dynamicQrNoteErasureTried(int $redirectId): void
+{
+    try {
+        $stmt = dbQuery('UPDATE `tblQRRedirects` SET `erasureSwitchOffTriedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `erasureSwitchedOffAt` IS NULL', 'i', [$redirectId]);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'A try to switch off a code of a deleted account could not be noted', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+    }
 }
 
 /**
@@ -1249,7 +1330,8 @@ function dynamicQrApplyErasureSwitchOffLines(array $summary): array
             . (int) $summary['waiting'] . ' still waiting, ' . (int) $summary['admin'] . ' need an admin, ' . (int) $summary['failed'] . ' failed (tried again next run).';
     }
     if ($summary['stuck'] > 0) {
-        $lines[] = 'CueRCode deleted accounts: ' . (int) $summary['stuck'] . ' code(s) due to be switched off are waiting for the tidy step or an admin (see /admin/abuse/ and the daily email).';
+        // 🗣️ #190 Low 3: they are listed in the daily email (not on /admin/abuse/).
+        $lines[] = 'CueRCode deleted accounts: ' . (int) $summary['stuck'] . ' code(s) due to be switched off are waiting for the tidy step or an admin (each is listed in the daily dynamic-codes email, under "Codes of deleted accounts still to switch off").';
     }
 
     return $lines;
