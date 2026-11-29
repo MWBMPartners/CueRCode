@@ -57,10 +57,10 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0045](0045-personal-limit-is-a-raise-only.md) | 2026-11-28 | Owner: a personal limit only raises, and is ignored while payment is overdue | Current |
 | [0046](0046-abuse-reports-kept-twelve-months.md) | 2026-11-28 | Owner: abuse report details kept 12 months after being dealt with | Current |
 | [0047](0047-dynamic-codes-need-their-own-api-key-permission.md) | 2026-11-28 | Owner: dynamic codes need their own API key permission | Current; built in 2d6c5d0, b16f6db |
-| [0048](0048-automatic-suspension-needs-the-human-check.md) | 2026-11-29 | Owner: dynamic codes and automatic suspension need the human check on | Current; built in 27291a1 (published test keys refused and never counted, #186) |
-| [0049](0049-refuse-known-short-link-services.md) | 2026-11-29 | Owner: refuse destinations on known short-link services (editable list) | Current; built in a5f06a1, 0327858 (more entries: upgrade 0012, #186) |
+| [0048](0048-automatic-suspension-needs-the-human-check.md) | 2026-11-29 | Owner: dynamic codes and automatic suspension need the human check on | Current; built in 27291a1, 0585ca5 (published test keys refused and never counted, #186) |
+| [0049](0049-refuse-known-short-link-services.md) | 2026-11-29 | Owner: refuse destinations on known short-link services (editable list) | Current; built in a5f06a1, 0327858, 0585ca5 (more entries and the "any country" form: upgrade 0012, #186) |
 | [0050](0050-account-deletion-member-chooses-what-happens-to-dynamic-codes.md) | 2026-11-29 | Owner: deleting an account, the member chooses what happens to dynamic codes (off by default; keep 30/90 days, 1 year, for ever) | Current |
-| [0051](0051-reports-about-unknown-codes-cleared-after-90-days.md) | 2026-11-29 | Owner: reports about unknown codes lose personal details after 90 days | Current |
-| [0052](0052-daily-link-check-cap-queues-the-rest.md) | 2026-11-29 | Owner: daily link-check cap (3,000, admin-adjustable); over the cap, queue and check later | Current |
-| [0053](0053-trusted-members-links-go-live-before-the-queued-check.md) | 2026-11-29 | Owner: trusted members' links go live before a queued check; 3 failures pause trust | Current |
+| [0051](0051-reports-about-unknown-codes-cleared-after-90-days.md) | 2026-11-29 | Owner: reports about unknown codes lose personal details after 90 days | Current; built in 0a89314 |
+| [0052](0052-daily-link-check-cap-queues-the-rest.md) | 2026-11-29 | Owner: daily link-check cap (3,000, admin-adjustable); over the cap, queue and check later | Current; built in 0a89314 |
+| [0053](0053-trusted-members-links-go-live-before-the-queued-check.md) | 2026-11-29 | Owner: trusted members' links go live before a queued check; 3 failures pause trust | Current; built in 0a89314 (automatic trust: #187) |
 | [0054](0054-generator-dynamic-codes-use-the-chosen-style.md) | 2026-11-29 | Owner: a dynamic code made on the generator page uses the chosen style | Current; not yet built |
