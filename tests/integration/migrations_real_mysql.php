@@ -573,6 +573,7 @@ function itLaterUpgrades(): array
         '0014_erasure_switch_off_retry_order' => ['steps' => 1, 'redirectPieces' => ['erasureSwitchOffTriedAt'], 'tables' => []],
         '0015_dynamic_code_style'             => ['steps' => 1, 'redirectPieces' => ['styleJSON'], 'tables' => []],
         '0016_link_check_member_allowance'    => ['steps' => 2, 'redirectPieces' => [], 'tables' => ['tblLinkCheckMemberUsage', 'tblLinkCheckCodeChanges']],
+        '0017_dynamic_code_undo_and_cooling_off' => ['steps' => 2, 'redirectPieces' => [], 'tables' => ['tblDynamicCodeChangeHistory', 'tblDynamicCodeCoolingOff']],
     ];
 }
 

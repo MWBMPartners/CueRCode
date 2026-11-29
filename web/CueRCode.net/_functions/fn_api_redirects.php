@@ -1383,10 +1383,11 @@ function dynamicQrTakedownAfterOwnerRace(int $redirectId, #[\SensitiveParameter]
  *   Until it passes, the code keeps its current destination (or stays off).
  *
  * @param array<string, mixed>      $row
- * @param array<string, mixed>|null $waiting linkCheckWaitingFor()'s entry for this code, or null
+ * @param array<string, mixed>|null $waiting     linkCheckWaitingFor()'s entry for this code, or null
+ * @param string|null               $lockedUntil Decision 0059: the end of its cooling-off (UTC), or null
  * @return array<string, mixed>
  */
-function dynamicQrPublicView(array $row, ?array $waiting = null): array
+function dynamicQrPublicView(array $row, ?array $waiting = null, ?string $lockedUntil = null): array
 {
     $syncState = (string) $row['syncState'];
 
@@ -1448,6 +1449,8 @@ function dynamicQrPublicView(array $row, ?array $waiting = null): array
         'created_at'               => (string) $row['createdAt'],
         'updated_at'               => (string) $row['updatedAt'],
         'pending_check'            => $pendingCheck,
+        // 🧊 Decision 0059: until when (UTC) the code is in a cooling-off, or null.
+        'changes_locked_until'     => $lockedUntil,
     ];
 }
 
@@ -1471,7 +1474,17 @@ function dynamicQrPublicViewWithQueue(array $row): array
         $entry = $waiting[(int) $row['redirectID']];
     }
 
-    return dynamicQrPublicView($row, $entry);
+    // 🧊 Decision 0059: and its cooling-off, if it has one now.
+    if (!function_exists('dynamicQrCoolingOffUntil')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_changes.php';
+    }
+    $locked = dynamicQrCoolingOffUntil([(int) $row['redirectID']]);
+    $until  = null;
+    if (isset($locked[(int) $row['redirectID']])) {
+        $until = $locked[(int) $row['redirectID']];
+    }
+
+    return dynamicQrPublicView($row, $entry, $until);
 }
 
 // ==============================================================================
@@ -2125,18 +2138,37 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
         }
     }
 
-    // ✏️ #193 M2: each code's address may be changed only so many times a
-    //    day (a Global Admin setting), counted BEFORE the check, so changing
-    //    an address back and forth cannot use up the day's checks. The queue
-    //    job applying a change that already waited is not counted again.
-    if ($plan['destinationChanged'] === true && $replacesWaiting) {
-        if (!function_exists('linkCheckCountAddressChange')) {
+    // ↩️ Decision 0059 (#193): a code in a cooling-off cannot be changed (it
+    //    can still be switched off), and an undo - back to an address used
+    //    in the last 24 hours, or switched on again soon after being
+    //    switched off - is allowed once a day. Only a member's own change
+    //    is limited: the queue job applying a change that already waited was
+    //    counted when it was asked for.
+    $undo = false;
+    if ($replacesWaiting) {
+        if (!function_exists('dynamicQrChangeLimitCheck')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_changes.php';
+        }
+        $limits = dynamicQrChangeLimitCheck($row, $plan);
+        if ($limits['ok'] !== true) {
+            return dynamicQrOutcome(false, $limits, [], (int) $limits['retryAfter']);
+        }
+        $undo = ($limits['undo'] === true);
+    }
+
+    // ✏️ #193 M2, decision 0059: each code may be changed only so many
+    //    times a day (a new address or a switch-on; a Global Admin setting),
+    //    counted BEFORE the check, so changing it back and forth cannot use
+    //    up the day's checks. Switching off is never limited.
+    $switchesOn = ($plan['activeChanged'] === true && $plan['newActive'] === true);
+    if (($plan['destinationChanged'] === true || $switchesOn) && $replacesWaiting) {
+        if (!function_exists('linkCheckCountCodeChange')) {
             require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
         }
-        $counted = linkCheckCountAddressChange($redirectId);
+        $counted = linkCheckCountCodeChange($redirectId);
         if ($counted === 'limit') {
-            $perDay = (int) linkCheckSettings()['addressChangesPerDay'];
-            return dynamicQrOutcome(false, ['httpCode' => 429, 'errorCode' => 'ADDRESS_CHANGES_LIMIT_REACHED', 'message' => 'The address of this code has been changed ' . $perDay . ' time(s) today, the most allowed in one day. You can change it again after midnight (UTC). Nothing was changed; switching the code off still works.'], [], dynamicQrSecondsToUtcMidnight());
+            $perDay = (int) linkCheckSettings()['changesPerDay'];
+            return dynamicQrOutcome(false, ['httpCode' => 429, 'errorCode' => 'DAILY_CHANGES_LIMIT_REACHED', 'message' => 'This code has been changed ' . $perDay . ' time(s) today (a new destination, or switching it on), the most allowed in one day. You can change it again after midnight (UTC). Nothing was changed; switching the code off still works.'], [], dynamicQrSecondsToUtcMidnight());
         }
         if ($counted !== 'ok') {
             return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'SERVICE_UNAVAILABLE', 'message' => 'The change could not be counted just now, so it was not made. Please try again later.']);
@@ -2164,7 +2196,7 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
             }
             $makesLive = ($plan['remoteTarget'] !== null && $plan['remoteTarget'] === $plan['checkDestination']);
             if (!$makesLive || $safety['reason'] === 'member_allowance' || !linkTrustMayGoLiveFirst($callerUserId)) {
-                return dynamicQrQueueChangeForCheck($callerUserId, $redirectId, $plan, $body, (string) $safety['reason'], $go2Options, $options);
+                return dynamicQrQueueChangeForCheck($callerUserId, $redirectId, $plan, $body, (string) $safety['reason'], $go2Options, $options, $undo);
             }
             $liveFirst = true;
         } elseif ($safety['allowed'] !== true) {
@@ -2315,6 +2347,15 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
         $checkNote = ' ' . CUERCODE_DYNAMIC_REPLACED_WAITING_NOTE;
     }
 
+    // ↩️ Decision 0059: the member's change goes into the code's history
+    //    (an undo may start a cooling-off, which the member is told about).
+    if ($replacesWaiting) {
+        $coolingNote = dynamicQrRecordMemberChange($row, $plan, $undo);
+        if ($coolingNote !== '') {
+            $checkNote .= ' ' . $coolingNote;
+        }
+    }
+
     // 🤝 #185: a trusted member's destination went live before its check:
     //    the check waits in the queue.
     if ($liveFirst) {
@@ -2377,8 +2418,11 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
  * @param array<string, mixed> $options
  * @return array Outcome
  */
-function dynamicQrQueueChangeForCheck(int $callerUserId, int $redirectId, array $plan, array $body, string $reason, #[\SensitiveParameter] array $go2Options, #[\SensitiveParameter] array $options): array
+function dynamicQrQueueChangeForCheck(int $callerUserId, int $redirectId, array $plan, array $body, string $reason, #[\SensitiveParameter] array $go2Options, #[\SensitiveParameter] array $options, bool $undo = false): array
 {
+    // 📸 The code as it was, for the change history (decision 0059).
+    $before = fetchRedirectRowById($redirectId);
+
     $wantActive = null;
     if (array_key_exists('active', $body) && is_bool($body['active'])) {
         $wantActive = $body['active'];
@@ -2406,13 +2450,29 @@ function dynamicQrQueueChangeForCheck(int $callerUserId, int $redirectId, array 
         return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'SERVICE_UNAVAILABLE', 'message' => 'The change could not be saved to wait for its link-safety check. Nothing else was changed. Please try again later.']);
     }
 
+    // ↩️ Decision 0059: the waiting change is counted now, as asked for (the
+    //    switch-off part above was recorded by its own change); it is not
+    //    counted again when the queue job applies it.
+    $coolingNote = '';
+    if ($before !== null) {
+        if (!function_exists('dynamicQrRecordMemberChange')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_changes.php';
+        }
+        $recordPlan = $plan;
+        $recordPlan['activeChanged'] = ($plan['activeChanged'] === true && $plan['newActive'] === true);
+        $coolingNote = dynamicQrRecordMemberChange($before, $recordPlan, $undo);
+        if ($coolingNote !== '') {
+            $coolingNote = ' ' . $coolingNote;
+        }
+    }
+
     if (function_exists('logActivity')) {
         logActivity('redirect_change_waiting_check', 'Dynamic code change waiting for its link-safety check', 'redirect', $redirectId, ['occasion' => $occasion, 'newDestination' => (string) $plan['checkDestination'], 'wantActive' => $wantActive, 'reason' => $reason]);
     }
 
     $fresh = fetchRedirectRowById($redirectId);
 
-    return dynamicQrOutcome(true, ['httpCode' => 202, 'errorCode' => '', 'message' => linkCheckQueuedMessage($occasion, $reason)], ['queued' => true], 0, $fresh);
+    return dynamicQrOutcome(true, ['httpCode' => 202, 'errorCode' => '', 'message' => linkCheckQueuedMessage($occasion, $reason) . $coolingNote], ['queued' => true], 0, $fresh);
 }
 
 // ==============================================================================

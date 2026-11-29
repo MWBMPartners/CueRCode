@@ -644,7 +644,11 @@ dqSetting('site_url', 'https://cuercode.net');
 dqSetting('dynamic_redirect_base_url', 'https://QRmy.Link');
 // ✏️ #193 M2: this script changes one code's address many times on purpose;
 //    the per-code daily limit (10 by default) is proved in link_checks_real_mysql.php.
-dqExec("INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settingType`, `isSensitive`, `isEditable`, `description`) VALUES ('link_safety', 'dynamic_code_address_changes_per_day', '1000', 'integer', 0, 1, 'integration test') ON DUPLICATE KEY UPDATE `settingValue` = '1000'");
+//    The same for decision 0059's undo limits (section U of link_checks_real_mysql.php)
+//    and decision 0057's daily allowance of checks (section R there).
+foreach (['dynamic_code_changes_per_day', 'dynamic_code_undos_per_day', 'dynamic_code_undos_before_cooling_off', 'link_check_allowance_member_per_day'] as $dqLimitKey) {
+    dqExec("INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settingType`, `isSensitive`, `isEditable`, `description`) VALUES ('link_safety', ?, '100', 'integer', 0, 1, 'integration test') ON DUPLICATE KEY UPDATE `settingValue` = '100'", 's', [$dqLimitKey]);
+}
 clearConfigCache();
 
 $dqAmy     = dqUser('amy');

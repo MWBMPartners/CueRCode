@@ -175,7 +175,7 @@ assertEquals([], $emptyExport['dynamic_qr_codes'], '#188 collectAccountExportDat
 $adMember = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php');
 $adExportFn = substr($adMember, (int) strpos($adMember, 'function dynamicQrMemberExportCodes('), 4000);
 assertContains("WHERE `ownerUserID` = ? ORDER BY", $adExportFn, '#188: the export of dynamic codes is scoped to the member\'s own codes only');
-assertContains('dynamicQrPublicView($row, $entry)', $adExportFn, '#188: each code is shown exactly as the API shows it to its owner (one view, no extra internal fields)');
+assertContains('dynamicQrPublicView($row, $entry, $until)', $adExportFn, '#188: each code is shown exactly as the API shows it to its owner (one view, no extra internal fields)');
 foreach (['suspensionNote', 'tblAbuseReports', 'reporterEmail', 'lastSyncError'] as $adNever) {
     assertFalse(str_contains($adExportFn, $adNever), '#188: the export of dynamic codes never reads ' . $adNever);
 }

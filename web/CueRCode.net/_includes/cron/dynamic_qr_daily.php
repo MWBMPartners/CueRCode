@@ -25,7 +25,8 @@
  *      sooner than the window a member's failed links are counted over,
  *      decision 0053), and today's use of the daily cap is reported (#185).
  *      The per-member and per-code daily counts of earlier days (#193) are
- *      deleted (only today's is ever read).
+ *      deleted (only today's is ever read), and so is each code's change
+ *      history older than the undo limits look back over (decision 0059).
  *      The re-check uses only its own share of the daily cap (decision 0052);
  *      when that is used up it stops, and the codes left are first the next day.
  *   3. The comparison with Go2My.Link (WP4g, #170, lead choice L5): every
@@ -183,6 +184,12 @@ if ($dailyPurged === null) {
 $dailyCountsPurged = linkCheckPurgeOldCounts();
 if ($dailyCountsPurged === null) {
     $dailyProblems[] = 'Daily link-check counts: the old ones could not be deleted (database problem, see the error log).';
+    $dailyExit = 3;
+}
+// 🧹 Decision 0059: dynamic codes' change history older than any limit looks back.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php';
+if (dynamicQrPurgeOldChangeHistory() === null) {
+    $dailyProblems[] = 'Dynamic-code change history: the old rows could not be deleted (database problem, see the error log).';
     $dailyExit = 3;
 }
 // 🔢 #185: today's use of the daily cap and what is waiting, for the cron output.

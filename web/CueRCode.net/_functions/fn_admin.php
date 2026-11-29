@@ -589,6 +589,8 @@ function adminAuditActionNames(): array
         // 🤝 #185, decision 0053: a Global Admin grants or removes a member's
         //    trust; the system pauses it after too many failed links.
         'link_trust.update', 'link_trust.pause',
+        // 🧊 Decision 0059 (#193): a Global Admin ends a code's cooling-off early.
+        'dynamic_code.cooling_off_end',
         'plan.create', 'plan.update', 'plan.update_reduction', 'plan.new_version', 'plan.retire', 'plan.restore', 'plan.delete',
         'price.create', 'price.update', 'price.retire', 'price.delete',
         'entitlement.update', 'apikeys.resync',

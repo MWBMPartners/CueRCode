@@ -50,6 +50,10 @@
  *      the queue: the run moves on, and it goes to the back next time
  *   T  #193 L2: a trusted member's "live and waiting" limit holds when their
  *      new codes arrive at the same moment (separate processes)
+ *   U  decision 0059: one undo a code a day; the third undo within 30 days
+ *      starts a 7-day cooling-off (switch-off, suspension, lift and deletion
+ *      still act; a Global Admin can end it early); a queued undo counts;
+ *      undos at the same moment are counted one at a time
  *
  * Nothing is sent to Google, Go2My.Link or anywhere else: scripted stand-ins
  * answer in-process.
@@ -233,7 +237,7 @@ $lcArguments = array_slice($argv, 1);
 // 👶 CHILD modes: count checks at the same moment (B), run the queue job (G),
 //    render a page (M)
 // ==============================================================================
-if (isset($lcArguments[0]) && in_array($lcArguments[0], ['--reserve', '--queue', '--render', '--create'], true)) {
+if (isset($lcArguments[0]) && in_array($lcArguments[0], ['--reserve', '--queue', '--render', '--create', '--change'], true)) {
     if (!isset($lcArguments[1], $lcArguments[2], $lcArguments[3]) || preg_match('/^cuercode_it_[a-z0-9_]+$/', $lcArguments[1]) !== 1) {
         exit(9);
     }
@@ -279,6 +283,19 @@ if (isset($lcArguments[0]) && in_array($lcArguments[0], ['--reserve', '--queue',
         }
         $lcMade = createDynamicRedirectForOwner((int) ($lcArguments[4] ?? 0), 'https://example.com/t-race-' . bin2hex(random_bytes(4)), lcOptions());
         echo json_encode(['http' => (int) $lcMade['httpCode'], 'ok' => $lcMade['ok']]);
+        exit(0);
+    }
+    if ($lcArguments[0] === '--change') {
+        // 🏃 Decision 0059: one member's change of one code, all children at
+        //    the same moment.
+        $lcGo = (float) $lcArguments[3];
+        while (microtime(true) < $lcGo) {
+            usleep(1000);
+        }
+        // 🎭 This child's stand-in Go2My.Link knows the code (made by the parent).
+        $GLOBALS['lcGo2']['links'][strtolower((string) ($lcArguments[7] ?? ''))] = ['code' => (string) ($lcArguments[7] ?? ''), 'destination' => (string) ($lcArguments[8] ?? '')];
+        $lcChanged = dynamicQrChangeForOwner((int) ($lcArguments[4] ?? 0), (string) ($lcArguments[5] ?? ''), ['destination_url' => (string) ($lcArguments[6] ?? '')], lcOptions());
+        echo json_encode(['http' => (int) $lcChanged['httpCode'], 'code' => (string) $lcChanged['errorCode']]);
         exit(0);
     }
     if ($lcArguments[0] === '--reserve') {
@@ -361,6 +378,7 @@ require_once $lcSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
 require_once $lcSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_migrations.php';
 require_once $lcSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
 require_once $lcSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+require_once $lcSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_changes.php';
 restore_error_handler();
 ini_set('display_errors', 'stderr');
 set_exception_handler(static function (\Throwable $lcError): void {
@@ -554,6 +572,41 @@ function lcChildren(string $lcMode, int $lcCount, string $lcDbName, string $lcKe
     for ($lcI = 0; $lcI < $lcCount; $lcI++) {
         $lcPipes = [];
         $lcProc = proc_open(array_merge([PHP_BINARY, __FILE__, $lcMode, $lcDbName, $lcKey, $lcGo], $lcExtra), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $lcPipes, null, getenv());
+        fclose($lcPipes[0]);
+        $lcProcs[] = [$lcProc, $lcPipes];
+    }
+    $lcOut = [];
+    foreach ($lcProcs as $lcProcPair) {
+        $lcText = (string) stream_get_contents($lcProcPair[1][1]);
+        $lcErr  = (string) stream_get_contents($lcProcPair[1][2]);
+        fclose($lcProcPair[1][1]);
+        fclose($lcProcPair[1][2]);
+        proc_close($lcProcPair[0]);
+        $lcDecoded = json_decode(trim($lcText), true);
+        if (!is_array($lcDecoded)) {
+            $lcDecoded = ['error' => substr($lcText . $lcErr, 0, 300)];
+        }
+        $lcOut[] = $lcDecoded;
+    }
+    return $lcOut;
+}
+
+/**
+ * 👶 Start one --change child per argument list, ALL released at the same
+ *    moment (unlike two lcChildren() calls one after the other).
+ *
+ * @param array<int, array<int, string>> $lcArgumentLists
+ * @param string                         $lcDbName
+ * @param string                         $lcKey
+ * @return array<int, array<string, mixed>>
+ */
+function lcChildrenMixed(array $lcArgumentLists, string $lcDbName, string $lcKey): array
+{
+    $lcGo = (string) (microtime(true) + 1.5);
+    $lcProcs = [];
+    foreach ($lcArgumentLists as $lcExtra) {
+        $lcPipes = [];
+        $lcProc = proc_open(array_merge([PHP_BINARY, __FILE__, '--change', $lcDbName, $lcKey, $lcGo], $lcExtra), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $lcPipes, null, getenv());
         fclose($lcPipes[0]);
         $lcProcs[] = [$lcProc, $lcPipes];
     }
@@ -1078,7 +1131,7 @@ echo PHP_EOL . 'R. One member cannot use up the shared daily checks (#193 M2)' .
 lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
 lcSetting('link_check_allowance_member_per_day', '5');
 lcSetting('link_check_queue_reserve_percent', '20');
-lcSetting('dynamic_code_address_changes_per_day', '4');
+lcSetting('dynamic_code_changes_per_day', '4');
 $lcRex = lcUser('rex');
 $lcUma = lcUser('uma');
 lcSetUsage(0, 0);
@@ -1087,15 +1140,13 @@ $lcR1 = (int) createDynamicRedirectForOwner($lcRex, 'https://example.com/r-0', l
 $lcR1Uuid = (string) lcCode($lcR1)['redirectUUID'];
 $lcFlips = [];
 for ($lcI = 1; $lcI <= 6; $lcI++) {
-    $lcTarget = 'https://example.com/r-' . ($lcI % 2);
-    if ($lcI === 6) {
-        $lcTarget = 'https://example.com/r-other';
-    }
-    $lcFlip = dynamicQrChangeForOwner($lcRex, $lcR1Uuid, ['destination_url' => $lcTarget], lcOptions());
+    // 🔀 A new address each time (going back to an earlier one is an
+    //    "undo", limited separately by decision 0059: section U).
+    $lcFlip = dynamicQrChangeForOwner($lcRex, $lcR1Uuid, ['destination_url' => 'https://example.com/r-' . $lcI], lcOptions());
     $lcFlips[] = (int) $lcFlip['httpCode'] . ':' . (string) $lcFlip['errorCode'];
 }
-lcCheck(array_slice($lcFlips, 0, 4) === ['200:', '200:', '200:', '200:'] && $lcFlips[4] === '429:ADDRESS_CHANGES_LIMIT_REACHED' && $lcFlips[5] === '429:ADDRESS_CHANGES_LIMIT_REACHED', 'flipping one code\'s address: 4 changes a day are made, then each is refused (429, the per-code daily limit) (' . implode(' ', $lcFlips) . ')');
-lcCheck(str_contains((string) $lcFlip['message'], 'address of this code') && lcUsage()['newChecks'] === 5, '...in plain words, and the refused ones use no check (5 used: the code and its 4 changes)');
+lcCheck(array_slice($lcFlips, 0, 4) === ['200:', '200:', '200:', '200:'] && $lcFlips[4] === '429:DAILY_CHANGES_LIMIT_REACHED' && $lcFlips[5] === '429:DAILY_CHANGES_LIMIT_REACHED', 'changing one code\'s address over and over: 4 changes a day are made, then each is refused (429, the per-code daily limit) (' . implode(' ', $lcFlips) . ')');
+lcCheck(str_contains((string) $lcFlip['message'], 'This code has been changed 4 time(s) today') && lcUsage()['newChecks'] === 5, '...in plain words, and the refused ones use no check (5 used: the code and its 4 changes)');
 $lcOut = createDynamicRedirectForOwner($lcRex, 'https://example.com/r-second', lcOptions());
 $lcR2 = (int) $lcOut['row']['redirectID'];
 lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202 && lcCode($lcR2)['syncState'] === 'unlinked' && str_contains($lcOut['message'], 'your account'), 'his 6th check of the day is past his own daily allowance (5): his new code waits, and he is told it is his account\'s checks that are used up');
@@ -1116,7 +1167,7 @@ linkCheckProcessQueue(lcOptions());
 lcCheck(lcCode($lcR2)['syncState'] === 'active', 'the next day his waiting code is checked and made');
 $lcOut = dynamicQrChangeForOwner($lcRex, $lcR1Uuid, ['destination_url' => 'https://example.com/r-next-day'], lcOptions());
 lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200, '...and his code\'s address can be changed again');
-lcSetting('dynamic_code_address_changes_per_day', '10');
+lcSetting('dynamic_code_changes_per_day', '10');
 
 // 👤 Decision 0057: a TRUSTED member has their own, larger allowance; past it
 //    their links wait too (the lead's reading, reported as an open point).
@@ -1199,6 +1250,108 @@ $lcLive = (int) lcRows("SELECT COUNT(*) AS `c` FROM `tblLinkCheckQueue` AS `q` I
 $lcMadeLive = (int) lcRows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `syncState` <> 'unlinked'", 'i', [$lcTed])[0]['c'];
 lcCheck($lcLive === 2 && $lcMadeLive === 2 && $lcHttp === [200, 200, 202, 202, 202, 202], '6 new codes of a trusted member at the SAME moment (separate processes), limit 2: exactly 2 go live before their check, 4 wait (' . json_encode($lcRaced) . '; live and waiting: ' . $lcLive . ')');
 lcSetting('link_trust_waiting_max', '20');
+
+// ==============================================================================
+// U. Decision 0059: changing a code back and forth, and the cooling-off
+// ==============================================================================
+echo PHP_EOL . 'U. Undos and the cooling-off (decision 0059)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+$lcUrsula = lcUser('ursula');
+$lcUrsulaEmail = 'lc-ursula@lc.cuercode.invalid';
+lcSetUsage(0, 0);
+$lcU1 = (int) createDynamicRedirectForOwner($lcUrsula, 'https://example.com/u-a', lcOptions())['row']['redirectID'];
+$lcU1Row = lcCode($lcU1);
+$lcU1Uuid = (string) $lcU1Row['redirectUUID'];
+$lcChange = static function (array $lcBody) use ($lcUrsula, $lcU1Uuid): array {
+    return dynamicQrChangeForOwner($lcUrsula, $lcU1Uuid, $lcBody, lcOptions());
+};
+$lcYesterday = static function (int $lcCode): void {
+    // 🕰️ "The next day": every change of this code moves to the last second of
+    //    yesterday (UTC) - still within the last 24 hours, but not today.
+    lcExec('UPDATE `tblDynamicCodeChangeHistory` SET `changedAt` = DATE_SUB(UTC_DATE(), INTERVAL 1 SECOND) WHERE `redirectID` = ?', 'i', [$lcCode]);
+};
+$lcOut = $lcChange(['destination_url' => 'https://example.com/u-b']);
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200, 'a change to a NEW address is not an undo: made');
+$lcOut = $lcChange(['destination_url' => 'https://example.com/u-a']);
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && lcRemote($lcU1Row) === 'https://example.com/u-a', 'going back to the address it used a moment ago is an undo: the first today is made');
+$lcOut = $lcChange(['destination_url' => 'https://example.com/u-b']);
+lcCheck(!$lcOut['ok'] && (int) $lcOut['httpCode'] === 429 && $lcOut['errorCode'] === 'UNDO_LIMIT_REACHED' && lcRemote($lcU1Row) === 'https://example.com/u-a' && str_contains($lcOut['message'], 'after midnight (UTC)') && (int) $lcOut['retryAfter'] > 0, 'a SECOND undo the same day is refused (429 UNDO_LIMIT_REACHED, "after midnight (UTC)", Retry-After), nothing changed');
+$lcOut = $lcChange(['active' => false]);
+lcCheck($lcOut['ok'] && (int) lcCode($lcU1)['isActive'] === 0, 'switching off is never limited');
+$lcOut = $lcChange(['active' => true]);
+lcCheck(!$lcOut['ok'] && $lcOut['errorCode'] === 'UNDO_LIMIT_REACHED' && (int) lcCode($lcU1)['isActive'] === 0, 'switching it on again soon after is an undo too: refused today');
+$lcYesterday($lcU1);
+$lcOut = $lcChange(['active' => true]);
+lcCheck($lcOut['ok'] && (int) lcCode($lcU1)['isActive'] === 1 && !str_contains($lcOut['message'], 'cooling-off'), 'the next day: switched on again (undo 2 of 3 within 30 days)');
+$lcYesterday($lcU1);
+$lcMailBefore = lcLastEmailId();
+$lcOut = $lcChange(['destination_url' => 'https://example.com/u-b']);
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && lcRemote($lcU1Row) === 'https://example.com/u-b' && str_contains($lcOut['message'], '7-day cooling-off') && str_contains($lcOut['message'], 'You can still switch it off'), 'the next day, the THIRD undo within 30 days is made, and the member is told in plain words that a 7-day cooling-off has started');
+lcCheck(count(array_filter(lcEmails($lcUrsulaEmail, $lcMailBefore), static function (array $lcMail): bool {
+    return str_contains((string) $lcMail['subject'], 'cooling-off');
+})) === 1, '...and emailed');
+$lcUntil = (string) lcRows('SELECT `lockedUntil` FROM `tblDynamicCodeCoolingOff` WHERE `redirectID` = ?', 'i', [$lcU1])[0]['lockedUntil'];
+lcCheck((int) lcRows('SELECT TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(), ?) AS `h`', 's', [$lcUntil])[0]['h'] >= 167, 'the cooling-off lasts 7 days (until ' . $lcUntil . ' UTC)');
+$lcOut = $lcChange(['destination_url' => 'https://example.com/u-new']);
+lcCheck(!$lcOut['ok'] && (int) $lcOut['httpCode'] === 409 && $lcOut['errorCode'] === 'CODE_COOLING_OFF' && str_contains($lcOut['message'], dynamicQrCoolingOffText($lcUntil)) && lcRemote($lcU1Row) === 'https://example.com/u-b', 'in the cooling-off a new destination is refused (409 CODE_COOLING_OFF, saying until when); the code keeps working as it is');
+lcCheck(dynamicQrPublicViewWithQueue(fetchRedirectRowById($lcU1))['changes_locked_until'] === $lcUntil, '...the API shows changes_locked_until');
+$lcOut = $lcChange(['active' => false]);
+lcCheck($lcOut['ok'] && (int) lcCode($lcU1)['isActive'] === 0, '...switching it OFF still works (the safe direction)');
+$lcOut = $lcChange(['active' => true]);
+lcCheck(!$lcOut['ok'] && $lcOut['errorCode'] === 'CODE_COOLING_OFF', '...but switching it on is refused until it ends');
+$lcUrsulaToken = bin2hex(random_bytes(32));
+lcExec('INSERT INTO `tblUserSessions` (`sessionID`, `userID`, `expiresAt`) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))', 'si', [$lcUrsulaToken, $lcUrsula]);
+$lcPage = $lcRender(['page' => 'account/dynamic-codes', 'userID' => $lcUrsula, 'token' => $lcUrsulaToken, 'method' => 'GET', 'get' => [], 'post' => [], 'reauth' => false, 'csrf' => $lcCsrf]);
+$lcCard = substr($lcPage, (int) strpos($lcPage, 'id="code-' . $lcU1Uuid . '"'), 9000);
+lcCheck(str_contains($lcCard, 'Cooling-off until ' . dynamicQrCoolingOffText($lcUntil)) && str_contains($lcCard, 'You can still switch it off') && !str_contains($lcCard, 'name="destination_url"') && !str_contains($lcCard, 'value="switch_on"') && !str_contains($lcPage, 'Fatal'), 'My dynamic codes: the code shows "Cooling-off until ..." in plain words, with no destination form and no switch-on button');
+$lcPage = $lcRender(array_merge($lcAdminReq, ['get' => []]));
+lcCheck(str_contains($lcPage, 'Codes in a cooling-off') && str_contains($lcPage, (string) $lcU1Row['shortCode']) && str_contains($lcPage, 'End the cooling-off') && !str_contains($lcPage, 'Fatal') && !str_contains($lcPage, 'Warning:'), '/admin/trust/ lists the code in its cooling-off, with "End the cooling-off"');
+$lcSusp = dynamicQrSuspend($lcU1, ['type' => 'admin', 'admin' => $lcAdminRow], 'Admin test: suspended during a cooling-off', lcOptions(['notify' => false]));
+lcCheck($lcSusp['ok'] && lcCode($lcU1)['suspendedAt'] !== null, 'an admin suspension still acts during a cooling-off');
+$lcLift = dynamicQrRestore($lcU1, $lcAdminRow, 'Test: lifted during a cooling-off', lcOptions(['seenReportID' => 0]));
+lcCheck($lcLift['ok'] && lcCode($lcU1)['suspendedAt'] === null, '...and so does a lift');
+lcCheck(adminDynamicCodeEndCoolingOff($lcNotAdmin, $lcU1, 'I say so')['ok'] === false && adminDynamicCodeEndCoolingOff($lcAdminRow, $lcU1, ' ')['ok'] === false, 'only a Global Admin, with a reason, can end a cooling-off early');
+$lcEnded = adminDynamicCodeEndCoolingOff($lcAdminRow, $lcU1, 'Test: the member explained a printing mistake');
+$lcAuditU = lcRows("SELECT `actorUserID`, `reason` FROM `tblAdminAuditLog` WHERE `action` = 'dynamic_code.cooling_off_end' AND `entityKey` = ?", 's', [$lcU1Uuid]);
+lcCheck($lcEnded['ok'] && count($lcAuditU) === 1 && (int) $lcAuditU[0]['actorUserID'] === $lcAdmin && dynamicQrCoolingOffUntil([$lcU1]) === [], 'a Global Admin ends it early: saved and in the admin change log with the reason');
+$lcOut = $lcChange(['destination_url' => 'https://example.com/u-after']);
+lcCheck($lcOut['ok'] && lcCode($lcU1)['destinationURL'] === 'https://example.com/u-after', '...and the member can change the code again (today\'s one undo is still used, so switching it straight back on would wait until tomorrow)');
+
+// ⏳ An undo that has to wait for its check is counted when it is asked for.
+lcSetUsage(0, 0);
+$lcU2 = (int) createDynamicRedirectForOwner($lcUrsula, 'https://example.com/u2-a', lcOptions())['row']['redirectID'];
+$lcU2Uuid = (string) lcCode($lcU2)['redirectUUID'];
+dynamicQrChangeForOwner($lcUrsula, $lcU2Uuid, ['destination_url' => 'https://example.com/u2-b'], lcOptions());
+lcSetUsage(10, 0);
+$lcOut = dynamicQrChangeForOwner($lcUrsula, $lcU2Uuid, ['destination_url' => 'https://example.com/u2-a'], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202, 'an undo that must wait for its check is accepted (202)...');
+dynamicQrChangeForOwner($lcUrsula, $lcU2Uuid, ['active' => false], lcOptions());
+$lcOut = dynamicQrChangeForOwner($lcUrsula, $lcU2Uuid, ['active' => true], lcOptions());
+lcCheck(!$lcOut['ok'] && $lcOut['errorCode'] === 'UNDO_LIMIT_REACHED', '...and counts as today\'s undo at once');
+lcCheck(lcQueue($lcU2)[count(lcQueue($lcU2)) - 1]['status'] === 'superseded', '...(and the member\'s later switch-off replaced that waiting change, #193 M1)');
+lcSetting('link_check_allowance_member_per_day', '1000');
+
+// 🏃 Undos at the same moment: counted one at a time.
+lcSetUsage(0, 0);
+$lcU3 = (int) createDynamicRedirectForOwner($lcUrsula, 'https://example.com/u3-a', lcOptions())['row']['redirectID'];
+$lcU3Uuid = (string) lcCode($lcU3)['redirectUUID'];
+dynamicQrChangeForOwner($lcUrsula, $lcU3Uuid, ['destination_url' => 'https://example.com/u3-b'], lcOptions());
+dynamicQrChangeForOwner($lcUrsula, $lcU3Uuid, ['destination_url' => 'https://example.com/u3-c'], lcOptions());
+$lcU3Code = (string) lcCode($lcU3)['shortCode'];
+$lcRaced = lcChildrenMixed([
+    [(string) $lcUrsula, $lcU3Uuid, 'https://example.com/u3-a', $lcU3Code, 'https://example.com/u3-c'],
+    [(string) $lcUrsula, $lcU3Uuid, 'https://example.com/u3-b', $lcU3Code, 'https://example.com/u3-c'],
+    [(string) $lcUrsula, $lcU3Uuid, 'https://example.com/u3-a', $lcU3Code, 'https://example.com/u3-c'],
+    [(string) $lcUrsula, $lcU3Uuid, 'https://example.com/u3-b', $lcU3Code, 'https://example.com/u3-c'],
+], $lcDbName, $lcKey);
+$lcUndos = (int) lcRows('SELECT COUNT(*) AS `c` FROM `tblDynamicCodeChangeHistory` WHERE `redirectID` = ? AND `isUndo` = 1', 'i', [$lcU3])[0]['c'];
+lcCheck($lcUndos === 1 && !in_array(500, array_column($lcRaced, 'http'), true) && !in_array(503, array_column($lcRaced, 'http'), true), 'four undos of one code from separate processes: exactly ONE is made (' . json_encode($lcRaced) . ')');
+lcSetting('link_check_allowance_member_per_day', '25');
+
+// 🗑️ Account deletion still acts during a cooling-off.
+lcExec('INSERT INTO `tblDynamicCodeCoolingOff` (`redirectID`, `lockedUntil`, `startedAt`) VALUES (?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY), UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE `lockedUntil` = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY)', 'i', [$lcU3]);
+$lcErase = eraseUserAccount($lcUrsula, 'Lc-pass-ursula', true, 'switch_off', lcOptions());
+lcCheck($lcErase['success'] === true, 'the member deletes their account during a cooling-off: it goes ahead as usual');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

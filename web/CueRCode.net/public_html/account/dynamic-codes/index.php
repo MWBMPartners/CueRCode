@@ -49,6 +49,11 @@ require_once __DIR__ . '/../../../_includes/bootstrap.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php';
 // 📣 The abuse mailbox and the takedown promise, shown with a suspended code.
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_takedown.php';
+// 🔢 The daily limits and decision 0059's numbers, for the help text below.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php';
+$dynamicChangeLimits  = dynamicQrChangeLimitSettings();
+$dynamicChangesPerDay = (int) linkCheckSettings()['changesPerDay'];
 
 // ==============================================================================
 // 🛡️ Signed in, or off to the sign-in page
@@ -132,6 +137,12 @@ if ($dynamicCodes !== []) {
         require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
     }
     $dynamicWaiting = linkCheckWaitingFor(array_map('intval', array_column($dynamicCodes, 'redirectID')));
+}
+
+// 🧊 Decision 0059: which listed codes are in a cooling-off, and until when.
+$dynamicCooling = [];
+if ($dynamicCodes !== []) {
+    $dynamicCooling = dynamicQrCoolingOffUntil(array_map('intval', array_column($dynamicCodes, 'redirectID')));
 }
 
 // 🧭 Does any listed code have a scan total to ask Go2My.Link about?
@@ -332,7 +343,11 @@ function dynamicPageMessageBox(array $message, string $id): void
                         if (isset($dynamicWaiting[(int) $dynamicCode['redirectID']])) {
                             $codeWaiting = $dynamicWaiting[(int) $dynamicCode['redirectID']];
                         }
-                        $codeView  = dynamicQrPublicView($dynamicCode, $codeWaiting);
+                        $codeCooling = null;
+                        if (isset($dynamicCooling[(int) $dynamicCode['redirectID']])) {
+                            $codeCooling = $dynamicCooling[(int) $dynamicCode['redirectID']];
+                        }
+                        $codeView  = dynamicQrPublicView($dynamicCode, $codeWaiting, $codeCooling);
                         $codeFacts = dynamicQrMemberStateFacts($dynamicCode, $dynamicPromise, $dynamicMailbox, $codeWaiting);
                         $codeTitle = 'Short address not ready yet';
                         if (is_string($codeView['short_url'])) {
@@ -382,6 +397,16 @@ function dynamicPageMessageBox(array $message, string $id): void
                                         Until it passes, the code keeps sending people to its current destination<?php if ($codeView['pending_check']['switch_on'] === false) { ?> (and stays switched off)<?php } ?>.
                                         <?php } ?>
                                         We will email you when it is done.
+                                    </div>
+                                    <?php } ?>
+                                    <?php if ($codeCooling !== null && $codeFacts['state'] !== 'suspended') { ?>
+                                    <?php /* 🧊 Decision 0059: a cooling-off after too many undos. */ ?>
+                                    <div class="alert alert-warning small py-2 px-3 mb-2" role="status" id="<?php echo htmlspecialchars($codeIdPart . '-cooling-off', ENT_QUOTES, 'UTF-8'); ?>">
+                                        <i class="fa-solid fa-snowflake me-1" aria-hidden="true"></i>
+                                        Cooling-off until <?php echo htmlspecialchars(dynamicQrCoolingOffText($codeCooling), ENT_QUOTES, 'UTF-8'); ?>:
+                                        this code has been changed back to an earlier destination (or switched off and on again) too often.
+                                        It keeps working exactly as it is, but until then its destination cannot be changed and it cannot be switched on.
+                                        You can still switch it off.
                                     </div>
                                     <?php } ?>
                                     <p class="small text-body-secondary mb-1">
@@ -443,9 +468,10 @@ function dynamicPageMessageBox(array $message, string $id): void
                                 </div>
                             </div>
 
-                            <?php if ($codeFacts['mayChange'] && $codeCanAct) { ?>
+                            <?php if ($codeFacts['mayChange'] && $codeCanAct && ($codeCooling === null || $codeFacts['state'] === 'active')) { ?>
                             <hr>
                             <div class="row g-3 align-items-end">
+                                <?php if ($codeCooling === null) { ?>
                                 <div class="col-lg-8">
                                     <form method="POST" action="/account/dynamic-codes/#<?php echo htmlspecialchars($codeIdPart, ENT_QUOTES, 'UTF-8'); ?>" class="row g-2 align-items-end">
                                         <?php echo csrfField(); ?>
@@ -464,6 +490,7 @@ function dynamicPageMessageBox(array $message, string $id): void
                                         </div>
                                     </form>
                                 </div>
+                                <?php } ?>
                                 <div class="col-lg-4">
                                     <form method="POST" action="/account/dynamic-codes/#<?php echo htmlspecialchars($codeIdPart, ENT_QUOTES, 'UTF-8'); ?>">
                                         <?php echo csrfField(); ?>
@@ -523,6 +550,7 @@ function dynamicPageMessageBox(array $message, string $id): void
                         <li>Every destination is checked for known harmful pages when it is set and once a day. A harmful destination is refused, or the code is suspended.</li>
                         <li>We make a limited number of these checks each day. If a new destination cannot be checked straight away, it waits for its check (by the next day at the latest) and we email you when it is done; until then your code keeps its current destination, and a new code cannot be scanned yet.</li>
                         <li>Switching a code off shows people a page saying it is not in use. It still counts towards your limit, so you can switch it back on later.</li>
+                        <li>A code can be changed (a new destination, or switched on) up to <?php echo $dynamicChangesPerDay; ?> times a day. Changing it back to a destination it had in the last <?php echo (int) $dynamicChangeLimits['undoWindowHours']; ?> hours, or switching it off and on again, counts as changing it back: that can be done <?php echo (int) $dynamicChangeLimits['undosPerDay']; ?> time(s) a day. After <?php echo (int) $dynamicChangeLimits['undosForCoolingOff']; ?> times within <?php echo (int) $dynamicChangeLimits['undoCountDays']; ?> days the code has a <?php echo (int) $dynamicChangeLimits['coolingOffDays']; ?>-day cooling-off: it keeps working as it is, but cannot be changed or switched on until it ends. Switching a code off always works.</li>
                         <li>The scan total is counted by Go2My.Link. Only the total is shown; nothing about the people who scan.</li>
                         <li>Anyone can report a code that leads somewhere harmful. A code reported by several different people may be suspended at once, until our team has looked at it.</li>
                         <li>If you delete your account, you choose what happens to your codes: switched off, or kept working for a while or for ever.</li>

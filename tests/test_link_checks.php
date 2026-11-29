@@ -48,10 +48,10 @@ $lcConfig = static function (array $lcValues): callable {
 // ✅ Section 1: the settings
 // ==============================================================================
 $lcDefaults = linkCheckSettings($lcConfig([]));
-assertEquals(['dailyCap' => 3000, 'recheckShare' => 50, 'recheckLimit' => 1500, 'newLimit' => 1500, 'queueReservePercent' => 20, 'queueReserve' => 300, 'directLimit' => 1200, 'allowanceTrusted' => 100, 'allowanceMember' => 25, 'allowanceVisitor' => 10, 'addressChangesPerDay' => 10, 'failureLimit' => 3, 'failureWindowDays' => 30, 'waitingMax' => 20], $lcDefaults, 'defaults: 3,000 checks a day (decision 0052), half for the daily re-check, 20% of the rest kept for the queue, 100 a day for a trusted member, 25 for any other member and 10 for a signed-out visitor (decision 0057) and 10 address changes a code a day (#193), 3 failed links in 30 days pause trust (decision 0053), 20 live-and-waiting links for a trusted member');
-$lcMine = linkCheckSettings($lcConfig(['link_check_cap_per_day' => '1000', 'link_check_recheck_share_percent' => '30', 'link_check_queue_reserve_percent' => '0', 'link_check_allowance_trusted_per_day' => '70', 'link_check_allowance_member_per_day' => '7', 'link_check_allowance_visitor_per_day' => '1', 'dynamic_code_address_changes_per_day' => '3', 'link_trust_failure_limit' => '5', 'link_trust_failure_window_days' => '60', 'link_trust_waiting_max' => '4']));
-assertEquals(['dailyCap' => 1000, 'recheckShare' => 30, 'recheckLimit' => 300, 'newLimit' => 700, 'queueReservePercent' => 0, 'queueReserve' => 0, 'directLimit' => 700, 'allowanceTrusted' => 70, 'allowanceMember' => 7, 'allowanceVisitor' => 1, 'addressChangesPerDay' => 3, 'failureLimit' => 5, 'failureWindowDays' => 60, 'waitingMax' => 4], $lcMine, 'a Global Admin\'s numbers are used, and the two shares always add up to the daily number');
-$lcBad = linkCheckSettings($lcConfig(['link_check_cap_per_day' => '9', 'link_check_recheck_share_percent' => '95', 'link_check_queue_reserve_percent' => '91', 'link_check_allowance_trusted_per_day' => '0', 'link_check_allowance_member_per_day' => '100001', 'link_check_allowance_visitor_per_day' => '-1', 'dynamic_code_address_changes_per_day' => '1001', 'link_trust_failure_limit' => '0', 'link_trust_failure_window_days' => '366', 'link_trust_waiting_max' => 'x']));
+assertEquals(['dailyCap' => 3000, 'recheckShare' => 50, 'recheckLimit' => 1500, 'newLimit' => 1500, 'queueReservePercent' => 20, 'queueReserve' => 300, 'directLimit' => 1200, 'allowanceTrusted' => 100, 'allowanceMember' => 25, 'allowanceVisitor' => 10, 'changesPerDay' => 10, 'failureLimit' => 3, 'failureWindowDays' => 30, 'waitingMax' => 20], $lcDefaults, 'defaults: 3,000 checks a day (decision 0052), half for the daily re-check, 20% of the rest kept for the queue, 100 a day for a trusted member, 25 for any other member and 10 for a signed-out visitor (decision 0057) and 10 address changes a code a day (#193), 3 failed links in 30 days pause trust (decision 0053), 20 live-and-waiting links for a trusted member');
+$lcMine = linkCheckSettings($lcConfig(['link_check_cap_per_day' => '1000', 'link_check_recheck_share_percent' => '30', 'link_check_queue_reserve_percent' => '0', 'link_check_allowance_trusted_per_day' => '70', 'link_check_allowance_member_per_day' => '7', 'link_check_allowance_visitor_per_day' => '1', 'dynamic_code_changes_per_day' => '3', 'link_trust_failure_limit' => '5', 'link_trust_failure_window_days' => '60', 'link_trust_waiting_max' => '4']));
+assertEquals(['dailyCap' => 1000, 'recheckShare' => 30, 'recheckLimit' => 300, 'newLimit' => 700, 'queueReservePercent' => 0, 'queueReserve' => 0, 'directLimit' => 700, 'allowanceTrusted' => 70, 'allowanceMember' => 7, 'allowanceVisitor' => 1, 'changesPerDay' => 3, 'failureLimit' => 5, 'failureWindowDays' => 60, 'waitingMax' => 4], $lcMine, 'a Global Admin\'s numbers are used, and the two shares always add up to the daily number');
+$lcBad = linkCheckSettings($lcConfig(['link_check_cap_per_day' => '9', 'link_check_recheck_share_percent' => '95', 'link_check_queue_reserve_percent' => '91', 'link_check_allowance_trusted_per_day' => '0', 'link_check_allowance_member_per_day' => '100001', 'link_check_allowance_visitor_per_day' => '-1', 'dynamic_code_changes_per_day' => '1001', 'link_trust_failure_limit' => '0', 'link_trust_failure_window_days' => '366', 'link_trust_waiting_max' => 'x']));
 assertEquals($lcDefaults, $lcBad, 'a number outside its bounds means the default (a cap below 10 or a share of 95% could starve one kind of check)');
 $lcSmallest = linkCheckSettings($lcConfig(['link_check_cap_per_day' => '10', 'link_check_recheck_share_percent' => '90']));
 assertTrue($lcSmallest['recheckLimit'] >= 1 && $lcSmallest['newLimit'] >= 1, 'even at the smallest cap and the largest share, each kind keeps at least one check a day (neither can starve the other)');
@@ -63,6 +63,13 @@ foreach ([[10, 90, 90], [10, 10, 90], [999999, 50, 90], [11, 90, 50]] as $lcTrip
     $lcRoom = linkCheckSettings($lcConfig(['link_check_cap_per_day' => (string) $lcTriple[0], 'link_check_recheck_share_percent' => (string) $lcTriple[1], 'link_check_queue_reserve_percent' => (string) $lcTriple[2]]));
     assertTrue($lcRoom['directLimit'] >= 1 && $lcRoom['directLimit'] + $lcRoom['queueReserve'] === $lcRoom['newLimit'], '#193 M2: cap ' . $lcTriple[0] . ', ' . $lcTriple[1] . '% re-check, ' . $lcTriple[2] . '% kept for the queue: checks made at once keep at least one, and the two parts add up to the new-link share');
 }
+
+// ↩️ Decision 0059: the undo limits and the cooling-off.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php';
+assertEquals(['undosPerDay' => 1, 'undoWindowHours' => 24, 'undosForCoolingOff' => 3, 'undoCountDays' => 30, 'coolingOffDays' => 7], dynamicQrChangeLimitSettings($lcConfig([])), 'decision 0059 defaults: one undo a day, an undo is back to an address of the last 24 hours, the third within 30 days starts a 7-day cooling-off');
+assertEquals(['undosPerDay' => 2, 'undoWindowHours' => 48, 'undosForCoolingOff' => 5, 'undoCountDays' => 60, 'coolingOffDays' => 14], dynamicQrChangeLimitSettings($lcConfig(['dynamic_code_undos_per_day' => '2', 'dynamic_code_undo_window_hours' => '48', 'dynamic_code_undos_before_cooling_off' => '5', 'dynamic_code_undo_count_days' => '60', 'dynamic_code_cooling_off_days' => '14'])), 'decision 0059: every number is a Global Admin setting');
+assertEquals(dynamicQrChangeLimitSettings($lcConfig([])), dynamicQrChangeLimitSettings($lcConfig(['dynamic_code_undos_per_day' => '0', 'dynamic_code_cooling_off_days' => '366', 'dynamic_code_undo_window_hours' => 'x'])), 'decision 0059: a number out of bounds means the default');
+assertEquals('7 Dec 2026, 14:05 (UTC)', dynamicQrCoolingOffText('2026-12-07 14:05:09'), 'decision 0059: the end of a cooling-off in plain words, in UTC');
 
 // ==============================================================================
 // ✅ Section 2: the words
@@ -175,8 +182,10 @@ $lcApply = $lcBody($lcApi, 'dynamicQrApplyChange');
 $lcDefer = strpos($lcApply, "\$safety['deferred'] === true");
 assertTrue($lcDefer !== false && $lcDefer < strpos($lcApply, 'go2mylinkUpdateDestination('), 'change: whether it waits is decided before Go2My.Link is called');
 assertTrue(str_contains($lcApply, '$makesLive = ($plan[\'remoteTarget\'] !== null && $plan[\'remoteTarget\'] === $plan[\'checkDestination\']);') && str_contains($lcApply, "if (!\$makesLive || \$safety['reason'] === 'member_allowance' || !linkTrustMayGoLiveFirst(\$callerUserId)) {"), 'change: only a TRUSTED member\'s destination that the change makes live goes live first, and never past their own daily allowance (#193); anything else waits');
-assertTrue(strpos($lcApply, 'linkCheckCountAddressChange($redirectId)') !== false && strpos($lcApply, 'linkCheckCountAddressChange($redirectId)') < strpos($lcApply, "dynamicQrCheckDestinationSafety(\$plan['checkDestination'], 'change'"), '#193 M2: a change of address is counted against the code\'s daily limit BEFORE it is checked (a refused one uses no check)');
-assertContains("'errorCode' => 'ADDRESS_CHANGES_LIMIT_REACHED'", $lcApply, '#193 M2: ...past it the answer is 429 ADDRESS_CHANGES_LIMIT_REACHED');
+assertTrue(strpos($lcApply, 'linkCheckCountCodeChange($redirectId)') !== false && strpos($lcApply, 'linkCheckCountCodeChange($redirectId)') < strpos($lcApply, "dynamicQrCheckDestinationSafety(\$plan['checkDestination'], 'change'"), '#193 M2, decision 0059: a change of a code is counted against its daily limit BEFORE it is checked (a refused one uses no check)');
+assertContains("'errorCode' => 'DAILY_CHANGES_LIMIT_REACHED'", $lcApply, '#193 M2: ...past it the answer is 429 DAILY_CHANGES_LIMIT_REACHED');
+assertTrue(strpos($lcApply, 'dynamicQrChangeLimitCheck($row, $plan)') !== false && strpos($lcApply, 'dynamicQrChangeLimitCheck($row, $plan)') < strpos($lcApply, 'linkCheckCountCodeChange($redirectId)'), 'decision 0059: the cooling-off and the undo limit are decided before the daily count (a refused undo is not counted)');
+assertTrue(strpos($lcApply, 'dynamicQrRecordMemberChange($row, $plan, $undo)') > strpos($lcApply, 'UPDATE `tblQRRedirects` SET'), 'decision 0059: a change goes into the history only once it is made');
 $lcSafetyOptions = $lcBody($lcApi, 'dynamicQrSafetyOptions');
 assertContains("\$safetyOptions['budgetMember'] = \$userId;", $lcSafetyOptions, '#193 M2: a member\'s own create or change counts against their daily allowance');
 $lcQueueChange = $lcBody($lcApi, 'dynamicQrQueueChangeForCheck');
@@ -184,6 +193,16 @@ assertFalse(str_contains($lcQueueChange, 'go2mylinkUpdateDestination('), 'a wait
 assertTrue(strpos($lcQueueChange, "['active' => false]") < strpos($lcQueueChange, 'linkCheckEnqueue('), '...switching OFF never waits: it is done first');
 assertContains("'httpCode' => 202", $lcQueueChange, '...and the answer is 202 (accepted, waiting)');
 assertContains("isset(\$options['checkedSafety'])", $lcApply, 'change: the queue job applies a destination with the answer of the check it just made (never unchecked)');
+
+// ↩️ Decision 0059 in the source.
+$lcChanges = $lcFn('fn_dynamic_qr_changes.php');
+$lcLimitCheck = $lcBody($lcChanges, 'dynamicQrChangeLimitCheck');
+assertTrue(strpos($lcLimitCheck, "if (isset(\$locked[\$redirectId]) && !\$onlyOff) {") !== false && str_contains($lcLimitCheck, "\$onlyOff    = (\$plan['destinationChanged'] !== true && \$plan['activeChanged'] === true && \$plan['newActive'] === false);"), 'decision 0059: a cooling-off refuses everything but switching the code off');
+assertContains("hash('sha256', (string) \$plan['newDestination'])", $lcLimitCheck, 'decision 0059: an undo is recognised from a fingerprint of the address, never a kept address');
+assertFalse(str_contains($lcFn('fn_dynamic_qr_takedown.php'), 'dynamicQrChangeLimitCheck') || str_contains($lcFn('fn_dynamic_qr_member.php'), 'dynamicQrChangeLimitCheck('), 'decision 0059: suspensions, lifts and account deletion never pass through the change limits');
+$lcQueueChangeBody = $lcBody($lcApi, 'dynamicQrQueueChangeForCheck');
+assertTrue(strpos($lcQueueChangeBody, 'linkCheckEnqueue(') < strpos($lcQueueChangeBody, 'dynamicQrRecordMemberChange($before, $recordPlan, $undo)'), 'decision 0059: a change that waits for its check is recorded (an undo counted) once it is queued');
+assertContains("\$replacesWaiting = (!isset(\$options['queuedApply']) || \$options['queuedApply'] !== true);", $lcApply, 'decision 0059, #193 M1: the queue job applying a waiting change is neither limited nor counted again');
 
 // ↩️ The lift, 🚫 the suspension, 🗑️ the deletion.
 $lcTakedown = $lcFn('fn_dynamic_qr_takedown.php');
@@ -227,7 +246,7 @@ $lcCron = (string) file_get_contents(CUERCODE_SITE_ROOT . '_includes' . DIRECTOR
 assertTrue(str_contains($lcCron, 'linkCheckProcessQueue();') && strpos($lcCron, "if (\$parsedArguments['check'] !== true) {", (int) strpos($lcCron, 'Step 12')) < strpos($lcCron, 'linkCheckProcessQueue();'), 'the every-minute job checks what is waiting (Step 12), not on --check');
 $lcPage = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'admin' . DIRECTORY_SEPARATOR . 'trust' . DIRECTORY_SEPARATOR . 'index.php');
 assertTrue(strpos($lcPage, "\$adminUser = requireGlobalAdminPage('/admin/trust/');") < strpos($lcPage, "require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';"), '/admin/trust/: the Global Admin gate comes first');
-assertContains("adminCheckPost(\$adminUser, (\$trustAction === 'grant' || \$trustAction === 'remove'))", $lcPage, '/admin/trust/: every change needs the form token, the same site and a fresh password');
+assertContains("adminCheckPost(\$adminUser, (\$trustAction === 'grant' || \$trustAction === 'remove' || \$trustAction === 'end_cooling_off'))", $lcPage, '/admin/trust/: every change needs the form token, the same site and a fresh password');
 assertContains("'trust'    => ['Trusted members',   '/admin/trust/',", (string) file_get_contents(CUERCODE_SITE_ROOT . '_includes' . DIRECTORY_SEPARATOR . 'admin_nav.php'), 'the admin menu links to it');
 $lcMigration = require CUERCODE_SITE_ROOT . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . 'migrations' . DIRECTORY_SEPARATOR . '0013_link_check_cap_queue_and_trust.php';
 assertEquals([], migrationValidateDefinition($lcMigration, '0013_link_check_cap_queue_and_trust'), 'upgrade 0013 passes the upgrade checks');

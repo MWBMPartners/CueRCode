@@ -244,6 +244,11 @@ function dynamicQrMemberExportCodes(int $userId): array
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
     }
     $waiting = linkCheckWaitingFor(array_map('intval', array_column($rows, 'redirectID')));
+    // 🧊 Decision 0059: any code's cooling-off is part of its record.
+    if (!function_exists('dynamicQrCoolingOffUntil')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_changes.php';
+    }
+    $cooling = dynamicQrCoolingOffUntil(array_map('intval', array_column($rows, 'redirectID')));
 
     $codes = [];
     foreach ($rows as $row) {
@@ -251,7 +256,11 @@ function dynamicQrMemberExportCodes(int $userId): array
         if (isset($waiting[(int) $row['redirectID']])) {
             $entry = $waiting[(int) $row['redirectID']];
         }
-        $view = dynamicQrPublicView($row, $entry);
+        $until = null;
+        if (isset($cooling[(int) $row['redirectID']])) {
+            $until = $cooling[(int) $row['redirectID']];
+        }
+        $view = dynamicQrPublicView($row, $entry, $until);
 
         $scanTotal = null;
         if ($row['scanTotal'] !== null) {

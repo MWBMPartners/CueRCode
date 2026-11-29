@@ -137,7 +137,9 @@ assertEquals(3, substr_count($tdSource, 'dynamicQrCheckDestinationSafety('), 'th
 assertTrue(substr_count($tdSource, 'dynamicQrCronCopyProblem($options)') === 2, 'both cron steps (re-sending takedowns, the re-check) refuse to call out without a declared site copy');
 
 $tdRedirects = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php');
-$tdChange = substr($tdRedirects, (int) strpos($tdRedirects, 'function dynamicQrApplyChange('), 12000);
+// 📏 The whole function body (it grew with #193 and decision 0059), up to the next function.
+$tdChangeStart = (int) strpos($tdRedirects, 'function dynamicQrApplyChange(');
+$tdChange = substr($tdRedirects, $tdChangeStart, (int) strpos($tdRedirects, "\nfunction ", $tdChangeStart + 10) - $tdChangeStart);
 assertTrue(strpos($tdChange, '$changedRows !== 1') !== false && strpos($tdChange, 'dynamicQrTakedownAfterOwnerRace(') !== false, 'rule 12: a change whose save finds the code suspended sends the takedown again');
 
 $tdQueue = (string) file_get_contents(CUERCODE_INCLUDES_DIR . 'cron' . DIRECTORY_SEPARATOR . 'process_email_queue.php');

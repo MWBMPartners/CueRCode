@@ -18,7 +18,10 @@
  *     - FIND one member by their exact email address and see their trust,
  *       their failed links and what of theirs is waiting;
  *     - GRANT trust (also to review a paused one) or REMOVE it, with a
- *       written reason. Earning trust automatically is a later stage (#187).
+ *       written reason. Earning trust automatically is a later stage (#187);
+ *     - SEE every dynamic code in a cooling-off after being changed back too
+ *       often, and END one early with a written reason (decision 0059,
+ *       adminDynamicCodeEndCoolingOff(), fn_dynamic_qr_changes.php).
  *   Every change needs a fresh password and is kept in the admin change log
  *   (adminLinkTrustChange(), fn_link_checks.php).
  *
@@ -46,6 +49,7 @@ $adminUser = requireGlobalAdminPage('/admin/trust/');
 
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_admin_limits.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php';
 
 $trustMessages = [];
 
@@ -59,7 +63,7 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
     }
 
     // 🛡️ CSRF and same site always; a fresh password for a change.
-    $trustCheck = adminCheckPost($adminUser, ($trustAction === 'grant' || $trustAction === 'remove'));
+    $trustCheck = adminCheckPost($adminUser, ($trustAction === 'grant' || $trustAction === 'remove' || $trustAction === 'end_cooling_off'));
 
     if (!$trustCheck['ok']) {
         if ($trustCheck['reason'] !== 'reauth') {
@@ -97,6 +101,27 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
             }
             $trustMessages[] = ['type' => 'danger', 'text' => $trustSaved['message']];
         }
+    } elseif ($trustAction === 'end_cooling_off') {
+        // 🧊 Decision 0059: end one code's cooling-off early.
+        $coolingCode = 0;
+        if (isset($_POST['code']) && is_string($_POST['code']) && preg_match('/^[1-9][0-9]{0,18}$/D', $_POST['code']) === 1) {
+            $coolingCode = (int) $_POST['code'];
+        }
+        $coolingReason = '';
+        if (isset($_POST['reason']) && is_string($_POST['reason'])) {
+            $coolingReason = $_POST['reason'];
+        }
+        if ($coolingCode === 0) {
+            $trustMessages[] = ['type' => 'danger', 'text' => 'That code was not recognised, so nothing was saved.'];
+        } else {
+            $coolingSaved = adminDynamicCodeEndCoolingOff($adminUser, $coolingCode, $coolingReason);
+            if ($coolingSaved['ok']) {
+                adminReauthTouch($adminUser);
+                adminFlashAdd('success', $coolingSaved['message']);
+                adminRedirect('/admin/trust/#cooling-off');
+            }
+            $trustMessages[] = ['type' => 'danger', 'text' => $coolingSaved['message']];
+        }
     } else {
         $trustMessages[] = ['type' => 'danger', 'text' => 'That request was not understood, so nothing was saved.'];
     }
@@ -121,6 +146,8 @@ if ($trustPersonId > 0) {
 
 $trustReady      = linkCheckUpgrade0013Ready();
 $trustList       = adminLinkTrustList();
+$trustCooling    = adminDynamicCodeCoolingOffList();
+$trustLimits     = dynamicQrChangeLimitSettings();
 $trustStatus     = linkCheckStatusLines();
 $trustCanEdit    = adminReauthIsCurrent($adminUser);
 $trustTimezone   = adminDisplayTimezone();
@@ -288,6 +315,59 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </div>
                     </div>
                     <?php } ?>
+
+                    <?php /* 🧊 Decision 0059: codes in a cooling-off */ ?>
+                    <div class="card shadow-sm mb-4" id="cooling-off">
+                        <div class="card-header bg-transparent">
+                            <h2 class="h5 mb-0"><i class="fa-solid fa-snowflake me-2" aria-hidden="true"></i>Codes in a cooling-off</h2>
+                        </div>
+                        <div class="card-body">
+                            <p class="small text-body-secondary">
+                                A code changed back (to an address it used in the last <?php echo (int) $trustLimits['undoWindowHours']; ?> hours, or switched off and on again)
+                                <?php echo (int) $trustLimits['undosForCoolingOff']; ?> times within <?php echo (int) $trustLimits['undoCountDays']; ?> days has a
+                                <?php echo (int) $trustLimits['coolingOffDays']; ?>-day cooling-off: it keeps working as it is, but its owner cannot change it or switch it on
+                                (they can still switch it off). Suspensions, lifts and account deletion act as usual. Ending one early needs a reason; earlier undos then stop counting.
+                            </p>
+                            <?php if ($trustCooling === null) { ?>
+                                <p class="mb-0"><?php echo adminStatusHtml('warning', 'The list could not be read just now. Please reload the page.'); ?></p>
+                            <?php } elseif ($trustCooling === []) { ?>
+                                <p class="mb-0 text-body-secondary" id="cooling-off-empty">No code is in a cooling-off.</p>
+                            <?php } else { ?>
+                            <ul class="list-unstyled mb-0">
+                                <?php foreach ($trustCooling as $coolingRow) { ?>
+                                <li class="mb-3">
+                                    <span class="fw-semibold"><?php echo adminEscape((string) $coolingRow['shortCode']); ?></span>
+                                    <?php if ($coolingRow['ownerUserID'] !== null) { ?>
+                                    of <a class="text-break" href="/admin/trust/?person=<?php echo (int) $coolingRow['ownerUserID']; ?>#person"><?php echo adminEscape(adminMaskEmail((string) $coolingRow['email'])); ?></a>
+                                    <?php } ?>
+                                    - until <?php echo adminEscape(adminFormatUtcForDisplay((string) $coolingRow['lockedUntil'], $trustTimezone)); ?> (<?php echo adminEscape($trustTimezoneTx); ?>)
+                                    <?php if ($trustCanEdit) { ?>
+                                    <form method="POST" action="/admin/trust/#cooling-off" class="row g-2 align-items-end mt-1" novalidate>
+                                        <?php echo csrfField(); ?>
+                                        <input type="hidden" name="trust_action" value="end_cooling_off">
+                                        <input type="hidden" name="code" value="<?php echo (int) $coolingRow['redirectID']; ?>">
+                                        <div class="col-sm-8">
+                                            <label class="form-label small mb-1" for="cooling-reason-<?php echo (int) $coolingRow['redirectID']; ?>">Reason (required)</label>
+                                            <input class="form-control form-control-sm" type="text" id="cooling-reason-<?php echo (int) $coolingRow['redirectID']; ?>" name="reason" maxlength="500" required>
+                                        </div>
+                                        <div class="col-sm-4">
+                                            <button type="submit" class="btn btn-sm btn-outline-primary w-100">
+                                                <i class="fa-solid fa-unlock me-1" aria-hidden="true"></i> End the cooling-off
+                                            </button>
+                                        </div>
+                                    </form>
+                                    <?php } ?>
+                                </li>
+                                <?php } ?>
+                            </ul>
+                            <?php if (!$trustCanEdit) { ?>
+                            <a class="btn btn-sm btn-primary" href="/admin/reauth/?next=<?php echo rawurlencode('/admin/trust/#cooling-off'); ?>">
+                                <i class="fa-solid fa-unlock me-1" aria-hidden="true"></i> Unlock editing - confirm your password
+                            </a>
+                            <?php } ?>
+                            <?php } ?>
+                        </div>
+                    </div>
 
                     <?php /* 📋 Trusted and paused members */ ?>
                     <div class="card shadow-sm mb-4" id="trusted">

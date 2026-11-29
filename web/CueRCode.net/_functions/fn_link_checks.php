@@ -174,13 +174,13 @@ if (!defined('CUERCODE_SETTING_LINK_CHECK_QUEUE_RESERVE')) {
 if (!defined('CUERCODE_LINK_CHECK_QUEUE_RESERVE_DEFAULT')) {
     define('CUERCODE_LINK_CHECK_QUEUE_RESERVE_DEFAULT', 20);
 }
-/** @var string tblSettings key - times one code's address may be changed a day (#193 M2; no seeded row). */
-if (!defined('CUERCODE_SETTING_ADDRESS_CHANGES_PER_DAY')) {
-    define('CUERCODE_SETTING_ADDRESS_CHANGES_PER_DAY', 'dynamic_code_address_changes_per_day');
+/** @var string tblSettings key - times one code may be changed a day: a new address or a switch-on (decision 0059; no seeded row). */
+if (!defined('CUERCODE_SETTING_CHANGES_PER_DAY')) {
+    define('CUERCODE_SETTING_CHANGES_PER_DAY', 'dynamic_code_changes_per_day');
 }
-/** @var int A code's address changes a day until an admin saves another (the lead's choice, #193). */
-if (!defined('CUERCODE_ADDRESS_CHANGES_PER_DAY_DEFAULT')) {
-    define('CUERCODE_ADDRESS_CHANGES_PER_DAY_DEFAULT', 10);
+/** @var int A code's changes a day (decision 0059: "at most 10 changes per code per day"). */
+if (!defined('CUERCODE_CHANGES_PER_DAY_DEFAULT')) {
+    define('CUERCODE_CHANGES_PER_DAY_DEFAULT', 10);
 }
 /** @var string What linkCheckBudget() answers when the MEMBER's own allowance (not the shared cap) is used up. */
 if (!defined('CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED')) {
@@ -226,7 +226,7 @@ if (!defined('CUERCODE_LINK_TRUST_FAILURE_OCCASIONS')) {
  *    daily allowance and each code's daily address changes are read here too.
  *
  * @param callable|null $configGetter Stand-in for getConfig() (tests)
- * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, queueReservePercent: int, queueReserve: int, directLimit: int, allowanceTrusted: int, allowanceMember: int, allowanceVisitor: int, addressChangesPerDay: int, failureLimit: int, failureWindowDays: int, waitingMax: int}
+ * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, queueReservePercent: int, queueReserve: int, directLimit: int, allowanceTrusted: int, allowanceMember: int, allowanceVisitor: int, changesPerDay: int, failureLimit: int, failureWindowDays: int, waitingMax: int}
  */
 function linkCheckSettings(?callable $configGetter = null): array
 {
@@ -259,7 +259,7 @@ function linkCheckSettings(?callable $configGetter = null): array
         'allowanceTrusted'     => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_ALLOWANCE_TRUSTED, CUERCODE_LINK_ALLOWANCE_TRUSTED_DEFAULT, 1, 100000),
         'allowanceMember'      => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_ALLOWANCE_MEMBER, CUERCODE_LINK_ALLOWANCE_MEMBER_DEFAULT, 1, 100000),
         'allowanceVisitor'     => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_ALLOWANCE_VISITOR, CUERCODE_LINK_ALLOWANCE_VISITOR_DEFAULT, 1, 100000),
-        'addressChangesPerDay' => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_ADDRESS_CHANGES_PER_DAY, CUERCODE_ADDRESS_CHANGES_PER_DAY_DEFAULT, 1, 1000),
+        'changesPerDay'        => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_CHANGES_PER_DAY, CUERCODE_CHANGES_PER_DAY_DEFAULT, 1, 1000),
         'failureLimit'         => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT, CUERCODE_LINK_TRUST_FAILURE_LIMIT_DEFAULT, 1, 100),
         'failureWindowDays'    => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_WINDOW_DAYS, CUERCODE_LINK_TRUST_FAILURE_WINDOW_DEFAULT, 1, 365),
         'waitingMax'           => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_WAITING_MAX, CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT, 1, 1000),
@@ -509,9 +509,9 @@ function linkCheckBudget(string $action, string $occasion, string $day = '', ?ar
 }
 
 /**
- * ✏️ #193 M2: count one change of a code's address against today's limit
- *    for that code (a Global Admin setting, 10 a day by default), BEFORE it
- *    is checked: one statement that adds one only while the limit is not
+ * ✏️ #193 M2, decision 0059: count one change of a code (a new address, or
+ *    switching it on) against today's limit for that code (a Global Admin
+ *    setting, 10 a day by default), BEFORE it is checked: one statement that adds one only while the limit is not
  *    reached. Called while the owner's lock is held.
  *
  * @param int        $redirectId
@@ -519,7 +519,7 @@ function linkCheckBudget(string $action, string $occasion, string $day = '', ?ar
  * @return string 'ok' (counted, or nothing to count before upgrade 0016), 'limit' (today's limit reached)
  *                or 'unreadable' (the count could not be read or changed: the change is not made)
  */
-function linkCheckCountAddressChange(int $redirectId, ?array $settings = null): string
+function linkCheckCountCodeChange(int $redirectId, ?array $settings = null): string
 {
     if (!function_exists('dbQuery') || !linkCheckUpgrade0016Ready()) {
         return 'ok';
@@ -535,7 +535,7 @@ function linkCheckCountAddressChange(int $redirectId, ?array $settings = null): 
         }
         $ensure = dbQuery('INSERT INTO `tblLinkCheckCodeChanges` (`redirectID`, `changeDate`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `changeDate` = `changeDate`', 'is', [$redirectId, $today]);
         $ensure->close();
-        $count = dbQuery('UPDATE `tblLinkCheckCodeChanges` SET `changes` = `changes` + 1 WHERE `redirectID` = ? AND `changeDate` = ? AND `changes` < ?', 'isi', [$redirectId, $today, (int) $settings['addressChangesPerDay']]);
+        $count = dbQuery('UPDATE `tblLinkCheckCodeChanges` SET `changes` = `changes` + 1 WHERE `redirectID` = ? AND `changeDate` = ? AND `changes` < ?', 'isi', [$redirectId, $today, (int) $settings['changesPerDay']]);
         $counted = ($count->affected_rows === 1);
         $count->close();
     } catch (\Throwable $e) {

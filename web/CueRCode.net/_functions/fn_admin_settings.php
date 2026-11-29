@@ -145,6 +145,10 @@ if (!defined('CUERCODE_ERROR_LOG_RETENTION_DAYS_DEFAULT')) {
 if (!defined('CUERCODE_SETTING_LINK_CHECK_DAILY_CAP')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
 }
+// ↩️ Decision 0059: the change limits' names and defaults. Pure on loading.
+if (!defined('CUERCODE_DYNAMIC_CHANGE_LIMIT_SETTINGS')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_changes.php';
+}
 
 // ==============================================================================
 // 🔧 Constants
@@ -762,12 +766,29 @@ function adminSettingsRegistry(): array
         'description' => 'Link-safety checks a signed-out visitor may use a day; not used yet (decision 0057)',
     ]);
     $fields[] = adminSettingsField([
-        'key' => CUERCODE_SETTING_ADDRESS_CHANGES_PER_DAY, 'section' => 'dynamic', 'subgroup' => 'Limits on one member (decisions 0057, 0059)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
-        'label' => 'Times one code\'s address may be changed a day',
-        'help' => 'Whole number, 1 to 1000. The default is ' . CUERCODE_ADDRESS_CHANGES_PER_DAY_DEFAULT . '. Counted per code, per day in UTC, before the new address is checked. Past it the member is told to try again after midnight (UTC); switching the code off or on is not limited by this.',
-        'min' => 1, 'max' => 1000, 'rowOptional' => true, 'default' => CUERCODE_ADDRESS_CHANGES_PER_DAY_DEFAULT,
-        'description' => 'Times one dynamic code\'s address may be changed a day (#193)',
+        'key' => CUERCODE_SETTING_CHANGES_PER_DAY, 'section' => 'dynamic', 'subgroup' => 'Limits on one member (decisions 0057, 0059)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'Times one code may be changed a day',
+        'help' => 'Whole number, 1 to 1000. The default is ' . CUERCODE_CHANGES_PER_DAY_DEFAULT . ' (decision 0059). Counted per code, per day in UTC: each new destination and each switch-on, before the new destination is checked. Past it the member is told to try again after midnight (UTC). Switching a code off is never limited.',
+        'min' => 1, 'max' => 1000, 'rowOptional' => true, 'default' => CUERCODE_CHANGES_PER_DAY_DEFAULT,
+        'description' => 'Times one dynamic code may be changed a day (decision 0059)',
     ]);
+    // ↩️ Decision 0059: changing a code back and forth, and the cooling-off.
+    $changeLimitHelp = [
+        'undosPerDay'        => ['Times a day one code may be changed back', 'An "undo" is going back to an address the code used within the hours below, or switching it on again within those hours after switching it off. Past this number a second undo that day is refused until midnight (UTC).', 'Undos a day per dynamic code (decision 0059)'],
+        'undoWindowHours'    => ['Hours an earlier address counts for an undo', 'Going back to an address the code left within this many hours (or switching it on within this many hours of switching it off) is an undo.', 'Hours an earlier address or a switch-off counts for an undo (decision 0059)'],
+        'undosForCoolingOff' => ['Undos that start a cooling-off', 'When a code has been changed back this many times within the days below, that change is made and the code then has a cooling-off: it keeps working exactly as it is, but it cannot be changed or switched on (switching it off still works). End one early on /admin/trust/.', 'Undos within the counting days that start a cooling-off (decision 0059)'],
+        'undoCountDays'      => ['Days undos are counted over', 'Undos before a Global Admin last ended a cooling-off early do not count.', 'Days a code\'s undos are counted over (decision 0059)'],
+        'coolingOffDays'     => ['Days a cooling-off lasts', 'The code keeps working as it is all that time. Account deletion, suspensions and lifts still act as usual.', 'Days a dynamic code\'s cooling-off lasts (decision 0059)'],
+    ];
+    foreach (CUERCODE_DYNAMIC_CHANGE_LIMIT_SETTINGS as $limitName => $limitFacts) {
+        $fields[] = adminSettingsField([
+            'key' => $limitFacts['key'], 'section' => 'dynamic', 'subgroup' => 'Limits on one member (decisions 0057, 0059)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+            'label' => $changeLimitHelp[$limitName][0],
+            'help' => 'Whole number, ' . $limitFacts['min'] . ' to ' . $limitFacts['max'] . '. The default is ' . $limitFacts['default'] . ' (decision 0059). ' . $changeLimitHelp[$limitName][1],
+            'min' => $limitFacts['min'], 'max' => $limitFacts['max'], 'rowOptional' => true, 'default' => $limitFacts['default'],
+            'description' => $changeLimitHelp[$limitName][2],
+        ]);
+    }
     // 🤝 Decision 0053 (#185): trusted members.
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT, 'section' => 'dynamic', 'subgroup' => 'Trusted members (decision 0053)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
