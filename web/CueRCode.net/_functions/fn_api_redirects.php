@@ -63,8 +63,12 @@
  *      code sends people (WP4e, #168): "unsafe" refuses with 422
  *      DESTINATION_UNSAFE, an address it cannot check with 422
  *      DESTINATION_NOT_CHECKABLE and no working check with 503
- *      LINK_SAFETY_UNAVAILABLE (#183); a provider that cannot answer just now
- *      lets it through, logged, and the daily job checks it again. The answer is kept on the
+ *      LINK_SAFETY_UNAVAILABLE (#183). When it cannot be checked NOW (the
+ *      day's share of the cap is used up, or the provider is not answering;
+ *      decisions 0052 and 0053, #185) the destination WAITS: a new code is
+ *      kept "unlinked", a change leaves the checked destination live (202),
+ *      and a trusted member's goes live first; fn_link_checks.php checks
+ *      them later. The answer is kept on the
  *      row (safetyVerdict, safetyCheckedAt, upgrade 0008).
  *  12. A code suspended WHILE its owner's change was being sent to
  *      Go2My.Link (the owner's change may have landed after the takedown):
@@ -1080,18 +1084,43 @@ function dynamicQrTakedownAfterOwnerRace(int $redirectId, #[\SensitiveParameter]
  *    code Go2My.Link has confirmed (never for one that is waiting or held).
  *
  *   state: active | switched_off | suspended | not_ready (waiting for the
- *   tidy step) | held (an admin must look) | failed
+ *   tidy step) | held (an admin must look) | awaiting_check (a new code
+ *   waiting for its link-safety check, #185) | failed
  *
- * @param array<string, mixed> $row
+ *   pending_check (#185): null, or what is waiting for its link-safety check
+ *   and has NOT gone live - {destination_url, change: create | change |
+ *   switch_on, switch_on (true, false or null = as it is), queued_at (UTC)}.
+ *   Until it passes, the code keeps its current destination (or stays off).
+ *
+ * @param array<string, mixed>      $row
+ * @param array<string, mixed>|null $waiting linkCheckWaitingFor()'s entry for this code, or null
  * @return array<string, mixed>
  */
-function dynamicQrPublicView(array $row): array
+function dynamicQrPublicView(array $row, ?array $waiting = null): array
 {
     $syncState = (string) $row['syncState'];
+
+    $pendingCheck = null;
+    if ($waiting !== null) {
+        $switchOn = null;
+        if ($waiting['wantActive'] !== null) {
+            $switchOn = ((int) $waiting['wantActive'] === 1);
+        } elseif ($waiting['occasion'] === 'switch_on') {
+            $switchOn = true;
+        }
+        $pendingCheck = [
+            'destination_url' => (string) $waiting['destinationURL'],
+            'change'          => (string) $waiting['occasion'],
+            'switch_on'       => $switchOn,
+            'queued_at'       => (string) $waiting['queuedAt'],
+        ];
+    }
 
     $state = 'failed';
     if (dynamicQrRowIsSuspended($row)) {
         $state = 'suspended';
+    } elseif ($syncState === 'unlinked' && $waiting !== null && $waiting['occasion'] === 'create') {
+        $state = 'awaiting_check';
     } elseif ($syncState === CUERCODE_DYNAMIC_QR_STATE_ACTIVE && (int) $row['isActive'] === 1) {
         $state = 'active';
     } elseif ($syncState === CUERCODE_DYNAMIC_QR_STATE_ACTIVE) {
@@ -1128,7 +1157,31 @@ function dynamicQrPublicView(array $row): array
         'disabled_reason'          => $row['disabledReason'],
         'created_at'               => (string) $row['createdAt'],
         'updated_at'               => (string) $row['updatedAt'],
+        'pending_check'            => $pendingCheck,
     ];
+}
+
+/**
+ * 👁️ dynamicQrPublicView() with what is waiting for its check read from the
+ *    queue (#185). For the API routes; the member page reads a whole page of
+ *    codes at once instead.
+ *
+ * @param array<string, mixed> $row
+ * @return array<string, mixed>
+ */
+function dynamicQrPublicViewWithQueue(array $row): array
+{
+    if (!function_exists('linkCheckWaitingFor')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+    }
+
+    $waiting = linkCheckWaitingFor([(int) $row['redirectID']]);
+    $entry   = null;
+    if (isset($waiting[(int) $row['redirectID']])) {
+        $entry = $waiting[(int) $row['redirectID']];
+    }
+
+    return dynamicQrPublicView($row, $entry);
 }
 
 // ==============================================================================
@@ -1198,21 +1251,33 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     }
 
     // 🛡️ 4. The link-safety hook (WP4e, #168): "unsafe" refuses, and so do no
-    //    working check and an address it cannot check (#183); a provider
-    //    that cannot answer just now lets it through (logged; checked again daily).
+    //    working check and an address it cannot check (#183). When it cannot
+    //    be checked NOW (today's share of the cap is used up, or the provider
+    //    is not answering; decisions 0052, 0053, #185) the code waits for
+    //    its check: kept here, NOT made on Go2My.Link - unless its owner is
+    //    trusted, when it is made at once and checked as soon as it can be.
     $safety = dynamicQrCheckDestinationSafety($destination, 'create', dynamicQrSafetyOptions($options, $ownerUserId, null));
-    if ($safety['allowed'] !== true) {
+    $waitForCheck = false;
+    $liveFirst    = false;
+    if ($safety['deferred'] === true) {
+        if (!function_exists('linkTrustMayGoLiveFirst')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+        }
+        $liveFirst    = linkTrustMayGoLiveFirst($ownerUserId);
+        $waitForCheck = !$liveFirst;
+    } elseif ($safety['allowed'] !== true) {
         return dynamicQrOutcome(false, ['httpCode' => $safety['httpCode'], 'errorCode' => $safety['errorCode'], 'message' => $safety['message'] . ' No dynamic code was made.']);
     }
 
-    // 🔒 5. Feature, limit, count and the new "pending" row, under the lock.
+    // 🔒 5. Feature, limit, count and the new "pending" row (or, waiting for
+    //    its check, an "unlinked" row and its place in the queue), under the lock.
     if (!acquireDynamicCodeLimitLock($ownerUserId)) {
         return dynamicQrOutcome(false, ['httpCode' => 429, 'errorCode' => 'DYNAMIC_LOCK_BUSY', 'message' => 'Another request for your account is being dealt with. Please try again in a moment.'], [], CUERCODE_DYNAMIC_LOCK_RETRY_AFTER_SECONDS);
     }
 
     $reserved = null;
     try {
-        $reserved = dynamicQrReserveRow($ownerUserId, $destination);
+        $reserved = dynamicQrReserveRow($ownerUserId, $destination, $waitForCheck);
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'Dynamic code could not be reserved', 'userID: ' . $ownerUserId . ' | ' . get_class($e));
@@ -1227,6 +1292,64 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     }
     $row = $reserved['row'];
 
+    // ⏳ Waiting for its check (#185): nothing is sent to Go2My.Link, so
+    //    nobody can reach it; the every-minute job makes it once it passes.
+    if ($waitForCheck) {
+        if (function_exists('logActivity')) {
+            logActivity('dynamic_code_waiting_check', 'Dynamic code ' . (string) $row['redirectUUID'] . ': waiting for its link-safety check', 'redirect', (int) $row['redirectID'], ['uuid' => (string) $row['redirectUUID'], 'safetyReason' => $safety['reason']]);
+        }
+        return dynamicQrOutcome(true, ['httpCode' => 202, 'errorCode' => '', 'message' => linkCheckQueuedMessage('create', (string) $safety['reason'])], ['queued' => true], 0, $row);
+    }
+
+    // 🌐 6-7. Go2My.Link, and the outcome as the row's state.
+    $made = dynamicQrCreateOnGo2MyLink($row, $destination, $safety, $go2Options);
+    $result = $made['result'];
+    $state  = $made['state'];
+    $saved  = $made['saved'];
+
+    // 🤝 #185: a trusted member's code went live before its check, so the
+    //    check waits in the queue (anything but "not made" may be live).
+    $checkNote = '';
+    if ($liveFirst && $state !== 'failed') {
+        linkCheckEnqueueQuietly((int) $row['redirectID'], $destination, 'create', null, true, $ownerUserId);
+        $checkNote = ' Its destination is checked for safety as soon as the check is available.';
+    }
+
+    if ($result['ok'] === true && $saved) {
+        $fresh = fetchRedirectRowById((int) $row['redirectID']);
+        if ($fresh !== null && dynamicQrRowIsPrintable($fresh)) {
+            return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => 'Dynamic QR code created successfully.' . $checkNote], [], 0, $fresh);
+        }
+    }
+
+    if ($result['ok'] === true) {
+        // ✅ Made on Go2My.Link, but the state could not be saved here: it
+        //    stays "pending" (counted, never printed) for the tidy step.
+        return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'LINK_NOT_CONFIRMED', 'message' => 'The new dynamic code could not be finished just now. It is checked again automatically and counts towards your limit until then. Please try again later.'], ['redirect_uuid' => (string) $row['redirectUUID']]);
+    }
+
+    $facts = dynamicQrServiceErrorFacts($result, 'create');
+
+    return dynamicQrOutcome(false, $facts, ['redirect_uuid' => (string) $row['redirectUUID'], 'state' => $state], $facts['retryAfter']);
+}
+
+/**
+ * 🌐 Steps 6 and 7 of a create: ask Go2My.Link to make the link of a
+ *    "pending" row (go2mylinkCreateLinkSafely(): a lost answer is looked up
+ *    before it is ever tried again; a definite "code taken" draws a new code,
+ *    at most 3 in all), then save the outcome as the row's state, keep what
+ *    the link-safety check said, and log it. Used by the create flow and by
+ *    the queue job for a code that waited for its check (#185), so both make
+ *    a link the same way. Never calls errorResponse()/successResponse().
+ *
+ * @param array<string, mixed> $row         The "pending" row
+ * @param string               $destination Checked and normalised
+ * @param array<string, mixed> $safety      The hook's answer (verdict kept on the row)
+ * @param array<string, mixed> $go2Options
+ * @return array{result: array, state: string, saved: bool}
+ */
+function dynamicQrCreateOnGo2MyLink(array $row, string $destination, array $safety, #[\SensitiveParameter] array $go2Options): array
+{
     // 🌐 6. Ask Go2My.Link; a taken code is replaced (at most 3 codes in all).
     $shortCode = (string) $row['shortCode'];
     $result    = [];
@@ -1299,33 +1422,24 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
         );
     }
 
-    if ($result['ok'] === true && $saved) {
-        $fresh = fetchRedirectRowById((int) $row['redirectID']);
-        if ($fresh !== null && dynamicQrRowIsPrintable($fresh)) {
-            return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => 'Dynamic QR code created successfully.'], [], 0, $fresh);
-        }
-    }
-
-    if ($result['ok'] === true) {
-        // ✅ Made on Go2My.Link, but the state could not be saved here: it
-        //    stays "pending" (counted, never printed) for the tidy step.
-        return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'LINK_NOT_CONFIRMED', 'message' => 'The new dynamic code could not be finished just now. It is checked again automatically and counts towards your limit until then. Please try again later.'], ['redirect_uuid' => (string) $row['redirectUUID']]);
-    }
-
-    $facts = dynamicQrServiceErrorFacts($result, 'create');
-
-    return dynamicQrOutcome(false, $facts, ['redirect_uuid' => (string) $row['redirectUUID'], 'state' => $state], $facts['retryAfter']);
+    return ['result' => $result, 'state' => $state, 'saved' => $saved];
 }
 
 /**
  * 🧮 Step 5 of the create, called ONLY while the per-person lock is held:
  *    the feature, the limit, the count, and the new "pending" row.
+ *    #185: a code that must WAIT for its link-safety check is saved as
+ *    "unlinked" instead (nothing on Go2My.Link: it cannot be reached,
+ *    printed or changed, and it counts towards the limit), in ONE
+ *    transaction with its place in the queue, so it can never be left
+ *    waiting for a check nobody will make.
  *
  * @param int    $ownerUserId
- * @param string $destination Already checked and normalised
+ * @param string $destination  Already checked and normalised
+ * @param bool   $waitForCheck True = "unlinked" and queued (#185)
  * @return array Outcome; row = the new row on success
  */
-function dynamicQrReserveRow(int $ownerUserId, string $destination): array
+function dynamicQrReserveRow(int $ownerUserId, string $destination, bool $waitForCheck = false): array
 {
     if (!function_exists('featureEnabled') || !featureEnabled('dynamic_qr', $ownerUserId)) {
         $upgrade = [];
@@ -1360,20 +1474,42 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination): array
 
     // 💾 The row, "pending", with a short code CueRCode chose (L1). A clash
     //    with another row's code or UUID (vanishingly rare) draws again.
+    //    (#185: "unlinked" and queued, in one transaction, when it waits.)
     for ($attempt = 0; $attempt < 3; $attempt++) {
         $uuid      = dynamicQrNewUuid();
         $shortCode = go2mylinkGenerateShortCode();
 
         try {
-            $insert = dbQuery(
-                "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
-                . "VALUES (?, ?, 'pending', ?, ?, 1)",
-                'ssis',
-                [$uuid, $shortCode, $ownerUserId, $destination]
-            );
-            $newId = (int) $insert->insert_id;
-            $insert->close();
+            if ($waitForCheck) {
+                getDB()->begin_transaction();
+                $insert = dbQuery(
+                    "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
+                    . "VALUES (?, ?, 'unlinked', ?, ?, 1)",
+                    'ssis',
+                    [$uuid, $shortCode, $ownerUserId, $destination]
+                );
+                $newId = (int) $insert->insert_id;
+                $insert->close();
+                linkCheckEnqueue($newId, $destination, 'create', null, false, $ownerUserId);
+                getDB()->commit();
+            } else {
+                $insert = dbQuery(
+                    "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
+                    . "VALUES (?, ?, 'pending', ?, ?, 1)",
+                    'ssis',
+                    [$uuid, $shortCode, $ownerUserId, $destination]
+                );
+                $newId = (int) $insert->insert_id;
+                $insert->close();
+            }
         } catch (\Throwable $e) {
+            if ($waitForCheck) {
+                try {
+                    getDB()->rollback();
+                } catch (\Throwable $rollbackError) {
+                    // 📌 Nothing was committed; the connection ends the transaction anyway.
+                }
+            }
             if (dynamicQrIsDuplicateKey($e)) {
                 continue;
             }
@@ -1556,10 +1692,30 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
     }
 
     // 🛡️ The link-safety hook, on the destination about to go live (#168).
-    $safety = null;
+    //    The queue job applying a destination that has just passed its
+    //    check gives that answer instead ('checkedSafety', #185).
+    $safety    = null;
+    $liveFirst = false;
     if ($plan['checkDestination'] !== '') {
-        $safety = dynamicQrCheckDestinationSafety($plan['checkDestination'], 'change', dynamicQrSafetyOptions($options, $callerUserId, $redirectId));
-        if ($safety['allowed'] !== true) {
+        if (isset($options['checkedSafety']) && is_array($options['checkedSafety'])) {
+            $safety = $options['checkedSafety'];
+        } else {
+            $safety = dynamicQrCheckDestinationSafety($plan['checkDestination'], 'change', dynamicQrSafetyOptions($options, $callerUserId, $redirectId));
+        }
+        if (isset($safety['deferred']) && $safety['deferred'] === true) {
+            // ⏳ #185, decisions 0052 and 0053: it cannot be checked now. A
+            //    trusted member's destination that this change makes LIVE
+            //    goes live first and is checked later; anything else waits,
+            //    and the code keeps its checked destination meanwhile.
+            if (!function_exists('linkTrustMayGoLiveFirst')) {
+                require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+            }
+            $makesLive = ($plan['remoteTarget'] !== null && $plan['remoteTarget'] === $plan['checkDestination']);
+            if (!$makesLive || !linkTrustMayGoLiveFirst($callerUserId)) {
+                return dynamicQrQueueChangeForCheck($callerUserId, $redirectId, $plan, $body, (string) $safety['reason'], $go2Options, $options);
+            }
+            $liveFirst = true;
+        } elseif ($safety['allowed'] !== true) {
             return dynamicQrOutcome(false, ['httpCode' => $safety['httpCode'], 'errorCode' => $safety['errorCode'], 'message' => $safety['message'] . ' Nothing was changed.']);
         }
     }
@@ -1699,6 +1855,18 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
         dynamicQrNoteSafety($redirectId, $safety['verdict']);
     }
 
+    // 🤝 #185: a trusted member's destination went live before its check:
+    //    the check waits in the queue.
+    $checkNote = '';
+    if ($liveFirst) {
+        $occasion = 'switch_on';
+        if ($plan['destinationChanged'] === true) {
+            $occasion = 'change';
+        }
+        linkCheckEnqueueQuietly($redirectId, (string) $plan['checkDestination'], $occasion, null, true, $callerUserId);
+        $checkNote = ' The destination is checked for safety as soon as the check is available.';
+    }
+
     // 📝 The change, with the old and new values (design section 1.4).
     if (function_exists('logActivity')) {
         $previousDestination = null;
@@ -1725,7 +1893,67 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
         );
     }
 
-    return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => 'Dynamic redirect destination updated successfully.'], [], 0, $fresh);
+    return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => 'Dynamic redirect destination updated successfully.' . $checkNote], [], 0, $fresh);
+}
+
+/**
+ * ⏳ A change that must WAIT for its link-safety check (#185, decisions 0052
+ *    and 0053), called ONLY while the owner's lock is held (from
+ *    dynamicQrApplyChange()). Nothing unchecked goes live:
+ *      - the code keeps sending people to its current, checked destination
+ *        (or stays switched off) - nothing is sent to Go2My.Link;
+ *      - switching the code OFF never waits: if the request also switches it
+ *        off, that part is done now (the safe direction);
+ *      - the new destination (or the switch-on) is queued, replacing an
+ *        earlier waiting one of this code, and is made exactly as asked once
+ *        it passes (linkCheckProcessQueue()); the member is emailed.
+ *    The answer is 202 (accepted, waiting), with the code as it is now.
+ *
+ * @param int                  $callerUserId
+ * @param int                  $redirectId
+ * @param array<string, mixed> $plan       dynamicQrPlanChange()
+ * @param array<string, mixed> $body       The request
+ * @param string               $reason     Why it could not be checked (cap_reached, or an outage word)
+ * @param array<string, mixed> $go2Options
+ * @param array<string, mixed> $options
+ * @return array Outcome
+ */
+function dynamicQrQueueChangeForCheck(int $callerUserId, int $redirectId, array $plan, array $body, string $reason, #[\SensitiveParameter] array $go2Options, #[\SensitiveParameter] array $options): array
+{
+    $wantActive = null;
+    if (array_key_exists('active', $body) && is_bool($body['active'])) {
+        $wantActive = $body['active'];
+    }
+
+    // 🔌 Switching off never waits.
+    if ($plan['activeChanged'] === true && $plan['newActive'] === false) {
+        $off = dynamicQrApplyChange($callerUserId, $redirectId, ['active' => false], $go2Options, $options);
+        if ($off['ok'] !== true) {
+            return $off;
+        }
+    }
+
+    $occasion = 'switch_on';
+    if ($plan['destinationChanged'] === true) {
+        $occasion = 'change';
+    }
+
+    try {
+        linkCheckEnqueue($redirectId, (string) $plan['checkDestination'], $occasion, $wantActive, false, $callerUserId);
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A change waiting for its link-safety check could not be queued', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+        return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'SERVICE_UNAVAILABLE', 'message' => 'The change could not be saved to wait for its link-safety check. Nothing else was changed. Please try again later.']);
+    }
+
+    if (function_exists('logActivity')) {
+        logActivity('redirect_change_waiting_check', 'Dynamic code change waiting for its link-safety check', 'redirect', $redirectId, ['occasion' => $occasion, 'newDestination' => (string) $plan['checkDestination'], 'wantActive' => $wantActive, 'reason' => $reason]);
+    }
+
+    $fresh = fetchRedirectRowById($redirectId);
+
+    return dynamicQrOutcome(true, ['httpCode' => 202, 'errorCode' => '', 'message' => linkCheckQueuedMessage($occasion, $reason)], ['queued' => true], 0, $fresh);
 }
 
 // ==============================================================================
@@ -2023,7 +2251,7 @@ function handleGetRedirectDestination(string $uuid, array $auth): void
         return;
     }
 
-    successResponse(dynamicQrPublicView($row), 'Dynamic redirect destination retrieved successfully.');
+    successResponse(dynamicQrPublicViewWithQueue($row), 'Dynamic redirect destination retrieved successfully.');
 }
 
 // ==============================================================================
@@ -2069,7 +2297,8 @@ function handlePatchRedirectDestination(string $uuid, array $requestBody, array 
         return;
     }
 
-    successResponse(dynamicQrPublicView($outcome['row']), $outcome['message']);
+    // ⏳ #185: 202 when the change waits for its link-safety check.
+    successResponse(dynamicQrPublicViewWithQueue($outcome['row']), $outcome['message'], (int) $outcome['httpCode']);
 }
 
 /**

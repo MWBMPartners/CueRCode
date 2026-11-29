@@ -571,6 +571,13 @@ function handleGenerateDynamic(array $inputData, array $customization, array $au
 
     $codeRow = $outcome['row'];
 
+    // ⏳ #185: the code waits for its link-safety check (202): no picture is
+    //    drawn until it passes and is made on Go2My.Link.
+    if ((int) $outcome['httpCode'] === 202) {
+        successResponse(['dynamic' => dynamicQrPublicViewWithQueue($codeRow)], (string) $outcome['message'], 202);
+        return; // @codeCoverageIgnore - successResponse exits
+    }
+
     // 🎫 Draw THIS code only (dynamicQrDrawPicture(): the permission is
     //    granted for the drawing and taken back at once, and the picture is
     //    linked to the code so the download gate can find it).

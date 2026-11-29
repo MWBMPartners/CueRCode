@@ -25,12 +25,16 @@
  *                   SUSPENDS the code (fn_dynamic_qr_takedown.php). Each such
  *                   answer is written to tblLinkSafetyHits.
  *   - "safe"      : every provider asked said it is not listed.
+ *   - "unchecked", reason "cap_reached": today's share of the daily cap
+ *                   (decision 0052, fn_link_checks.php) is used up, so NOTHING
+ *                   was sent; the caller queues the destination.
  *   - "unchecked" : no answer about the address. What happens depends on why
  *                   (urlReputationReasonRefuses(), eighth-round review #183):
  *                   - an OUTAGE (unreachable, too slow, its quota used up,
- *                     not working, an odd reply): the destination is LET
- *                     THROUGH ("fail-open", design section 2.3) and the daily
- *                     job checks the code again;
+ *                     not working, an odd reply): the destination WAITS in
+ *                     the queue (decisions 0052, 0053, #185: a trusted
+ *                     member's goes live first; everyone else's waits); the
+ *                     check is given back to the day's share;
  *                   - NO CHECK AT ALL (no usable key saved, a key that cannot
  *                     be read, or a key Google refuses - billing stopped, the
  *                     API switched off): REFUSED. Decision 0029 rules out
@@ -523,6 +527,7 @@ function urlReputationReasonText(string $reason): string
         'bad_request'    => 'it refused the request as not valid',
         'unavailable'    => 'it answered that it is not working just now',
         'bad_reply'      => 'it gave an answer CueRCode could not read (not the usual shape, too large, or a redirect)',
+        'cap_reached'    => 'today\'s share of link-safety checks is used up (decision 0052), so the destination waits for the next check',
     ];
 
     if (isset($texts[$reason])) {
@@ -539,7 +544,9 @@ function urlReputationReasonText(string $reason): string
  *    (decision 0029 rules out dynamic codes with no automatic check, Medium
  *    3) - and when the provider refuses THIS address as not valid (Medium 4).
  *    An outage (unreachable, too slow, quota, not working, an odd reply)
- *    lets it through (design section 2.3). PURE.
+ *    does not refuse it here: the hook makes the destination WAIT for its
+ *    check instead (#185; design section 2.3's "fail-open" no longer lets
+ *    an unchecked destination of an untrusted member go live). PURE.
  *
  * @param string $reason
  * @return bool
@@ -693,11 +700,34 @@ function urlReputationCheck(string $url, string $occasion, #[\SensitiveParameter
         return $result;
     }
 
+    // 🔢 Decision 0052 (#185): one check counts against today's share of
+    //    the daily cap BEFORE anything is sent. Used up (or the count cannot
+    //    be read): nothing is sent, and the answer is "cap_reached" - the
+    //    caller queues the destination (fn_link_checks.php).
+    $budget = urlReputationBudget($options);
+    $budgetDay = 'no_cap';
+    if ($budget !== null) {
+        try {
+            $budgetDay = (string) $budget('reserve', $occasion, '');
+        } catch (\Throwable $e) {
+            $budgetDay = '';
+        }
+        if ($budgetDay === '') {
+            $result['allowed'] = false;
+            $result['reason']  = 'cap_reached';
+            return $result;
+        }
+    }
+
     // 🌐 3. Ask each, in order. One "unsafe" is enough to refuse.
     $problems = [];
+    $answered = false;
     foreach ($usable as $name => $key) {
         $ask = $known[$name]['ask'];
         $answer = $ask($url, $key, (int) $settings['timeout'], $options);
+        if ($answer['verdict'] !== 'unknown' || !urlReputationReasonIsOutage((string) $answer['reason'])) {
+            $answered = true;
+        }
 
         if ($answer['verdict'] === 'unsafe') {
             $result['allowed']     = false;
@@ -721,6 +751,16 @@ function urlReputationCheck(string $url, string $occasion, #[\SensitiveParameter
         return $result;
     }
 
+    // 🔢 No provider gave an answer about the address (an outage): the check
+    //    is given back, so a long outage cannot use up the day's share.
+    if (!$answered && $budget !== null && $budgetDay !== 'no_cap') {
+        try {
+            $budget('release', $occasion, $budgetDay);
+        } catch (\Throwable $e) {
+            // 📌 Best effort: at worst the share is one check smaller today.
+        }
+    }
+
     $result['provider'] = (string) array_key_first($problems);
     $result['reason']   = (string) $problems[$result['provider']];
     foreach ($problems as $name => $reason) {
@@ -736,6 +776,31 @@ function urlReputationCheck(string $url, string $occasion, #[\SensitiveParameter
     }
 
     return $result;
+}
+
+/**
+ * 🔢 The "budget" that counts each check against the daily cap (decision
+ *    0052): a test's stand-in ('budget' => callable(string $action, string
+ *    $occasion, string $day): string), or the site's own linkCheckBudget()
+ *    (fn_link_checks.php) when a database is there; null = no cap (only
+ *    where there is no database at all, such as the pure unit tests).
+ *
+ * @param array<string, mixed> $options
+ * @return callable|null
+ */
+function urlReputationBudget(#[\SensitiveParameter] array $options): ?callable
+{
+    if (isset($options['budget']) && is_callable($options['budget'])) {
+        return $options['budget'];
+    }
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+    if (!function_exists('linkCheckBudget')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+    }
+
+    return 'linkCheckBudget';
 }
 
 /**
@@ -772,7 +837,7 @@ function urlReputationLogBounded(#[\SensitiveParameter] array $options, string $
         $name = $known[$provider]['name'];
     }
 
-    $outcome = 'The destination was let through unchecked; the daily job checks every active code again.';
+    $outcome = 'The destination waits in the link-check queue and is checked when the provider answers again (a trusted member\'s goes live first; decisions 0052, 0053).';
     if (urlReputationReasonRefuses($reason)) {
         $outcome = 'The destination was refused (decision 0029: no dynamic code without a working check).';
     }

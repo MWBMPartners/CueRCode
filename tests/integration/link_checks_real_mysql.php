@@ -1,0 +1,938 @@
+<?php
+/**
+ * ==============================================================================
+ * 🧪 CueRCode - Real-database check: the daily link-check cap, the waiting queue and trusted members (#185)
+ * ==============================================================================
+ *
+ * Path: tests/integration/link_checks_real_mysql.php
+ *
+ * Proves, against a real MySQL or MariaDB server (decisions 0051, 0052, 0053):
+ *
+ *   A  set-up: install.sql, seed_data.sql and every upgrade (0013 included)
+ *   B  the cap: counted before anything is sent; 30 requests at the same
+ *      moment from separate processes get exactly the share and no more; the
+ *      two shares are separate; a check that was not answered is given back
+ *   C  an untrusted member's NEW code when the check cannot be made: saved
+ *      "unlinked" and queued, 202, nothing sent to Go2My.Link or Google, no
+ *      picture, counted towards the limit
+ *   D  an untrusted member's CHANGE: the old, checked destination stays on
+ *      Go2My.Link; a newer change replaces the waiting one; switching OFF
+ *      never waits; a switch-on waits
+ *   E  an outage (not the cap) does the same, and gives the check back
+ *   F  trust: granted by a Global Admin (admin change log), a trusted
+ *      member's link goes live at once and its check waits; past the
+ *      "live and waiting" number theirs wait like everyone's
+ *   G  the queue job: not without a declared site copy; nothing while the
+ *      share is used up; after the reset each waiting link is checked and
+ *      applied exactly as asked (members emailed); harmful ones refused, or
+ *      the code suspended when it already went live; two runs at the same
+ *      moment apply each link once
+ *   H  three failed links pause trust (admin change log, emails); then the
+ *      member's links wait; granting it again starts the count afresh
+ *   I  a suspension and an account deletion close the waiting changes;
+ *      the deletion removes the trust
+ *   J  the daily re-check uses only its own share, stops when it is used up
+ *      and leaves the codes due; neither share can use up the other
+ *   K  a lift that cannot be checked at once goes ahead, its check waits
+ *   L  decision 0051: reports about unknown codes lose their personal
+ *      details 90 days after they arrive (other reports are not touched)
+ *   M  the real pages in child processes: /admin/trust/ (fresh password
+ *      needed) and the member page's "waiting" notice
+ *
+ * Nothing is sent to Google, Go2My.Link or anywhere else: scripted stand-ins
+ * answer in-process.
+ *
+ * ⚠️ SAFETY: it creates and DROPS a whole database. It refuses to run (exit 2)
+ *    unless the database name starts with "cuercode_it_". Connection details
+ *    come only from CUERCODE_IT_DB_* environment variables.
+ *
+ * Run (see tests/README.md):
+ *     CUERCODE_IT_DB_HOST=127.0.0.1 CUERCODE_IT_DB_PORT=3306 \
+ *     CUERCODE_IT_DB_NAME=cuercode_it_links CUERCODE_IT_DB_USER=root CUERCODE_IT_DB_PASS= \
+ *       php tests/integration/link_checks_real_mysql.php
+ *
+ * Exit codes: 0 all passed | 1 a check failed or crashed | 2 refused.
+ *
+ * @package     CueRCode
+ * @subpackage  Tests
+ * @copyright   2025–2026 MWBM Partners Ltd
+ * @version     1.0.0
+ * @since       2026-11-29 (#185)
+ */
+
+if (PHP_SAPI !== 'cli') {
+    if (!headers_sent()) {
+        header('HTTP/1.1 403 Forbidden');
+    }
+    exit('Access denied.');
+}
+
+$lcSiteRoot = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'web' . DIRECTORY_SEPARATOR . 'CueRCode.net' . DIRECTORY_SEPARATOR;
+
+/**
+ * 🌍 One CUERCODE_IT_DB_* value ('' when unset).
+ *
+ * @param string $lcKey
+ * @return string
+ */
+function lcEnv(string $lcKey): string
+{
+    $lcValue = getenv('CUERCODE_IT_DB_' . $lcKey);
+    if ($lcValue === false) {
+        return '';
+    }
+    return $lcValue;
+}
+
+/**
+ * 🔌 Define the database constants the site's start-up reads (the
+ *    encryption key is passed to children, so they read the same data).
+ *
+ * @param string $lcDbName
+ * @param string $lcKey
+ * @return void
+ */
+function lcDefineDatabase(string $lcDbName, string $lcKey): void
+{
+    $lcPort = lcEnv('PORT');
+    if ($lcPort === '') {
+        $lcPort = '3306';
+    }
+    define('DB_HOST', lcEnv('HOST'));
+    define('DB_PORT', (int) $lcPort);
+    define('DB_USER', lcEnv('USER'));
+    define('DB_PASS', lcEnv('PASS'));
+    define('DB_NAME', $lcDbName);
+    define('ENCRYPTION_KEY', $lcKey);
+}
+
+// ==============================================================================
+// 🎭 A scripted Go2My.Link and a scripted Google Web Risk, in-process
+// ==============================================================================
+$GLOBALS['lcGo2']  = ['links' => [], 'requests' => []];
+$GLOBALS['lcRisk'] = ['listed' => [], 'bad' => [], 'down' => false, 'requests' => 0];
+
+/**
+ * 🎭 The transport fn_go2mylink.php calls instead of the network.
+ *
+ * @param array $lcRequest
+ * @param int   $lcTimeout
+ * @return array
+ */
+function lcGo2Transport(array $lcRequest, int $lcTimeout): array
+{
+    $lcFake   = &$GLOBALS['lcGo2'];
+    $lcRoute  = substr((string) $lcRequest['url'], strlen('https://go2my.test/api/v1/'));
+    $lcMethod = (string) $lcRequest['method'];
+    $lcFake['requests'][] = $lcMethod . ' ' . $lcRoute;
+    $lcJson = static function (int $lcStatus, array $lcBody): array {
+        return ['ok' => true, 'status' => $lcStatus, 'body' => (string) json_encode($lcBody), 'retryAfter' => 0, 'errno' => 0, 'tooLarge' => false, 'sent' => true];
+    };
+    $lcRow = static function (array $lcLink): array {
+        return ['short_code' => $lcLink['code'], 'destination_url' => $lcLink['destination'], 'title' => null, 'is_active' => true, 'click_count' => 0,
+                'created_at' => '2026-11-29 10:00:00', 'updated_at' => '2026-11-29 10:00:00', 'start_date' => null, 'end_date' => null];
+    };
+    $lcBody = json_decode((string) $lcRequest['body'], true);
+    $lcCode = '';
+    if (preg_match('#^urls/([A-Za-z0-9_-]+)$#', $lcRoute, $lcMatch) === 1) {
+        $lcCode = strtolower($lcMatch[1]);
+    }
+    if ($lcMethod === 'POST' && $lcRoute === 'urls') {
+        $lcNew = (string) $lcBody['custom_code'];
+        $lcFake['links'][strtolower($lcNew)] = ['code' => $lcNew, 'destination' => (string) $lcBody['destination_url']];
+        return $lcJson(201, ['status' => 'success', 'data' => ['short_code' => $lcNew, 'short_url' => 'https://QRmy.Link/' . $lcNew, 'qr_code_external_uuid' => strtolower((string) $lcBody['qr_external_uuid'])]]);
+    }
+    if ($lcMethod === 'GET' && $lcCode !== '') {
+        if (!isset($lcFake['links'][$lcCode])) {
+            return $lcJson(404, ['status' => 'error', 'error' => ['code' => 404, 'message' => 'No such short URL in this account.', 'field' => null]]);
+        }
+        return $lcJson(200, ['status' => 'success', 'data' => $lcRow($lcFake['links'][$lcCode])]);
+    }
+    if ($lcMethod === 'PUT' && $lcCode !== '') {
+        if (!isset($lcFake['links'][$lcCode])) {
+            return $lcJson(404, ['status' => 'error', 'error' => ['code' => 404, 'message' => 'No such short URL in this account.', 'field' => null]]);
+        }
+        $lcFake['links'][$lcCode]['destination'] = (string) $lcBody['destination_url'];
+        return $lcJson(200, ['status' => 'success', 'data' => $lcRow($lcFake['links'][$lcCode])]);
+    }
+    return $lcJson(404, ['status' => 'error', 'error' => ['code' => 404, 'message' => 'The requested endpoint does not exist.', 'field' => null]]);
+}
+
+/**
+ * 🎭 The transport fn_url_reputation.php calls instead of Google.
+ *
+ * @param array $lcRequest
+ * @param int   $lcTimeout
+ * @return array
+ */
+function lcRiskTransport(array $lcRequest, int $lcTimeout): array
+{
+    $GLOBALS['lcRisk']['requests']++;
+    if ($GLOBALS['lcRisk']['down'] === true) {
+        return ['ok' => false, 'status' => 0, 'body' => '', 'errno' => 28, 'sent' => true];
+    }
+    $lcUri = '';
+    if (preg_match('/[?&]uri=([^&]*)/', (string) $lcRequest['url'], $lcMatch) === 1) {
+        $lcUri = rawurldecode($lcMatch[1]);
+    }
+    if (in_array($lcUri, $GLOBALS['lcRisk']['bad'], true)) {
+        return ['ok' => true, 'status' => 400, 'body' => '{"error": {"code": 400, "status": "INVALID_ARGUMENT"}}', 'errno' => 0, 'sent' => true];
+    }
+    if (in_array($lcUri, $GLOBALS['lcRisk']['listed'], true)) {
+        return ['ok' => true, 'status' => 200, 'body' => (string) json_encode(['threat' => ['threatTypes' => ['MALWARE'], 'expireTime' => gmdate('Y-m-d\TH:i:s\Z', time() + 600)]]), 'errno' => 0, 'sent' => true];
+    }
+    return ['ok' => true, 'status' => 200, 'body' => '{}', 'errno' => 0, 'sent' => true];
+}
+
+/**
+ * ⚙️ The options every flow is given: the two stand-ins (the budget is the
+ *    site's own linkCheckBudget(), on the real database).
+ *
+ * @param array<string, mixed> $lcExtra
+ * @return array<string, mixed>
+ */
+function lcOptions(array $lcExtra = []): array
+{
+    return array_replace_recursive([
+        'go2mylink'  => [
+            'settings'  => ['apiBaseUrl' => 'https://go2my.test/api/v1', 'apiKey' => 'g2ml_ItTestAb_' . str_repeat('k', 43), 'keyUnreadable' => false, 'timeout' => 2, 'shortLinkBase' => 'https://QRmy.Link', 'problem' => ''],
+            'transport' => 'lcGo2Transport',
+            'logger'    => static function (string $lcLine): void {
+            },
+        ],
+        'linkSafety' => [
+            'settings'  => ['providers' => ['webrisk' => ['key' => 'AIzaItTestKey' . str_repeat('r', 26), 'unreadable' => false]], 'timeout' => 2, 'listProblem' => ''],
+            'transport' => 'lcRiskTransport',
+            'logger'    => static function (string $lcLine): void {
+            },
+        ],
+        'server'      => ['CUERCODE_SITE_COPY' => 'live'],
+        'commandLine' => true,
+    ], $lcExtra);
+}
+
+$lcArguments = array_slice($argv, 1);
+
+// ==============================================================================
+// 👶 CHILD modes: count checks at the same moment (B), run the queue job (G),
+//    render a page (M)
+// ==============================================================================
+if (isset($lcArguments[0]) && in_array($lcArguments[0], ['--reserve', '--queue', '--render'], true)) {
+    if (!isset($lcArguments[1], $lcArguments[2], $lcArguments[3]) || preg_match('/^cuercode_it_[a-z0-9_]+$/', $lcArguments[1]) !== 1) {
+        exit(9);
+    }
+    lcDefineDatabase($lcArguments[1], $lcArguments[2]);
+    if ($lcArguments[0] === '--render') {
+        $lcRequest = json_decode((string) base64_decode($lcArguments[3], true), true);
+        if (!in_array($lcRequest['page'], ['admin/trust', 'account/dynamic-codes'], true)) {
+            exit(9);
+        }
+        $_SERVER['HTTP_HOST']       = 'cuercode.test';
+        $_SERVER['REQUEST_METHOD']  = $lcRequest['method'];
+        $_SERVER['REQUEST_URI']     = '/' . $lcRequest['page'] . '/';
+        $_SERVER['SCRIPT_NAME']     = '/' . $lcRequest['page'] . '/index.php';
+        $_SERVER['SCRIPT_FILENAME'] = $lcSiteRoot . 'public_html/' . $lcRequest['page'] . '/index.php';
+        $_SERVER['REMOTE_ADDR']     = '203.0.113.201';
+        $_SERVER['HTTP_USER_AGENT'] = 'integration-test';
+        require_once $lcSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+        restore_error_handler();
+        restore_exception_handler();
+        ini_set('session.save_path', sys_get_temp_dir());
+        session_id('cuercode' . bin2hex(random_bytes(8)));
+        session_start();
+        $_SESSION[CUERCODE_SESSION_TOKEN_KEY]  = $lcRequest['token'];
+        $_SESSION[CUERCODE_CSRF_SESSION_KEY]   = $lcRequest['csrf'];
+        $_SESSION[CUERCODE_CSRF_TIMESTAMP_KEY] = time();
+        if ($lcRequest['reauth'] === true) {
+            $_SESSION['cuercode_admin_reauth'] = ['userID' => (int) $lcRequest['userID'], 'sessionHash' => hash('sha256', (string) $lcRequest['token']), 'confirmedAt' => time(), 'lastUsedAt' => time()];
+        }
+        $_GET  = $lcRequest['get'];
+        $_POST = $lcRequest['post'];
+        require $lcSiteRoot . 'public_html' . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, $lcRequest['page']) . DIRECTORY_SEPARATOR . 'index.php';
+        exit(0);
+    }
+    require_once $lcSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+    require_once $lcSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+    restore_error_handler();
+    if ($lcArguments[0] === '--reserve') {
+        // ⏱️ Start together: wait for the shared moment, then try at once.
+        $lcGo = (float) $lcArguments[3];
+        while (microtime(true) < $lcGo) {
+            usleep(1000);
+        }
+        $lcGot = linkCheckBudget('reserve', 'create');
+        echo json_encode(['got' => $lcGot]);
+        exit(0);
+    }
+    $lcGo = (float) $lcArguments[3];
+    while (microtime(true) < $lcGo) {
+        usleep(1000);
+    }
+    $lcRun = linkCheckProcessQueue(lcOptions());
+    echo json_encode(['run' => $lcRun, 'posts' => count(array_filter($GLOBALS['lcGo2']['requests'], static function (string $lcR): bool {
+        return str_starts_with($lcR, 'POST ');
+    }))]);
+    exit(0);
+}
+
+// ==============================================================================
+// 🛡️ Safety, then a fresh database
+// ==============================================================================
+$lcDbName = lcEnv('NAME');
+if (preg_match('/^cuercode_it_[a-z0-9_]+$/', $lcDbName) !== 1) {
+    fwrite(STDERR, 'Refusing to run: CUERCODE_IT_DB_NAME must start with "cuercode_it_" (this script creates and drops a whole database).' . PHP_EOL);
+    exit(2);
+}
+if (lcEnv('HOST') === '' || lcEnv('USER') === '') {
+    fwrite(STDERR, 'Refusing to run: set CUERCODE_IT_DB_HOST and CUERCODE_IT_DB_USER.' . PHP_EOL);
+    exit(2);
+}
+$lcPort = lcEnv('PORT');
+if ($lcPort === '') {
+    $lcPort = '3306';
+}
+
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+$lcServer   = null;
+$lcDeadline = microtime(true) + 120;
+$lcLastErr  = '';
+while ($lcServer === null && microtime(true) < $lcDeadline) {
+    try {
+        $lcServer = new \mysqli(lcEnv('HOST'), lcEnv('USER'), lcEnv('PASS'), '', (int) $lcPort);
+    } catch (\Throwable $lcError) {
+        $lcLastErr = $lcError->getMessage();
+        usleep(500000);
+    }
+}
+if ($lcServer === null) {
+    fwrite(STDERR, 'Refusing: the test database server could not be reached (' . $lcLastErr . ').' . PHP_EOL);
+    exit(2);
+}
+echo 'Server: ' . $lcServer->server_info . PHP_EOL;
+
+$lcServer->query('DROP DATABASE IF EXISTS `' . $lcDbName . '`');
+$lcServer->query('CREATE DATABASE `' . $lcDbName . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+$lcServer->select_db($lcDbName);
+foreach (['install.sql', 'seed_data.sql'] as $lcSqlFile) {
+    $lcServer->multi_query((string) file_get_contents($lcSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . $lcSqlFile));
+    do {
+        $lcStored = $lcServer->store_result();
+        if ($lcStored instanceof \mysqli_result) {
+            $lcStored->free();
+        }
+    } while ($lcServer->more_results() && $lcServer->next_result());
+}
+$lcServer->close();
+
+$lcErrorLog = tempnam(sys_get_temp_dir(), 'cuercode_it_lc_');
+ini_set('log_errors', '1');
+ini_set('error_log', $lcErrorLog);
+
+$lcKey = bin2hex(random_bytes(16));
+lcDefineDatabase($lcDbName, $lcKey);
+require_once $lcSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+require_once $lcSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_migrations.php';
+require_once $lcSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+require_once $lcSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+restore_error_handler();
+ini_set('display_errors', 'stderr');
+set_exception_handler(static function (\Throwable $lcError): void {
+    fwrite(STDERR, 'Integration check crashed: ' . get_class($lcError) . ': ' . $lcError->getMessage() . ' at ' . $lcError->getFile() . ':' . $lcError->getLine() . PHP_EOL);
+    exit(1);
+});
+$_SERVER['REMOTE_ADDR']     = '203.0.113.62';
+$_SERVER['HTTP_USER_AGENT'] = 'integration-check';
+
+// ==============================================================================
+// 🧰 Helpers
+// ==============================================================================
+$GLOBALS['lcFailures'] = 0;
+$GLOBALS['lcChecks']   = 0;
+
+/**
+ * ✅ One check.
+ *
+ * @param bool   $lcPassed
+ * @param string $lcWhat
+ * @return void
+ */
+function lcCheck(bool $lcPassed, string $lcWhat): void
+{
+    $GLOBALS['lcChecks']++;
+    if (!$lcPassed) {
+        $GLOBALS['lcFailures']++;
+        echo '    FAIL ' . $lcWhat . PHP_EOL;
+        return;
+    }
+    echo '    ok   ' . $lcWhat . PHP_EOL;
+}
+
+/**
+ * 🗄️ Rows from a query.
+ *
+ * @param string $lcSql
+ * @param string $lcTypes
+ * @param array  $lcParams
+ * @return array<int, array<string, mixed>>
+ */
+function lcRows(string $lcSql, string $lcTypes = '', array $lcParams = []): array
+{
+    $lcStmt = dbQuery($lcSql, $lcTypes, $lcParams);
+    $lcOut  = $lcStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $lcStmt->close();
+    return $lcOut;
+}
+
+/**
+ * 🗄️ Run a statement.
+ *
+ * @param string $lcSql
+ * @param string $lcTypes
+ * @param array  $lcParams
+ * @return void
+ */
+function lcExec(string $lcSql, string $lcTypes = '', array $lcParams = []): void
+{
+    $lcStmt = dbQuery($lcSql, $lcTypes, $lcParams);
+    $lcStmt->close();
+}
+
+/**
+ * 👤 A new account; returns its number.
+ *
+ * @param string $lcName
+ * @param int    $lcRole
+ * @return int
+ */
+function lcUser(string $lcName, int $lcRole = 3): int
+{
+    $lcEmail = 'lc-' . $lcName . '@lc.cuercode.invalid';
+    lcExec('INSERT INTO `tblUsers` (`email`, `passwordHash`, `status`, `emailVerifiedAt`, `roleID`, `displayName`) VALUES (?, ?, ?, ?, ?, ?)', 'ssssis', [$lcEmail, password_hash('Lc-pass-' . $lcName, PASSWORD_DEFAULT), 'active', '2026-11-01 09:00:00', $lcRole, 'LC ' . $lcName]);
+    $lcId = (int) lcRows('SELECT `userID` FROM `tblUsers` WHERE `email` = ?', 's', [$lcEmail])[0]['userID'];
+    lcExec("INSERT INTO `tblUserLimitOverrides` (`userID`, `limitKey`, `limitValue`, `reason`) VALUES (?, 'dynamic_codes', 50, 'integration test')", 'i', [$lcId]);
+    featuresCacheStore('clear', 'limit_override:' . $lcId . ':dynamic_codes');
+    return $lcId;
+}
+
+/**
+ * 🔢 A setting, saved (made if missing) and the request cache forgotten.
+ *
+ * @param string $lcKey
+ * @param string $lcValue
+ * @return void
+ */
+function lcSetting(string $lcKey, string $lcValue): void
+{
+    lcExec("INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settingType`, `isSensitive`, `isEditable`, `description`) VALUES ('link_safety', ?, ?, 'string', 0, 1, 'integration test') ON DUPLICATE KEY UPDATE `settingValue` = ?", 'sss', [$lcKey, $lcValue, $lcValue]);
+    clearConfigCache();
+}
+
+/**
+ * 🔎 One code's row.
+ *
+ * @param int $lcId
+ * @return array<string, mixed>
+ */
+function lcCode(int $lcId): array
+{
+    return lcRows('SELECT `redirectID`, `redirectUUID`, `shortCode`, `syncState`, `lastSyncError`, `destinationURL`, `isActive`, `disabledReason`, `suspendedAt`, `safetyVerdict`, `safetyCheckedAt` FROM `tblQRRedirects` WHERE `redirectID` = ?', 'i', [$lcId])[0];
+}
+
+/**
+ * 🌐 Where the stand-in Go2My.Link points a code now ('' = it has no link).
+ *
+ * @param array $lcRow
+ * @return string
+ */
+function lcRemote(array $lcRow): string
+{
+    $lcKey = strtolower((string) $lcRow['shortCode']);
+    if (!isset($GLOBALS['lcGo2']['links'][$lcKey])) {
+        return '';
+    }
+    return (string) $GLOBALS['lcGo2']['links'][$lcKey]['destination'];
+}
+
+/**
+ * ⏳ The queue rows of one code, oldest first.
+ *
+ * @param int $lcId
+ * @return array<int, array<string, mixed>>
+ */
+function lcQueue(int $lcId): array
+{
+    return lcRows('SELECT `queueID`, `destinationURL`, `occasion`, `wantActive`, `wentLive`, `requestedByUserID`, `status`, `lastReason` FROM `tblLinkCheckQueue` WHERE `redirectID` = ? ORDER BY `queueID`', 'i', [$lcId]);
+}
+
+/**
+ * 🔢 Today's use of the cap.
+ *
+ * @return array{newChecks: int, recheckChecks: int}
+ */
+function lcUsage(): array
+{
+    $lcRow = lcRows('SELECT COALESCE(MAX(`newChecks`), 0) AS `n`, COALESCE(MAX(`recheckChecks`), 0) AS `r` FROM `tblLinkCheckUsage` WHERE `usageDate` = UTC_DATE()');
+    return ['newChecks' => (int) $lcRow[0]['n'], 'recheckChecks' => (int) $lcRow[0]['r']];
+}
+
+/**
+ * 🔢 Set today's use of the cap directly (to "use it up").
+ *
+ * @param int $lcNew
+ * @param int $lcRecheck
+ * @return void
+ */
+function lcSetUsage(int $lcNew, int $lcRecheck): void
+{
+    lcExec('INSERT INTO `tblLinkCheckUsage` (`usageDate`, `newChecks`, `recheckChecks`) VALUES (UTC_DATE(), ?, ?) ON DUPLICATE KEY UPDATE `newChecks` = ?, `recheckChecks` = ?', 'iiii', [$lcNew, $lcRecheck, $lcNew, $lcRecheck]);
+}
+
+/**
+ * 📬 Emails queued to an address since a queue id.
+ *
+ * @param string $lcTo
+ * @param int    $lcAfter
+ * @return array<int, array<string, mixed>>
+ */
+function lcEmails(string $lcTo, int $lcAfter): array
+{
+    return lcRows('SELECT `emailID`, `subject`, `paramsJSON` FROM `tblEmailQueue` WHERE `toAddress` = ? AND `emailID` > ? ORDER BY `emailID`', 'si', [$lcTo, $lcAfter]);
+}
+
+/**
+ * 📬 The newest email queue id (0 when none).
+ *
+ * @return int
+ */
+function lcLastEmailId(): int
+{
+    return (int) lcRows('SELECT COALESCE(MAX(`emailID`), 0) AS `last` FROM `tblEmailQueue`')[0]['last'];
+}
+
+/**
+ * 👶 Start N copies of this script in a child mode, all released at the same
+ *    moment, and collect what each printed.
+ *
+ * @param string $lcMode   --reserve or --queue
+ * @param int    $lcCount
+ * @param string $lcDbName
+ * @param string $lcKey
+ * @return array<int, array<string, mixed>>
+ */
+function lcChildren(string $lcMode, int $lcCount, string $lcDbName, string $lcKey): array
+{
+    $lcGo = (string) (microtime(true) + 1.5);
+    $lcProcs = [];
+    for ($lcI = 0; $lcI < $lcCount; $lcI++) {
+        $lcPipes = [];
+        $lcProc = proc_open([PHP_BINARY, __FILE__, $lcMode, $lcDbName, $lcKey, $lcGo], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $lcPipes, null, getenv());
+        fclose($lcPipes[0]);
+        $lcProcs[] = [$lcProc, $lcPipes];
+    }
+    $lcOut = [];
+    foreach ($lcProcs as $lcProcPair) {
+        $lcText = (string) stream_get_contents($lcProcPair[1][1]);
+        $lcErr  = (string) stream_get_contents($lcProcPair[1][2]);
+        fclose($lcProcPair[1][1]);
+        fclose($lcProcPair[1][2]);
+        proc_close($lcProcPair[0]);
+        $lcDecoded = json_decode(trim($lcText), true);
+        if (!is_array($lcDecoded)) {
+            $lcDecoded = ['error' => substr($lcText . $lcErr, 0, 300)];
+        }
+        $lcOut[] = $lcDecoded;
+    }
+    return $lcOut;
+}
+
+echo 'Connected. Nothing is sent to Google, Go2My.Link or anywhere else.' . PHP_EOL;
+
+// ==============================================================================
+// A. Set-up
+// ==============================================================================
+echo PHP_EOL . 'A. Set-up' . PHP_EOL;
+$lcUpgrade = migrationRun(getDB(), 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+lcCheck($lcUpgrade['status'] === 'ok', 'every database upgrade applied, 0013 included (' . (string) $lcUpgrade['status'] . ')');
+lcCheck(linkCheckUpgrade0013Ready(true) === true, 'upgrade 0013: tblLinkCheckUsage, tblLinkCheckQueue and tblLinkTrust exist');
+lcExec("UPDATE `tblSettings` SET `settingValue` = 'https://cuercode.net' WHERE `settingKey` = 'site_url'");
+lcExec("UPDATE `tblSettings` SET `settingValue` = 'https://QRmy.Link' WHERE `settingKey` = 'dynamic_redirect_base_url'");
+lcExec("UPDATE `tblSettings` SET `settingValue` = '1' WHERE `settingKey` IN ('dynamic_qr_enabled', 'email_enabled')");
+clearConfigCache();
+lcSetting('link_check_cap_per_day', '20');
+lcSetting('link_check_recheck_share_percent', '50');
+$lcSettings = linkCheckSettings();
+lcCheck($lcSettings['newLimit'] === 10 && $lcSettings['recheckLimit'] === 10, 'a daily cap of 20, half for the re-check: 10 checks a day each (Global Admin settings)');
+$lcAmy   = lcUser('amy');
+$lcTia   = lcUser('tia');
+$lcAdmin = lcUser('admin', 1);
+$lcAdminRow = ['userID' => $lcAdmin, 'email' => 'lc-admin@lc.cuercode.invalid', 'displayName' => 'LC admin', 'sessionHash' => '', 'hasPassword' => true];
+$lcAmyEmail = 'lc-amy@lc.cuercode.invalid';
+$lcTiaEmail = 'lc-tia@lc.cuercode.invalid';
+
+// ==============================================================================
+// B. The cap
+// ==============================================================================
+echo PHP_EOL . 'B. The cap: counted before sending, exact under requests at the same moment' . PHP_EOL;
+$GLOBALS['lcRisk']['requests'] = 0;
+$lcOut = createDynamicRedirectForOwner($lcAmy, 'https://example.com/b-first', lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && lcUsage()['newChecks'] === 1 && $GLOBALS['lcRisk']['requests'] === 1, 'one code made: one check sent, and one counted against today\'s share for new destinations');
+lcExec('DELETE FROM `tblLinkCheckUsage`');
+$lcRaced = lcChildren('--reserve', 30, $lcDbName, $lcKey);
+$lcGot = 0;
+$lcBroken = 0;
+foreach ($lcRaced as $lcChild) {
+    if (isset($lcChild['got']) && is_string($lcChild['got']) && $lcChild['got'] !== '') {
+        $lcGot++;
+    } elseif (!isset($lcChild['got'])) {
+        $lcBroken++;
+    }
+}
+lcCheck($lcBroken === 0 && $lcGot === 10 && lcUsage()['newChecks'] === 10, '30 separate processes asking at the same moment: EXACTLY 10 got a check (the share), the count says 10 - the cap holds (' . $lcGot . ' got one, ' . $lcBroken . ' broken)');
+lcCheck(linkCheckBudget('reserve', 'create') === '' && lcUsage()['newChecks'] === 10, '...and one more is refused');
+$lcRecheckGot = 0;
+for ($lcI = 0; $lcI < 12; $lcI++) {
+    if (linkCheckBudget('reserve', 'recheck') !== '') {
+        $lcRecheckGot++;
+    }
+}
+lcCheck($lcRecheckGot === 10 && lcUsage()['recheckChecks'] === 10, 'the daily re-check has its OWN share: 10 more for it, even with the other share used up');
+$lcDay = (string) lcRows('SELECT UTC_DATE() AS `d`')[0]['d'];
+linkCheckBudget('release', 'recheck', $lcDay);
+lcCheck(lcUsage()['recheckChecks'] === 9, 'a check that was not answered is given back');
+
+// ==============================================================================
+// C. An untrusted member's NEW code when it cannot be checked
+// ==============================================================================
+echo PHP_EOL . 'C. An untrusted member\'s new code waits for its check' . PHP_EOL;
+lcSetUsage(10, 0);
+$GLOBALS['lcRisk']['requests'] = 0;
+$GLOBALS['lcGo2']['requests']  = [];
+$lcHeldBefore = dynamicQrCountHeldCodes($lcAmy);
+$lcOut = createDynamicRedirectForOwner($lcAmy, 'https://example.com/c-new', lcOptions());
+$lcC = (int) $lcOut['row']['redirectID'];
+$lcRowC = lcCode($lcC);
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202 && str_contains($lcOut['message'], 'waiting for its link-safety check'), 'the share used up: 202, "waiting for its link-safety check" in plain words');
+lcCheck($lcRowC['syncState'] === 'unlinked' && $GLOBALS['lcGo2']['requests'] === [] && $GLOBALS['lcRisk']['requests'] === 0 && lcRemote($lcRowC) === '', '...saved "unlinked": NOTHING sent to Go2My.Link (nobody can reach it) and nothing to Google');
+$lcQueueC = lcQueue($lcC);
+lcCheck(count($lcQueueC) === 1 && $lcQueueC[0]['status'] === 'waiting' && (int) $lcQueueC[0]['wentLive'] === 0 && $lcQueueC[0]['occasion'] === 'create' && (int) $lcQueueC[0]['requestedByUserID'] === $lcAmy, '...queued: waiting, not live, a new code, asked for by Amy');
+lcCheck(dynamicQrCountHeldCodes($lcAmy) === $lcHeldBefore + 1 && !dynamicQrRowIsPrintable(fetchRedirectRowById($lcC)), '...it counts towards her limit, and its picture can never be drawn');
+lcCheck(dynamicQrPublicViewWithQueue(fetchRedirectRowById($lcC))['state'] === 'awaiting_check', '...the API shows it as "awaiting_check"');
+$lcChangeWaiting = dynamicQrChangeForOwner($lcAmy, (string) $lcRowC['redirectUUID'], ['destination_url' => 'https://example.com/c-other'], lcOptions());
+lcCheck(!$lcChangeWaiting['ok'] && $lcChangeWaiting['errorCode'] === 'REDIRECT_NOT_READY', '...and it cannot be changed while it waits (409 REDIRECT_NOT_READY)');
+
+// ==============================================================================
+// D. An untrusted member's CHANGE when it cannot be checked
+// ==============================================================================
+echo PHP_EOL . 'D. An untrusted member\'s change waits; the old, checked destination stays live' . PHP_EOL;
+lcSetUsage(0, 0);
+$lcOut = createDynamicRedirectForOwner($lcAmy, 'https://example.com/d-old', lcOptions());
+$lcD = (int) $lcOut['row']['redirectID'];
+$lcRowD = lcCode($lcD);
+lcCheck($lcOut['ok'] && lcRemote($lcRowD) === 'https://example.com/d-old' && $lcRowD['safetyVerdict'] === 'safe', 'setup: a working code, checked, live at d-old');
+lcSetUsage(10, 0);
+$GLOBALS['lcGo2']['requests'] = [];
+$lcOut = dynamicQrChangeForOwner($lcAmy, (string) $lcRowD['redirectUUID'], ['destination_url' => 'https://evil.example/d-new'], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202 && str_contains($lcOut['message'], 'keeps sending people to its current destination'), 'a change with the share used up: 202, and the member is told the code keeps its current destination');
+lcCheck(lcCode($lcD)['destinationURL'] === 'https://example.com/d-old' && lcRemote($lcRowD) === 'https://example.com/d-old' && $GLOBALS['lcGo2']['requests'] === [], '...the unchecked new destination is NOT live: the row and Go2My.Link still say d-old, nothing was sent');
+$lcView = dynamicQrPublicViewWithQueue(fetchRedirectRowById($lcD));
+lcCheck($lcView['state'] === 'active' && $lcView['destination_url'] === 'https://example.com/d-old' && $lcView['pending_check']['destination_url'] === 'https://evil.example/d-new', '...the API: still active on d-old, pending_check holds the waiting destination');
+dynamicQrChangeForOwner($lcAmy, (string) $lcRowD['redirectUUID'], ['destination_url' => 'https://example.com/d-newer'], lcOptions());
+$lcQueueD = lcQueue($lcD);
+lcCheck(count($lcQueueD) === 2 && $lcQueueD[0]['status'] === 'superseded' && $lcQueueD[1]['status'] === 'waiting' && $lcQueueD[1]['destinationURL'] === 'https://example.com/d-newer', 'a newer change REPLACES the waiting one (only the newest is ever applied, so the older is never checked)');
+$lcOut = createDynamicRedirectForOwner($lcTia, 'https://example.com/d-off-test', lcOptions(['linkSafety' => ['budget' => static function (string $a, string $o, string $d): string {
+    return '2026-01-01';
+}]]));
+$lcDoff = (int) $lcOut['row']['redirectID'];
+$lcRowDoff = lcCode($lcDoff);
+$lcOut = dynamicQrChangeForOwner($lcTia, (string) $lcRowDoff['redirectUUID'], ['destination_url' => 'https://example.com/d-off-new', 'active' => false], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202 && (int) lcCode($lcDoff)['isActive'] === 0 && lcRemote($lcRowDoff) === 'https://cuercode.net/unavailable/?code=' . $lcRowDoff['shortCode'], 'switching OFF never waits: with a new destination in the same request the code is switched off at once (Go2My.Link on the neutral page)...');
+$lcQueueDoff = lcQueue($lcDoff);
+lcCheck(lcCode($lcDoff)['destinationURL'] === 'https://example.com/d-off-test' && count($lcQueueDoff) === 1 && (int) $lcQueueDoff[0]['wantActive'] === 0 && $lcQueueDoff[0]['destinationURL'] === 'https://example.com/d-off-new', '...and only the new destination waits (to stay off when applied)');
+$lcOut = dynamicQrChangeForOwner($lcTia, (string) $lcRowDoff['redirectUUID'], ['active' => true], lcOptions());
+$lcQueueDoff = lcQueue($lcDoff);
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202 && (int) lcCode($lcDoff)['isActive'] === 0 && $lcQueueDoff[1]['occasion'] === 'switch_on' && $lcQueueDoff[0]['status'] === 'superseded', 'switching back ON waits for the check: the code stays off; it replaces the waiting change');
+
+// ==============================================================================
+// E. An outage
+// ==============================================================================
+echo PHP_EOL . 'E. The service not answering does the same, and gives the check back' . PHP_EOL;
+lcSetUsage(0, 0);
+$GLOBALS['lcRisk']['down'] = true;
+$GLOBALS['lcGo2']['requests'] = [];
+$lcOut = createDynamicRedirectForOwner($lcAmy, 'https://example.com/e-down', lcOptions());
+$lcE = (int) $lcOut['row']['redirectID'];
+$GLOBALS['lcRisk']['down'] = false;
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202 && lcCode($lcE)['syncState'] === 'unlinked' && $GLOBALS['lcGo2']['requests'] === [] && str_contains($lcOut['message'], 'not answering'), 'Google not answering: an untrusted member\'s new code WAITS too (it is no longer let through unchecked)');
+lcCheck(lcUsage()['newChecks'] === 0, '...and the check that was not answered was given back (a long outage cannot use up the day)');
+
+// ==============================================================================
+// F. Trust
+// ==============================================================================
+echo PHP_EOL . 'F. A trusted member\'s link goes live first and is checked later' . PHP_EOL;
+$lcNotAdmin = ['userID' => $lcAmy, 'email' => $lcAmyEmail, 'displayName' => 'LC amy', 'sessionHash' => '', 'hasPassword' => true];
+lcCheck(adminLinkTrustChange($lcNotAdmin, $lcTia, 'grant', 'I say so')['ok'] === false && !linkTrustIsTrusted($lcTia), 'only a Global Admin can grant trust');
+lcCheck(adminLinkTrustChange($lcAdminRow, $lcTia, 'grant', '  ')['ok'] === false, '...with a written reason');
+$lcGrant = adminLinkTrustChange($lcAdminRow, $lcTia, 'grant', 'Known business customer');
+$lcAuditF = lcRows("SELECT `actorUserID`, `reason`, `changesJSON` FROM `tblAdminAuditLog` WHERE `action` = 'link_trust.update' AND `entityKey` = ?", 's', [(string) $lcTia]);
+lcCheck($lcGrant['ok'] && linkTrustIsTrusted($lcTia) && count($lcAuditF) === 1 && (int) $lcAuditF[0]['actorUserID'] === $lcAdmin && str_contains((string) $lcAuditF[0]['changesJSON'], 'trusted'), 'a Global Admin grants trust: saved, and in the admin change log with the reason');
+lcSetUsage(10, 0);
+$GLOBALS['lcGo2']['requests'] = [];
+$GLOBALS['lcRisk']['requests'] = 0;
+$lcOut = createDynamicRedirectForOwner($lcTia, 'https://example.com/f-live', lcOptions());
+$lcF = (int) $lcOut['row']['redirectID'];
+$lcRowF = lcCode($lcF);
+$lcQueueF = lcQueue($lcF);
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && $lcRowF['syncState'] === 'active' && lcRemote($lcRowF) === 'https://example.com/f-live' && $GLOBALS['lcRisk']['requests'] === 0, 'the share used up, a TRUSTED member: the code is made and live at once (200), no check sent');
+lcCheck(count($lcQueueF) === 1 && (int) $lcQueueF[0]['wentLive'] === 1 && $lcQueueF[0]['status'] === 'waiting', '...and its check waits in the queue, marked as already live');
+$lcOut = dynamicQrChangeForOwner($lcTia, (string) $lcRowF['redirectUUID'], ['destination_url' => 'https://evil.example/f-swapped'], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && lcRemote($lcRowF) === 'https://evil.example/f-swapped' && count(lcQueue($lcF)) === 2 && (int) lcQueue($lcF)[1]['wentLive'] === 1, 'a trusted member\'s change goes live at once too; BOTH live destinations are kept in the queue (each one people were sent to is checked)');
+lcSetting('link_trust_waiting_max', '2');
+$lcOut = dynamicQrChangeForOwner($lcTia, (string) $lcRowF['redirectUUID'], ['destination_url' => 'https://example.com/f-third'], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202 && lcRemote($lcRowF) === 'https://evil.example/f-swapped', 'with 2 of theirs already live and waiting (the setting), the next one waits like everyone\'s (202, not live)');
+lcSetting('link_trust_waiting_max', '20');
+
+// ==============================================================================
+// G. The queue job
+// ==============================================================================
+echo PHP_EOL . 'G. The every-minute job checks what waits' . PHP_EOL;
+$GLOBALS['lcRisk']['requests'] = 0;
+$lcNoCopy = linkCheckProcessQueue(lcOptions(['server' => ['CUERCODE_SITE_COPY' => '']]));
+lcCheck($lcNoCopy['ok'] && $lcNoCopy['skipped'] === 'copy_unknown' && $lcNoCopy['left'] > 0 && $GLOBALS['lcRisk']['requests'] === 0 && str_contains(implode(' ', linkCheckProcessQueueLines($lcNoCopy)), 'CUERCODE_SITE_COPY'), 'a cron run that does not declare its site copy: nothing sent to Google (#181), and it says how to fix the line');
+$lcFull = linkCheckProcessQueue(lcOptions());
+lcCheck($lcFull['ok'] && $lcFull['reason'] === 'cap_reached' && $GLOBALS['lcRisk']['requests'] === 0 && lcQueue($lcC)[0]['status'] === 'waiting', 'the share still used up: nothing is checked, everything still waits ("after midnight")');
+lcExec('UPDATE `tblLinkCheckUsage` SET `usageDate` = DATE_SUB(`usageDate`, INTERVAL 1 DAY)');
+$GLOBALS['lcRisk']['listed'] = ['https://evil.example/f-swapped'];
+$GLOBALS['lcRisk']['bad']    = [];
+lcSetting('link_check_cap_per_day', '200');
+$lcBefore = lcLastEmailId();
+$GLOBALS['lcGo2']['requests'] = [];
+$lcRun = linkCheckProcessQueue(lcOptions());
+lcSetting('link_check_cap_per_day', '20');
+lcCheck($lcRun['ok'] && $lcRun['looked'] >= 6 && $lcRun['left'] === 0, 'after the reset (a new day): every waiting destination is checked in one run (' . json_encode($lcRun) . ')');
+$lcRowC = lcCode($lcC);
+lcCheck($lcRowC['syncState'] === 'active' && lcRemote($lcRowC) === 'https://example.com/c-new' && lcQueue($lcC)[0]['status'] === 'safe', 'C: the waiting new code passed: made on Go2My.Link and working now');
+lcCheck(count(array_filter(lcEmails($lcAmyEmail, $lcBefore), static function (array $lcMail): bool {
+    return str_contains((string) $lcMail['subject'], 'passed its safety check');
+})) >= 1, '...and Amy is emailed that it passed');
+lcCheck(lcCode($lcD)['destinationURL'] === 'https://example.com/d-newer' && lcRemote($lcRowD) === 'https://example.com/d-newer' && lcQueue($lcD)[1]['status'] === 'safe', 'D: the waiting change passed: applied exactly as asked (row and Go2My.Link now d-newer)');
+lcCheck(lcQueue($lcD)[0]['status'] === 'superseded', '...the replaced one was never checked or applied');
+lcCheck((int) lcCode($lcDoff)['isActive'] === 1 && lcRemote($lcRowDoff) === 'https://example.com/d-off-test', 'the waiting switch-on passed: the code is on again at its checked destination');
+lcCheck(lcCode($lcE)['syncState'] === 'active', 'E: the code that waited through the outage is made now');
+$lcRowF = lcCode($lcF);
+lcCheck($lcRowF['suspendedAt'] !== null && lcQueue($lcF)[1]['status'] === 'unsafe', 'F: a trusted member\'s destination that went live and is now found harmful SUSPENDS the code');
+lcCheck(lcRemote($lcRowF) === 'https://cuercode.net/unavailable/?code=' . $lcRowF['shortCode'], '...and Go2My.Link is pointed at the neutral page');
+lcCheck(lcQueue($lcF)[2]['status'] === 'cancelled', '...and the change of theirs still waiting on that code is closed (never made on a suspended code)');
+
+// ❌ Harmful and not-checkable waiting destinations are refused, and the member told.
+lcSetUsage(10, 0);
+$lcOut = createDynamicRedirectForOwner($lcAmy, 'https://evil.example/g-bad', lcOptions());
+$lcGbad = (int) $lcOut['row']['redirectID'];
+$lcOut = createDynamicRedirectForOwner($lcAmy, 'https://example.com/g-odd', lcOptions());
+$lcGodd = (int) $lcOut['row']['redirectID'];
+$lcOut = createDynamicRedirectForOwner($lcAmy, 'https://example.com/g-live', lcOptions(['linkSafety' => ['budget' => static function (string $a, string $o, string $d): string {
+    return '2026-01-01';
+}]]));
+$lcGlive = (int) $lcOut['row']['redirectID'];
+dynamicQrChangeForOwner($lcAmy, (string) lcCode($lcGlive)['redirectUUID'], ['destination_url' => 'https://evil.example/g-change'], lcOptions());
+lcExec('DELETE FROM `tblLinkCheckUsage`');
+$GLOBALS['lcRisk']['listed'] = ['https://evil.example/g-bad', 'https://evil.example/g-change'];
+$GLOBALS['lcRisk']['bad']    = ['https://example.com/g-odd'];
+$lcBefore = lcLastEmailId();
+$GLOBALS['lcGo2']['requests'] = [];
+linkCheckProcessQueue(lcOptions());
+lcCheck(lcCode($lcGbad)['syncState'] === 'failed' && lcQueue($lcGbad)[0]['status'] === 'unsafe' && $GLOBALS['lcGo2']['requests'] === [], 'a waiting new code found harmful is refused: marked "not made" (it stops counting), and NOTHING was ever sent to Go2My.Link');
+lcCheck(lcCode($lcGodd)['syncState'] === 'failed' && lcQueue($lcGodd)[0]['status'] === 'not_checkable', 'one the service refuses as not valid is refused the same way');
+lcCheck(lcCode($lcGlive)['destinationURL'] === 'https://example.com/g-live' && lcRemote(lcCode($lcGlive)) === 'https://example.com/g-live' && lcCode($lcGlive)['suspendedAt'] === null && lcQueue($lcGlive)[0]['status'] === 'unsafe', 'a waiting harmful CHANGE is refused: the code keeps its checked destination, and is not suspended (the harmful one never went live)');
+$lcAmyMail = implode(' ', array_column(lcEmails($lcAmyEmail, $lcBefore), 'paramsJSON'));
+lcCheck(str_contains($lcAmyMail, 'did not pass its link-safety check, so it was not made') && str_contains($lcAmyMail, 'could not check this address') && str_contains($lcAmyMail, 'still sends people to its earlier destination'), 'Amy is told in plain words each time: not made (harmful), not made (cannot be checked), change refused (the code is as it was)');
+
+// 🏃 Two runs at the same moment make each waiting code once.
+lcSetUsage(10, 0);
+$lcRaceIds = [];
+for ($lcI = 0; $lcI < 4; $lcI++) {
+    $lcRaceIds[] = (int) createDynamicRedirectForOwner($lcAmy, 'https://example.com/g-race-' . $lcI, lcOptions())['row']['redirectID'];
+}
+lcExec('DELETE FROM `tblLinkCheckUsage`');
+$lcRuns = lcChildren('--queue', 2, $lcDbName, $lcKey);
+$lcPosts = 0;
+$lcBusy = 0;
+foreach ($lcRuns as $lcChildRun) {
+    if (isset($lcChildRun['posts'])) {
+        $lcPosts += (int) $lcChildRun['posts'];
+    }
+    if (isset($lcChildRun['run']['skipped']) && $lcChildRun['run']['skipped'] === 'busy') {
+        $lcBusy++;
+    }
+}
+$lcRaceStates = [];
+foreach ($lcRaceIds as $lcRaceId) {
+    $lcRaceStates[] = lcCode($lcRaceId)['syncState'] . '/' . implode(',', array_column(lcQueue($lcRaceId), 'status'));
+}
+lcCheck($lcPosts === 4 && array_unique($lcRaceStates) === ['active/safe'], 'two queue runs at the SAME moment (separate processes): each of the 4 waiting codes was made exactly once on Go2My.Link (' . $lcPosts . ' creates; ' . $lcBusy . ' run found the other one working)');
+
+// ==============================================================================
+// H. Failed links pause trust
+// ==============================================================================
+echo PHP_EOL . 'H. Three failed links pause trust until a Global Admin reviews it' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkSafetyHits`');
+lcExec('DELETE FROM `tblLinkCheckUsage`');
+$lcBefore = lcLastEmailId();
+$GLOBALS['lcRisk']['listed'] = ['https://bad-1.example/h', 'https://bad-2.example/h', 'https://bad-3.example/h'];
+$lcOut1 = createDynamicRedirectForOwner($lcTia, 'https://bad-1.example/h', lcOptions());
+$lcOut2 = createDynamicRedirectForOwner($lcTia, 'https://bad-2.example/h', lcOptions());
+lcCheck(!$lcOut1['ok'] && !$lcOut2['ok'] && linkTrustIsTrusted($lcTia), 'two of a trusted member\'s destinations listed as harmful (refused): still trusted');
+$lcOut3 = createDynamicRedirectForOwner($lcTia, 'https://bad-3.example/h', lcOptions());
+$lcTrustH = linkTrustRow('user', $lcTia);
+lcCheck(!$lcOut3['ok'] && $lcTrustH['status'] === 'paused' && $lcTrustH['pausedAt'] !== null, 'the THIRD within 30 days: their trust is PAUSED');
+$lcAuditH = lcRows("SELECT `actorType`, `reason` FROM `tblAdminAuditLog` WHERE `action` = 'link_trust.pause' AND `entityKey` = ?", 's', [(string) $lcTia]);
+lcCheck(count($lcAuditH) === 1 && $lcAuditH[0]['actorType'] === 'system' && str_contains((string) $lcAuditH[0]['reason'], '3 of their links'), '...in the admin change log, done by the system, saying why');
+lcCheck(count(lcEmails('abuse@cuercode.net', $lcBefore)) >= 1 && count(array_filter(lcEmails($lcTiaEmail, $lcBefore), static function (array $lcMail): bool {
+    return str_contains((string) $lcMail['subject'], 'now wait for a safety check');
+})) === 1, '...the abuse mailbox and the member are told');
+createDynamicRedirectForOwner($lcTia, 'https://bad-1.example/h', lcOptions());
+lcCheck(count(lcRows("SELECT `auditID` FROM `tblAdminAuditLog` WHERE `action` = 'link_trust.pause'")) === 1, 'a repeat of a listed address does not pause it twice');
+lcSetUsage(10, 0);
+$lcOut = createDynamicRedirectForOwner($lcTia, 'https://example.com/h-after', lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202, 'paused: the member\'s next link WAITS like everyone\'s');
+adminLinkTrustChange($lcAdminRow, $lcTia, 'grant', 'Reviewed: the links were a compromised partner site, now fixed');
+lcCheck(linkTrustIsTrusted($lcTia) && linkTrustFailureCount($lcTia, 30, linkTrustRow('user', $lcTia)['failuresCountAfter']) === 0, 'an admin reviews it and trusts them again: the earlier failed links no longer count');
+
+// ==============================================================================
+// I. Suspension and account deletion
+// ==============================================================================
+echo PHP_EOL . 'I. A suspension and an account deletion close what waits' . PHP_EOL;
+lcSetUsage(0, 0);
+$lcOut = createDynamicRedirectForOwner($lcAmy, 'https://example.com/i-code', lcOptions());
+$lcI = (int) $lcOut['row']['redirectID'];
+lcSetUsage(10, 0);
+dynamicQrChangeForOwner($lcAmy, (string) lcCode($lcI)['redirectUUID'], ['destination_url' => 'https://example.com/i-waiting'], lcOptions());
+dynamicQrSuspend($lcI, ['type' => 'admin', 'admin' => $lcAdminRow], 'Admin test: suspended while a change waits', lcOptions(['notify' => false]));
+lcCheck(lcQueue($lcI)[0]['status'] === 'cancelled' && lcQueue($lcI)[0]['lastReason'] === 'suspended', 'a suspension closes the code\'s waiting change (it is never made afterwards)');
+$lcBob = lcUser('bob');
+adminLinkTrustChange($lcAdminRow, $lcBob, 'grant', 'Test: to be deleted');
+lcSetUsage(0, 0);
+$lcOut = createDynamicRedirectForOwner($lcBob, 'https://example.com/i-bob', lcOptions());
+$lcIb = (int) $lcOut['row']['redirectID'];
+lcSetUsage(10, 0);
+lcSetting('link_trust_waiting_max', '1');
+dynamicQrChangeForOwner($lcBob, (string) lcCode($lcIb)['redirectUUID'], ['destination_url' => 'https://example.com/i-bob-live'], lcOptions());
+dynamicQrChangeForOwner($lcBob, (string) lcCode($lcIb)['redirectUUID'], ['destination_url' => 'https://example.com/i-bob-waits'], lcOptions());
+lcSetting('link_trust_waiting_max', '20');
+$lcQueueIb = lcQueue($lcIb);
+lcCheck(count($lcQueueIb) === 2 && (int) $lcQueueIb[0]['wentLive'] === 1 && (int) $lcQueueIb[1]['wentLive'] === 0, 'setup: Bob (trusted) has one live destination waiting for its check and one change waiting');
+getDB()->begin_transaction();
+dynamicQrMarkOwnerErased($lcBob, 'keep_forever', time());
+getDB()->commit();
+$lcQueueIb = lcQueue($lcIb);
+lcCheck($lcQueueIb[1]['status'] === 'cancelled' && $lcQueueIb[1]['lastReason'] === 'account_deleted' && $lcQueueIb[0]['status'] === 'waiting', 'deleting the account closes the waiting change, but the destination that already went live is STILL checked');
+lcCheck(linkTrustRow('user', $lcBob) === null, '...and the trust is removed with the account');
+
+// ==============================================================================
+// J. The daily re-check and the shares
+// ==============================================================================
+echo PHP_EOL . 'J. The daily re-check uses its own share and leaves the rest due' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcExec("UPDATE `tblQRRedirects` SET `safetyCheckedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 DAY) WHERE `syncState` = 'active' AND `suspendedAt` IS NULL");
+$lcDue = (int) lcRows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `syncState` = 'active' AND `isActive` = 1 AND `disabledReason` IS NULL AND `suspendedAt` IS NULL")[0]['c'];
+lcSetUsage(10, 7);
+$GLOBALS['lcRisk']['listed'] = [];
+$GLOBALS['lcRisk']['requests'] = 0;
+$lcRe = dynamicQrRecheckAllDue(lcOptions());
+lcCheck($lcDue > 3 && $lcRe['ok'] && $lcRe['checked'] === 3 && $lcRe['stoppedEarly'] === true && $lcRe['reason'] === 'cap_reached' && $GLOBALS['lcRisk']['requests'] === 3, 'with 3 checks left in the re-check\'s share (and the OTHER share used up), the re-check checks exactly 3 of the ' . $lcDue . ' due codes, then stops');
+lcCheck($lcRe['left'] === $lcDue - 3 && lcUsage()['recheckChecks'] === 10 && lcUsage()['newChecks'] === 10, '...the rest stay due (not marked checked), first the next day; the new-destination share was not touched');
+lcCheck(str_contains(implode(' ', dynamicQrRecheckLines($lcRe)), 'today\'s share of link-safety checks for the re-check is used up'), '...and the cron line says so in plain words');
+lcSetUsage(0, 10);
+$lcOut = createDynamicRedirectForOwner($lcAmy, 'https://j-site.example/new', lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200, 'the other way round: the re-check\'s share used up does not stop a new destination being checked at once');
+
+// ==============================================================================
+// K. A lift that cannot be checked at once
+// ==============================================================================
+echo PHP_EOL . 'K. A lift that cannot be checked at once goes ahead; its check waits' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkSafetyHits`');
+lcSetUsage(10, 0);
+$lcK = $lcI;
+$lcLift = dynamicQrRestore($lcK, $lcAdminRow, 'Checked by hand: the page is fine', lcOptions(['seenReportID' => 0]));
+$lcQueueK = lcQueue($lcK);
+$lcLast = $lcQueueK[count($lcQueueK) - 1];
+lcCheck($lcLift['ok'] && lcCode($lcK)['suspendedAt'] === null && str_contains($lcLift['message'], 'waits in the queue'), 'the share used up: the admin\'s lift goes ahead (a person looked), and says the check waits');
+lcCheck($lcLast['occasion'] === 'restore' && (int) $lcLast['wentLive'] === 1 && (int) $lcLast['requestedByUserID'] === $lcAdmin && $lcLast['status'] === 'waiting', '...queued as live, asked for by the admin (so a harmful answer never counts as the owner\'s failed link)');
+
+// ==============================================================================
+// L. Decision 0051: reports about unknown codes
+// ==============================================================================
+echo PHP_EOL . 'L. Reports about unknown codes lose their personal details after 90 days' . PHP_EOL;
+$lcInsertReport = static function (?int $lcRedirect, string $lcCode, int $lcDaysAgo, string $lcStatus): int {
+    lcExec(
+        'INSERT INTO `tblAbuseReports` (`redirectID`, `shortCode`, `category`, `details`, `reporterEmailEncrypted`, `reporterAddressHash`, `reporterNetworkHash`, `countedForSuspension`, `status`, `createdAt`) VALUES (?, ?, \'scam\', \'Details\', ?, ?, ?, 0, ?, DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY))',
+        'isssssi',
+        [$lcRedirect, $lcCode, encryptValue('someone@example.org'), str_repeat('a', 64), str_repeat('b', 64), $lcStatus, $lcDaysAgo]
+    );
+    return (int) getDB()->insert_id;
+};
+$lcOld     = $lcInsertReport(null, 'Uk1Nown', 91, 'new');
+$lcRecent  = $lcInsertReport(null, 'Uk2Nown', 89, 'new');
+$lcRealOld = $lcInsertReport($lcD, (string) lcCode($lcD)['shortCode'], 91, 'new');
+$lcCleared = clearOldAbuseReportDetails(365, 100, 90);
+$lcStateOf = static function (int $lcReport): array {
+    return lcRows('SELECT `status`, `details`, `reporterEmailEncrypted`, `reporterAddressHash`, `reporterNetworkHash`, `personalDetailsRemovedAt` FROM `tblAbuseReports` WHERE `reportID` = ?', 'i', [$lcReport])[0];
+};
+$lcOldRow = $lcStateOf($lcOld);
+lcCheck($lcCleared >= 1 && $lcOldRow['details'] === null && $lcOldRow['reporterEmailEncrypted'] === null && $lcOldRow['reporterAddressHash'] === null && $lcOldRow['reporterNetworkHash'] === null && $lcOldRow['personalDetailsRemovedAt'] !== null, 'a report about an unknown code that arrived 91 days ago loses the email, what was written and both fingerprints...');
+lcCheck($lcOldRow['status'] === 'new', '...even though nobody dealt with it (a bare record stays, still open)');
+lcCheck($lcStateOf($lcRecent)['details'] === 'Details' && $lcStateOf($lcRealOld)['details'] === 'Details', 'one that arrived 89 days ago keeps them, and an open report about a REAL code is not touched (decision 0046 covers those)');
+lcCheck(clearOldAbuseReportDetails(365, 100, 90) === 0, 'run again: nothing more to do');
+
+// ==============================================================================
+// M. The real pages
+// ==============================================================================
+echo PHP_EOL . 'M. The real pages: /admin/trust/ and the member page' . PHP_EOL;
+$lcRender = static function (array $lcRequest) use ($lcDbName, $lcKey): string {
+    $lcPipes = [];
+    $lcProc = proc_open([PHP_BINARY, __FILE__, '--render', $lcDbName, $lcKey, base64_encode((string) json_encode($lcRequest))], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $lcPipes, null, getenv());
+    fclose($lcPipes[0]);
+    $lcHtml = (string) stream_get_contents($lcPipes[1]);
+    $lcErr  = (string) stream_get_contents($lcPipes[2]);
+    fclose($lcPipes[1]);
+    fclose($lcPipes[2]);
+    proc_close($lcProc);
+    return $lcHtml . $lcErr;
+};
+$lcCsrf = str_repeat('c', 64);
+$lcAdminToken = bin2hex(random_bytes(32));
+lcExec('INSERT INTO `tblUserSessions` (`sessionID`, `userID`, `expiresAt`) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))', 'si', [$lcAdminToken, $lcAdmin]);
+$lcAdminReq = ['page' => 'admin/trust', 'userID' => $lcAdmin, 'token' => $lcAdminToken, 'method' => 'GET', 'get' => ['person' => (string) $lcTia], 'post' => [], 'reauth' => true, 'csrf' => $lcCsrf];
+$lcPage = $lcRender($lcAdminReq);
+lcCheck(substr_count($lcPage, '<h1') === 1 && str_contains($lcPage, 'Link checks today') && str_contains($lcPage, 'lc-tia@lc.cuercode.invalid') && str_contains($lcPage, 'Trusted') && !str_contains($lcPage, 'Fatal') && !str_contains($lcPage, 'Warning:'), '/admin/trust/ renders for a Global Admin: today\'s checks, the member and their trust');
+lcCheck(!str_contains($lcPage, '<script>') && preg_match('/\son[a-z]+="/', $lcPage) === 0, '...no inline script or handler');
+$lcPage = $lcRender(array_merge($lcAdminReq, ['method' => 'POST', 'reauth' => false, 'post' => ['csrf_token' => $lcCsrf, 'trust_action' => 'remove', 'person' => (string) $lcTia, 'reason' => 'Test without a fresh password']]));
+lcCheck(linkTrustIsTrusted($lcTia) && str_contains($lcPage, 'confirm your password'), 'removing trust without a fresh password confirmation: nothing happens');
+$lcRender(array_merge($lcAdminReq, ['method' => 'POST', 'post' => ['csrf_token' => $lcCsrf, 'trust_action' => 'remove', 'person' => (string) $lcTia, 'reason' => 'Test: removed from the screen']]));
+lcCheck(!linkTrustIsTrusted($lcTia) && linkTrustRow('user', $lcTia)['status'] === 'removed', 'with it: trust removed from the screen (kept as "removed", for the record)');
+$lcAmyToken = bin2hex(random_bytes(32));
+lcExec('INSERT INTO `tblUserSessions` (`sessionID`, `userID`, `expiresAt`) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))', 'si', [$lcAmyToken, $lcAmy]);
+lcSetUsage(10, 0);
+$lcOut = createDynamicRedirectForOwner($lcAmy, 'https://example.com/m-waiting', lcOptions());
+dynamicQrChangeForOwner($lcAmy, (string) lcCode($lcGlive)['redirectUUID'], ['destination_url' => 'https://example.com/m-new-destination'], lcOptions());
+$lcPage = $lcRender(['page' => 'account/dynamic-codes', 'userID' => $lcAmy, 'token' => $lcAmyToken, 'method' => 'GET', 'get' => [], 'post' => [], 'reauth' => false, 'csrf' => $lcCsrf]);
+lcCheck(str_contains($lcPage, 'Waiting for its safety check') && str_contains($lcPage, 'A new destination is waiting for its safety check') && str_contains($lcPage, 'm-new-destination') && str_contains($lcPage, 'keeps sending people to its current destination'), 'the member page shows a new code "Waiting for its safety check" and a waiting change with the plain-words notice');
+lcCheck(!str_contains($lcPage, 'Fatal') && !str_contains($lcPage, 'Warning:'), '...with no errors');
+
+// ==============================================================================
+// 🔐 No secret anywhere, then clean up
+// ==============================================================================
+$lcLogText = (string) file_get_contents($lcErrorLog);
+lcCheck(!str_contains($lcLogText, str_repeat('k', 43)) && !str_contains($lcLogText, str_repeat('r', 26)), 'no Go2My.Link or Web Risk key in any log line');
+@unlink($lcErrorLog);
+
+$lcCleanup = new \mysqli(lcEnv('HOST'), lcEnv('USER'), lcEnv('PASS'), '', (int) $lcPort);
+$lcCleanup->query('DROP DATABASE IF EXISTS `' . $lcDbName . '`');
+$lcCleanup->close();
+
+echo PHP_EOL . $GLOBALS['lcChecks'] . ' checks. ';
+if ($GLOBALS['lcFailures'] === 0) {
+    echo 'ALL CHECKS PASSED' . PHP_EOL;
+    exit(0);
+}
+echo $GLOBALS['lcFailures'] . ' CHECK(S) FAILED' . PHP_EOL;
+exit(1);

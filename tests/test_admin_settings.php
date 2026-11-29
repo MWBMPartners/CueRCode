@@ -332,16 +332,19 @@ foreach ($asRegistry as $asKey => $asField) {
 assertEquals(
     [
         'error_log_retention_days', 'activity_visitor_details_retention_days', 'abuse_report_retention_days',
+        'abuse_report_unknown_code_retention_days',
         'link_safety_hits_retention_days',
         'no_script_route_password_per_day',
         'link_safety_timeout_seconds',
+        'link_check_cap_per_day', 'link_check_recheck_share_percent',
+        'link_trust_failure_limit', 'link_trust_failure_window_days', 'link_trust_waiting_max',
         'abuse_report_ip_per_hour', 'abuse_report_emails_per_hour', 'abuse_report_network_per_hour', 'abuse_report_uncounted_per_hour',
         'trusted_proxy_ips',
         'verification_resend_min_gap_seconds', 'verification_resend_daily_cap', 'verification_resend_ip_per_hour',
         'password_reset_request_min_gap_seconds', 'password_reset_request_daily_cap', 'password_reset_request_ip_per_hour',
     ],
     $asOptionalKeys,
-    'only the two #179 log periods, the abuse-report period (decision 0046), the link-safety record period and waiting time (#168), the four abuse-report limits (#169, #183), trusted_proxy_ips, the no-JavaScript route\'s per-account password checks (third-round review, Medium 1) and the six emailed-link limits may lack a seeded row'
+    'only the two #179 log periods, the two abuse-report periods (decisions 0046 and 0051), the link-safety record period and waiting time (#168), the daily link-check cap and its re-check share and the three trust settings (#185), the four abuse-report limits (#169, #183), trusted_proxy_ips, the no-JavaScript route\'s per-account password checks (third-round review, Medium 1) and the six emailed-link limits may lack a seeded row'
 );
 assertEquals(11, count(adminSettingsSections()), 'there are eleven sections (plan §7.2, plus the website address section, #113 B9, dynamic QR codes, #165, and abuse reports, #169)');
 
@@ -351,9 +354,9 @@ assertContains('12 months', $asRegistry['abuse_report_retention_days']['help'] ?
 
 // 🔗 #165: the dynamic QR (Go2My.Link) section.
 assertEquals(
-    ['go2mylink_api_base_url', 'go2mylink_api_key', 'go2mylink_timeout_seconds', 'dynamic_redirect_base_url', 'dynamic_qr_enabled', 'dynamic_refused_link_hosts', 'link_safety_providers', 'link_safety_webrisk_api_key', 'link_safety_timeout_seconds'],
+    ['go2mylink_api_base_url', 'go2mylink_api_key', 'go2mylink_timeout_seconds', 'dynamic_redirect_base_url', 'dynamic_qr_enabled', 'dynamic_refused_link_hosts', 'link_safety_providers', 'link_safety_webrisk_api_key', 'link_safety_timeout_seconds', 'link_check_cap_per_day', 'link_check_recheck_share_percent', 'link_trust_failure_limit', 'link_trust_failure_window_days', 'link_trust_waiting_max'],
     array_keys(adminSettingsFieldsForSection('dynamic')),
-    '#165, #166, #168: the dynamic QR section: API address, API key, waiting time, short-link address, the switch (AFTER the connection settings, so a save that changes them is recorded first), then the refused short-link services (decision 0049), the link-safety providers, the Web Risk key and its waiting time'
+    '#165, #166, #168: the dynamic QR section: API address, API key, waiting time, short-link address, the switch (AFTER the connection settings, so a save that changes them is recorded first), then the refused short-link services (decision 0049), the link-safety providers, the Web Risk key and its waiting time, then the daily link-check cap and the re-check\'s share (decision 0052) and the three trust settings (decision 0053)'
 );
 // 🛡️ #168: the providers list - known names only, never empty (decision 0029).
 $asProviders = adminSettingsValidateValue($asRegistry['link_safety_providers'], ' WebRisk ');

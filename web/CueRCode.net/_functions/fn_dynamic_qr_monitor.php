@@ -432,6 +432,13 @@ function dynamicQrMonitorReport(array $runs): array
     foreach (dynamicQrRecheckLines($runs['recheck']) as $recheckLine) {
         $lines[] = $recheckLine;
     }
+    // 🔢 #185: today's use of the daily cap (decision 0052) and what waits.
+    if (!function_exists('linkCheckStatusLines')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+    }
+    foreach (linkCheckStatusLines() as $statusLine) {
+        $lines[] = $statusLine;
+    }
     $sections[] = ['title' => 'Link-safety check (' . count((array) $hits) . ' harmful destination(s) found)', 'lines' => $lines];
 
     // 📣 4. Abuse reports.

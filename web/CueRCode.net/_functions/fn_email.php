@@ -1250,6 +1250,21 @@ if (!defined('CUERCODE_SETTING_ABUSE_REPORT_RETENTION_DAYS')) {
     define('CUERCODE_SETTING_ABUSE_REPORT_RETENTION_DAYS', 'abuse_report_retention_days');
 }
 
+/**
+ * @var int Decision 0051 (#185): days after a report about a code that does
+ * not exist here ARRIVES until its reporter email, description and visitor
+ * fingerprints are removed, whether or not anyone has dealt with it. The
+ * owner chose 90 days; a Global Admin can change it.
+ */
+if (!defined('CUERCODE_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS_DEFAULT')) {
+    define('CUERCODE_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS_DEFAULT', 90);
+}
+
+/** @var string Decision 0051: tblSettings key - days a report about an unknown code keeps personal details (no seeded row). */
+if (!defined('CUERCODE_SETTING_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS')) {
+    define('CUERCODE_SETTING_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS', 'abuse_report_unknown_code_retention_days');
+}
+
 /** @var string #179: tblSettings key - days to keep error-log rows (no seeded row; the default applies). */
 if (!defined('CUERCODE_SETTING_ERROR_LOG_RETENTION_DAYS')) {
     define('CUERCODE_SETTING_ERROR_LOG_RETENTION_DAYS', 'error_log_retention_days');
@@ -2026,7 +2041,9 @@ function parseEmailQueueRetentionDays(mixed $value): ?int
  *
  * Decision 0046: also the abuse-report period (the same accepted range).
  *
- * @return array{retentionDays: int, givenUpRetentionDays: int, errorLogRetentionDays: int, visitorDetailsRetentionDays: int, abuseReportRetentionDays: int, invalidSettings: list<string>}
+ * Decision 0051 (#185): also the period for reports about unknown codes.
+ *
+ * @return array{retentionDays: int, givenUpRetentionDays: int, errorLogRetentionDays: int, visitorDetailsRetentionDays: int, abuseReportRetentionDays: int, unknownCodeReportRetentionDays: int, invalidSettings: list<string>}
  */
 function emailQueueHousekeepingOptions(callable $getSetting): array
 {
@@ -2036,6 +2053,7 @@ function emailQueueHousekeepingOptions(callable $getSetting): array
         'errorLogRetentionDays'       => CUERCODE_ERROR_LOG_RETENTION_DAYS_DEFAULT,
         'visitorDetailsRetentionDays' => CUERCODE_ACTIVITY_VISITOR_DETAILS_RETENTION_DAYS_DEFAULT,
         'abuseReportRetentionDays'    => CUERCODE_ABUSE_REPORT_RETENTION_DAYS_DEFAULT,
+        'unknownCodeReportRetentionDays' => CUERCODE_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS_DEFAULT,
         'invalidSettings'             => [],
     ];
 
@@ -2046,6 +2064,7 @@ function emailQueueHousekeepingOptions(callable $getSetting): array
         CUERCODE_SETTING_ERROR_LOG_RETENTION_DAYS                 => 'errorLogRetentionDays',
         CUERCODE_SETTING_ACTIVITY_VISITOR_DETAILS_RETENTION_DAYS  => 'visitorDetailsRetentionDays',
         CUERCODE_SETTING_ABUSE_REPORT_RETENTION_DAYS              => 'abuseReportRetentionDays',
+        CUERCODE_SETTING_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS      => 'unknownCodeReportRetentionDays',
     ];
 
     foreach ($settingMap as $settingKey => $optionName) {
@@ -2363,6 +2382,8 @@ function validateEmailQueueGateway(array $gateway): void
  *                                    address and browser name.
  * @param int   $abuseReportDays      Decision 0046: days a dealt-with abuse report
  *                                    keeps its personal details.
+ * @param int   $unknownCodeReportDays Decision 0051: days after it arrived that a report
+ *                                    about an unknown code keeps its personal details.
  *
  * @return array{expired: int, detailsCleared: int, purged: int, logPurged: int, errorLogPurged: int, visitorDetailsCleared: int, abuseReportDetailsCleared: int, failures: int}
  */
@@ -2374,7 +2395,8 @@ function runEmailQueueHousekeeping(
     int $tidyLimit,
     int $errorLogDays = CUERCODE_ERROR_LOG_RETENTION_DAYS_DEFAULT,
     int $visitorDetailsDays = CUERCODE_ACTIVITY_VISITOR_DETAILS_RETENTION_DAYS_DEFAULT,
-    int $abuseReportDays = CUERCODE_ABUSE_REPORT_RETENTION_DAYS_DEFAULT
+    int $abuseReportDays = CUERCODE_ABUSE_REPORT_RETENTION_DAYS_DEFAULT,
+    int $unknownCodeReportDays = CUERCODE_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS_DEFAULT
 ): array {
     $counts = [
         'expired'               => 0,
@@ -2470,7 +2492,13 @@ function runEmailQueueHousekeeping(
 
     foreach ($visitorSteps as $operationName => $step) {
         try {
-            $changed = $gateway[$operationName]($step['days'], $tidyLimit);
+            if ($operationName === 'clearAbuseReportDetails') {
+                // 📣 Decision 0051: the abuse clean-up has a second period,
+                //    for reports about codes that do not exist here.
+                $changed = $gateway[$operationName]($step['days'], $tidyLimit, $unknownCodeReportDays);
+            } else {
+                $changed = $gateway[$operationName]($step['days'], $tidyLimit);
+            }
         } catch (\Throwable $e) {
             $changed = null;
         }
@@ -2655,6 +2683,17 @@ function runEmailQueueBatch(array $gateway, callable $sender, array $options = [
         }
     }
 
+    // 📣 Decision 0051: the period for reports about unknown codes, the same way.
+    $unknownCodeReportDays = CUERCODE_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS_DEFAULT;
+
+    if (array_key_exists('unknownCodeReportRetentionDays', $options)) {
+        $parsedDays = parseEmailQueueRetentionDays($options['unknownCodeReportRetentionDays']);
+
+        if ($parsedDays !== null) {
+            $unknownCodeReportDays = $parsedDays;
+        }
+    }
+
     $tidyLimit = CUERCODE_EMAIL_QUEUE_TIDY_BATCH;
 
     if (isset($options['tidyLimit'])) {
@@ -2798,7 +2837,7 @@ function runEmailQueueBatch(array $gateway, callable $sender, array $options = [
         // checks further down still apply. A failed step is counted and
         // reported (exit code 3) but never stops sending.
         if ($haveLock) {
-            $housekeeping = runEmailQueueHousekeeping($gateway, $linkLifetimes, $retentionDays, $givenUpRetentionDays, $tidyLimit, $errorLogDays, $visitorDetailsDays, $abuseReportDays);
+            $housekeeping = runEmailQueueHousekeeping($gateway, $linkLifetimes, $retentionDays, $givenUpRetentionDays, $tidyLimit, $errorLogDays, $visitorDetailsDays, $abuseReportDays, $unknownCodeReportDays);
 
             $result['expired']               = $result['expired'] + $housekeeping['expired'];
             $result['detailsCleared']        = $housekeeping['detailsCleared'];
@@ -4226,14 +4265,21 @@ function clearOldActivityVisitorDetails(int $olderThanDays, int $limit): ?int
  *    personalDetailsRemovedAt, handledAt). Before upgrade 0007 there is no
  *    table, and nothing to do.
  *
+ * Decision 0051 (#185): reports about a code that does NOT exist here are
+ * cleared the same way $unknownCodeDays after they ARRIVED (90 days by
+ * default), whether or not anyone dealt with them - such a report could
+ * otherwise stay open, with the reporter's email, for ever. The report itself
+ * stays (still open if it was), only its personal details go.
+ *
  * Only ever called under the queue lock (runEmailQueueHousekeeping()).
  *
- * @param int $olderThanDays Days since the report was dealt with.
- * @param int $limit         Most reports changed by this call.
+ * @param int $olderThanDays   Days since the report was dealt with.
+ * @param int $limit           Most reports changed by each of the two statements.
+ * @param int $unknownCodeDays Days since a report about an unknown code arrived (decision 0051).
  *
  * @return int|null How many reports were changed, or null on a database error.
  */
-function clearOldAbuseReportDetails(int $olderThanDays, int $limit): ?int
+function clearOldAbuseReportDetails(int $olderThanDays, int $limit, int $unknownCodeDays = CUERCODE_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS_DEFAULT): ?int
 {
     if (!function_exists('dbQuery')) {
         return null;
@@ -4280,7 +4326,7 @@ function clearOldAbuseReportDetails(int $olderThanDays, int $limit): ?int
         return null;
     }
 
-    return emailQueueChangeRows(
+    $dealtWith = emailQueueChangeRows(
         'UPDATE `tblAbuseReports` SET `reporterEmailEncrypted` = NULL, `details` = NULL, `reporterAddressHash` = NULL, ' . $networkSql . '`personalDetailsRemovedAt` = UTC_TIMESTAMP() '
         . "WHERE `personalDetailsRemovedAt` IS NULL AND `handledAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) AND `status` IN ('actioned', 'dismissed') "
         . 'ORDER BY `handledAt` LIMIT ?',
@@ -4288,6 +4334,24 @@ function clearOldAbuseReportDetails(int $olderThanDays, int $limit): ?int
         [$olderThanDays, $limit],
         'Abuse-report clean-up failed'
     );
+    if ($dealtWith === null) {
+        return null;
+    }
+
+    // 📣 Decision 0051: reports about unknown codes, from when they arrived.
+    $unknownCodes = emailQueueChangeRows(
+        'UPDATE `tblAbuseReports` SET `reporterEmailEncrypted` = NULL, `details` = NULL, `reporterAddressHash` = NULL, ' . $networkSql . '`personalDetailsRemovedAt` = UTC_TIMESTAMP() '
+        . 'WHERE `personalDetailsRemovedAt` IS NULL AND `redirectID` IS NULL AND `createdAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) '
+        . 'ORDER BY `createdAt` LIMIT ?',
+        'ii',
+        [$unknownCodeDays, $limit],
+        'Abuse-report clean-up (unknown codes) failed'
+    );
+    if ($unknownCodes === null) {
+        return null;
+    }
+
+    return $dealtWith + $unknownCodes;
 }
 
 /**
@@ -4437,6 +4501,7 @@ function emailQueueRunnerMain(array $args, array $env): int
         'errorLogRetentionDays'       => $housekeeping['errorLogRetentionDays'],
         'visitorDetailsRetentionDays' => $housekeeping['visitorDetailsRetentionDays'],
         'abuseReportRetentionDays'    => $housekeeping['abuseReportRetentionDays'],
+        'unknownCodeReportRetentionDays' => $housekeeping['unknownCodeReportRetentionDays'],
     ];
 
     // 6️⃣ / 7️⃣ Not ready to send (switched off, or switched on with settings missing):
@@ -4668,13 +4733,20 @@ function emailQueueRunnerCheck(array $settings, array $gateway, callable $out, c
         $abuseReportDays = (int) $housekeeping['abuseReportRetentionDays'];
     }
 
+    $unknownCodeReportDays = CUERCODE_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS_DEFAULT;
+
+    if (isset($housekeeping['unknownCodeReportRetentionDays'])) {
+        $unknownCodeReportDays = (int) $housekeeping['unknownCodeReportRetentionDays'];
+    }
+
     $lines[] = 'Clean-up: one-time links are removed as soon as an email is sent or skipped, and '
         . CUERCODE_EMAIL_QUEUE_RESEND_WINDOW_HOURS . ' hours after it is given up; sent and skipped records are deleted after '
         . $retentionDays . ' days and given-up ones after ' . $givenUpRetentionDays
         . ' days. Email entries in the activity log are deleted after the same two periods. Error-log entries are deleted after '
         . $errorLogDays . ' days, and other activity-log entries lose the visitor address and browser name after ' . $visitorDetailsDays
         . ' days (the entries are kept). Abuse reports lose the reporter\'s email, description and visitor fingerprint '
-        . $abuseReportDays . ' days after they are dealt with (decision 0046). This also runs while sending is switched off.';
+        . $abuseReportDays . ' days after they are dealt with (decision 0046), and reports about codes that do not exist here lose them '
+        . $unknownCodeReportDays . ' days after they arrive (decision 0051). This also runs while sending is switched off.';
 
     // ⚠️ Settings that are present but not valid - their NAMES only, never values.
     if (isset($housekeeping['invalidSettings']) && is_array($housekeeping['invalidSettings']) && count($housekeeping['invalidSettings']) > 0) {
@@ -4798,6 +4870,7 @@ function processEmailQueue(int $max = 2): array
             $batchOptions['errorLogRetentionDays']       = $housekeeping['errorLogRetentionDays'];
             $batchOptions['visitorDetailsRetentionDays'] = $housekeeping['visitorDetailsRetentionDays'];
             $batchOptions['abuseReportRetentionDays']    = $housekeeping['abuseReportRetentionDays'];
+            $batchOptions['unknownCodeReportRetentionDays'] = $housekeeping['unknownCodeReportRetentionDays'];
         }
 
         $result = runEmailQueueBatch(emailQueueDatabaseGateway(), 'sendEmailNow', $batchOptions);

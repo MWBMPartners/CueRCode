@@ -69,6 +69,8 @@
  *
  * It also switches off the dynamic codes of deleted accounts when their time
  * comes (decision 0050, #184, Step 11 below), under the same rule.
+ * It also checks the destinations waiting for their link-safety check
+ * (decisions 0052 and 0053, #185, Step 12 below), under the same rule.
  * It also runs the queue clean-up (#122/#123) - see fn_email.php
  * runEmailQueueHousekeeping(): one-time links are removed once an email is
  * sent, emails whose link has expired are skipped, and old records are
@@ -335,6 +337,46 @@ if ($parsedArguments['check'] !== true) {
         fwrite(STDERR, 'CueRCode deleted accounts: the switch-off step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
         if (function_exists('logError')) {
             logError('error', 'Deleted-account switch-off step crashed', get_class($exception));
+        }
+        if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    }
+}
+
+// ==============================================================================
+// ⏳ Step 12 (decisions 0052 and 0053, #185): destinations waiting for their check
+// ==============================================================================
+// A destination that could not be checked at once - today's share of the
+// daily cap was used up, or the link-safety service was not answering -
+// waits in tblLinkCheckQueue. This step checks them (those already live
+// first, then the oldest; at most 25 a run, within today's share, one run at
+// a time) and applies each that passes, refuses each that fails (suspending a
+// code that already sent people somewhere harmful) and emails the member
+// (linkCheckProcessQueue(), fn_link_checks.php). Right after midnight (UTC)
+// the share is new again, so everything waiting is checked then at the
+// latest. Not on --check. Like Steps 9-11 it only calls Google or Go2My.Link
+// when this run declares its copy (CUERCODE_SITE_COPY). A database problem
+// can turn a clean exit into 3; it never hides an email problem.
+// ==============================================================================
+if ($parsedArguments['check'] !== true) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
+        $linkQueueStep = linkCheckProcessQueue();
+        foreach (linkCheckProcessQueueLines($linkQueueStep) as $linkQueueLine) {
+            if ($linkQueueStep['ok'] !== true || $linkQueueStep['skipped'] === 'copy_unknown') {
+                fwrite(STDERR, $linkQueueLine . PHP_EOL);
+            } elseif ($parsedArguments['quiet'] !== true) {
+                fwrite(STDOUT, $linkQueueLine . PHP_EOL);
+            }
+        }
+        if ($linkQueueStep['ok'] !== true && $exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    } catch (\Throwable $exception) {
+        fwrite(STDERR, 'CueRCode link checks: the waiting-checks step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
+        if (function_exists('logError')) {
+            logError('error', 'Waiting link-check step crashed', get_class($exception));
         }
         if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
             $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;

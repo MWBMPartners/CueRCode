@@ -47,6 +47,7 @@
 
 requireFn('fn_url_reputation.php');
 requireFn('fn_redirects.php');
+requireFn('fn_link_checks.php');
 
 // ==============================================================================
 // ✅ Section 1: loading
@@ -214,8 +215,8 @@ assertEquals([], $urLogged, 'unsafe: nothing is logged as a problem (it is a hit
 foreach ([['down', $urDown, 'unreachable'], ['quota', $urAnswer(429, '{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED"}}'), 'quota_exceeded'], ['broken', $urAnswer(500, '{}'), 'unavailable'], ['odd', $urAnswer(200, '<html>'), 'bad_reply']] as $urCase) {
     $urLogged = [];
     $urCheck = urlReputationCheck('https://example.com/menu', 'create', $urCheckOptions($urCase[1]));
-    assertTrue($urCheck['allowed'] === true && $urCheck['verdict'] === 'unchecked' && $urCheck['reason'] === $urCase[2], $urCase[0] . ': LET THROUGH unchecked (design 2.3, fail-open): ' . $urCheck['reason']);
-    assertTrue(count($urLogged) === 1 && str_contains($urLogged[0], 'let through unchecked'), $urCase[0] . ': logged once, in plain words');
+    assertTrue($urCheck['allowed'] === true && $urCheck['verdict'] === 'unchecked' && $urCheck['reason'] === $urCase[2], $urCase[0] . ': an outage is "unchecked", not refused here (the hook makes the destination WAIT, #185): ' . $urCheck['reason']);
+    assertTrue(count($urLogged) === 1 && str_contains($urLogged[0], 'waits in the link-check queue'), $urCase[0] . ': logged once, in plain words (it waits for its check, #185)');
     $urLogged = [];
     urlReputationCheck('https://example.com/other', 'create', $urCheckOptions($urCase[1]));
     assertEquals([], $urLogged, $urCase[0] . ': the same problem again is NOT logged again (bounded: once every ' . CUERCODE_URL_REPUTATION_LOG_INTERVAL_SECONDS . ' seconds per provider and reason)');
@@ -271,8 +272,43 @@ $urRecords = [];
 $urHook = dynamicQrCheckDestinationSafety('https://evil.example/login', 'create', $urCheckOptions($urAnswer(200, '{"threat": {"threatTypes": ["MALWARE"]}}')));
 assertTrue($urHook['allowed'] === false && $urHook['verdict'] === 'unsafe' && str_contains($urHook['message'], 'Google Web Risk'), 'the hook: unsafe is not allowed, and says which service listed it');
 $urHook = dynamicQrCheckDestinationSafety('https://example.com/menu', 'change', $urCheckOptions($urDown));
-assertTrue($urHook['allowed'] === true && $urHook['verdict'] === 'unchecked' && $urHook['message'] === '', 'the hook: a provider that cannot answer lets it through');
-assertTrue($urHook['httpCode'] === 200 && $urHook['errorCode'] === '', '...with no error for the caller');
+assertTrue($urHook['allowed'] === false && $urHook['deferred'] === true && $urHook['verdict'] === 'unchecked', '#185: the hook: a provider that cannot answer NOW means the destination WAITS for its check (never a plain let-through): allowed false, deferred true');
+assertTrue($urHook['httpCode'] === 202 && $urHook['errorCode'] === 'LINK_CHECK_QUEUED', '...202 LINK_CHECK_QUEUED, so a caller that does not handle waiting refuses it');
+$urHookSafe = dynamicQrCheckDestinationSafety('https://example.com/menu', 'change', $urCheckOptions($urAnswer(200, '{}')));
+assertTrue($urHookSafe['allowed'] === true && $urHookSafe['deferred'] === false && $urHookSafe['httpCode'] === 200 && $urHookSafe['errorCode'] === '', 'the hook: a safe answer is allowed, nothing deferred, no error');
+
+// 🔢 #185, decision 0052: every check counts against the daily cap BEFORE it is sent.
+$urBudgetCalls = [];
+$urBudget = static function (string $urAction, string $urOccasion, string $urDay) use (&$urBudgetCalls): string {
+    $urBudgetCalls[] = [$urAction, $urOccasion, $urDay];
+    return '2026-11-29';
+};
+$urSent = [];
+$urCheck = urlReputationCheck('https://example.com/menu', 'create', $urCheckOptions($urAnswer(200, '{}'), ['budget' => $urBudget]));
+assertTrue($urCheck['verdict'] === 'safe' && $urBudgetCalls === [['reserve', 'create', '']] && count($urSent) === 1, '#185: one check reserves one from today\'s share before the request is sent, with its occasion');
+$urBudgetCalls = [];
+$urSent = [];
+$urCheck = urlReputationCheck('https://example.com/menu', 'recheck', $urCheckOptions($urDown, ['budget' => $urBudget]));
+assertTrue($urCheck['verdict'] === 'unchecked' && $urBudgetCalls === [['reserve', 'recheck', ''], ['release', 'recheck', '2026-11-29']], '#185: a check the provider did not answer (an outage) is given back, so a long outage cannot use up the day: ' . json_encode($urBudgetCalls));
+$urBudgetCalls = [];
+urlReputationCheck('https://example.com/a{b}', 'create', $urCheckOptions($urAnswer(400, '{}'), ['budget' => $urBudget]));
+assertEquals([['reserve', 'create', '']], $urBudgetCalls, '#185: ...but one the provider DID answer (even "not a valid address") is kept');
+$urSent = [];
+$urFull = static function (string $urAction, string $urOccasion, string $urDay): string {
+    return '';
+};
+$urCheck = urlReputationCheck('https://example.com/menu', 'create', $urCheckOptions($urAnswer(200, '{}'), ['budget' => $urFull]));
+assertTrue($urCheck['allowed'] === false && $urCheck['verdict'] === 'unchecked' && $urCheck['reason'] === 'cap_reached' && $urSent === [], '#185: today\'s share used up: NOTHING is sent, reason cap_reached');
+$urHook = dynamicQrCheckDestinationSafety('https://example.com/menu', 'create', $urCheckOptions($urAnswer(200, '{}'), ['budget' => $urFull]));
+assertTrue($urHook['deferred'] === true && $urHook['allowed'] === false && $urHook['reason'] === 'cap_reached' && $urHook['errorCode'] === 'LINK_CHECK_QUEUED', '#185: the hook: the cap reached means the destination waits (deferred), never a let-through');
+$urCheck = urlReputationCheck('https://evil.example/login', 'create', $urCheckOptions($urAnswer(200, '{}'), ['budget' => $urFull, 'cache' => static function (string $urUrl): ?array {
+    return ['provider' => 'webrisk', 'threatTypes' => ['MALWARE'], 'expiresAt' => 1795000300];
+}]));
+assertTrue($urCheck['verdict'] === 'unsafe' && $urCheck['fromCache'] === true, '#185: an address listed earlier is refused from the record even with the cap reached (the record costs no check)');
+assertEquals('recheck', linkCheckShareFor('recheck'), '#185: the daily re-check uses its own share...');
+foreach (['create', 'change', 'switch_on', 'restore', 'queued'] as $urOccasion) {
+    assertEquals('new', linkCheckShareFor($urOccasion), '...and ' . $urOccasion . ' the share for new and changed destinations');
+}
 $urHook = dynamicQrCheckDestinationSafety('https://evil.example/login', 'create', $urCheckOptions($urAnswer(200, '{"threat": {"threatTypes": ["MALWARE"]}}')));
 assertTrue($urHook['httpCode'] === 422 && $urHook['errorCode'] === 'DESTINATION_UNSAFE', 'the hook: a listed address is 422 DESTINATION_UNSAFE');
 $urHook = dynamicQrCheckDestinationSafety('https://example.com/a{b}', 'create', $urCheckOptions($urAnswer(400, '{}')));

@@ -21,7 +21,11 @@
  *      emailed. (Running it more than once a day is harmless: a code checked
  *      in the last 20 hours is skipped.)
  *   2. Old link-safety records (tblLinkSafetyHits) are deleted after the
- *      keeping period (link_safety_hits_retention_days, 90 by default).
+ *      keeping period (link_safety_hits_retention_days, 90 by default; never
+ *      sooner than the window a member's failed links are counted over,
+ *      decision 0053), and today's use of the daily cap is reported (#185).
+ *      The re-check uses only its own share of the daily cap (decision 0052);
+ *      when that is used up it stops, and the codes left are first the next day.
  *   3. The comparison with Go2My.Link (WP4g, #170, lead choice L5): every
  *      working or suspended code is looked up (at most 500), differences are
  *      noted, scan totals collected, and a suspended code Go2My.Link points
@@ -162,12 +166,20 @@ if ($dailyRecheck['ok'] !== true) {
 // ==============================================================================
 // 🧹 Step 5: old link-safety records
 // ==============================================================================
-$dailyPurged = urlReputationPurgeOldHits(urlReputationHitsRetentionDays(), 1000);
+// 🤝 #185: they are also how a member's failed links are counted (decision
+//    0053), so none is deleted while it is still inside that window.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
+$dailyKeepDays = max(urlReputationHitsRetentionDays(), (int) linkCheckSettings()['failureWindowDays']);
+$dailyPurged = urlReputationPurgeOldHits($dailyKeepDays, 1000);
 if ($dailyPurged === null) {
     $dailyProblems[] = 'Link-safety records: the old ones could not be deleted (database problem, see the error log).';
     $dailyExit = 3;
 } elseif ($dailyPurged > 0) {
-    $dailyLines[] = 'Link-safety records: deleted ' . $dailyPurged . ' older than ' . urlReputationHitsRetentionDays() . ' days.';
+    $dailyLines[] = 'Link-safety records: deleted ' . $dailyPurged . ' older than ' . $dailyKeepDays . ' days.';
+}
+// 🔢 #185: today's use of the daily cap and what is waiting, for the cron output.
+foreach (linkCheckStatusLines() as $dailyLine) {
+    $dailyLines[] = $dailyLine;
 }
 
 // ==============================================================================

@@ -1277,7 +1277,10 @@ function dynamicQrPrepareDestination(string $typed): string
  *                    or switching it back on (dynamicQrChangeForOwner());
  *      - 'restore' : an admin lifts a suspension (dynamicQrRestore());
  *      - 'recheck' : the daily job checks every code in use again
- *                    (dynamicQrRecheckSafety()).
+ *                    (dynamicQrRecheckSafety());
+ *      - 'queued'  : the every-minute job checks a destination that had to
+ *                    wait (linkCheckProcessQueue(), fn_link_checks.php).
+ *    Every check counts against the daily cap first (decision 0052).
  *
  *    The answer, from urlReputationCheck() (fn_url_reputation.php), with the
  *    httpCode and errorCode a caller refuses with:
@@ -1290,19 +1293,25 @@ function dynamicQrPrepareDestination(string $typed): string
  *        there is no working check at all (503 LINK_SAFETY_UNAVAILABLE;
  *        decision 0029 rules out dynamic codes with no check, #183 Medium 3);
  *      - allowed true, verdict "safe": every provider asked said it is not listed;
- *      - allowed true, verdict "unchecked": a provider could not answer just
- *        now (an outage) - let through and logged (bounded), design section
- *        2.3 ("fail-open"); the daily job checks it again.
+ *      - allowed false, DEFERRED true (202 LINK_CHECK_QUEUED; #185): it
+ *        cannot be checked just now - today's share of the cap is used up
+ *        (reason cap_reached) or a provider could not answer (an outage,
+ *        logged and bounded). It is never let through as before: the caller
+ *        queues it (a trusted member's goes live first, decision 0053;
+ *        everyone else's waits). A caller that does not handle "deferred"
+ *        refuses it, the safe direction.
+ *    A member's destination listed as harmful counts as one of their failed
+ *    links (decision 0053, linkTrustNoteFailure()).
  *
  *    ⚠️ The ONE function in this file that is not pure: it asks the provider
  *    (fn_url_reputation.php is loaded here, at call time, so loading this
  *    file stays pure).
  *
  * @param string               $destinationUrl The destination, already through validateRedirectDestination()
- * @param string               $occasion       'create', 'change', 'restore' or 'recheck'
+ * @param string               $occasion       'create', 'change', 'restore', 'recheck' or 'queued'
  * @param array<string, mixed> $options        Passed to urlReputationCheck(): 'redirectID' and 'userID'
  *                                             (recorded with a hit), and the tests' stand-ins
- * @return array{allowed: bool, verdict: string, reason: string, message: string, httpCode: int, errorCode: string, provider: string, threatTypes: array<int, string>}
+ * @return array{allowed: bool, deferred: bool, verdict: string, reason: string, message: string, httpCode: int, errorCode: string, provider: string, threatTypes: array<int, string>}
  */
 function dynamicQrCheckDestinationSafety(string $destinationUrl, string $occasion, #[\SensitiveParameter] array $options = []): array
 {
@@ -1312,10 +1321,30 @@ function dynamicQrCheckDestinationSafety(string $destinationUrl, string $occasio
 
     $check = urlReputationCheck($destinationUrl, $occasion, $options);
 
+    // ⏳ Decisions 0052 and 0053 (#185): no answer NOW - today's share of the
+    //    cap is used up, or the provider is not answering - means the
+    //    destination must WAIT for its check. It is never a plain
+    //    let-through any more: 'allowed' is false, so a caller that does not
+    //    know about waiting refuses (the safe direction); the create, change
+    //    and lift flows queue it instead (fn_link_checks.php).
+    $deferred = ($check['verdict'] === 'unchecked' && ($check['allowed'] === true || $check['reason'] === 'cap_reached'));
+
+    // ⏸️ Decision 0053: a member's link listed as harmful may pause their
+    //    trust (3 within 30 days by default). Not for an admin's lift, and
+    //    not for an answer from the record (counted when it was first given).
+    if ($check['verdict'] === 'unsafe' && $check['fromCache'] !== true && $occasion !== 'restore' && isset($options['userID']) && is_int($options['userID']) && $options['userID'] > 0 && function_exists('dbQuery')) {
+        if (!function_exists('linkTrustNoteFailure')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+        }
+        linkTrustNoteFailure($options['userID']);
+    }
+
     // 📌 Each refusal is written as 'errorCode' => 'X', so
     //    tests/test_error_catalogue.php finds every code this can give.
     $refusal = ['httpCode' => 200, 'errorCode' => '', 'message' => ''];
-    if ($check['allowed'] !== true) {
+    if ($deferred) {
+        $refusal = ['httpCode' => 202, 'errorCode' => 'LINK_CHECK_QUEUED', 'message' => 'This destination could not be checked just now, so it waits for its link-safety check.'];
+    } elseif ($check['allowed'] !== true) {
         $providerName = 'a link-safety service';
         $providers    = urlReputationProviders();
         if (isset($providers[$check['provider']])) {
@@ -1331,7 +1360,8 @@ function dynamicQrCheckDestinationSafety(string $destinationUrl, string $occasio
     }
 
     return [
-        'allowed'     => ($check['allowed'] === true),
+        'allowed'     => ($check['allowed'] === true && !$deferred),
+        'deferred'    => $deferred,
         'verdict'     => (string) $check['verdict'],
         'reason'      => (string) $check['reason'],
         'message'     => $refusal['message'],

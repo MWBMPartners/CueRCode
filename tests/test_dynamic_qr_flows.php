@@ -415,8 +415,13 @@ $dqInOrder = static function (string $dqText, array $dqNeedles, string $dqWhere)
     }
 };
 
-$dqCreate = $dqBody($dqCode, 'createDynamicRedirectForOwner');
+// 🌐 #185: steps 6-7 (Go2My.Link and the state) are one helper the create
+//    flow calls, shared with the queue job for a code that waited for its check.
+$dqCreate = $dqBody($dqCode, 'createDynamicRedirectForOwner') . $dqBody($dqCode, 'dynamicQrCreateOnGo2MyLink');
 assertTrue($dqCreate !== '', 'the create flow is in fn_api_redirects.php');
+assertContains('dynamicQrCreateOnGo2MyLink($row, $destination, $safety, $go2Options)', $dqBody($dqCode, 'createDynamicRedirectForOwner'), '#185: the create flow makes the link through the one shared helper');
+$dqCreateOnly = $dqBody($dqCode, 'createDynamicRedirectForOwner');
+assertTrue(strpos($dqCreateOnly, 'if ($waitForCheck) {') !== false && strpos($dqCreateOnly, 'if ($waitForCheck) {') < strpos($dqCreateOnly, 'dynamicQrCreateOnGo2MyLink('), '#185: a code waiting for its check returns BEFORE anything is sent to Go2My.Link');
 $dqInOrder($dqCreate, [
     'account check'           => 'dynamicQrAccountMayChangeCodes(',
     'master switch'           => 'dynamicQrMasterSwitchOn(',

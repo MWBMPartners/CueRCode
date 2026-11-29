@@ -1,0 +1,216 @@
+<?php
+/**
+ * ==============================================================================
+ * 🧪 CueRCode - The daily link-check cap, the waiting queue and trusted members: the parts with no database (#185)
+ * ==============================================================================
+ *
+ * Path: tests/test_link_checks.php
+ *
+ *   1. The settings: the daily cap, the re-check's share, the trust numbers,
+ *      their defaults (decisions 0052, 0053) and bounds.
+ *   2. What a member is told when a link waits, and the cron lines.
+ *   3. A code as the API shows it: the new state "awaiting_check" and the
+ *      "pending_check" field; the member page's words.
+ *   4. With no database, everything answers the safe way (nothing is trusted,
+ *      no check is counted, nothing waits).
+ *   5. Source checks on the order that keeps an untrusted member's links
+ *      unreachable until checked, and the cap counted before anything is
+ *      sent: the hook, the create and change flows, the lift, the
+ *      suspension, the account deletion, the queue job, the cron step, the
+ *      admin screen and upgrade 0013.
+ *
+ * The database parts (the cap under requests at the same moment, the queue,
+ * trust and its pause, the cron rules) are proved by
+ * tests/integration/link_checks_real_mysql.php.
+ *
+ * @package     CueRCode
+ * @subpackage  Tests
+ * @copyright   2025-2026 MWBM Partners Ltd
+ * @version     1.0.0
+ * @since       2026-11-29 (#185)
+ * @see         web/CueRCode.net/_functions/fn_link_checks.php
+ */
+
+requireFn('fn_link_checks.php');
+requireFn('fn_migrations.php');
+requireFn('fn_dynamic_qr_member.php');
+
+$lcConfig = static function (array $lcValues): callable {
+    return static function (string $lcKey, mixed $lcDefault) use ($lcValues): mixed {
+        if (array_key_exists($lcKey, $lcValues)) {
+            return $lcValues[$lcKey];
+        }
+        return $lcDefault;
+    };
+};
+
+// ==============================================================================
+// ✅ Section 1: the settings
+// ==============================================================================
+$lcDefaults = linkCheckSettings($lcConfig([]));
+assertEquals(['dailyCap' => 3000, 'recheckShare' => 50, 'recheckLimit' => 1500, 'newLimit' => 1500, 'failureLimit' => 3, 'failureWindowDays' => 30, 'waitingMax' => 20], $lcDefaults, 'defaults: 3,000 checks a day (decision 0052), half for the daily re-check, 3 failed links in 30 days pause trust (decision 0053), 20 live-and-waiting links for a trusted member');
+$lcMine = linkCheckSettings($lcConfig(['link_check_cap_per_day' => '1000', 'link_check_recheck_share_percent' => '30', 'link_trust_failure_limit' => '5', 'link_trust_failure_window_days' => '60', 'link_trust_waiting_max' => '4']));
+assertEquals(['dailyCap' => 1000, 'recheckShare' => 30, 'recheckLimit' => 300, 'newLimit' => 700, 'failureLimit' => 5, 'failureWindowDays' => 60, 'waitingMax' => 4], $lcMine, 'a Global Admin\'s numbers are used, and the two shares always add up to the daily number');
+$lcBad = linkCheckSettings($lcConfig(['link_check_cap_per_day' => '9', 'link_check_recheck_share_percent' => '95', 'link_trust_failure_limit' => '0', 'link_trust_failure_window_days' => '366', 'link_trust_waiting_max' => 'x']));
+assertEquals($lcDefaults, $lcBad, 'a number outside its bounds means the default (a cap below 10 or a share of 95% could starve one kind of check)');
+$lcSmallest = linkCheckSettings($lcConfig(['link_check_cap_per_day' => '10', 'link_check_recheck_share_percent' => '90']));
+assertTrue($lcSmallest['recheckLimit'] >= 1 && $lcSmallest['newLimit'] >= 1, 'even at the smallest cap and the largest share, each kind keeps at least one check a day (neither can starve the other)');
+foreach ([[10, 10], [10, 90], [999999, 10], [999999, 90], [3001, 33]] as $lcPair) {
+    $lcShares = linkCheckSettings($lcConfig(['link_check_cap_per_day' => (string) $lcPair[0], 'link_check_recheck_share_percent' => (string) $lcPair[1]]));
+    assertTrue($lcShares['recheckLimit'] + $lcShares['newLimit'] === $lcPair[0] && $lcShares['recheckLimit'] >= 1 && $lcShares['newLimit'] >= 1, 'cap ' . $lcPair[0] . ' with ' . $lcPair[1] . '%: the shares add up and both are at least 1');
+}
+
+// ==============================================================================
+// ✅ Section 2: the words
+// ==============================================================================
+$lcCreate = linkCheckQueuedMessage('create', 'cap_reached');
+assertTrue(str_contains($lcCreate, 'waiting for its link-safety check') && str_contains($lcCreate, 'today\'s number of link-safety checks has been used up') && str_contains($lcCreate, 'cannot be scanned') && str_contains($lcCreate, 'email you'), 'a waiting new code: why, that it cannot be scanned yet, and that the member is emailed');
+$lcChange = linkCheckQueuedMessage('change', 'timeout');
+assertTrue(str_contains($lcChange, 'keeps sending people to its current destination') && str_contains($lcChange, 'not answering'), 'a waiting change: the code keeps its current destination; the service is not answering');
+assertContains('stays switched off', linkCheckQueuedMessage('switch_on', 'cap_reached'), 'a waiting switch-on: the code stays off until then');
+foreach ([$lcCreate, $lcChange] as $lcText) {
+    assertFalse((bool) preg_match('/cap_reached|deferred|queue|Web Risk|HTTP|202/i', $lcText), 'the member\'s words have no technical terms: ' . substr($lcText, 0, 40));
+}
+$lcLines = implode(' ', linkCheckProcessQueueLines(['ok' => true, 'skipped' => 'copy_unknown', 'looked' => 0, 'applied' => 0, 'safe' => 0, 'unsafe' => 0, 'refused' => 0, 'cancelled' => 0, 'waiting' => 0, 'left' => 4, 'reason' => '']));
+assertTrue(str_contains($lcLines, 'NOT checked') && str_contains($lcLines, 'CUERCODE_SITE_COPY=live'), 'the cron line says plainly when waiting checks were not made, and how to fix the cron line');
+$lcLines = implode(' ', linkCheckProcessQueueLines(['ok' => true, 'skipped' => '', 'looked' => 3, 'applied' => 1, 'safe' => 1, 'unsafe' => 0, 'refused' => 0, 'cancelled' => 0, 'waiting' => 1, 'left' => 9, 'reason' => 'cap_reached']));
+assertTrue(str_contains($lcLines, 'looked at 3') && str_contains($lcLines, '9 waiting in all') && str_contains($lcLines, 'after midnight (UTC)'), 'the cron line gives every count, and says when the share for new destinations is used up');
+assertEquals([], linkCheckProcessQueueLines(['ok' => true, 'skipped' => '', 'looked' => 0, 'applied' => 0, 'safe' => 0, 'unsafe' => 0, 'refused' => 0, 'cancelled' => 0, 'waiting' => 0, 'left' => 0, 'reason' => '']), 'nothing waiting: nothing printed');
+assertContains('used up', urlReputationReasonText('cap_reached'), 'the reason word cap_reached has plain words for the admins');
+
+// ==============================================================================
+// ✅ Section 3: a code as the API and the member page show it
+// ==============================================================================
+$lcRow = static function (array $lcOverride = []): array {
+    return array_merge([
+        'redirectID' => 7, 'redirectUUID' => '3fa85f64-5717-4562-b3fc-2c963f66afa6', 'shortCode' => 'Ab3dE9x', 'syncState' => 'active', 'lastSyncError' => null,
+        'qrID' => null, 'ownerUserID' => 4, 'ownerOrgID' => null, 'destinationURL' => 'https://example.com/menu', 'previousDestinationURL' => null,
+        'destinationUpdatedAt' => null, 'updatedByUserID' => null, 'isActive' => 1, 'disabledReason' => null, 'suspendedAt' => null, 'suspendedByUserID' => null,
+        'scheduledStartAt' => null, 'expiresAt' => null, 'isDualFunction' => 0, 'hitCount' => 0, 'createdAt' => '2026-11-29 10:00:00', 'updatedAt' => '2026-11-29 10:00:00',
+    ], $lcOverride);
+};
+$lcView = dynamicQrPublicView($lcRow());
+assertTrue(array_key_exists('pending_check', $lcView) && $lcView['pending_check'] === null && $lcView['state'] === 'active', 'nothing waiting: pending_check is null');
+$lcWaitChange = ['queueID' => 3, 'destinationURL' => 'https://example.com/new', 'occasion' => 'change', 'wantActive' => null, 'queuedAt' => '2026-11-29 11:00:00'];
+$lcView = dynamicQrPublicView($lcRow(), $lcWaitChange);
+assertTrue($lcView['state'] === 'active' && $lcView['destination_url'] === 'https://example.com/menu' && $lcView['pending_check'] === ['destination_url' => 'https://example.com/new', 'change' => 'change', 'switch_on' => null, 'queued_at' => '2026-11-29 11:00:00'], 'a waiting change: the code is still active on its OLD destination, and pending_check says what waits');
+$lcView = dynamicQrPublicView($lcRow(['isActive' => 0, 'disabledReason' => 'owner']), ['queueID' => 4, 'destinationURL' => 'https://example.com/menu', 'occasion' => 'switch_on', 'wantActive' => 1, 'queuedAt' => '2026-11-29 11:00:00']);
+assertTrue($lcView['state'] === 'switched_off' && $lcView['pending_check']['switch_on'] === true, 'a waiting switch-on: still switched off, switch_on true');
+$lcWaitCreate = ['queueID' => 5, 'destinationURL' => 'https://example.com/menu', 'occasion' => 'create', 'wantActive' => null, 'queuedAt' => '2026-11-29 11:00:00'];
+$lcView = dynamicQrPublicView($lcRow(['syncState' => 'unlinked']), $lcWaitCreate);
+assertTrue($lcView['state'] === 'awaiting_check' && $lcView['short_url'] === null && $lcView['short_code'] === null, 'a new code waiting for its check: state awaiting_check, and no short address is ever given out');
+assertEquals('not_ready', dynamicQrPublicView($lcRow(['syncState' => 'unlinked']))['state'], 'an "unlinked" code with nothing waiting is still "not_ready" (as before)');
+assertEquals('suspended', dynamicQrPublicView($lcRow(['syncState' => 'unlinked', 'suspendedAt' => '2026-11-29 12:00:00']), $lcWaitCreate)['state'], 'a suspended code is "suspended" whatever waits');
+assertFalse(dynamicQrRowIsPrintable($lcRow(['syncState' => 'unlinked'])), 'a code waiting for its check is never printable');
+$lcFacts = dynamicQrMemberStateFacts($lcRow(['syncState' => 'unlinked']), 'We act within one working day.', 'abuse@cuercode.net', $lcWaitCreate);
+assertTrue($lcFacts['state'] === 'awaiting_check' && $lcFacts['label'] === 'Waiting for its safety check' && $lcFacts['mayChange'] === false && $lcFacts['mayPicture'] === false && str_contains($lcFacts['explanation'], 'cannot be scanned'), 'the member page: "Waiting for its safety check", nothing to change or download, in plain words');
+
+// ==============================================================================
+// ✅ Section 4: with no database, the safe answer everywhere
+// ==============================================================================
+assertFalse(linkCheckUpgrade0013Ready(true), 'no database: upgrade 0013 is not there');
+assertEquals('', linkCheckBudget('reserve', 'create'), 'no database: no check can be counted, so none is made (the destination waits)');
+assertFalse(linkTrustIsTrusted(4), 'no database: nobody is trusted');
+assertFalse(linkTrustMayGoLiveFirst(4, $lcDefaults), 'no database: nobody\'s link goes live before its check');
+assertEquals([], linkCheckWaitingFor([7]), 'no database: nothing is shown as waiting');
+assertEquals(null, linkCheckWaitingLiveCount(4), 'no database: the live-and-waiting count is unknown');
+assertEquals(null, urlReputationBudget([]), 'no database at all (the pure tests): no cap is applied');
+
+// ==============================================================================
+// ✅ Section 5: source checks
+// ==============================================================================
+$lcBody = static function (string $lcSource, string $lcFunction): string {
+    $lcStart = strpos($lcSource, 'function ' . $lcFunction . '(');
+    if ($lcStart === false) {
+        return '';
+    }
+    $lcNext = strpos($lcSource, "\nfunction ", $lcStart + 10);
+    if ($lcNext === false) {
+        return substr($lcSource, $lcStart);
+    }
+    return substr($lcSource, $lcStart, $lcNext - $lcStart);
+};
+$lcFn = static function (string $lcFile): string {
+    return (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . $lcFile);
+};
+
+// 🔢 The cap is counted BEFORE anything is sent, by one guarded statement.
+$lcCheck = $lcBody($lcFn('fn_url_reputation.php'), 'urlReputationCheck');
+assertTrue(strpos($lcCheck, "\$budget('reserve', \$occasion, '')") !== false && strpos($lcCheck, "\$budget('reserve', \$occasion, '')") < strpos($lcCheck, '$ask($url, $key'), 'urlReputationCheck(): a check is counted against the day\'s share BEFORE the provider is asked');
+assertTrue(strpos($lcCheck, "'cap_reached'") !== false && strpos($lcCheck, "\$result['allowed'] = false;\n            \$result['reason']  = 'cap_reached';") !== false, '...and a share used up returns "cap_reached" with nothing sent, never allowed');
+$lcBudget = $lcBody($lcFn('fn_link_checks.php'), 'linkCheckBudget');
+assertContains("' + 1 WHERE `usageDate` = ? AND ' . \$column . ' < ?'", $lcBudget, 'linkCheckBudget(): one UPDATE adds one only while the share is not used up (requests at the same moment cannot pass the cap)');
+assertContains('$count->affected_rows === 1', $lcBudget, '...and the check is made only when that UPDATE really added one');
+assertContains("return '';", $lcBudget, '...and anything it cannot read means "no check" (the destination waits)');
+
+// 🛡️ The hook: waiting is never a let-through.
+$lcHook = $lcBody($lcFn('fn_redirects.php'), 'dynamicQrCheckDestinationSafety');
+assertContains("'allowed'     => (\$check['allowed'] === true && !\$deferred)", $lcHook, 'the hook: a destination that waits is NOT allowed (a caller that does not handle waiting refuses it)');
+assertContains("\$occasion !== 'restore'", $lcHook, 'the hook: an admin\'s lift never counts as the owner\'s failed link');
+assertContains("\$check['fromCache'] !== true", $lcHook, '...nor an answer from the record (it was counted when first given)');
+
+// ➕ Create: a waiting code is saved "unlinked" and queued together, and returns before Go2My.Link.
+$lcApi = $lcFn('fn_api_redirects.php');
+$lcCreate = $lcBody($lcApi, 'createDynamicRedirectForOwner');
+assertTrue(strpos($lcCreate, "\$safety['deferred'] === true") < strpos($lcCreate, 'acquireDynamicCodeLimitLock(') && strpos($lcCreate, 'linkTrustMayGoLiveFirst($ownerUserId)') !== false, 'create: whether it waits is decided (trusted or not) before the lock and the row');
+assertTrue(strpos($lcCreate, 'if ($waitForCheck) {') < strpos($lcCreate, 'dynamicQrCreateOnGo2MyLink('), 'create: a waiting code returns BEFORE anything is sent to Go2My.Link');
+$lcReserve = $lcBody($lcApi, 'dynamicQrReserveRow');
+$lcTx = strpos($lcReserve, 'getDB()->begin_transaction();');
+assertTrue($lcTx !== false && $lcTx < strpos($lcReserve, "VALUES (?, ?, 'unlinked'") && strpos($lcReserve, "VALUES (?, ?, 'unlinked'") < strpos($lcReserve, "linkCheckEnqueue(\$newId, \$destination, 'create', null, false, \$ownerUserId);") && strpos($lcReserve, 'linkCheckEnqueue(') < strpos($lcReserve, 'getDB()->commit();'), 'reserve: the "unlinked" row and its place in the queue are saved in ONE transaction (never a code waiting for a check nobody will make)');
+
+// ✏️ Change: an untrusted member's change waits, and nothing is sent.
+$lcApply = $lcBody($lcApi, 'dynamicQrApplyChange');
+$lcDefer = strpos($lcApply, "\$safety['deferred'] === true");
+assertTrue($lcDefer !== false && $lcDefer < strpos($lcApply, 'go2mylinkUpdateDestination('), 'change: whether it waits is decided before Go2My.Link is called');
+assertTrue(str_contains($lcApply, '$makesLive = ($plan[\'remoteTarget\'] !== null && $plan[\'remoteTarget\'] === $plan[\'checkDestination\']);') && str_contains($lcApply, 'if (!$makesLive || !linkTrustMayGoLiveFirst($callerUserId)) {'), 'change: only a TRUSTED member\'s destination that the change makes live goes live first; anything else waits');
+$lcQueueChange = $lcBody($lcApi, 'dynamicQrQueueChangeForCheck');
+assertFalse(str_contains($lcQueueChange, 'go2mylinkUpdateDestination('), 'a waiting change sends nothing to Go2My.Link itself (the old, checked destination stays live)');
+assertTrue(strpos($lcQueueChange, "['active' => false]") < strpos($lcQueueChange, 'linkCheckEnqueue('), '...switching OFF never waits: it is done first');
+assertContains("'httpCode' => 202", $lcQueueChange, '...and the answer is 202 (accepted, waiting)');
+assertContains("isset(\$options['checkedSafety'])", $lcApply, 'change: the queue job applies a destination with the answer of the check it just made (never unchecked)');
+
+// ↩️ The lift, 🚫 the suspension, 🗑️ the deletion.
+$lcTakedown = $lcFn('fn_dynamic_qr_takedown.php');
+$lcSuspend = $lcBody($lcTakedown, 'dynamicQrSuspend');
+assertTrue(strpos($lcSuspend, 'getDB()->begin_transaction();') < strpos($lcSuspend, "linkCheckCancelWaiting('code', \$redirectId, 'suspended');") && strpos($lcSuspend, 'linkCheckCancelWaiting(') < strpos($lcSuspend, 'getDB()->commit();'), 'a suspension closes the code\'s waiting changes in its own transaction (they are never made afterwards)');
+$lcRestore = $lcBody($lcTakedown, 'dynamicQrRestoreLocked');
+assertTrue(str_contains($lcRestore, "if (\$safety['deferred'] === true) {") && str_contains($lcRestore, "linkCheckEnqueueQuietly(\$redirectId, \$target, 'restore', null, true, \$adminUserId);"), 'a lift that cannot be checked at once goes ahead (a person looked) and its check waits, already live');
+$lcRecheck = $lcBody($lcTakedown, 'dynamicQrRecheckSafety');
+assertTrue(strpos($lcRecheck, "if (\$safety['reason'] === 'cap_reached') {") < strpos($lcRecheck, 'dynamicQrNoteSafety($redirectId'), 'the daily re-check stops at its share BEFORE marking the code checked, so it stays due and is first the next day');
+$lcErase = $lcBody($lcFn('fn_dynamic_qr_member.php'), 'dynamicQrMarkOwnerErased');
+assertTrue(str_contains($lcErase, "linkCheckCancelWaiting('owner', \$userId, 'account_deleted');") && str_contains($lcErase, "DELETE FROM `tblLinkTrust` WHERE `subjectType` = 'user' AND `subjectID` = ?"), 'deleting an account closes its waiting changes and removes its trust, inside the deletion\'s transaction');
+
+// 🔁 The queue job.
+$lcLinks = $lcFn('fn_link_checks.php');
+$lcProcess = $lcBody($lcLinks, 'linkCheckProcessQueue');
+assertTrue(strpos($lcProcess, 'dynamicQrCronCopyProblem($options)') < strpos($lcProcess, 'linkCheckQueueLock(true)') && strpos($lcProcess, 'linkCheckQueueLock(true)') < strpos($lcProcess, 'linkCheckProcessQueueLocked('), 'the queue job: the CUERCODE_SITE_COPY rule first, then one run at a time (a lock), then the work');
+assertContains('linkCheckQueueLock(false);', $lcProcess, '...and the lock is let go');
+$lcEntry = $lcBody($lcLinks, 'linkCheckProcessEntry');
+assertTrue(strpos($lcEntry, 'validateRedirectDestination(') < strpos($lcEntry, "dynamicQrCheckDestinationSafety(\$destination, 'queued'"), 'each waiting destination meets today\'s rules before it is checked');
+assertTrue(str_contains($lcEntry, "if (\$safety['deferred'] === true) {") && str_contains($lcEntry, "return \$answer('waiting', true, (string) \$safety['reason']);"), '...a check that cannot be made now stops the run and leaves it waiting');
+assertTrue(str_contains($lcEntry, 'if ($wentLive) {') && str_contains($lcEntry, "dynamicQrSuspend(\n                \$redirectId,"), '...a harmful one that already went live SUSPENDS the code');
+assertContains("linkCheckRefuseWaiting(\$row, \$occasion, 'The link-safety check lists it as harmful", $lcEntry, '...a harmful one that waited is refused, and the member told');
+$lcApplyWaiting = $lcBody($lcLinks, 'linkCheckApplyWaiting');
+assertTrue(strpos($lcApplyWaiting, 'acquireDynamicCodeLimitLock($ownerId)') < strpos($lcApplyWaiting, "\"SELECT `status` FROM `tblLinkCheckQueue` WHERE `queueID` = ? LIMIT 1\"") && str_contains($lcApplyWaiting, 'releaseDynamicCodeLimitLock($ownerId);'), 'applying a passed destination happens under the owner\'s lock, after reading again that it still waits');
+$lcCreateWaiting = $lcBody($lcLinks, 'linkCheckApplyWaitingCreate');
+assertContains("SET `syncState` = 'pending', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked' AND `suspendedAt` IS NULL AND `destinationURL` = ?", $lcCreateWaiting, 'a waiting new code is claimed by one statement (made once, only if still waiting, not suspended, same destination)');
+$lcPause = $lcBody($lcLinks, 'linkTrustNoteFailure');
+assertContains("WHERE `subjectType` = 'user' AND `subjectID` = ? AND `status` = 'trusted'", $lcPause, 'a pause only changes a member still trusted (two at once pause it once)');
+assertTrue(strpos($lcPause, 'getDB()->begin_transaction();') < strpos($lcPause, 'adminAuditWrite(') && strpos($lcPause, 'adminAuditWrite(') < strpos($lcPause, 'getDB()->commit();'), '...and it is written to the admin change log in the same transaction');
+$lcAdminChange = $lcBody($lcLinks, 'adminLinkTrustChange');
+assertContains("adminAccessDecision(['userID' => \$adminUserId], adminLoadAccessRow(\$adminUserId)) !== 'admin'", $lcAdminChange, 'granting or removing trust checks the Global Admin again, fresh from the database');
+assertContains("\$reason === ''", $lcAdminChange, '...and needs a written reason');
+assertContains("'link_trust.update'", $lcAdminChange, '...and is written to the admin change log');
+
+// ⏳ The cron step, the screen, the upgrade.
+$lcCron = (string) file_get_contents(CUERCODE_SITE_ROOT . '_includes' . DIRECTORY_SEPARATOR . 'cron' . DIRECTORY_SEPARATOR . 'process_email_queue.php');
+assertTrue(str_contains($lcCron, 'linkCheckProcessQueue();') && strpos($lcCron, "if (\$parsedArguments['check'] !== true) {", (int) strpos($lcCron, 'Step 12')) < strpos($lcCron, 'linkCheckProcessQueue();'), 'the every-minute job checks what is waiting (Step 12), not on --check');
+$lcPage = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'admin' . DIRECTORY_SEPARATOR . 'trust' . DIRECTORY_SEPARATOR . 'index.php');
+assertTrue(strpos($lcPage, "\$adminUser = requireGlobalAdminPage('/admin/trust/');") < strpos($lcPage, "require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';"), '/admin/trust/: the Global Admin gate comes first');
+assertContains("adminCheckPost(\$adminUser, (\$trustAction === 'grant' || \$trustAction === 'remove'))", $lcPage, '/admin/trust/: every change needs the form token, the same site and a fresh password');
+assertContains("'trust'    => ['Trusted members',   '/admin/trust/',", (string) file_get_contents(CUERCODE_SITE_ROOT . '_includes' . DIRECTORY_SEPARATOR . 'admin_nav.php'), 'the admin menu links to it');
+$lcMigration = require CUERCODE_SITE_ROOT . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . 'migrations' . DIRECTORY_SEPARATOR . '0013_link_check_cap_queue_and_trust.php';
+assertEquals([], migrationValidateDefinition($lcMigration, '0013_link_check_cap_queue_and_trust'), 'upgrade 0013 passes the upgrade checks');
+assertEquals(['tblLinkCheckUsage', 'tblLinkCheckQueue', 'tblLinkTrust'], array_column($lcMigration['steps'], 'table'), 'upgrade 0013 makes the three tables (and changes nothing else)');
+assertContains('UNIQUE KEY `uq_link_trust_subject` (`subjectType`, `subjectID`)', $lcMigration['steps'][2]['sql'], 'trust is kept per subject type and id, so organisations can be added later without a change of table (decision 0053)');
+assertContains('`source` VARCHAR(16) NOT NULL DEFAULT \'admin\'', $lcMigration['steps'][2]['sql'], '...and per source, so automatic trust (#187) can be added later');

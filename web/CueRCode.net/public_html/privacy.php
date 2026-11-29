@@ -87,7 +87,7 @@ if (function_exists('getConfig')) {
 // 🧹 #129 / #179: how long email records, the error log and visitor details
 //    in the activity log are kept - the periods actually in force (a Global
 //    Admin can change them), read by the same rule the clean-up uses.
-$privacyEmailPeriods = ['retentionDays' => 30, 'givenUpRetentionDays' => 90, 'errorLogRetentionDays' => 90, 'visitorDetailsRetentionDays' => 90, 'abuseReportRetentionDays' => 365];
+$privacyEmailPeriods = ['retentionDays' => 30, 'givenUpRetentionDays' => 90, 'errorLogRetentionDays' => 90, 'visitorDetailsRetentionDays' => 90, 'abuseReportRetentionDays' => 365, 'unknownCodeReportRetentionDays' => 90];
 if (function_exists('emailQueueHousekeepingOptions') && function_exists('getConfig')) {
     $privacyEmailPeriods = emailQueueHousekeepingOptions('getConfig');
 }
@@ -435,8 +435,18 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             anything about the people who scan the code.
                         </p>
                         <p>
+                            We make a limited number of these checks each day. When a check cannot be made at once
+                            (that day&rsquo;s checks are used up, or Google is not answering), the new address waits
+                            and is checked as soon as possible, by the next day at the latest; until then the code
+                            keeps its earlier address, or a new code waits before it can be scanned. For members we
+                            have chosen to trust, the new address is used at once and checked as soon as possible.
+                            While an address waits, we keep it with the code, the account and the time it started
+                            waiting, and remove it from the waiting list once it is checked.
+                        </p>
+                        <p>
                             If Google lists the address, we refuse it, or we suspend the code (people who scan
-                            it then see a neutral page) and tell its owner. We keep a record of each such
+                            it then see a neutral page) and tell its owner. When a trusted member&rsquo;s addresses are
+                            listed several times in a short period, we stop trusting them until our team has looked. We keep a record of each such
                             answer &mdash; the address, the account it belongs to and the time &mdash; for
                             <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days. How Google handles the
                             information is described in <a href="https://policies.google.com/privacy" rel="noopener">Google&rsquo;s privacy policy</a>.
@@ -462,7 +472,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             reported it, their email address or what they wrote. We send nothing to the reporter. The
                             reporter&rsquo;s email address, what they wrote and the fingerprints are removed
                             <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has
-                            been dealt with; a bare record that a report was made is kept.
+                            been dealt with; a bare record that a report was made is kept. For a report about a code that does
+                            not exist on our service, they are removed
+                            <?php echo (int) $privacyEmailPeriods['unknownCodeReportRetentionDays']; ?>&nbsp;days after the report
+                            arrived, whether or not it has been dealt with.
                         </p>
 
                         <?php /* 🔗 5.4 When a dynamic QR code is scanned (WP4i, #171). Factual wording
@@ -534,7 +547,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <li>QR code content submitted by anonymous users is retained only as long as needed to generate and deliver the requested output;</li>
                             <li>Saved QR codes and account data are retained for the life of your account and for a limited period afterwards;</li>
                             <li id="retention-logs">Our error log, which can include your internet address, the name of your browser and the address of the page you were on (never your email address, and never the code from a one-time link), is deleted after <?php echo (int) $privacyEmailPeriods['errorLogRetentionDays']; ?>&nbsp;days; the internet address and browser name stored with other entries in our activity log are removed after <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days (the entry itself, saying what happened and when, is kept), by a scheduled clean-up. Our record of changes made by administrators keeps the administrator's internet address;</li>
-                            <li id="retention-abuse-reports">The reporter&rsquo;s email address, description and address fingerprints in a report about a dynamic QR code (<a href="#abuse-reports">section 5.3</a>) are removed <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has been dealt with, by a scheduled clean-up;</li>
+                            <li id="retention-abuse-reports">The reporter&rsquo;s email address, description and address fingerprints in a report about a dynamic QR code (<a href="#abuse-reports">section 5.3</a>) are removed <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has been dealt with (for a report about a code that does not exist on our service, <?php echo (int) $privacyEmailPeriods['unknownCodeReportRetentionDays']; ?>&nbsp;days after it arrived), by a scheduled clean-up;</li>
                             <li id="retention-link-safety">The record of a dynamic QR code&rsquo;s web address that Google Web Risk listed as harmful (the address, the account and the time, <a href="#link-safety">section 5.2</a>) is deleted after <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days by a scheduled clean-up;</li>
                             <li id="retention-email">Records of the emails we send you, and the matching entries in our activity log (both include your email address), are deleted after <?php echo (int) $privacyEmailPeriods['retentionDays']; ?>&nbsp;days for emails that were sent or deliberately not sent, and after <?php echo (int) $privacyEmailPeriods['givenUpRetentionDays']; ?>&nbsp;days for emails that could not be delivered, by a scheduled clean-up;</li>
                             <li>Records we must keep for legal, tax or accounting reasons are retained for the period required by law.</li>

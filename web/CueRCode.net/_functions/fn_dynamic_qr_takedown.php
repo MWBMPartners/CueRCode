@@ -600,6 +600,14 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
             $reports->close();
         }
 
+        // ⏳ #185: a change of the owner's still waiting for its link-safety
+        //    check is never made now (the code is stopped); one that already
+        //    went live is still checked.
+        if (!function_exists('linkCheckCancelWaiting')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+        }
+        linkCheckCancelWaiting('code', $redirectId, 'suspended');
+
         $changes = ['suspended' => ['old' => false, 'new' => true], 'source' => ['old' => null, 'new' => $source]];
         if ($actorType === 'admin') {
             $entry = adminAuditEntryForAdmin($actor['admin'], 'dynamic_code.suspend', 'dynamic_code', (string) $row['redirectUUID'], 'success', $changes, $note);
@@ -853,6 +861,7 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
     // 🎯 1. Where Go2My.Link must point again. A code switched off by an admin
     //    or for abuse in the older way counts as the owner's "on".
     $ownerHadItOn = ((int) $row['isActive'] === 1 && ($row['disabledReason'] === null || in_array($row['disabledReason'], ['abuse', 'admin'], true)));
+    $checkWaits   = false;
     $shortCode    = (string) $row['shortCode'];
     $target       = dynamicQrUnavailablePageUrl((string) humanCheckText(humanCheckSiteConfig('site_url', '')), $shortCode);
     if ($ownerHadItOn) {
@@ -874,10 +883,16 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
         $safetyOptions['redirectID'] = $redirectId;
         $safetyOptions['userID']     = $adminUserId;
         $safety = dynamicQrCheckDestinationSafety($target, 'restore', $safetyOptions);
-        dynamicQrNoteSafety($redirectId, $safety['verdict']);
-        if ($safety['allowed'] !== true) {
+        if ($safety['deferred'] === true) {
+            // ⏳ #185: it cannot be checked just now (the cap, or an outage).
+            //    A lift is a person's own review, so it goes ahead, and the
+            //    check waits in the queue (a harmful answer suspends it again).
+            $checkWaits = true;
+        } elseif ($safety['allowed'] !== true) {
+            dynamicQrNoteSafety($redirectId, $safety['verdict']);
             return ['ok' => false, 'outcome' => 'unsafe', 'message' => $safety['message'] . ' The code stays suspended; nothing was changed.'];
         }
+        dynamicQrNoteSafety($redirectId, $safety['verdict']);
     }
 
     // 🌐 3. Go2My.Link FIRST, when it holds the link AND the link is proved
@@ -971,11 +986,18 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
         logActivity('dynamic_code_restored', 'Lifted the suspension of dynamic code ' . (string) $row['redirectUUID'], 'redirect', $redirectId, ['uuid' => (string) $row['redirectUUID'], 'by' => (string) $admin['email']]);
     }
 
-    if ($heldNote !== '') {
-        return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted here. ' . $heldNote];
+    // ⏳ #185: the destination went live again before its check.
+    $checkNote = '';
+    if ($checkWaits) {
+        linkCheckEnqueueQuietly($redirectId, $target, 'restore', null, true, $adminUserId);
+        $checkNote = ' The link-safety check could not be made just now, so it waits in the queue; if it finds the destination harmful, the code is suspended again.';
     }
 
-    return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. Go2My.Link points the code at its destination again (or at the neutral page if its owner had switched it off).'];
+    if ($heldNote !== '') {
+        return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted here. ' . $heldNote . $checkNote];
+    }
+
+    return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. Go2My.Link points the code at its destination again (or at the neutral page if its owner had switched it off).' . $checkNote];
 }
 
 // ==============================================================================
@@ -1402,14 +1424,22 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
         // 🧭 Round-nine review, Low 1: for a code marked out of step, the
         //    address Go2My.Link may really be using is checked too; an unsafe
         //    answer about either suspends the code.
-        if ($safety['verdict'] !== 'unsafe' && dynamicQrRowIsOutOfStep($row)) {
+        if ($safety['verdict'] !== 'unsafe' && $safety['reason'] !== 'cap_reached' && dynamicQrRowIsOutOfStep($row)) {
             $liveTarget = dynamicQrOutOfStepTarget($redirectId);
             if ($liveTarget !== '' && $liveTarget !== (string) $row['destinationURL']) {
                 $liveSafety = dynamicQrCheckDestinationSafety($liveTarget, 'recheck', $safetyOptions);
-                if ($liveSafety['verdict'] === 'unsafe' || $safety['verdict'] === 'safe') {
+                if ($liveSafety['verdict'] === 'unsafe' || $liveSafety['reason'] === 'cap_reached' || $safety['verdict'] === 'safe') {
                     $safety = $liveSafety;
                 }
             }
+        }
+        // 🔢 #185, decision 0052: the re-check's share of today's cap is used
+        //    up. The run stops; this code and the rest stay due (nothing is
+        //    marked checked) and are the first checked after midnight (UTC).
+        if ($safety['reason'] === 'cap_reached') {
+            $summary['stoppedEarly'] = true;
+            $summary['reason']       = 'cap_reached';
+            break;
         }
         $summary['checked']++;
         dynamicQrNoteSafety($redirectId, $safety['verdict']);
@@ -1578,7 +1608,10 @@ function dynamicQrRecheckLines(array $summary): array
             $lines[] = 'Link-safety re-check: WARNING - every address checked was refused as not valid. That usually means something changed at the link-safety service (for example its API), not that the addresses are wrong: new and changed destinations are being refused until it is put right. Check the error log and the service\'s status.';
         }
     }
-    if ($summary['stoppedEarly'] === true) {
+    if ($summary['stoppedEarly'] === true && $summary['reason'] === 'cap_reached') {
+        // 🔢 #185, decision 0052: not a fault - the cap the owner chose.
+        $lines[] = 'Link-safety re-check: stopped - today\'s share of link-safety checks for the re-check is used up (decision 0052). The ' . (int) $summary['left'] . ' code(s) still due are checked first after midnight (UTC); if this happens every day, raise the daily cap or the re-check\'s share on /admin/settings/.';
+    } elseif ($summary['stoppedEarly'] === true) {
         $lines[] = 'Link-safety re-check: stopped early - the provider could not answer ' . CUERCODE_TAKEDOWN_RECHECK_STOP_AFTER . ' times in a row (' . urlReputationReasonText((string) $summary['reason']) . ').';
     }
     if (isset($summary['timeUp']) && $summary['timeUp'] === true) {

@@ -586,6 +586,9 @@ function adminAuditActionNames(): array
         'dynamic_code.restore', 'abuse.report_update',
         // 🧹 #183 Medium 6: every open report about an unknown code dismissed at once.
         'abuse.report_bulk_dismiss',
+        // 🤝 #185, decision 0053: a Global Admin grants or removes a member's
+        //    trust; the system pauses it after too many failed links.
+        'link_trust.update', 'link_trust.pause',
         'plan.create', 'plan.update', 'plan.update_reduction', 'plan.new_version', 'plan.retire', 'plan.restore', 'plan.delete',
         'price.create', 'price.update', 'price.retire', 'price.delete',
         'entitlement.update', 'apikeys.resync',

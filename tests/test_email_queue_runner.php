@@ -667,12 +667,13 @@ $eqrMakeGateway = static function (\stdClass $eqrStore, string $eqrRunner) use (
         },
         // V (decision 0046): remove the personal details of abuse reports
         //    dealt with longer ago than the keeping period.
-        'clearAbuseReportDetails' => static function (int $eqrDays, int $eqrLimit) use ($eqrStore, $eqrShouldFail): ?int {
+        //    Decision 0051 (#185): and reports about unknown codes, a third number.
+        'clearAbuseReportDetails' => static function (int $eqrDays, int $eqrLimit, int $eqrUnknownDays = -1) use ($eqrStore, $eqrShouldFail): ?int {
             if ($eqrShouldFail($eqrStore, 'clearAbuseReportDetails')) {
                 return null;
             }
 
-            $eqrStore->abuseClears[] = [$eqrDays, $eqrLimit];
+            $eqrStore->abuseClears[] = [$eqrDays, $eqrLimit, $eqrUnknownDays];
 
             return $eqrStore->abuseRows;
         },
@@ -1616,24 +1617,24 @@ foreach ($eqrRetentionCases as $eqrCase) {
 
 // --- emailQueueHousekeepingOptions() ---------------------------------------------------
 assertEquals(
-    ['retentionDays' => 30, 'givenUpRetentionDays' => 90, 'errorLogRetentionDays' => 90, 'visitorDetailsRetentionDays' => 90, 'abuseReportRetentionDays' => 365, 'invalidSettings' => []],
+    ['retentionDays' => 30, 'givenUpRetentionDays' => 90, 'errorLogRetentionDays' => 90, 'visitorDetailsRetentionDays' => 90, 'abuseReportRetentionDays' => 365, 'unknownCodeReportRetentionDays' => 90, 'invalidSettings' => []],
     emailQueueHousekeepingOptions($eqrSettingsGetter([])),
     'emailQueueHousekeepingOptions: missing settings -> the defaults, nothing reported'
 );
 assertEquals(
-    ['retentionDays' => 45, 'givenUpRetentionDays' => 120, 'errorLogRetentionDays' => 14, 'visitorDetailsRetentionDays' => 30, 'abuseReportRetentionDays' => 180, 'invalidSettings' => []],
-    emailQueueHousekeepingOptions($eqrSettingsGetter(['email_queue_retention_days' => '45', 'email_queue_failed_retention_days' => 120, 'error_log_retention_days' => '14', 'activity_visitor_details_retention_days' => 30, 'abuse_report_retention_days' => '180'])),
+    ['retentionDays' => 45, 'givenUpRetentionDays' => 120, 'errorLogRetentionDays' => 14, 'visitorDetailsRetentionDays' => 30, 'abuseReportRetentionDays' => 180, 'unknownCodeReportRetentionDays' => 60, 'invalidSettings' => []],
+    emailQueueHousekeepingOptions($eqrSettingsGetter(['email_queue_retention_days' => '45', 'email_queue_failed_retention_days' => 120, 'error_log_retention_days' => '14', 'activity_visitor_details_retention_days' => 30, 'abuse_report_retention_days' => '180', 'abuse_report_unknown_code_retention_days' => '60'])),
     'emailQueueHousekeepingOptions: valid values are used'
 );
 assertEquals(
-    ['retentionDays' => 30, 'givenUpRetentionDays' => 90, 'errorLogRetentionDays' => 90, 'visitorDetailsRetentionDays' => 90, 'abuseReportRetentionDays' => 365, 'invalidSettings' => ['email_queue_retention_days', 'email_queue_failed_retention_days', 'error_log_retention_days', 'activity_visitor_details_retention_days', 'abuse_report_retention_days']],
-    emailQueueHousekeepingOptions($eqrSettingsGetter(['email_queue_retention_days' => 0, 'email_queue_failed_retention_days' => 'thirty', 'error_log_retention_days' => 0, 'activity_visitor_details_retention_days' => '3651', 'abuse_report_retention_days' => 'forever'])),
+    ['retentionDays' => 30, 'givenUpRetentionDays' => 90, 'errorLogRetentionDays' => 90, 'visitorDetailsRetentionDays' => 90, 'abuseReportRetentionDays' => 365, 'unknownCodeReportRetentionDays' => 90, 'invalidSettings' => ['email_queue_retention_days', 'email_queue_failed_retention_days', 'error_log_retention_days', 'activity_visitor_details_retention_days', 'abuse_report_retention_days', 'abuse_report_unknown_code_retention_days']],
+    emailQueueHousekeepingOptions($eqrSettingsGetter(['email_queue_retention_days' => 0, 'email_queue_failed_retention_days' => 'thirty', 'error_log_retention_days' => 0, 'activity_visitor_details_retention_days' => '3651', 'abuse_report_retention_days' => 'forever', 'abuse_report_unknown_code_retention_days' => '0'])),
     'emailQueueHousekeepingOptions: 0 / "thirty" -> the default, and the setting is named'
 );
 $eqrHousekeepingBad = emailQueueHousekeepingOptions($eqrSettingsGetter(['email_queue_retention_days' => 'retention-value-777']));
 assertFalse(str_contains((string) json_encode($eqrHousekeepingBad), 'retention-value-777'), 'emailQueueHousekeepingOptions: an invalid value is never included in the result');
 assertEquals(
-    ['retentionDays' => 30, 'givenUpRetentionDays' => 90, 'errorLogRetentionDays' => 90, 'visitorDetailsRetentionDays' => 90, 'abuseReportRetentionDays' => 365, 'invalidSettings' => []],
+    ['retentionDays' => 30, 'givenUpRetentionDays' => 90, 'errorLogRetentionDays' => 90, 'visitorDetailsRetentionDays' => 90, 'abuseReportRetentionDays' => 365, 'unknownCodeReportRetentionDays' => 90, 'invalidSettings' => []],
     emailQueueHousekeepingOptions(static function (string $eqrKey, mixed $eqrDefault = null): mixed {
         throw new \RuntimeException('simulated settings failure');
     }),
@@ -1911,15 +1912,21 @@ assertContains('9 older activity-log entries', $eqrTidyText, '#179: ...in plain 
 $eqrStore            = $eqrNewStore();
 $eqrStore->abuseRows = 4;
 $eqrResult           = $eqrRun($eqrStore, 'A');
-assertEquals([[365, 500]], $eqrStore->abuseClears, 'decision 0046: each run clears abuse reports dealt with more than 365 days (12 months) ago, at most 500 a run');
+assertEquals([[365, 500, 90]], $eqrStore->abuseClears, 'decision 0046: each run clears abuse reports dealt with more than 365 days (12 months) ago, at most 500 a run (and, decision 0051, reports about unknown codes after 90 days)');
 assertEquals(4, $eqrResult['abuseReportDetailsCleared'] ?? null, 'decision 0046: ...and reports how many');
 assertContains('4 abuse report', implode(' ', formatEmailQueueTidyLines($eqrResult)), 'decision 0046: ...in plain words');
 $eqrStore = $eqrNewStore();
 $eqrRun($eqrStore, 'A', ['abuseReportRetentionDays' => 730]);
-assertEquals([[730, 500]], $eqrStore->abuseClears, 'decision 0046: the period a Global Admin sets is used');
+assertEquals([[730, 500, 90]], $eqrStore->abuseClears, 'decision 0046: the period a Global Admin sets is used (and decision 0051\'s 90 days for reports about unknown codes, by default)');
+$eqrStore = $eqrNewStore();
+$eqrRun($eqrStore, 'A', ['unknownCodeReportRetentionDays' => 30]);
+assertEquals([[365, 500, 30]], $eqrStore->abuseClears, 'decision 0051: the period for reports about unknown codes a Global Admin sets is passed on');
+$eqrStore = $eqrNewStore();
+$eqrRun($eqrStore, 'A', ['unknownCodeReportRetentionDays' => 0]);
+assertEquals([[365, 500, 90]], $eqrStore->abuseClears, 'decision 0051: an invalid period (0) falls back to 90 days, never "remove now"');
 $eqrStore = $eqrNewStore();
 $eqrRun($eqrStore, 'A', ['abuseReportRetentionDays' => 0]);
-assertEquals([[365, 500]], $eqrStore->abuseClears, 'decision 0046: an invalid period (0) falls back to 365 days, never "remove now"');
+assertEquals([[365, 500, 90]], $eqrStore->abuseClears, 'decision 0046: an invalid period (0) falls back to 365 days, never "remove now"');
 $eqrStore = $eqrNewStore();
 $eqrRun($eqrStore, 'A', ['useLock' => false]);
 assertEquals([], $eqrStore->abuseClears, 'decision 0046: no abuse-report clean-up without the queue lock');

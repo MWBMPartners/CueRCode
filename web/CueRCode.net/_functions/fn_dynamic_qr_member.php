@@ -267,21 +267,22 @@ function dynamicQrMemberAvailability(int $userId): array
 /**
  * 🗣️ A code's state as the member is shown it. PURE.
  *
- *   state       - dynamicQrPublicView()'s word (active | switched_off | suspended | not_ready | held | failed)
+ *   state       - dynamicQrPublicView()'s word (active | switched_off | suspended | not_ready | held | awaiting_check | failed)
  *   label       - a short name for the badge
  *   badge       - the Bootstrap badge class (colour is never the only sign: the label is always shown)
  *   explanation - what it means for people who scan it, and what the member can do
  *   mayChange   - the change and switch forms are offered
  *   mayPicture  - its picture may be shown, downloaded or drawn again
  *
- * @param array<string, mixed> $row     A tblQRRedirects row
- * @param string               $promise The takedown promise (decision 0034)
- * @param string               $mailbox The abuse mailbox ('' = none set)
+ * @param array<string, mixed>      $row     A tblQRRedirects row
+ * @param string                    $promise The takedown promise (decision 0034)
+ * @param string                    $mailbox The abuse mailbox ('' = none set)
+ * @param array<string, mixed>|null $waiting linkCheckWaitingFor()'s entry for this code (#185)
  * @return array{state: string, label: string, badge: string, explanation: string, mayChange: bool, mayPicture: bool}
  */
-function dynamicQrMemberStateFacts(array $row, string $promise, string $mailbox): array
+function dynamicQrMemberStateFacts(array $row, string $promise, string $mailbox, ?array $waiting = null): array
 {
-    $view = dynamicQrPublicView($row);
+    $view = dynamicQrPublicView($row, $waiting);
 
     $facts = [
         'state'       => (string) $view['state'],
@@ -319,6 +320,11 @@ function dynamicQrMemberStateFacts(array $row, string $promise, string $mailbox)
         $facts['label']       = 'Waiting for our team';
         $facts['badge']       = 'text-bg-warning';
         $facts['explanation'] = 'The link service holds this code, but we could not confirm it, so our team checks it by hand. It cannot be printed or changed until then, and it counts towards your limit.';
+    } elseif ($view['state'] === 'awaiting_check') {
+        // ⏳ #185: a new code waiting for its link-safety check.
+        $facts['label']       = 'Waiting for its safety check';
+        $facts['badge']       = 'text-bg-warning';
+        $facts['explanation'] = 'Every new web address is checked for safety before people can be sent to it. This check could not be made yet (the day\'s number of checks was used up, or the checking service was not answering), so the code waits; it is checked by the next day at the latest and we will email you. Until then it has no picture and cannot be scanned. It counts towards your limit.';
     }
 
     return $facts;
@@ -580,6 +586,10 @@ function dynamicQrMemberAction(int $userId, array $post, #[\SensitiveParameter] 
             return $answer(false, (string) $made['message'], $about, (string) $made['errorCode']);
         }
         $code    = (string) $made['row']['redirectUUID'];
+        // ⏳ #185: waiting for its link-safety check - no picture yet.
+        if ((int) $made['httpCode'] === 202) {
+            return $answer(true, (string) $made['message'], $code);
+        }
         $picture = dynamicQrDrawPictureForOwner($userId, $code, $format);
         if ($picture['ok'] !== true) {
             return $answer(true, 'Your dynamic code is working, but its picture could not be made just now. Use "Make the picture" below to try again.', $code);
@@ -610,6 +620,11 @@ function dynamicQrMemberAction(int $userId, array $post, #[\SensitiveParameter] 
         }
         if ($changed['message'] === 'Nothing was different, so nothing was changed.') {
             return $answer(true, 'Nothing was different, so nothing was changed.', $uuid);
+        }
+        // ⏳ #185: the change waits for its link-safety check; the code keeps
+        //    its current destination (or stays off) until then.
+        if ((int) $changed['httpCode'] === 202) {
+            return $answer(true, (string) $changed['message'], $uuid);
         }
         if ($action === 'destination') {
             return $answer(true, 'The destination is changed. People who scan the code now go to the new address.', $uuid);
@@ -814,6 +829,19 @@ function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
         [$userId]
     );
     $pictures->close();
+
+    // ⏳ #185: their changes still waiting for a link-safety check are never
+    //    made (nobody owns the codes now; each keeps its checked
+    //    destination); destinations that already went live are still
+    //    checked. Their trust is removed with the account.
+    if (!function_exists('linkCheckCancelWaiting')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+    }
+    linkCheckCancelWaiting('owner', $userId, 'account_deleted');
+    if (linkCheckUpgrade0013Ready()) {
+        $trust = dbQuery("DELETE FROM `tblLinkTrust` WHERE `subjectType` = 'user' AND `subjectID` = ?", 'i', [$userId]);
+        $trust->close();
+    }
 
     return $marked;
 }

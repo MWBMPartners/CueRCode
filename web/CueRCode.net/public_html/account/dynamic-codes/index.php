@@ -38,6 +38,7 @@
  * @since       2026-11-29 (WP4d, #167)
  * @see         _functions/fn_dynamic_qr_member.php - the engine
  * @see         _functions/fn_api_redirects.php     - the flows (create, change, picture)
+ * @see         _functions/fn_link_checks.php       - destinations waiting for their link-safety check (#185)
  * @see         docs/decisions/0031, 0033, 0045
  */
 
@@ -122,6 +123,15 @@ if ($dynamicHeld > 0) {
 $dynamicLimitText = $dynamicHeld . ' of ' . (int) $dynamicAvailability['limit'] . ' used';
 if ((int) $dynamicAvailability['limit'] === -1) {
     $dynamicLimitText = $dynamicHeld . ' used (no limit)';
+}
+
+// ⏳ #185: what each listed code has waiting for its link-safety check.
+$dynamicWaiting = [];
+if ($dynamicCodes !== []) {
+    if (!function_exists('linkCheckWaitingFor')) {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
+    }
+    $dynamicWaiting = linkCheckWaitingFor(array_map('intval', array_column($dynamicCodes, 'redirectID')));
 }
 
 // 🧭 Does any listed code have a scan total to ask Go2My.Link about?
@@ -313,8 +323,12 @@ function dynamicPageMessageBox(array $message, string $id): void
                         <?php foreach ($dynamicCodes as $dynamicCode) { ?>
                         <?php
                         $codeUuid  = (string) $dynamicCode['redirectUUID'];
-                        $codeView  = dynamicQrPublicView($dynamicCode);
-                        $codeFacts = dynamicQrMemberStateFacts($dynamicCode, $dynamicPromise, $dynamicMailbox);
+                        $codeWaiting = null;
+                        if (isset($dynamicWaiting[(int) $dynamicCode['redirectID']])) {
+                            $codeWaiting = $dynamicWaiting[(int) $dynamicCode['redirectID']];
+                        }
+                        $codeView  = dynamicQrPublicView($dynamicCode, $codeWaiting);
+                        $codeFacts = dynamicQrMemberStateFacts($dynamicCode, $dynamicPromise, $dynamicMailbox, $codeWaiting);
                         $codeTitle = 'Short address not ready yet';
                         if (is_string($codeView['short_url'])) {
                             $codeTitle = $codeView['short_url'];
@@ -350,6 +364,20 @@ function dynamicPageMessageBox(array $message, string $id): void
                                         <span class="fw-semibold">Destination:</span>
                                         <?php echo htmlspecialchars((string) $dynamicCode['destinationURL'], ENT_QUOTES, 'UTF-8'); ?>
                                     </p>
+                                    <?php } ?>
+                                    <?php if ($codeView['pending_check'] !== null && $codeFacts['state'] !== 'awaiting_check') { ?>
+                                    <?php /* ⏳ #185: a change waiting for its link-safety check (not live yet). */ ?>
+                                    <div class="alert alert-info small py-2 px-3 mb-2" role="status" id="<?php echo htmlspecialchars($codeIdPart . '-waiting', ENT_QUOTES, 'UTF-8'); ?>">
+                                        <i class="fa-solid fa-hourglass-half me-1" aria-hidden="true"></i>
+                                        <?php if ($codeView['pending_check']['change'] === 'switch_on') { ?>
+                                        Waiting for its safety check before it is switched back on. Until then it stays switched off.
+                                        <?php } else { ?>
+                                        A new destination is waiting for its safety check:
+                                        <span class="text-break"><?php echo htmlspecialchars((string) $codeView['pending_check']['destination_url'], ENT_QUOTES, 'UTF-8'); ?></span>.
+                                        Until it passes, the code keeps sending people to its current destination<?php if ($codeView['pending_check']['switch_on'] === false) { ?> (and stays switched off)<?php } ?>.
+                                        <?php } ?>
+                                        We will email you when it is done.
+                                    </div>
                                     <?php } ?>
                                     <p class="small text-body-secondary mb-1">
                                         Made <?php echo htmlspecialchars(siteFormatDatabaseTime((string) $dynamicCode['createdAt'], 'j M Y'), ENT_QUOTES, 'UTF-8'); ?>
@@ -484,6 +512,7 @@ function dynamicPageMessageBox(array $message, string $id): void
                         <li>The code holds a short address on QRmy.Link. Go2My.Link, our link service, answers it and sends each person on to your destination.</li>
                         <li>Change the destination whenever you like: the printed code stays the same. A destination must be a full web address; other short-link or redirect services are not allowed, because they hide where the code really leads.</li>
                         <li>Every destination is checked for known harmful pages when it is set and once a day. A harmful destination is refused, or the code is suspended.</li>
+                        <li>We make a limited number of these checks each day. If a new destination cannot be checked straight away, it waits for its check (by the next day at the latest) and we email you when it is done; until then your code keeps its current destination, and a new code cannot be scanned yet.</li>
                         <li>Switching a code off shows people a page saying it is not in use. It still counts towards your limit, so you can switch it back on later.</li>
                         <li>The scan total is counted by Go2My.Link. Only the total is shown; nothing about the people who scan.</li>
                         <li>Anyone can report a code that leads somewhere harmful. A code reported by several different people may be suspended at once, until our team has looked at it.</li>

@@ -1,0 +1,1629 @@
+<?php
+/**
+ * ==============================================================================
+ * 🔢 CueRCode - The daily link-check cap, the waiting queue and trusted members (#185)
+ * ==============================================================================
+ *
+ * Path: _functions/fn_link_checks.php
+ *
+ * WHAT THIS IS (plain English):
+ *   Every new or changed destination of a dynamic code is checked with a
+ *   link-safety service (Google Web Risk, decisions 0029 and 0035) before it
+ *   goes live, and every code in use is checked again each day. Google's
+ *   check is free only up to a monthly number, so:
+ *
+ *   DECISION 0052 - A DAILY CAP (3,000 by default, a Global Admin setting),
+ *   in two shares so neither kind can starve the other (the lead's choice,
+ *   recorded in #185): the daily re-check of codes already in use may use
+ *   its share (50% by default, a setting), and new or changed destinations
+ *   (and the ones waiting) the rest. A check is counted BEFORE it is sent, by
+ *   one statement that adds one only while the share is not used up, so
+ *   requests at the same moment can never go past the cap; a check the
+ *   service did not answer is given back. The cap resets at midnight UTC.
+ *
+ *   A destination that cannot be checked now - its share is used up, or the
+ *   service is not answering - waits in tblLinkCheckQueue and is checked by
+ *   the every-minute cron job as soon as it can be (after the reset at the
+ *   latest), so every one is checked, even if late.
+ *
+ *   DECISION 0053 - TRUSTED MEMBERS (a Global Admin grants or removes trust,
+ *   with a reason; earning it automatically is a later stage, #187): their
+ *   waiting link goes LIVE at once and is checked when it can be. Everyone
+ *   else's waits, and nothing of theirs is reachable before its check:
+ *     - a new code is kept here, not made on Go2My.Link ("unlinked"), until
+ *       its check passes;
+ *     - a changed destination of a code already working is NOT sent: the
+ *       old, checked destination stays in place until the new one passes;
+ *     - switching a code on waits too (switching OFF never waits).
+ *   Too many failed links (3 within 30 days by default, both settings) PAUSE
+ *   a member's trust until a Global Admin looks at it. A trusted member may
+ *   have only so many links live and waiting at once (20 by default, a
+ *   setting); past that their links wait like everyone's, so one account
+ *   cannot fill the queue with links that are already live.
+ *   Admin lifts of a suspension count as checked by a person: when the
+ *   check cannot be made at once, the lift goes ahead and the check waits.
+ *
+ *   Trust is kept per "subject" (a member now, an organisation later) and
+ *   per "source" (admin now, automatic later), so neither later stage needs
+ *   a change of tables.
+ *
+ * House rules: full multi-line PHP; MySQLi prepared statements through
+ * dbQuery(); every SQL name back-quoted. Loading defines functions only.
+ *
+ * @package     CueRCode
+ * @subpackage  DynamicQR
+ * @copyright   2025–2026 MWBM Partners Ltd
+ * @version     1.0.0
+ * @since       2026-11-29 (decisions 0052, 0053, #185)
+ * @see         _includes/sql/migrations/0013_link_check_cap_queue_and_trust.php - the tables
+ * @see         _functions/fn_url_reputation.php - urlReputationCheck(), which counts each check here
+ * @see         _functions/fn_redirects.php - dynamicQrCheckDestinationSafety(), the one hook
+ * @see         _functions/fn_api_redirects.php - the create and change flows
+ * @see         public_html/admin/trust/index.php - the Global Admin screen
+ * @see         docs/decisions/0052, 0053
+ */
+
+// ==============================================================================
+// 🚫 Direct access protection
+// ==============================================================================
+if (isset($_SERVER['SCRIPT_FILENAME'])) {
+    $linkChecksScriptFilename = $_SERVER['SCRIPT_FILENAME'];
+} else {
+    $linkChecksScriptFilename = '';
+}
+if (basename($linkChecksScriptFilename) === basename(__FILE__)) {
+    if (!headers_sent()) {
+        header('HTTP/1.1 403 Forbidden');
+    }
+    exit('Access denied.');
+}
+unset($linkChecksScriptFilename);
+
+// ==============================================================================
+// 📦 What this file builds on (each is pure on loading)
+// ==============================================================================
+if (!function_exists('createDynamicRedirectForOwner')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
+}
+// 🧾 The admin change log (adminAuditWrite()) and the access check.
+if (!function_exists('adminAuditWrite')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
+}
+// 🚫 dynamicQrSuspend(), dynamicQrQueueNotice() and the cron copy rule.
+if (!function_exists('dynamicQrSuspend')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
+}
+// ⚙️ abuseReportNumberSetting(): one way to read a whole-number setting.
+if (!function_exists('abuseReportNumberSetting')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
+}
+
+// ==============================================================================
+// 🔧 Constants (every number here is only a DEFAULT: the settings decide)
+// ==============================================================================
+
+/** @var string tblSettings key - link-safety checks a day, both shares together (decision 0052; no seeded row). */
+if (!defined('CUERCODE_SETTING_LINK_CHECK_DAILY_CAP')) {
+    define('CUERCODE_SETTING_LINK_CHECK_DAILY_CAP', 'link_check_cap_per_day');
+}
+/** @var int The daily cap until a Global Admin saves another (decision 0052: "the recommended 3000/day"). */
+if (!defined('CUERCODE_LINK_CHECK_DAILY_CAP_DEFAULT')) {
+    define('CUERCODE_LINK_CHECK_DAILY_CAP_DEFAULT', 3000);
+}
+/** @var string tblSettings key - the daily re-check's share of the cap, in per cent (no seeded row). */
+if (!defined('CUERCODE_SETTING_LINK_CHECK_RECHECK_SHARE')) {
+    define('CUERCODE_SETTING_LINK_CHECK_RECHECK_SHARE', 'link_check_recheck_share_percent');
+}
+/** @var int The re-check's share until an admin saves another (the lead's choice, #185). */
+if (!defined('CUERCODE_LINK_CHECK_RECHECK_SHARE_DEFAULT')) {
+    define('CUERCODE_LINK_CHECK_RECHECK_SHARE_DEFAULT', 50);
+}
+/** @var string tblSettings key - failed links that pause a member's trust (decision 0053; no seeded row). */
+if (!defined('CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT')) {
+    define('CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT', 'link_trust_failure_limit');
+}
+/** @var int Failed links that pause trust (decision 0053: "3 failures pause"). */
+if (!defined('CUERCODE_LINK_TRUST_FAILURE_LIMIT_DEFAULT')) {
+    define('CUERCODE_LINK_TRUST_FAILURE_LIMIT_DEFAULT', 3);
+}
+/** @var string tblSettings key - the days failed links are counted over (no seeded row). */
+if (!defined('CUERCODE_SETTING_LINK_TRUST_FAILURE_WINDOW_DAYS')) {
+    define('CUERCODE_SETTING_LINK_TRUST_FAILURE_WINDOW_DAYS', 'link_trust_failure_window_days');
+}
+/** @var int The days failed links are counted over (decision 0053, the lead's reading: 30). */
+if (!defined('CUERCODE_LINK_TRUST_FAILURE_WINDOW_DEFAULT')) {
+    define('CUERCODE_LINK_TRUST_FAILURE_WINDOW_DEFAULT', 30);
+}
+/** @var string tblSettings key - a trusted member's links that may be live and still waiting at once (no seeded row). */
+if (!defined('CUERCODE_SETTING_LINK_TRUST_WAITING_MAX')) {
+    define('CUERCODE_SETTING_LINK_TRUST_WAITING_MAX', 'link_trust_waiting_max');
+}
+/** @var int A trusted member's links live and waiting at once, until an admin saves another (the lead's choice, #185). */
+if (!defined('CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT')) {
+    define('CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT', 20);
+}
+/** @var int Most waiting checks the every-minute job looks at in one run (bounds the calls). */
+if (!defined('CUERCODE_LINK_CHECK_QUEUE_BATCH')) {
+    define('CUERCODE_LINK_CHECK_QUEUE_BATCH', 25);
+}
+/** @var string Fixed first part of the queue job's lock name; the rest is the database's (as the daily job's). */
+if (!defined('CUERCODE_LINK_CHECK_QUEUE_LOCK_PREFIX')) {
+    define('CUERCODE_LINK_CHECK_QUEUE_LOCK_PREFIX', 'cuercode_link_queue:');
+}
+/** @var array<int, string> The words tblLinkCheckQueue.status may hold. */
+if (!defined('CUERCODE_LINK_CHECK_QUEUE_STATUSES')) {
+    define('CUERCODE_LINK_CHECK_QUEUE_STATUSES', ['waiting', 'safe', 'unsafe', 'not_checkable', 'not_allowed', 'superseded', 'cancelled']);
+}
+/** @var array<int, string> The occasions whose "unsafe" answers count as a member's failed links (not an admin's lift). */
+if (!defined('CUERCODE_LINK_TRUST_FAILURE_OCCASIONS')) {
+    define('CUERCODE_LINK_TRUST_FAILURE_OCCASIONS', ['create', 'change', 'queued', 'recheck']);
+}
+
+// ==============================================================================
+// ⚙️ The settings
+// ==============================================================================
+
+/**
+ * ⚙️ The cap and trust settings (Global Admin settings, /admin/settings/,
+ *    "Dynamic QR codes"), each within its bounds or its default, and the two
+ *    shares worked out from them. PURE given the reader.
+ *
+ * @param callable|null $configGetter Stand-in for getConfig() (tests)
+ * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, failureLimit: int, failureWindowDays: int, waitingMax: int}
+ */
+function linkCheckSettings(?callable $configGetter = null): array
+{
+    if ($configGetter === null) {
+        $configGetter = 'humanCheckSiteConfig';
+    }
+
+    $dailyCap     = abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_CHECK_DAILY_CAP, CUERCODE_LINK_CHECK_DAILY_CAP_DEFAULT, 10, 999999);
+    $recheckShare = abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_CHECK_RECHECK_SHARE, CUERCODE_LINK_CHECK_RECHECK_SHARE_DEFAULT, 10, 90);
+
+    // ✂️ The two shares: whole checks, and each at least one (the bounds
+    //    above make sure of that).
+    $recheckLimit = intdiv($dailyCap * $recheckShare, 100);
+
+    return [
+        'dailyCap'          => $dailyCap,
+        'recheckShare'      => $recheckShare,
+        'recheckLimit'      => $recheckLimit,
+        'newLimit'          => $dailyCap - $recheckLimit,
+        'failureLimit'      => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT, CUERCODE_LINK_TRUST_FAILURE_LIMIT_DEFAULT, 1, 100),
+        'failureWindowDays' => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_WINDOW_DAYS, CUERCODE_LINK_TRUST_FAILURE_WINDOW_DEFAULT, 1, 365),
+        'waitingMax'        => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_WAITING_MAX, CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT, 1, 1000),
+    ];
+}
+
+/**
+ * 🗂️ Which share an occasion uses: the daily re-check its own, everything
+ *    else (create, change, switch on, a lift, a waiting check) the other. PURE.
+ *
+ * @param string $occasion
+ * @return string 'recheck' or 'new'
+ */
+function linkCheckShareFor(string $occasion): string
+{
+    if ($occasion === 'recheck') {
+        return 'recheck';
+    }
+
+    return 'new';
+}
+
+// ==============================================================================
+// 🔎 Are the tables there yet (upgrade 0013)?
+// ==============================================================================
+
+/**
+ * 🔎 Do upgrade 0013's tables exist? Remembered once they do.
+ *
+ * @param bool $forget True to ask again (tests, after an upgrade)
+ * @return bool
+ */
+function linkCheckUpgrade0013Ready(bool $forget = false): bool
+{
+    static $ready = false;
+
+    if ($forget) {
+        $ready = false;
+    }
+    if ($ready) {
+        return true;
+    }
+    if (!function_exists('dbQuery')) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` IN (?, ?, ?)',
+            'sss',
+            ['tblLinkCheckUsage', 'tblLinkCheckQueue', 'tblLinkTrust']
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    $ready = (is_array($row) && (int) $row['found'] === 3);
+
+    return $ready;
+}
+
+// ==============================================================================
+// 🔢 The daily cap
+// ==============================================================================
+
+/**
+ * 🔢 Count one check against today's share BEFORE it is sent ('reserve'), or
+ *    give one back that the service did not answer ('release'). The default
+ *    "budget" urlReputationCheck() uses.
+ *
+ *   reserve: one statement adds one only while the share is not used up, so
+ *            requests at the same moment can never go past it (the row is
+ *            locked while it is changed). Returns the day (UTC, Y-m-d) the
+ *            check counts on, or '' when the share is used up or the count
+ *            cannot be read (the safe direction: the destination waits).
+ *            Before upgrade 0013 there is no cap: 'no_cap'.
+ *   release: takes one off that day's share again; returns the day.
+ *
+ * @param string               $action   reserve | release
+ * @param string               $occasion create, change, switch_on, restore, queued or recheck
+ * @param string               $day      release: the day reserve gave
+ * @param array<string, mixed> $settings linkCheckSettings() (tests)
+ * @return string
+ */
+function linkCheckBudget(string $action, string $occasion, string $day = '', ?array $settings = null): string
+{
+    if (!function_exists('dbQuery')) {
+        return '';
+    }
+    if (!linkCheckUpgrade0013Ready()) {
+        return 'no_cap';
+    }
+    if ($settings === null) {
+        $settings = linkCheckSettings();
+    }
+
+    // 📌 The column is chosen from this fixed pair only (never from outside).
+    $share  = linkCheckShareFor($occasion);
+    $column = '`newChecks`';
+    $limit  = (int) $settings['newLimit'];
+    if ($share === 'recheck') {
+        $column = '`recheckChecks`';
+        $limit  = (int) $settings['recheckLimit'];
+    }
+
+    try {
+        if ($action === 'release') {
+            if (preg_match('/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/D', $day) !== 1) {
+                return '';
+            }
+            $release = dbQuery('UPDATE `tblLinkCheckUsage` SET ' . $column . ' = ' . $column . ' - 1 WHERE `usageDate` = ? AND ' . $column . ' > 0', 's', [$day]);
+            $release->close();
+            return $day;
+        }
+
+        $dayStmt = dbQuery('SELECT UTC_DATE() AS `today`', '', []);
+        $dayRow  = $dayStmt->get_result()->fetch_assoc();
+        $dayStmt->close();
+        if (!is_array($dayRow) || !is_string($dayRow['today'])) {
+            return '';
+        }
+        $today = $dayRow['today'];
+
+        $ensure = dbQuery('INSERT INTO `tblLinkCheckUsage` (`usageDate`) VALUES (?) ON DUPLICATE KEY UPDATE `usageDate` = `usageDate`', 's', [$today]);
+        $ensure->close();
+
+        $count = dbQuery('UPDATE `tblLinkCheckUsage` SET ' . $column . ' = ' . $column . ' + 1 WHERE `usageDate` = ? AND ' . $column . ' < ?', 'si', [$today, $limit]);
+        $counted = ($count->affected_rows === 1);
+        $count->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'The daily link-check count could not be read or changed, so the check waits', get_class($e));
+        }
+        return '';
+    }
+
+    if (!$counted) {
+        return '';
+    }
+
+    return $today;
+}
+
+/**
+ * 📊 Today's use of the cap, for the admin screens and the daily email.
+ *
+ * @param array|null $settings linkCheckSettings() (tests)
+ * @return array{day: string, newChecks: int, recheckChecks: int, newLimit: int, recheckLimit: int, dailyCap: int}|null Null when it cannot be read
+ */
+function linkCheckUsageToday(?array $settings = null): ?array
+{
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0013Ready()) {
+        return null;
+    }
+    if ($settings === null) {
+        $settings = linkCheckSettings();
+    }
+
+    try {
+        $stmt = dbQuery('SELECT UTC_DATE() AS `today`, COALESCE(MAX(`newChecks`), 0) AS `newChecks`, COALESCE(MAX(`recheckChecks`), 0) AS `recheckChecks` FROM `tblLinkCheckUsage` WHERE `usageDate` = UTC_DATE()', '', []);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return [
+        'day'           => (string) $row['today'],
+        'newChecks'     => (int) $row['newChecks'],
+        'recheckChecks' => (int) $row['recheckChecks'],
+        'newLimit'      => (int) $settings['newLimit'],
+        'recheckLimit'  => (int) $settings['recheckLimit'],
+        'dailyCap'      => (int) $settings['dailyCap'],
+    ];
+}
+
+// ==============================================================================
+// 🤝 Trusted members (decision 0053)
+// ==============================================================================
+
+/**
+ * 🤝 One subject's trust row (a member: 'user'), or null when there is none
+ *    or it cannot be read.
+ *
+ * @param string $subjectType 'user' (organisations later)
+ * @param int    $subjectId
+ * @return array<string, mixed>|null
+ */
+function linkTrustRow(string $subjectType, int $subjectId): ?array
+{
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0013Ready()) {
+        return null;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT `t`.`trustID`, `t`.`subjectType`, `t`.`subjectID`, `t`.`status`, `t`.`source`, `t`.`reason`, `t`.`changedByUserID`, `t`.`grantedAt`, `t`.`pausedAt`, `t`.`failuresCountAfter`, `t`.`updatedAt`, `a`.`email` AS `changedByEmail` '
+            . 'FROM `tblLinkTrust` AS `t` LEFT JOIN `tblUsers` AS `a` ON `a`.`userID` = `t`.`changedByUserID` WHERE `t`.`subjectType` = ? AND `t`.`subjectID` = ? LIMIT 1',
+            'si',
+            [$subjectType, $subjectId]
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return $row;
+}
+
+/**
+ * ✅ Is this member trusted right now (not paused, not removed)? Anything that
+ *    cannot be read means "no" (the safe direction: their links wait).
+ *
+ * @param int $userId
+ * @return bool
+ */
+function linkTrustIsTrusted(int $userId): bool
+{
+    $row = linkTrustRow('user', $userId);
+
+    return ($row !== null && $row['status'] === 'trusted');
+}
+
+/**
+ * 🔢 How many of this member's links are live and still waiting for their
+ *    check, or null when that cannot be read.
+ *
+ * @param int $userId
+ * @return int|null
+ */
+function linkCheckWaitingLiveCount(int $userId): ?int
+{
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0013Ready()) {
+        return null;
+    }
+
+    try {
+        $stmt = dbQuery("SELECT COUNT(*) AS `live` FROM `tblLinkCheckQueue` WHERE `requestedByUserID` = ? AND `status` = 'waiting' AND `wentLive` = 1", 'i', [$userId]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return (int) $row['live'];
+}
+
+/**
+ * 🚦 May this member's link that cannot be checked now go live first
+ *    (decision 0053)? Only when they are trusted AND fewer of their links
+ *    than the setting allows (20 by default) are already live and waiting.
+ *    Anything unreadable means "no".
+ *
+ * @param int        $userId
+ * @param array|null $settings linkCheckSettings() (tests)
+ * @return bool
+ */
+function linkTrustMayGoLiveFirst(int $userId, ?array $settings = null): bool
+{
+    if (!linkTrustIsTrusted($userId)) {
+        return false;
+    }
+    if ($settings === null) {
+        $settings = linkCheckSettings();
+    }
+
+    $live = linkCheckWaitingLiveCount($userId);
+
+    return ($live !== null && $live < (int) $settings['waitingMax']);
+}
+
+/**
+ * 🧮 This member's failed links within the window (decision 0053): the
+ *    different destinations of theirs a link-safety service listed as
+ *    harmful - when they were made or changed, while waiting, or by the
+ *    daily re-check of their codes - since the window began and since their
+ *    trust was last granted. Counted from tblLinkSafetyHits (the record the
+ *    check already keeps, with the account), which the daily job keeps at
+ *    least as long as the window. Null when it cannot be read.
+ *
+ * @param int         $userId
+ * @param int         $windowDays
+ * @param string|null $countAfter tblLinkTrust.failuresCountAfter (UTC), or null
+ * @return int|null
+ */
+function linkTrustFailureCount(int $userId, int $windowDays, ?string $countAfter): ?int
+{
+    if (!function_exists('dbQuery') || !function_exists('urlReputationHitsTableReady') || !urlReputationHitsTableReady()) {
+        return null;
+    }
+
+    $occasions    = CUERCODE_LINK_TRUST_FAILURE_OCCASIONS;
+    $placeholders = implode(', ', array_fill(0, count($occasions), '?'));
+    $afterSql     = '';
+    $types        = 'ii' . str_repeat('s', count($occasions));
+    $params       = array_merge([$userId, $windowDays], $occasions);
+    if ($countAfter !== null && $countAfter !== '') {
+        $afterSql = ' AND `createdAt` > ?';
+        $types   .= 's';
+        $params[] = $countAfter;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(DISTINCT `urlHash`) AS `failed` FROM `tblLinkSafetyHits` WHERE `userID` = ? AND `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) '
+            . 'AND `occasion` IN (' . $placeholders . ')' . $afterSql,
+            $types,
+            $params
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return (int) $row['failed'];
+}
+
+/**
+ * ⏸️ A link of this member was just listed as harmful (called by the one
+ *    hook, dynamicQrCheckDestinationSafety()). If they are trusted and their
+ *    failed links within the window reach the limit (3 in 30 days by
+ *    default), their trust is PAUSED until a Global Admin reviews it: one
+ *    statement that only changes a row still "trusted" (so two at the same
+ *    moment pause it once), its row in the admin change log in the same
+ *    transaction (done by the system), and the abuse mailbox and the member
+ *    are told in plain words. Never throws.
+ *
+ * @param int        $userId
+ * @param array|null $settings linkCheckSettings() (tests)
+ * @return bool True when this call paused their trust
+ */
+function linkTrustNoteFailure(int $userId, ?array $settings = null): bool
+{
+    try {
+        $trust = linkTrustRow('user', $userId);
+        if ($trust === null || $trust['status'] !== 'trusted') {
+            return false;
+        }
+        if ($settings === null) {
+            $settings = linkCheckSettings();
+        }
+
+        $failed = linkTrustFailureCount($userId, (int) $settings['failureWindowDays'], $trust['failuresCountAfter']);
+        if ($failed === null || $failed < (int) $settings['failureLimit']) {
+            return false;
+        }
+
+        $why = $failed . ' of their links were listed as harmful by the link-safety check within ' . (int) $settings['failureWindowDays'] . ' days (decision 0053).';
+
+        getDB()->begin_transaction();
+        $pause = dbQuery(
+            "UPDATE `tblLinkTrust` SET `status` = 'paused', `pausedAt` = UTC_TIMESTAMP(), `reason` = ?, `changedByUserID` = NULL WHERE `subjectType` = 'user' AND `subjectID` = ? AND `status` = 'trusted'",
+            'si',
+            ['Paused automatically: ' . $why, $userId]
+        );
+        $paused = ($pause->affected_rows === 1);
+        $pause->close();
+        if (!$paused) {
+            adminRollbackQuietly(getDB());
+            return false;
+        }
+
+        $audited = adminAuditWrite([
+            'actorType'   => 'system',
+            'actorUserID' => null,
+            'actorLabel'  => 'CueRCode (link-safety check)',
+            'action'      => 'link_trust.pause',
+            'entityType'  => 'user',
+            'entityKey'   => (string) $userId,
+            'outcome'     => 'success',
+            'changes'     => ['status' => ['old' => 'trusted', 'new' => 'paused']],
+            'reason'      => 'Paused automatically: ' . $why,
+        ]);
+        if (!$audited) {
+            adminRollbackQuietly(getDB());
+            return false;
+        }
+        getDB()->commit();
+    } catch (\Throwable $e) {
+        if (function_exists('adminRollbackQuietly') && function_exists('getDB')) {
+            adminRollbackQuietly(getDB());
+        }
+        if (function_exists('logError')) {
+            logError('error', 'A member\'s trust could not be paused after failed links', 'userID: ' . $userId . ' | ' . get_class($e));
+        }
+        return false;
+    }
+
+    dynamicQrQueueNotice(dynamicQrAbuseMailbox(), 'CueRCode: a trusted member\'s trust was paused', [
+        'The trust of account ' . $userId . ' was paused automatically: ' . $why,
+        'Until a Global Admin reviews it, this member\'s new and changed destinations wait for the link-safety check before they go live.',
+    ], [], dynamicQrSitePage('/admin/trust/?person=' . $userId), 'Review it on the trusted members screen');
+    dynamicQrQueueNotice(dynamicQrAccountEmail($userId), 'Your CueRCode dynamic codes: changes now wait for a safety check', [
+        'Some of the web addresses you used for your dynamic QR codes were listed as harmful by our link-safety check.',
+        'Until our team has looked at this, a new or changed destination of yours goes live only after it has passed the check. That can take until the next day when many checks are waiting.',
+        'Your codes that are working now keep working.',
+    ]);
+
+    return true;
+}
+
+/**
+ * 🧑‍💼 A Global Admin grants a member trust, or removes it (decision 0053),
+ *    with a written reason, in ONE transaction with its row in the admin
+ *    change log ("link_trust.update"). The page checks the fresh password;
+ *    this checks the admin again, fresh from the database.
+ *
+ *   grant  - trusted from now (also after a pause: the failed links before
+ *            now no longer count, failuresCountAfter);
+ *   remove - not trusted any more (the row is kept as "removed", for the
+ *            record).
+ *
+ * @param array<string, mixed> $admin  From requireGlobalAdminPage()
+ * @param int                  $userId The member
+ * @param string               $action grant | remove
+ * @param string               $reason One line, up to 500 characters
+ * @return array{ok: bool, message: string}
+ */
+function adminLinkTrustChange(array $admin, int $userId, string $action, string $reason): array
+{
+    if (!in_array($action, ['grant', 'remove'], true)) {
+        return ['ok' => false, 'message' => 'That change was not understood, so nothing was saved.'];
+    }
+    $reason = trim($reason);
+    if ($reason === '' || mb_strlen($reason, 'UTF-8') > 500 || preg_match('/[\p{Cc}\p{Cf}\x{2028}\x{2029}]/u', $reason) !== 0) {
+        return ['ok' => false, 'message' => 'Write a reason on one line (up to 500 characters). It is kept in the admin change log.'];
+    }
+    if (!linkCheckUpgrade0013Ready() || !adminTableExists('tblAdminAuditLog')) {
+        return ['ok' => false, 'message' => 'Database upgrades are waiting, so this cannot be saved yet.'];
+    }
+
+    $adminUserId = 0;
+    if (isset($admin['userID']) && is_int($admin['userID'])) {
+        $adminUserId = $admin['userID'];
+    }
+    if (adminAccessDecision(['userID' => $adminUserId], adminLoadAccessRow($adminUserId)) !== 'admin') {
+        return ['ok' => false, 'message' => 'Only a Global Admin can change a member\'s trust, so nothing was saved.'];
+    }
+
+    try {
+        getDB()->begin_transaction();
+    } catch (\Throwable $e) {
+        return ['ok' => false, 'message' => 'Not saved. Nothing was changed. Please try again.'];
+    }
+
+    try {
+        $userStmt = dbQuery("SELECT `userID` FROM `tblUsers` WHERE `userID` = ? AND `status` <> 'deleted' LIMIT 1", 'i', [$userId]);
+        $userRow  = $userStmt->get_result()->fetch_assoc();
+        $userStmt->close();
+        if (!is_array($userRow)) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => false, 'message' => 'That member was not found, so nothing was saved.'];
+        }
+
+        $oldStmt = dbQuery("SELECT `status` FROM `tblLinkTrust` WHERE `subjectType` = 'user' AND `subjectID` = ? FOR UPDATE", 'i', [$userId]);
+        $oldRow  = $oldStmt->get_result()->fetch_assoc();
+        $oldStmt->close();
+        $oldStatus = 'none';
+        if (is_array($oldRow)) {
+            $oldStatus = (string) $oldRow['status'];
+        }
+
+        $newStatus = 'trusted';
+        if ($action === 'remove') {
+            $newStatus = 'removed';
+        }
+        if ($oldStatus === $newStatus || ($action === 'remove' && $oldStatus === 'none')) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => true, 'message' => 'Nothing was different, so nothing was saved.'];
+        }
+
+        if ($action === 'grant') {
+            $write = dbQuery(
+                "INSERT INTO `tblLinkTrust` (`subjectType`, `subjectID`, `status`, `source`, `reason`, `changedByUserID`, `grantedAt`, `failuresCountAfter`) "
+                . "VALUES ('user', ?, 'trusted', 'admin', ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP()) "
+                . "ON DUPLICATE KEY UPDATE `status` = 'trusted', `source` = 'admin', `reason` = ?, `changedByUserID` = ?, `grantedAt` = UTC_TIMESTAMP(), `pausedAt` = NULL, `failuresCountAfter` = UTC_TIMESTAMP()",
+                'isisi',
+                [$userId, $reason, $adminUserId, $reason, $adminUserId]
+            );
+        } else {
+            $write = dbQuery(
+                "UPDATE `tblLinkTrust` SET `status` = 'removed', `reason` = ?, `changedByUserID` = ? WHERE `subjectType` = 'user' AND `subjectID` = ?",
+                'sii',
+                [$reason, $adminUserId, $userId]
+            );
+        }
+        $write->close();
+
+        $audited = adminAuditWrite(adminAuditEntryForAdmin($admin, 'link_trust.update', 'user', (string) $userId, 'success', ['status' => ['old' => $oldStatus, 'new' => $newStatus]], $reason));
+        if (!$audited) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => false, 'message' => 'This could not be recorded in the admin change log, so nothing was saved.'];
+        }
+        getDB()->commit();
+    } catch (\Throwable $e) {
+        adminRollbackQuietly(getDB());
+        if (function_exists('logError')) {
+            logError('error', 'A member\'s trust could not be changed', get_class($e));
+        }
+        return ['ok' => false, 'message' => 'Not saved. Nothing was changed. Please try again.'];
+    }
+
+    if ($action === 'grant') {
+        return ['ok' => true, 'message' => 'Saved: this member is trusted. Their links that cannot be checked straight away go live first and are checked as soon as they can be.'];
+    }
+
+    return ['ok' => true, 'message' => 'Saved: this member is no longer trusted. Their new and changed destinations wait for the link-safety check.'];
+}
+
+/**
+ * 👤 One member for the trust screen: the account, the trust row, failed
+ *    links in the window and links waiting. Null when not found.
+ *
+ * @param int        $userId
+ * @param array|null $settings linkCheckSettings() (tests)
+ * @return array|null
+ */
+function adminLinkTrustPerson(int $userId, ?array $settings = null): ?array
+{
+    if ($settings === null) {
+        $settings = linkCheckSettings();
+    }
+
+    try {
+        $userStmt = dbQuery('SELECT `userID`, `email`, `status`, `emailVerifiedAt`, `createdAt` FROM `tblUsers` WHERE `userID` = ? LIMIT 1', 'i', [$userId]);
+        $user     = $userStmt->get_result()->fetch_assoc();
+        $userStmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+    if (!is_array($user)) {
+        return null;
+    }
+
+    $trust      = linkTrustRow('user', $userId);
+    $countAfter = null;
+    if ($trust !== null) {
+        $countAfter = $trust['failuresCountAfter'];
+    }
+
+    $waiting = null;
+    if (linkCheckUpgrade0013Ready()) {
+        try {
+            $waitStmt = dbQuery("SELECT COUNT(*) AS `all`, COALESCE(SUM(`wentLive`), 0) AS `live` FROM `tblLinkCheckQueue` WHERE `requestedByUserID` = ? AND `status` = 'waiting'", 'i', [$userId]);
+            $waiting  = $waitStmt->get_result()->fetch_assoc();
+            $waitStmt->close();
+        } catch (\Throwable $e) {
+            $waiting = null;
+        }
+    }
+
+    return [
+        'user'     => $user,
+        'trust'    => $trust,
+        'failures' => linkTrustFailureCount($userId, (int) $settings['failureWindowDays'], $countAfter),
+        'waiting'  => $waiting,
+    ];
+}
+
+/**
+ * 📋 Every member trusted or paused, the paused first, newest change first
+ *    (at most 200).
+ *
+ * @return array<int, array<string, mixed>>|null Null when it cannot be read
+ */
+function adminLinkTrustList(): ?array
+{
+    if (!linkCheckUpgrade0013Ready()) {
+        return [];
+    }
+
+    try {
+        $stmt = dbQuery(
+            "SELECT `t`.`subjectID` AS `userID`, `t`.`status`, `t`.`reason`, `t`.`updatedAt`, `u`.`email` FROM `tblLinkTrust` AS `t` "
+            . "INNER JOIN `tblUsers` AS `u` ON `u`.`userID` = `t`.`subjectID` WHERE `t`.`subjectType` = 'user' AND `t`.`status` IN ('trusted', 'paused') "
+            . "ORDER BY `t`.`status` = 'trusted', `t`.`updatedAt` DESC, `t`.`subjectID` LIMIT 200",
+            '',
+            []
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    return $rows;
+}
+
+// ==============================================================================
+// ⏳ The queue
+// ==============================================================================
+
+/**
+ * ➕ Put one destination in the queue. A destination that has NOT gone live
+ *    replaces the code's earlier one that had not gone live either (only the
+ *    newest can ever be applied, so the older is never checked); one that
+ *    HAS gone live is always kept, so every address people were sent to is
+ *    checked. Does not start a transaction (the caller may hold one).
+ *    Throws on a database problem.
+ *
+ * @param int       $redirectId
+ * @param string    $destination
+ * @param string    $occasion    create, change, switch_on or restore
+ * @param bool|null $wantActive  For a waiting change: switch on (true) or leave off (false); null = as it is
+ * @param bool      $wentLive
+ * @param int|null  $requestedBy
+ * @return int The new queue row's number
+ */
+function linkCheckEnqueue(int $redirectId, string $destination, string $occasion, ?bool $wantActive, bool $wentLive, ?int $requestedBy): int
+{
+    if (!$wentLive) {
+        $supersede = dbQuery(
+            "UPDATE `tblLinkCheckQueue` SET `status` = 'superseded', `decidedAt` = UTC_TIMESTAMP(), `lastReason` = 'replaced' WHERE `redirectID` = ? AND `status` = 'waiting' AND `wentLive` = 0",
+            'i',
+            [$redirectId]
+        );
+        $supersede->close();
+    }
+
+    $wantActiveValue = null;
+    if ($wantActive === true) {
+        $wantActiveValue = 1;
+    } elseif ($wantActive === false) {
+        $wantActiveValue = 0;
+    }
+    $wentLiveValue = 0;
+    if ($wentLive) {
+        $wentLiveValue = 1;
+    }
+
+    $insert = dbQuery(
+        "INSERT INTO `tblLinkCheckQueue` (`redirectID`, `destinationURL`, `occasion`, `wantActive`, `wentLive`, `requestedByUserID`, `status`, `queuedAt`) VALUES (?, ?, ?, ?, ?, ?, 'waiting', UTC_TIMESTAMP())",
+        'issiii',
+        [$redirectId, substr($destination, 0, 2048), $occasion, $wantActiveValue, $wentLiveValue, $requestedBy]
+    );
+    $queueId = (int) $insert->insert_id;
+    $insert->close();
+
+    return $queueId;
+}
+
+/**
+ * ➕ linkCheckEnqueue() that never throws (for a link that already went
+ *    live: if it cannot be queued, the daily re-check still checks it, and
+ *    the problem is logged).
+ *
+ * @param int       $redirectId
+ * @param string    $destination
+ * @param string    $occasion
+ * @param bool|null $wantActive
+ * @param bool      $wentLive
+ * @param int|null  $requestedBy
+ * @return bool
+ */
+function linkCheckEnqueueQuietly(int $redirectId, string $destination, string $occasion, ?bool $wantActive, bool $wentLive, ?int $requestedBy): bool
+{
+    try {
+        linkCheckEnqueue($redirectId, $destination, $occasion, $wantActive, $wentLive, $requestedBy);
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A destination could not be put in the link-check queue (the daily re-check still checks it)', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+        return false;
+    }
+
+    return true;
+}
+
+/**
+ * 🚫 Stop every waiting destination of a code (or of every code of one
+ *    owner) that has NOT gone live: it is never applied (a suspension, the
+ *    owner's account deleted). Those that went live are still checked. Does
+ *    not start a transaction. Throws on a database problem.
+ *
+ * @param string $by     'code' or 'owner'
+ * @param int    $id     The redirectID or the ownerUserID
+ * @param string $reason A reason word: suspended | account_deleted
+ * @return int How many were stopped
+ */
+function linkCheckCancelWaiting(string $by, int $id, string $reason): int
+{
+    if (!linkCheckUpgrade0013Ready()) {
+        return 0;
+    }
+
+    if ($by === 'owner') {
+        $stmt = dbQuery(
+            "UPDATE `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `q`.`redirectID` "
+            . "SET `q`.`status` = 'cancelled', `q`.`decidedAt` = UTC_TIMESTAMP(), `q`.`lastReason` = ? WHERE `r`.`ownerUserID` = ? AND `q`.`status` = 'waiting' AND `q`.`wentLive` = 0",
+            'si',
+            [$reason, $id]
+        );
+    } else {
+        $stmt = dbQuery(
+            "UPDATE `tblLinkCheckQueue` SET `status` = 'cancelled', `decidedAt` = UTC_TIMESTAMP(), `lastReason` = ? WHERE `redirectID` = ? AND `status` = 'waiting' AND `wentLive` = 0",
+            'si',
+            [$reason, $id]
+        );
+    }
+    $stopped = (int) $stmt->affected_rows;
+    $stmt->close();
+
+    return $stopped;
+}
+
+/**
+ * 🔎 The destination of each code that is still waiting and has NOT gone
+ *    live (what the member is waiting for), by code. Codes with none are
+ *    left out; an empty list when the queue cannot be read.
+ *
+ * @param array<int, int> $redirectIds
+ * @return array<int, array{queueID: int, destinationURL: string, occasion: string, wantActive: int|null, queuedAt: string}>
+ */
+function linkCheckWaitingFor(array $redirectIds): array
+{
+    $ids = [];
+    foreach ($redirectIds as $redirectId) {
+        if (is_int($redirectId) && $redirectId > 0) {
+            $ids[] = $redirectId;
+        }
+    }
+    if ($ids === [] || !function_exists('dbQuery') || !linkCheckUpgrade0013Ready()) {
+        return [];
+    }
+
+    try {
+        $stmt = dbQuery(
+            "SELECT `queueID`, `redirectID`, `destinationURL`, `occasion`, `wantActive`, `queuedAt` FROM `tblLinkCheckQueue` WHERE `status` = 'waiting' AND `wentLive` = 0 "
+            . 'AND `redirectID` IN (' . implode(', ', array_fill(0, count($ids), '?')) . ') ORDER BY `queueID`',
+            str_repeat('i', count($ids)),
+            $ids
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return [];
+    }
+
+    $waiting = [];
+    foreach ($rows as $row) {
+        $wantActive = null;
+        if ($row['wantActive'] !== null) {
+            $wantActive = (int) $row['wantActive'];
+        }
+        $waiting[(int) $row['redirectID']] = [
+            'queueID'        => (int) $row['queueID'],
+            'destinationURL' => (string) $row['destinationURL'],
+            'occasion'       => (string) $row['occasion'],
+            'wantActive'     => $wantActive,
+            'queuedAt'       => (string) $row['queuedAt'],
+        ];
+    }
+
+    return $waiting;
+}
+
+/**
+ * 🗣️ What a member is told when their link has to wait (no technical
+ *    words). PURE.
+ *
+ * @param string $what   create | change | switch_on
+ * @param string $reason The check's reason word (cap_reached, or an outage word)
+ * @return string
+ */
+function linkCheckQueuedMessage(string $what, string $reason): string
+{
+    $because = 'the link-safety service is not answering just now';
+    if ($reason === 'cap_reached' || $reason === 'budget_unreadable') {
+        $because = 'today\'s number of link-safety checks has been used up';
+    }
+
+    if ($what === 'create') {
+        return 'Your dynamic code is saved, but it is waiting for its link-safety check, because ' . $because . '. It starts working once the check has passed (by the next day at the latest), and we will email you. Until then it has no picture and cannot be scanned. It counts towards your limit while it waits.';
+    }
+    if ($what === 'switch_on') {
+        return 'Your code is waiting for a link-safety check before it is switched back on, because ' . $because . '. Until then it stays switched off. We will email you once it is on (by the next day at the latest).';
+    }
+
+    return 'Your new destination is waiting for its link-safety check, because ' . $because . '. Until then your code keeps sending people to its current destination. We will email you once the change is made (by the next day at the latest).';
+}
+
+// ==============================================================================
+// 🔁 The every-minute job: check what is waiting
+// ==============================================================================
+
+/**
+ * 🔒 Take (true) or let go of (false) the queue job's one-run-at-a-time lock,
+ *    named per database like the daily job's. Taking it throws on a database
+ *    problem.
+ *
+ * @param bool $take
+ * @return bool Taking: true when this run holds it; letting go: always true
+ */
+function linkCheckQueueLock(bool $take): bool
+{
+    if (!$take) {
+        try {
+            $release = dbQuery('SELECT RELEASE_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ') AS `releaseResult`', 's', [CUERCODE_LINK_CHECK_QUEUE_LOCK_PREFIX]);
+            $release->close();
+        } catch (\Throwable $e) {
+            // The lock belongs to this connection and ends with it anyway.
+        }
+        return true;
+    }
+
+    $lockStmt = dbQuery('SELECT GET_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ', 0) AS `lockResult`', 's', [CUERCODE_LINK_CHECK_QUEUE_LOCK_PREFIX]);
+    $lockRow  = $lockStmt->get_result()->fetch_assoc();
+    $lockStmt->close();
+
+    return is_array($lockRow) && (int) $lockRow['lockResult'] === 1;
+}
+
+/**
+ * 🏁 Close one queue row (only while it is still waiting).
+ *
+ * @param int    $queueId
+ * @param string $status A word from CUERCODE_LINK_CHECK_QUEUE_STATUSES (not waiting)
+ * @param string $reason A reason word
+ * @return bool True when this call closed it
+ */
+function linkCheckCloseEntry(int $queueId, string $status, string $reason): bool
+{
+    try {
+        $stmt = dbQuery(
+            "UPDATE `tblLinkCheckQueue` SET `status` = ?, `lastReason` = ?, `decidedAt` = UTC_TIMESTAMP() WHERE `queueID` = ? AND `status` = 'waiting'",
+            'ssi',
+            [$status, substr($reason, 0, 32), $queueId]
+        );
+        $closed = ($stmt->affected_rows === 1);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A waiting link check could not be closed', 'queueID: ' . $queueId . ' | ' . get_class($e));
+        }
+        return false;
+    }
+
+    return $closed;
+}
+
+/**
+ * 🕒 Note a try that could not check, or a check that said safe but whose
+ *    change could not be made yet ($safe). Best effort.
+ *
+ * @param int    $queueId
+ * @param string $reason
+ * @param bool   $safe
+ * @return void
+ */
+function linkCheckNoteTry(int $queueId, string $reason, bool $safe = false): void
+{
+    $safeSql = '';
+    if ($safe) {
+        $safeSql = ', `safeAt` = UTC_TIMESTAMP()';
+    }
+
+    try {
+        $stmt = dbQuery(
+            'UPDATE `tblLinkCheckQueue` SET `tries` = `tries` + 1, `triedAt` = UTC_TIMESTAMP(), `lastReason` = ?' . $safeSql . " WHERE `queueID` = ? AND `status` = 'waiting'",
+            'si',
+            [substr($reason, 0, 32), $queueId]
+        );
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'A link-check try could not be noted', 'queueID: ' . $queueId . ' | ' . get_class($e));
+        }
+    }
+}
+
+/**
+ * 📮 Tell a code's owner what happened to their waiting link, in plain words.
+ *
+ * @param array<string, mixed> $row     The code
+ * @param string               $subject
+ * @param array<int, string>   $lines
+ * @return void
+ */
+function linkCheckTellOwner(array $row, string $subject, array $lines): void
+{
+    dynamicQrQueueNotice(dynamicQrAccountEmail(dynamicQrOwnerOf($row)), $subject, $lines, [], dynamicQrSitePage('/account/dynamic-codes/'), 'Open My dynamic codes');
+}
+
+/**
+ * 🔁 The every-minute cron job's step: check the destinations waiting in the
+ *    queue, the ones already live first, then the oldest, at most 25 a run,
+ *    within today's share of the cap. One run at a time (a lock per
+ *    database), so running it twice at once is safe. It only calls Google or
+ *    Go2My.Link when a command-line run declares its copy of the site
+ *    (CUERCODE_SITE_COPY, #181). For each:
+ *
+ *   - today's destination rules first (a destination no longer allowed is
+ *     refused, never checked);
+ *   - the check (the one hook, occasion "queued"): the share used up or no
+ *     answer -> the run stops and it waits for the next run;
+ *   - safe: one that went live is done; one that waited is APPLIED now,
+ *     under the owner's lock (a new code is made on Go2My.Link; a change or
+ *     a switch-on is made exactly as the member asked), and the member is
+ *     emailed; if it cannot be applied (the code was suspended or changed
+ *     meanwhile) it is closed and the member told;
+ *   - harmful: one that went live SUSPENDS the code (a code that sent people
+ *     to a harmful page is stopped until a person looks); one that waited is
+ *     refused (a waiting new code is marked "not made" and stops counting
+ *     towards the limit) and the member is told;
+ *   - an address the service refuses as not valid: one that waited is
+ *     refused the same way; one that went live is left (as the daily
+ *     re-check does) and counted.
+ *
+ * @param array<string, mixed> $options 'linkSafety', 'go2mylink', 'server', 'commandLine', 'batch' (tests)
+ * @return array{ok: bool, skipped: string, looked: int, applied: int, safe: int, unsafe: int, refused: int, cancelled: int, waiting: int, left: int, reason: string}
+ */
+function linkCheckProcessQueue(#[\SensitiveParameter] array $options = []): array
+{
+    $summary = ['ok' => false, 'skipped' => '', 'looked' => 0, 'applied' => 0, 'safe' => 0, 'unsafe' => 0, 'refused' => 0, 'cancelled' => 0, 'waiting' => 0, 'left' => 0, 'reason' => ''];
+
+    if (!function_exists('dbQuery')) {
+        return $summary;
+    }
+    if (!linkCheckUpgrade0013Ready()) {
+        $summary['ok']      = true;
+        $summary['skipped'] = 'upgrade_waiting';
+        return $summary;
+    }
+    $summary['left'] = linkCheckQueueCount();
+    if ($summary['left'] === 0) {
+        $summary['ok'] = true;
+        return $summary;
+    }
+
+    $copyProblem = dynamicQrCronCopyProblem($options);
+    if ($copyProblem !== '') {
+        $summary['ok']      = true;
+        $summary['skipped'] = $copyProblem;
+        return $summary;
+    }
+    $go2Options = dynamicQrGo2Options($options);
+    $go2Problem = (string) go2mylinkSettingsFromOptions($go2Options)['problem'];
+    if ($go2Problem !== '') {
+        $summary['ok']      = true;
+        $summary['skipped'] = $go2Problem;
+        return $summary;
+    }
+
+    try {
+        $locked = linkCheckQueueLock(true);
+    } catch (\Throwable $e) {
+        return $summary;
+    }
+    if (!$locked) {
+        $summary['ok']      = true;
+        $summary['skipped'] = 'busy';
+        return $summary;
+    }
+
+    try {
+        $summary = linkCheckProcessQueueLocked($options, $go2Options, $summary);
+    } finally {
+        linkCheckQueueLock(false);
+    }
+
+    $summary['left'] = linkCheckQueueCount();
+
+    return $summary;
+}
+
+/**
+ * 🔢 How many destinations are waiting (0 when it cannot be read).
+ *
+ * @return int
+ */
+function linkCheckQueueCount(): int
+{
+    try {
+        $stmt = dbQuery("SELECT COUNT(*) AS `waiting` FROM `tblLinkCheckQueue` WHERE `status` = 'waiting'", '', []);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return 0;
+    }
+
+    if (!is_array($row)) {
+        return 0;
+    }
+
+    return (int) $row['waiting'];
+}
+
+/**
+ * 🔁 linkCheckProcessQueue()'s work, called ONLY while its lock is held.
+ *
+ * @param array<string, mixed> $options
+ * @param array<string, mixed> $go2Options
+ * @param array<string, mixed> $summary
+ * @return array<string, mixed>
+ */
+function linkCheckProcessQueueLocked(#[\SensitiveParameter] array $options, #[\SensitiveParameter] array $go2Options, array $summary): array
+{
+    $batch = CUERCODE_LINK_CHECK_QUEUE_BATCH;
+    if (isset($options['batch']) && is_int($options['batch']) && $options['batch'] > 0) {
+        $batch = $options['batch'];
+    }
+
+    // 🚦 While dynamic codes are switched off nothing waiting is applied;
+    //    the ones already live are still checked.
+    $liveOnlySql = '';
+    if (!dynamicQrMasterSwitchOn()) {
+        $liveOnlySql = ' AND `wentLive` = 1';
+    }
+
+    try {
+        $stmt = dbQuery(
+            "SELECT `queueID`, `redirectID`, `destinationURL`, `occasion`, `wantActive`, `wentLive`, `requestedByUserID`, "
+            . "(`safeAt` IS NOT NULL AND `safeAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR)) AS `safeRecently` FROM `tblLinkCheckQueue` "
+            . "WHERE `status` = 'waiting'" . $liveOnlySql . ' ORDER BY `wentLive` DESC, `queuedAt`, `queueID` LIMIT ?',
+            'ii',
+            [CUERCODE_TAKEDOWN_RECHECK_AFTER_HOURS, $batch]
+        );
+        $entries = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'The waiting link checks could not be read', get_class($e));
+        }
+        return $summary;
+    }
+
+    $summary['ok'] = true;
+    $safetyBase = [];
+    if (isset($options['linkSafety']) && is_array($options['linkSafety'])) {
+        $safetyBase = $options['linkSafety'];
+    }
+
+    foreach ($entries as $entry) {
+        $summary['looked']++;
+        $step = linkCheckProcessEntry($entry, $safetyBase, $go2Options, $options);
+        if (isset($summary[$step['count']])) {
+            $summary[$step['count']]++;
+        }
+        if ($step['stop'] === true) {
+            $summary['reason'] = $step['reason'];
+            break;
+        }
+    }
+
+    return $summary;
+}
+
+/**
+ * 🔎 One waiting destination (see linkCheckProcessQueue()).
+ *
+ * @param array<string, mixed> $entry      A tblLinkCheckQueue row
+ * @param array<string, mixed> $safetyBase Tests' stand-ins for the check
+ * @param array<string, mixed> $go2Options
+ * @param array<string, mixed> $options
+ * @return array{count: string, stop: bool, reason: string} count: the summary field to add one to
+ */
+function linkCheckProcessEntry(array $entry, #[\SensitiveParameter] array $safetyBase, #[\SensitiveParameter] array $go2Options, #[\SensitiveParameter] array $options): array
+{
+    $queueId    = (int) $entry['queueID'];
+    $redirectId = (int) $entry['redirectID'];
+    $wentLive   = ((int) $entry['wentLive'] === 1);
+    $occasion   = (string) $entry['occasion'];
+    $destination = (string) $entry['destinationURL'];
+    $answer = static function (string $count, bool $stop = false, string $reason = ''): array {
+        return ['count' => $count, 'stop' => $stop, 'reason' => $reason];
+    };
+
+    $row = fetchRedirectRowById($redirectId);
+    if ($row === null) {
+        linkCheckCloseEntry($queueId, 'cancelled', 'code_gone');
+        return $answer('cancelled');
+    }
+
+    // 🚫 A waiting link of a suspended code, or of a deleted account, is
+    //    never applied (suspension and deletion close them too; this is the
+    //    second line).
+    if (!$wentLive && (dynamicQrRowIsSuspended($row) || !dynamicQrAccountMayChangeCodes(dynamicQrLoadAccount((int) dynamicQrOwnerOf($row))))) {
+        linkCheckCloseEntry($queueId, 'cancelled', 'not_changeable');
+        return $answer('cancelled');
+    }
+
+    // 🎯 Today's destination rules first (decision 0049 and the rest).
+    $allowed = validateRedirectDestination($destination, ['allow_http' => dynamicQrAllowHttp(), 'extra_short_link_hosts' => dynamicQrRefusedDestinationHosts()]);
+    if ($allowed['valid'] !== true && !$wentLive) {
+        if (linkCheckCloseEntry($queueId, 'not_allowed', 'not_allowed')) {
+            linkCheckRefuseWaiting($row, $occasion, 'Its destination is no longer allowed: ' . (string) $allowed['error']);
+        }
+        return $answer('refused');
+    }
+
+    // 🛡️ The check (unless it said safe in the last 20 hours and only the
+    //    change itself could not be made yet).
+    $requestedBy = null;
+    if ($entry['requestedByUserID'] !== null) {
+        $requestedBy = (int) $entry['requestedByUserID'];
+    }
+    if ((int) $entry['safeRecently'] === 1 && !$wentLive) {
+        $safety = ['allowed' => true, 'deferred' => false, 'verdict' => 'safe', 'reason' => '', 'provider' => '', 'threatTypes' => [], 'httpCode' => 200, 'errorCode' => '', 'message' => ''];
+    } else {
+        $safetyOptions = $safetyBase;
+        $safetyOptions['redirectID'] = $redirectId;
+        if ($requestedBy !== null) {
+            $safetyOptions['userID'] = $requestedBy;
+        }
+        $safety = dynamicQrCheckDestinationSafety($destination, 'queued', $safetyOptions);
+    }
+
+    if ($safety['deferred'] === true) {
+        linkCheckNoteTry($queueId, (string) $safety['reason']);
+        return $answer('waiting', true, (string) $safety['reason']);
+    }
+
+    if ($safety['verdict'] === 'unsafe') {
+        if (!linkCheckCloseEntry($queueId, 'unsafe', 'listed')) {
+            return $answer('waiting');
+        }
+        if ($wentLive) {
+            // 🚫 It already sent people somewhere harmful: suspended.
+            $providerName = (string) $safety['provider'];
+            $providers    = urlReputationProviders();
+            if (isset($providers[$safety['provider']])) {
+                $providerName = $providers[$safety['provider']]['name'];
+            }
+            dynamicQrSuspend(
+                $redirectId,
+                ['type' => 'system', 'label' => 'link-safety check'],
+                'Suspended automatically: a destination that went live before its link-safety check is listed by ' . $providerName . ' (' . implode(', ', $safety['threatTypes']) . ').',
+                array_merge($options, ['source' => 'link_safety', 'facts' => ['providerName' => $providerName, 'threatTypes' => $safety['threatTypes']]])
+            );
+        } else {
+            linkCheckRefuseWaiting($row, $occasion, 'The link-safety check lists it as harmful (for example phishing or malware).');
+        }
+        return $answer('unsafe');
+    }
+
+    if ($safety['allowed'] !== true) {
+        if ($safety['reason'] === 'bad_request') {
+            // 🧾 The service refused this address as not valid.
+            if (!linkCheckCloseEntry($queueId, 'not_checkable', 'bad_request')) {
+                return $answer('waiting');
+            }
+            if (!$wentLive) {
+                linkCheckRefuseWaiting($row, $occasion, 'The link-safety service could not check this address (it may contain characters it does not accept).');
+            }
+            return $answer('refused');
+        }
+        // 🔑 No working check at all (no key, a refused key): nothing can be
+        //    checked, so nothing waiting goes live; the run stops.
+        linkCheckNoteTry($queueId, (string) $safety['reason']);
+        return $answer('waiting', true, (string) $safety['reason']);
+    }
+
+    // ✅ Safe.
+    if ($wentLive) {
+        linkCheckCloseEntry($queueId, 'safe', 'checked');
+        dynamicQrNoteSafety($redirectId, 'safe');
+        return $answer('safe');
+    }
+
+    return linkCheckApplyWaiting($entry, $row, $safety, $go2Options, $options);
+}
+
+/**
+ * ✅ Apply one waiting destination that has just passed its check, under the
+ *    owner's per-person lock (so a change of theirs cannot cross it).
+ *
+ * @param array<string, mixed> $entry
+ * @param array<string, mixed> $row
+ * @param array<string, mixed> $safety     The check's answer
+ * @param array<string, mixed> $go2Options
+ * @param array<string, mixed> $options
+ * @return array{count: string, stop: bool, reason: string}
+ */
+function linkCheckApplyWaiting(array $entry, array $row, array $safety, #[\SensitiveParameter] array $go2Options, #[\SensitiveParameter] array $options): array
+{
+    $queueId    = (int) $entry['queueID'];
+    $redirectId = (int) $row['redirectID'];
+    $ownerId    = dynamicQrOwnerOf($row);
+    $occasion   = (string) $entry['occasion'];
+    if ($ownerId === null || !acquireDynamicCodeLimitLock($ownerId)) {
+        linkCheckNoteTry($queueId, 'lock_busy', true);
+        return ['count' => 'waiting', 'stop' => false, 'reason' => ''];
+    }
+
+    try {
+        // 🔁 Still the one to apply? (A newer change replaces it.)
+        $stillStmt = dbQuery("SELECT `status` FROM `tblLinkCheckQueue` WHERE `queueID` = ? LIMIT 1", 'i', [$queueId]);
+        $still     = $stillStmt->get_result()->fetch_assoc();
+        $stillStmt->close();
+        if (!is_array($still) || $still['status'] !== 'waiting') {
+            return ['count' => 'cancelled', 'stop' => false, 'reason' => ''];
+        }
+
+        if ($occasion === 'create') {
+            $made = linkCheckApplyWaitingCreate($row, (string) $entry['destinationURL'], $safety, $go2Options);
+            if ($made['ok'] === true) {
+                linkCheckCloseEntry($queueId, 'safe', 'applied');
+                $fresh = fetchRedirectRowById($redirectId);
+                $line  = 'It is being set up on the link service; you can make its picture on My dynamic codes as soon as it shows as working.';
+                if ($fresh !== null && dynamicQrRowIsPrintable($fresh)) {
+                    $line = 'It is working now: make and download its picture on My dynamic codes.';
+                }
+                linkCheckTellOwner($row, 'Your CueRCode dynamic QR code has passed its safety check', [
+                    'Your new dynamic code for ' . dynamicQrDefangUrl((string) $entry['destinationURL']) . ' has passed its link-safety check.',
+                    $line,
+                ]);
+                return ['count' => 'applied', 'stop' => false, 'reason' => ''];
+            }
+            if ($made['retry'] === true) {
+                linkCheckNoteTry($queueId, (string) $made['reason'], true);
+                return ['count' => 'waiting', 'stop' => false, 'reason' => ''];
+            }
+            linkCheckCloseEntry($queueId, 'cancelled', (string) $made['reason']);
+            return ['count' => 'cancelled', 'stop' => false, 'reason' => ''];
+        }
+
+        // ✏️ A change or a switch-on: exactly the checked destination, and
+        //    the on/off the member asked for (never the row's current one).
+        $body = ['destination_url' => (string) $entry['destinationURL']];
+        if ($entry['wantActive'] !== null) {
+            $body['active'] = ((int) $entry['wantActive'] === 1);
+        }
+        $changed = dynamicQrApplyChange($ownerId, $redirectId, $body, $go2Options, array_merge($options, ['checkedSafety' => $safety, 'queuedApply' => true]));
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A waiting destination that passed its check could not be applied', 'queueID: ' . $queueId . ' | ' . get_class($e));
+        }
+        linkCheckNoteTry($queueId, 'crashed', true);
+        return ['count' => 'waiting', 'stop' => false, 'reason' => ''];
+    } finally {
+        releaseDynamicCodeLimitLock($ownerId);
+    }
+
+    if ($changed['ok'] === true) {
+        linkCheckCloseEntry($queueId, 'safe', 'applied');
+        $what = 'Your new destination ' . dynamicQrDefangUrl((string) $entry['destinationURL']) . ' has passed its link-safety check, and your code now sends people there.';
+        if ($occasion === 'switch_on') {
+            $what = 'Your code has passed its link-safety check and is switched on again.';
+        } elseif ($entry['wantActive'] !== null && (int) $entry['wantActive'] === 0) {
+            $what = 'Your new destination ' . dynamicQrDefangUrl((string) $entry['destinationURL']) . ' has passed its link-safety check and is saved. Your code stays switched off.';
+        }
+        linkCheckTellOwner($row, 'Your CueRCode dynamic QR code change is done', [$what]);
+        return ['count' => 'applied', 'stop' => false, 'reason' => ''];
+    }
+
+    // 🔁 The link service could not take it just now: tried again later.
+    if (in_array($changed['errorCode'], ['LINK_SERVICE_UNAVAILABLE', 'LINK_SERVICE_BUSY', 'LINK_NOT_CONFIRMED', 'DYNAMIC_LOCK_BUSY', 'DYNAMIC_QR_UNAVAILABLE', 'SERVICE_UNAVAILABLE'], true)) {
+        linkCheckNoteTry($queueId, strtolower((string) $changed['errorCode']), true);
+        return ['count' => 'waiting', 'stop' => false, 'reason' => ''];
+    }
+
+    linkCheckCloseEntry($queueId, 'cancelled', strtolower(substr((string) $changed['errorCode'], 0, 32)));
+    linkCheckTellOwner($row, 'Your CueRCode dynamic QR code change could not be made', [
+        'Your waiting change to ' . dynamicQrDefangUrl((string) $entry['destinationURL']) . ' passed its link-safety check, but it could not be made: ' . (string) $changed['message'],
+        'Your code is as it was. You can try the change again on My dynamic codes.',
+    ]);
+
+    return ['count' => 'cancelled', 'stop' => false, 'reason' => ''];
+}
+
+/**
+ * ➕ Make a waiting new code on Go2My.Link now that its destination has
+ *    passed its check: the row moves from "unlinked" to "pending" (claimed
+ *    by one statement, so it is made once) and then the create flow's own
+ *    Go2My.Link step runs (dynamicQrCreateOnGo2MyLink()). Called ONLY while
+ *    the owner's lock is held.
+ *
+ * @param array<string, mixed> $row
+ * @param string               $destination
+ * @param array<string, mixed> $safety
+ * @param array<string, mixed> $go2Options
+ * @return array{ok: bool, retry: bool, reason: string}
+ */
+function linkCheckApplyWaitingCreate(array $row, string $destination, array $safety, #[\SensitiveParameter] array $go2Options): array
+{
+    if (!dynamicQrMasterSwitchOn()) {
+        return ['ok' => false, 'retry' => true, 'reason' => 'switched_off'];
+    }
+
+    $claim = dbQuery(
+        "UPDATE `tblQRRedirects` SET `syncState` = 'pending', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked' AND `suspendedAt` IS NULL AND `destinationURL` = ?",
+        'is',
+        [(int) $row['redirectID'], $destination]
+    );
+    $claimed = ($claim->affected_rows === 1);
+    $claim->close();
+    if (!$claimed) {
+        return ['ok' => false, 'retry' => false, 'reason' => 'not_waiting'];
+    }
+
+    $pending = fetchRedirectRowById((int) $row['redirectID']);
+    if ($pending === null) {
+        return ['ok' => false, 'retry' => false, 'reason' => 'code_gone'];
+    }
+
+    dynamicQrCreateOnGo2MyLink($pending, $destination, $safety, $go2Options);
+
+    // ✅ Made, held, or not known yet (the tidy step settles a lost answer):
+    //    either way the check is done and the code no longer waits for it.
+    return ['ok' => true, 'retry' => false, 'reason' => ''];
+}
+
+/**
+ * 🚫 A waiting destination was refused (harmful, not checkable, or no longer
+ *    allowed): a waiting NEW code is marked "not made" (it never worked and
+ *    stops counting towards the limit), and the owner is told in plain words.
+ *
+ * @param array<string, mixed> $row
+ * @param string               $occasion
+ * @param string               $why
+ * @return void
+ */
+function linkCheckRefuseWaiting(array $row, string $occasion, string $why): void
+{
+    if ($occasion === 'create') {
+        try {
+            $failed = dbQuery(
+                "UPDATE `tblQRRedirects` SET `syncState` = 'failed', `lastSyncError` = 'link_check_refused', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked'",
+                'i',
+                [(int) $row['redirectID']]
+            );
+            $failed->close();
+        } catch (\Throwable $e) {
+            if (function_exists('logError')) {
+                logError('error', 'A refused waiting code could not be marked "not made"', 'redirectID: ' . (int) $row['redirectID'] . ' | ' . get_class($e));
+            }
+        }
+        linkCheckTellOwner($row, 'Your CueRCode dynamic QR code was not made', [
+            'Your new dynamic code for ' . dynamicQrDefangUrl((string) $row['destinationURL']) . ' did not pass its link-safety check, so it was not made. ' . $why,
+            'It does not count towards your limit. If you think this is a mistake, check the address and make the code again, or contact us.',
+        ]);
+        return;
+    }
+
+    $what = 'Your waiting change of a dynamic code did not pass its link-safety check, so it was not made. ' . $why;
+    if ($occasion === 'switch_on') {
+        $what = 'Your code was not switched back on: its destination did not pass the link-safety check. ' . $why;
+    }
+    linkCheckTellOwner($row, 'Your CueRCode dynamic QR code change was refused', [
+        $what,
+        'Your code is as it was: it still sends people to its earlier destination (or stays switched off). Choose another destination on My dynamic codes.',
+    ]);
+}
+
+/**
+ * 🗒️ The queue step's summary as plain lines for the cron output (counts
+ *    and reason words only). PURE.
+ *
+ * @param array<string, mixed> $summary From linkCheckProcessQueue()
+ * @return array<int, string>
+ */
+function linkCheckProcessQueueLines(array $summary): array
+{
+    if ($summary['ok'] !== true) {
+        return ['CueRCode link checks: the waiting checks could not be read (database problem, see the error log).'];
+    }
+    if ($summary['skipped'] === 'copy_unknown') {
+        return ['CueRCode link checks: ' . (int) $summary['left'] . ' destination(s) are waiting for their link-safety check and were NOT checked, because this run did not say which copy of the site it is. Add CUERCODE_SITE_COPY=live (or alpha, or beta) in front of the cron command.'];
+    }
+    if ($summary['skipped'] !== '' && $summary['skipped'] !== 'upgrade_waiting' && $summary['skipped'] !== 'busy') {
+        return ['CueRCode link checks: ' . (int) $summary['left'] . ' destination(s) waiting were not checked (Go2My.Link: ' . $summary['skipped'] . ').'];
+    }
+    if ($summary['looked'] === 0) {
+        return [];
+    }
+
+    $lines = ['CueRCode link checks: looked at ' . (int) $summary['looked'] . ' waiting destination(s): ' . (int) $summary['applied'] . ' passed and applied, '
+        . (int) $summary['safe'] . ' already live and safe, ' . (int) $summary['unsafe'] . ' harmful, ' . (int) $summary['refused'] . ' refused, '
+        . (int) $summary['cancelled'] . ' no longer needed, ' . (int) $summary['waiting'] . ' still waiting. ' . (int) $summary['left'] . ' waiting in all.'];
+    if ($summary['reason'] === 'cap_reached') {
+        $lines[] = 'CueRCode link checks: today\'s share of link-safety checks for new and changed destinations is used up; the rest are checked after midnight (UTC).';
+    } elseif ($summary['reason'] !== '') {
+        $lines[] = 'CueRCode link checks: stopped - ' . urlReputationReasonText((string) $summary['reason']) . '.';
+    }
+
+    return $lines;
+}
+
+/**
+ * 🗒️ Today's use of the cap and the queue, in plain lines for the daily
+ *    email and the admin screens.
+ *
+ * @return array<int, string>
+ */
+function linkCheckStatusLines(): array
+{
+    $usage = linkCheckUsageToday();
+    if ($usage === null) {
+        return [];
+    }
+
+    $oldest = '';
+    $waiting = 0;
+    $live = 0;
+    try {
+        $stmt = dbQuery("SELECT COUNT(*) AS `waiting`, COALESCE(SUM(`wentLive`), 0) AS `live`, MIN(`queuedAt`) AS `oldest` FROM `tblLinkCheckQueue` WHERE `status` = 'waiting'", '', []);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (is_array($row)) {
+            $waiting = (int) $row['waiting'];
+            $live    = (int) $row['live'];
+            if ($row['oldest'] !== null) {
+                $oldest = (string) $row['oldest'];
+            }
+        }
+    } catch (\Throwable $e) {
+        return [];
+    }
+
+    $lines = ['Link checks today (' . $usage['day'] . ', UTC): ' . $usage['newChecks'] . ' of ' . $usage['newLimit'] . ' for new and changed destinations, '
+        . $usage['recheckChecks'] . ' of ' . $usage['recheckLimit'] . ' for the daily re-check (daily cap ' . $usage['dailyCap'] . ').'];
+    if ($waiting > 0) {
+        $lines[] = 'Waiting for their check: ' . $waiting . ' destination(s), ' . $live . ' of them already live (trusted members, or lifts); the oldest has waited since ' . $oldest . ' UTC.';
+    } else {
+        $lines[] = 'Nothing is waiting for its check.';
+    }
+
+    return $lines;
+}

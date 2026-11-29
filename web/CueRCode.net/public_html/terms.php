@@ -228,7 +228,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 Every address a dynamic code leads to is checked with a link-safety service (Google Web
                                 Risk) when the code is made, whenever the address changes or the code is switched back on,
                                 and once a day while it is in use. An address listed as harmful is refused, or the code is
-                                suspended.
+                                suspended. We make a limited number of checks each day: when a check cannot be made at
+                                once, a new address waits for it (by the next day at the latest) and, until it has passed,
+                                your code keeps its earlier address or, if it is new, cannot be scanned yet. If we have
+                                chosen to trust your account, a new address is used at once and checked as soon as
+                                possible; we may stop trusting an account whose addresses fail the check.
                             </li>
                             <li>
                                 Anyone can report a dynamic code on our <?php if (abuseReportPageAvailable()) { ?><a href="/report/">report page</a><?php } else { ?>report page (open once dynamic codes are available)<?php } ?><?php if ($termsAbuseMailbox !== '') { ?>

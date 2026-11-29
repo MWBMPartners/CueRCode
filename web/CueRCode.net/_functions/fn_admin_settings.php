@@ -140,6 +140,12 @@ if (!defined('CUERCODE_ERROR_LOG_RETENTION_DAYS_DEFAULT')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_email.php';
 }
 
+// 🔢 #185: the daily link-check cap and the trust settings' names and
+//    defaults. Pure on loading.
+if (!defined('CUERCODE_SETTING_LINK_CHECK_DAILY_CAP')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+}
+
 // ==============================================================================
 // 🔧 Constants
 // ==============================================================================
@@ -502,11 +508,19 @@ function adminSettingsRegistry(): array
         'min' => 1, 'max' => 3650, 'rowOptional' => true, 'default' => CUERCODE_ABUSE_REPORT_RETENTION_DAYS_DEFAULT,
         'description' => 'Days a dealt-with abuse report keeps the reporter email, description and address fingerprint (decision 0046)',
     ]);
+    // 📣 Decision 0051 (#185): reports about codes that do not exist here.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS, 'section' => 'email-records', 'kind' => 'int', 'group' => 'abuse', 'type' => 'integer',
+        'label' => 'Keep the personal details of reports about unknown codes for (days)',
+        'help' => 'Whole days, 1 to 3650. The default is ' . CUERCODE_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS_DEFAULT . ' (the owner\'s choice, decision 0051). This many days after a report about a code that does not exist here ARRIVES, the reporter\'s email address, what they wrote and the fingerprints of their internet address are removed, whether or not anyone has dealt with it; a bare record that a report happened is kept. Needs the cron job.',
+        'min' => 1, 'max' => 3650, 'rowOptional' => true, 'default' => CUERCODE_ABUSE_REPORT_UNKNOWN_RETENTION_DAYS_DEFAULT,
+        'description' => 'Days a report about a code that does not exist here keeps the reporter email, description and fingerprints, from when it arrived (decision 0051)',
+    ]);
     // 🛡️ #168: the record of every "unsafe" answer from a link-safety provider.
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_LINK_SAFETY_HITS_RETENTION_DAYS, 'section' => 'email-records', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
         'label' => 'Keep the record of destinations found harmful for (days)',
-        'help' => 'Whole days, 1 to 3650. The default is ' . CUERCODE_URL_REPUTATION_HITS_RETENTION_DAYS_DEFAULT . '. Each time the link-safety check finds a destination harmful, the address, the account that asked and the time are kept for the admins; the daily dynamic-code job deletes them after this many days.',
+        'help' => 'Whole days, 1 to 3650. The default is ' . CUERCODE_URL_REPUTATION_HITS_RETENTION_DAYS_DEFAULT . '. Each time the link-safety check finds a destination harmful, the address, the account that asked and the time are kept for the admins; the daily dynamic-code job deletes them after this many days, but never sooner than the days a member\'s failed links are counted over (decision 0053), because they are counted from this record.',
         'min' => 1, 'max' => 3650, 'rowOptional' => true, 'default' => CUERCODE_URL_REPUTATION_HITS_RETENTION_DAYS_DEFAULT,
         'description' => 'Days a record of a destination found harmful by the link-safety check is kept (#168)',
     ]);
@@ -698,9 +712,46 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_LINK_SAFETY_TIMEOUT, 'section' => 'dynamic', 'subgroup' => 'Link-safety check (Google Web Risk)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
         'label' => 'How long to wait for the link-safety provider (seconds)',
-        'help' => 'Whole seconds, ' . CUERCODE_URL_REPUTATION_MIN_TIMEOUT . ' to ' . CUERCODE_URL_REPUTATION_MAX_TIMEOUT . '. The default is ' . CUERCODE_URL_REPUTATION_DEFAULT_TIMEOUT . '. After this the destination is let through unchecked (and checked again by the daily job).',
+        'help' => 'Whole seconds, ' . CUERCODE_URL_REPUTATION_MIN_TIMEOUT . ' to ' . CUERCODE_URL_REPUTATION_MAX_TIMEOUT . '. The default is ' . CUERCODE_URL_REPUTATION_DEFAULT_TIMEOUT . '. After this the destination waits in the queue and is checked when the provider answers again; a trusted member\'s goes live first (decisions 0052, 0053).',
         'min' => CUERCODE_URL_REPUTATION_MIN_TIMEOUT, 'max' => CUERCODE_URL_REPUTATION_MAX_TIMEOUT, 'rowOptional' => true, 'default' => CUERCODE_URL_REPUTATION_DEFAULT_TIMEOUT,
         'description' => 'Link-safety check: seconds to wait for a provider. Whole number 2-15; anything else means the default of 5. (#168)',
+    ]);
+    // 🔢 Decision 0052 (#185): the daily cap, in two shares.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_LINK_CHECK_DAILY_CAP, 'section' => 'dynamic', 'subgroup' => 'Link-safety check (Google Web Risk)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'Most link-safety checks a day',
+        'help' => 'Whole number, 10 to 999999. The default is ' . number_format(CUERCODE_LINK_CHECK_DAILY_CAP_DEFAULT) . ' (decision 0052), counted per day in UTC. Past it nothing is sent to Google: new and changed destinations wait in a queue and are checked after midnight (UTC) at the latest, so every one is checked; a trusted member\'s goes live first. The daily re-check of codes in use has its own share (below), so neither can use up the other\'s.',
+        'min' => 10, 'max' => 999999, 'rowOptional' => true, 'default' => CUERCODE_LINK_CHECK_DAILY_CAP_DEFAULT,
+        'description' => 'Link-safety checks a day, both shares together (decision 0052)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_LINK_CHECK_RECHECK_SHARE, 'section' => 'dynamic', 'subgroup' => 'Link-safety check (Google Web Risk)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'The daily re-check\'s share of those checks (per cent)',
+        'help' => 'Whole number, 10 to 90. The default is ' . CUERCODE_LINK_CHECK_RECHECK_SHARE_DEFAULT . '. The daily re-check of codes in use may use this share of the daily number; new and changed destinations the rest. When the re-check\'s share is used up, the codes left are checked first the next day.',
+        'min' => 10, 'max' => 90, 'rowOptional' => true, 'default' => CUERCODE_LINK_CHECK_RECHECK_SHARE_DEFAULT,
+        'description' => 'Per cent of the daily link-check cap the daily re-check may use (#185)',
+    ]);
+    // 🤝 Decision 0053 (#185): trusted members.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT, 'section' => 'dynamic', 'subgroup' => 'Trusted members (decision 0053)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'Failed links that pause a member\'s trust',
+        'help' => 'Whole number, 1 to 100. The default is ' . CUERCODE_LINK_TRUST_FAILURE_LIMIT_DEFAULT . '. When this many different destinations of a trusted member are listed as harmful by the link-safety check within the days below, their trust is paused until a Global Admin reviews it on /admin/trust/.',
+        'min' => 1, 'max' => 100, 'rowOptional' => true, 'default' => CUERCODE_LINK_TRUST_FAILURE_LIMIT_DEFAULT,
+        'description' => 'Failed links within the window that pause a member\'s trust (decision 0053)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_LINK_TRUST_FAILURE_WINDOW_DAYS, 'section' => 'dynamic', 'subgroup' => 'Trusted members (decision 0053)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'Days failed links are counted over',
+        'help' => 'Whole days, 1 to 365. The default is ' . CUERCODE_LINK_TRUST_FAILURE_WINDOW_DEFAULT . '. Failed links from before an admin last granted trust do not count.',
+        'min' => 1, 'max' => 365, 'rowOptional' => true, 'default' => CUERCODE_LINK_TRUST_FAILURE_WINDOW_DEFAULT,
+        'description' => 'Days a member\'s failed links are counted over (decision 0053)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_LINK_TRUST_WAITING_MAX, 'section' => 'dynamic', 'subgroup' => 'Trusted members (decision 0053)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'Links a trusted member may have live and still waiting for their check',
+        'help' => 'Whole number, 1 to 1000. The default is ' . CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT . '. Past this, a trusted member\'s new and changed destinations wait for their check like everyone\'s, so one account cannot fill the queue with links that are already live.',
+        'min' => 1, 'max' => 1000, 'rowOptional' => true, 'default' => CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT,
+        'description' => 'A trusted member\'s links live and still waiting at once (#185)',
     ]);
 
     // ------------------------------------------- 4c. Abuse reports and takedowns (#169)
