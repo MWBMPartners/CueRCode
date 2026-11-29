@@ -564,8 +564,8 @@ itCheck('0 set-up', emailQueueLinkLifetimes() === ['verification' => 86400, 'pas
 // 🧹 #122: the two seeded clean-up settings, read through the real getConfig() (integer type).
 itCheck(
     '0 set-up',
-    emailQueueHousekeepingOptions('getConfig') === ['retentionDays' => 30, 'givenUpRetentionDays' => 90, 'errorLogRetentionDays' => 90, 'visitorDetailsRetentionDays' => 90, 'abuseReportRetentionDays' => 365, 'invalidSettings' => []],
-    'emailQueueHousekeepingOptions(getConfig) reads the seeded 30 / 90 days, with no invalid settings'
+    emailQueueHousekeepingOptions('getConfig') === ['retentionDays' => 30, 'givenUpRetentionDays' => 90, 'errorLogRetentionDays' => 90, 'visitorDetailsRetentionDays' => 90, 'abuseReportRetentionDays' => 365, 'unknownCodeReportRetentionDays' => 90, 'invalidSettings' => []],
+    'emailQueueHousekeepingOptions(getConfig) reads the seeded 30 / 90 days, with no invalid settings (and decision 0051\'s 90 days for reports about unknown codes, no seeded row)'
 );
 
 // ==============================================================================
@@ -1049,7 +1049,10 @@ if ($itHasAbuse) {
         }
         return $itOut;
     };
-    $itAbuseChanged = clearOldAbuseReportDetails(365, CUERCODE_EMAIL_QUEUE_TIDY_BATCH);
+    // 📣 These reports name no code here, so decision 0051 (#185) would clear
+    //    them all after 90 days; that rule is held off (3650 days) to test
+    //    decision 0046 alone, then tested on its own below.
+    $itAbuseChanged = clearOldAbuseReportDetails(365, CUERCODE_EMAIL_QUEUE_TIDY_BATCH, 3650);
     itCheck('12e abuse reports kept 12 months (decision 0046)', $itAbuseChanged === 2 && $itAbuseState() === [
         'it-old-act' => 'actioned|phishing|removed',
         'it-old-dis' => 'dismissed|phishing|removed',
@@ -1058,9 +1061,15 @@ if ($itHasAbuse) {
         'it-reopened' => 'reviewing|phishing|kept',
         'it-review'  => 'reviewing|phishing|kept',
     ], 'reports dealt with 400 and 366 days ago lose the email, description and address hash (the bare record stays); one dealt with 300 days ago, two not yet dealt with and one reopened (handled 400 days ago, now being reviewed again) keep them: ' . json_encode([$itAbuseChanged, $itAbuseState()]));
-    itCheck('12e abuse reports kept 12 months (decision 0046)', clearOldAbuseReportDetails(365, CUERCODE_EMAIL_QUEUE_TIDY_BATCH) === 0, 'run again: nothing more to do');
-    $itResult = runEmailQueueBatch($itGateway, $itOkSender, ['abuseReportRetentionDays' => 200]);
+    itCheck('12e abuse reports kept 12 months (decision 0046)', clearOldAbuseReportDetails(365, CUERCODE_EMAIL_QUEUE_TIDY_BATCH, 3650) === 0, 'run again: nothing more to do');
+    $itResult = runEmailQueueBatch($itGateway, $itOkSender, ['abuseReportRetentionDays' => 200, 'unknownCodeReportRetentionDays' => 3650]);
     itCheck('12e abuse reports kept 12 months (decision 0046)', ($itResult['abuseReportDetailsCleared'] ?? null) === 1 && $itResult['housekeepingFailures'] === 0 && $itAbuseState()['it-recent'] === 'actioned|phishing|removed', 'the cron clean-up uses the period an admin sets (200 days): the 300-day-old report is done too, and no step failed: ' . json_encode([$itResult['abuseReportDetailsCleared'] ?? null, $itResult['housekeepingFailures']]));
+    // 📣 Decision 0051 (#185): reports about a code that does not exist here
+    //    lose their details 90 days after they ARRIVED, whatever their status.
+    $itResult = runEmailQueueBatch($itGateway, $itOkSender, ['abuseReportRetentionDays' => 3650]);
+    itCheck('12e abuse reports kept 12 months (decision 0046)', ($itResult['abuseReportDetailsCleared'] ?? null) === 3 && $itResult['housekeepingFailures'] === 0 && array_values(array_unique(array_map(static function (string $itState): string {
+        return substr($itState, (int) strrpos($itState, '|') + 1);
+    }, $itAbuseState()))) === ['removed'] && $itAbuseState()['it-open'] === 'new|phishing|removed', 'decision 0051: with the default 90 days, the three left (open, being reviewed, reopened - all about codes that do not exist, 500 days old) lose their details too, and stay open: ' . json_encode([$itResult['abuseReportDetailsCleared'] ?? null, $itAbuseState()]));
     itExec('DELETE FROM `tblAbuseReports` WHERE `reportID` > ?', 'i', [0]);
 }
 
