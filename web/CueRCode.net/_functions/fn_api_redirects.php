@@ -149,6 +149,11 @@ if (!defined('CUERCODE_DYNAMIC_LOCK_RETRY_AFTER_SECONDS')) {
     define('CUERCODE_DYNAMIC_LOCK_RETRY_AFTER_SECONDS', 2);
 }
 
+/** @var string Told to a member whose direct change replaced an older one still waiting for its check (#193 M1). */
+if (!defined('CUERCODE_DYNAMIC_REPLACED_WAITING_NOTE')) {
+    define('CUERCODE_DYNAMIC_REPLACED_WAITING_NOTE', 'This replaces your earlier change that was still waiting for its safety check, so that one will not be made.');
+}
+
 /** @var string lastSyncError for a change Go2My.Link made but this database did not save (round-seven Low 4). */
 if (!defined('CUERCODE_DYNAMIC_OUT_OF_STEP')) {
     define('CUERCODE_DYNAMIC_OUT_OF_STEP', 'local_save_failed');
@@ -1975,6 +1980,23 @@ function dynamicQrOwnerOf(array $row): ?int
 }
 
 /**
+ * 🔁 Replace this code's changes still waiting for their check (and not
+ *    live) by the direct change just made (#193 M1; linkCheckSupersedeWaitingQuietly()
+ *    in fn_link_checks.php, loaded here at call time). Never throws.
+ *
+ * @param int $redirectId
+ * @return int How many were replaced
+ */
+function dynamicQrReplaceWaitingChanges(int $redirectId): int
+{
+    if (!function_exists('linkCheckSupersedeWaitingQuietly')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+    }
+
+    return linkCheckSupersedeWaitingQuietly($redirectId);
+}
+
+/**
  * ✏️ Step 4 of a change, called ONLY while the per-person lock is held.
  *
  * @param int                  $callerUserId
@@ -2020,8 +2042,20 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
     if ($plan['ok'] !== true) {
         return dynamicQrOutcome(false, $plan);
     }
+    // 🔁 Round-twelve review, Medium 1 (#193): a direct change made now
+    //    replaces any older change of this code still waiting for its check
+    //    (never applied over it later). The queue job applying that waiting
+    //    change is the one exception ('queuedApply').
+    $replacesWaiting = (!isset($options['queuedApply']) || $options['queuedApply'] !== true);
+
     if ($plan['nothing'] === true) {
-        return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => 'Nothing was different, so nothing was changed.'], [], 0, $row);
+        // 🎯 The member asked for the destination the code already has: an
+        //    older waiting change to another address is no longer wanted.
+        $note = '';
+        if ($replacesWaiting && array_key_exists('destination_url', $body) && dynamicQrReplaceWaitingChanges($redirectId) > 0) {
+            $note = ' ' . CUERCODE_DYNAMIC_REPLACED_WAITING_NOTE;
+        }
+        return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => 'Nothing was different, so nothing was changed.' . $note], [], 0, $row);
     }
 
     // 🚫 #183 Low 1: a new destination may not be the website of one of
@@ -2197,16 +2231,23 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
         dynamicQrNoteSafety($redirectId, $safety['verdict']);
     }
 
+    // 🔁 Round-twelve review, Medium 1 (#193): this change is made, so an
+    //    older change of this code still waiting for its check is replaced
+    //    (including when this one only switched the code off).
+    $checkNote = '';
+    if ($replacesWaiting && dynamicQrReplaceWaitingChanges($redirectId) > 0) {
+        $checkNote = ' ' . CUERCODE_DYNAMIC_REPLACED_WAITING_NOTE;
+    }
+
     // 🤝 #185: a trusted member's destination went live before its check:
     //    the check waits in the queue.
-    $checkNote = '';
     if ($liveFirst) {
         $occasion = 'switch_on';
         if ($plan['destinationChanged'] === true) {
             $occasion = 'change';
         }
         linkCheckEnqueueQuietly($redirectId, (string) $plan['checkDestination'], $occasion, null, true, $callerUserId);
-        $checkNote = ' The destination is checked for safety as soon as the check is available.';
+        $checkNote .= ' The destination is checked for safety as soon as the check is available.';
     }
 
     // 📝 The change, with the old and new values (design section 1.4).

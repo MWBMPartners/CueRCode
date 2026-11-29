@@ -40,6 +40,10 @@
  *      needed) and the member page's "waiting" notice
  *   N  "Download my data" includes every dynamic code the member owns, with
  *      nothing internal and nothing about anyone else (#188)
+ *   O  nothing waiting is applied for an owner who deleted their account (#190)
+ *   P  a code that waits for its check keeps its chosen style (decision 0054)
+ *   Q  #193 M1: a member's later direct change replaces an older change still
+ *      waiting for its check (also a switch-off), so it is never applied over it
  *
  * Nothing is sent to Google, Go2My.Link or anywhere else: scripted stand-ins
  * answer in-process.
@@ -999,6 +1003,40 @@ lcCheck($lcRun['ok'] && lcCode($lcP1)['syncState'] === 'active' && lcRemote(lcCo
 $lcPicture = dynamicQrMemberAction($lcPia, ['action' => 'picture', 'uuid' => (string) lcCode($lcP1)['redirectUUID'], 'picture_format' => 'png'], lcOptions());
 $lcPicOptions = json_decode((string) lcRows('SELECT `q`.`qrOptions` FROM `tblQRRedirects` AS `r` INNER JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `r`.`qrID` WHERE `r`.`redirectID` = ?', 'i', [$lcP1])[0]['qrOptions'], true);
 lcCheck($lcPicture['success'] === true && $lcPicOptions['fg_color'] === '#1b5e20' && $lcPicOptions['logo'] === 'emoji:1f600' && $lcPicOptions['frame_label'] === 'SCAN' && $lcPicOptions['ecc'] === 'H', '...and its picture, made afterwards on My dynamic codes, has the chosen colours, logo and frame');
+
+// ==============================================================================
+// Q. Round twelve, Medium 1 (#193): a member's later direct change replaces
+//    an older change still waiting for its check, so the older one is never
+//    applied over it (also when the later change only switches the code off)
+// ==============================================================================
+echo PHP_EOL . 'Q. A later direct change replaces an older waiting one (#193 M1)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+$lcQuinn = lcUser('quinn');
+lcSetUsage(0, 0);
+$lcQ1 = (int) createDynamicRedirectForOwner($lcQuinn, 'https://example.com/q-a', lcOptions())['row']['redirectID'];
+$lcQ1Uuid = (string) lcCode($lcQ1)['redirectUUID'];
+lcSetUsage(10, 0);
+$lcOut = dynamicQrChangeForOwner($lcQuinn, $lcQ1Uuid, ['destination_url' => 'https://example.com/q-b'], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202, 'setup: with the share used up, a change to q-b waits for its check');
+lcSetUsage(0, 0);
+$lcOut = dynamicQrChangeForOwner($lcQuinn, $lcQ1Uuid, ['destination_url' => 'https://example.com/q-c'], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && lcRemote(lcCode($lcQ1)) === 'https://example.com/q-c', 'later, with checks free again, a change to q-c is checked and made at once');
+lcCheck(lcQueue($lcQ1)[0]['status'] === 'superseded' && str_contains($lcOut['message'], 'replaces your earlier change'), '...and it REPLACES the older waiting change (closed, never applied), and the member is told');
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions());
+lcCheck(lcCode($lcQ1)['destinationURL'] === 'https://example.com/q-c' && lcRemote(lcCode($lcQ1)) === 'https://example.com/q-c', 'the queue job afterwards leaves the code at q-c (the older q-b is never put back)');
+lcSetUsage(0, 0);
+$lcQ2 = (int) createDynamicRedirectForOwner($lcQuinn, 'https://example.com/q2-a', lcOptions())['row']['redirectID'];
+$lcQ2Row = lcCode($lcQ2);
+lcSetUsage(10, 0);
+$lcOut = dynamicQrChangeForOwner($lcQuinn, (string) $lcQ2Row['redirectUUID'], ['destination_url' => 'https://example.com/q2-b', 'active' => true], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202 && (int) lcQueue($lcQ2)[0]['wantActive'] === 1, 'setup: a change to q2-b that also asks for the code to be on waits for its check');
+$lcOut = dynamicQrChangeForOwner($lcQuinn, (string) $lcQ2Row['redirectUUID'], ['active' => false], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && (int) lcCode($lcQ2)['isActive'] === 0, 'the member then switches the code OFF (never waits)');
+lcCheck(lcQueue($lcQ2)[0]['status'] === 'superseded', '...which replaces the waiting change too (it would otherwise switch the code back on)');
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions());
+lcCheck((int) lcCode($lcQ2)['isActive'] === 0 && lcRemote($lcQ2Row) === 'https://cuercode.net/unavailable/?code=' . $lcQ2Row['shortCode'] && lcCode($lcQ2)['destinationURL'] === 'https://example.com/q2-a', 'the queue job afterwards leaves it switched off, at its checked destination');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

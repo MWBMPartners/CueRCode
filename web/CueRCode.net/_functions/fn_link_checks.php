@@ -914,6 +914,45 @@ function linkCheckCancelWaiting(string $by, int $id, string $reason): int
 }
 
 /**
+ * 🔁 Round-twelve review, Medium 1 (#193): the member has just changed this
+ *    code DIRECTLY (a new destination made at once, or the code switched off
+ *    or on), so every change of theirs still waiting for its check and NOT
+ *    live is replaced by it: an older waiting change must never be applied
+ *    over a newer one (for example putting back an earlier address, or
+ *    switching the code back on after the member switched it off). Ones that
+ *    went live are kept (every address people were sent to is checked).
+ *    Called while the owner's lock is held (the queue job applies a waiting
+ *    change only under that lock, so it cannot cross this). Never throws: a
+ *    problem is logged.
+ *
+ * @param int $redirectId
+ * @return int How many waiting changes were replaced (0 also when it could not be done)
+ */
+function linkCheckSupersedeWaitingQuietly(int $redirectId): int
+{
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0013Ready()) {
+        return 0;
+    }
+
+    try {
+        $stmt = dbQuery(
+            "UPDATE `tblLinkCheckQueue` SET `status` = 'superseded', `decidedAt` = UTC_TIMESTAMP(), `lastReason` = 'direct_change' WHERE `redirectID` = ? AND `status` = 'waiting' AND `wentLive` = 0",
+            'i',
+            [$redirectId]
+        );
+        $replaced = (int) $stmt->affected_rows;
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A waiting change could not be replaced by the member\'s direct change', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+        return 0;
+    }
+
+    return $replaced;
+}
+
+/**
  * 🔎 The destination of each code that is still waiting and has NOT gone
  *    live (what the member is waiting for), by code. Codes with none are
  *    left out; an empty list when the queue cannot be read.
