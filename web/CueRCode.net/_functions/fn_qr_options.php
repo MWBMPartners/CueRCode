@@ -1024,6 +1024,11 @@ function buildModuleValues(
         QRMatrix::M_VERSION_DARK => $darkColor,
         QRMatrix::M_VERSION      => $lightColor,
 
+        // ⬛ The one fixed dark module beside the bottom-left corner marker.
+        //    #195: it was left out, so the library drew it black whatever
+        //    colour was chosen (one odd black dot on every coloured code).
+        QRMatrix::M_DARKMODULE => $darkColor,
+
         // ⬜ Separator (white border around finder patterns)
         QRMatrix::M_SEPARATOR => $lightColor,
 

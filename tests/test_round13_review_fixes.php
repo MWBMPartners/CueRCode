@@ -391,3 +391,21 @@ foreach ($r13LayoutOptions as $r13LayoutOption) {
     assertTrue(mb_strlen(html_entity_decode($r13LayoutOption[2])) <= 24, 'the "' . $r13LayoutOption[2] . '" choice is short enough to fit the box on a 320-pixel screen');
 }
 assertContains('id="pdf-layout-help"', $r13Index, 'what each layout holds is listed under the box');
+
+// ==============================================================================
+// 🎨 Every dark module takes the chosen colour (seen while checking M3)
+// ==============================================================================
+$r13Red = generateQRCode('url', ['url' => 'https://example.com/red'], ['format' => 'png', 'size' => 300, 'fg_color' => '#cc0000', 'bg_color' => '#ffffff', 'save_file' => false]);
+$r13RedImage = imagecreatefromstring((string) base64_decode(substr((string) $r13Red['data'], strlen('data:image/png;base64,'))));
+$r13Black = 0;
+if ($r13RedImage !== false) {
+    for ($r13Y = 0; $r13Y < imagesy($r13RedImage); $r13Y++) {
+        for ($r13X = 0; $r13X < imagesx($r13RedImage); $r13X++) {
+            $r13Rgb = imagecolorsforindex($r13RedImage, imagecolorat($r13RedImage, $r13X, $r13Y));
+            if ($r13Rgb['red'] < 60 && $r13Rgb['green'] < 60 && $r13Rgb['blue'] < 60) {
+                $r13Black++;
+            }
+        }
+    }
+}
+assertTrue($r13RedImage !== false && $r13Black === 0, 'a red code has no black pixel: the fixed dark module beside the bottom-left marker is red too (' . $r13Black . ' black pixels)');
