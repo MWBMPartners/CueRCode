@@ -210,6 +210,7 @@ $lcSuspend = $lcBody($lcTakedown, 'dynamicQrSuspend');
 assertTrue(strpos($lcSuspend, 'getDB()->begin_transaction();') < strpos($lcSuspend, "linkCheckCancelWaiting('code', \$redirectId, 'suspended');") && strpos($lcSuspend, 'linkCheckCancelWaiting(') < strpos($lcSuspend, 'getDB()->commit();'), 'a suspension closes the code\'s waiting changes in its own transaction (they are never made afterwards)');
 $lcRestore = $lcBody($lcTakedown, 'dynamicQrRestoreLocked');
 assertTrue(str_contains($lcRestore, "if (\$safety['deferred'] === true) {") && str_contains($lcRestore, "linkCheckEnqueueQuietly(\$redirectId, \$target, 'restore', null, true, \$adminUserId);"), 'a lift that cannot be checked at once goes ahead (a person looked) and its check waits, already live');
+assertTrue(strpos($lcRestore, "(string) \$row['syncState'] === 'unlinked' && !\$ownerGone") !== false && strpos($lcRestore, "linkCheckEnqueue(\$redirectId, (string) \$row['destinationURL'], 'create', null, false, \$neverMadeOwner);") !== false, '#193 L3: lifting a code that was never made puts it back in the queue as a new code waiting for its check (never left stuck)');
 $lcRecheck = $lcBody($lcTakedown, 'dynamicQrRecheckSafety');
 assertTrue(strpos($lcRecheck, "if (\$safety['reason'] === 'cap_reached') {") < strpos($lcRecheck, 'dynamicQrNoteSafety($redirectId'), 'the daily re-check stops at its share BEFORE marking the code checked, so it stays due and is first the next day');
 $lcErase = $lcBody($lcFn('fn_dynamic_qr_member.php'), 'dynamicQrMarkOwnerErased');

@@ -997,6 +997,36 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
         logActivity('dynamic_code_restored', 'Lifted the suspension of dynamic code ' . (string) $row['redirectUUID'], 'redirect', $redirectId, ['uuid' => (string) $row['redirectUUID'], 'by' => (string) $admin['email']]);
     }
 
+    // 🆕 Round-twelve review, Low 3 (#193): a code that was never made (it
+    //    was still waiting for its check when it was suspended) has nothing
+    //    live to lift: it goes back in the queue as a new code waiting for
+    //    its check, asked for by its owner, and is made once it passes. When
+    //    the lift's own check just said "safe", that answer is kept for the
+    //    queue job (no second check is spent).
+    $neverMadeOwner = dynamicQrOwnerOf($row);
+    if ((string) $row['syncState'] === 'unlinked' && !$ownerGone && $neverMadeOwner !== null) {
+        if (!function_exists('linkCheckEnqueue')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+        }
+        $requeued = false;
+        try {
+            $queueId = linkCheckEnqueue($redirectId, (string) $row['destinationURL'], 'create', null, false, $neverMadeOwner);
+            if (!$checkWaits) {
+                $safeStmt = dbQuery('UPDATE `tblLinkCheckQueue` SET `safeAt` = UTC_TIMESTAMP() WHERE `queueID` = ?', 'i', [$queueId]);
+                $safeStmt->close();
+            }
+            $requeued = true;
+        } catch (\Throwable $e) {
+            if (function_exists('logError')) {
+                logError('error', 'A lifted code that was never made could not be put back in the link-check queue', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+            }
+        }
+        if (!$requeued) {
+            return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted, but this code was never made (it was still waiting for its safety check) and it could not be put back in the queue. Ask a developer to check the error log.'];
+        }
+        return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. This code was never made on the link service (it was still waiting for its safety check when it was suspended), so it waits again and is made once its check has passed; its owner is emailed then.'];
+    }
+
     // ⏳ #185: the destination went live again before its check.
     $checkNote = '';
     if ($checkWaits) {

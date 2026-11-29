@@ -50,6 +50,7 @@
  *      the queue: the run moves on, and it goes to the back next time
  *   T  #193 L2: a trusted member's "live and waiting" limit holds when their
  *      new codes arrive at the same moment (separate processes)
+ *   V  #193 L3: a never-made code suspended then lifted waits for its check again
  *   U  decision 0059: one undo a code a day; the third undo within 30 days
  *      starts a 7-day cooling-off (switch-off, suspension, lift and deletion
  *      still act; a Global Admin can end it early); a queued undo counts;
@@ -1352,6 +1353,29 @@ lcSetting('link_check_allowance_member_per_day', '25');
 lcExec('INSERT INTO `tblDynamicCodeCoolingOff` (`redirectID`, `lockedUntil`, `startedAt`) VALUES (?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY), UTC_TIMESTAMP()) ON DUPLICATE KEY UPDATE `lockedUntil` = DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 DAY)', 'i', [$lcU3]);
 $lcErase = eraseUserAccount($lcUrsula, 'Lc-pass-ursula', true, 'switch_off', lcOptions());
 lcCheck($lcErase['success'] === true, 'the member deletes their account during a cooling-off: it goes ahead as usual');
+
+// ==============================================================================
+// V. Round twelve, Low 3 (#193): a code never made (waiting for its check)
+//    that is suspended and then lifted waits for its check again
+// ==============================================================================
+echo PHP_EOL . 'V. A never-made code suspended and lifted is not left stuck (#193 L3)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+$lcVic = lcUser('vic');
+foreach (['deferred' => 10, 'checked' => 0] as $lcCase => $lcUsedAtLift) {
+    lcSetUsage(10, 0);
+    $lcV = (int) createDynamicRedirectForOwner($lcVic, 'https://example.com/v-never-' . $lcCase, lcOptions())['row']['redirectID'];
+    dynamicQrSuspend($lcV, ['type' => 'admin', 'admin' => $lcAdminRow], 'Admin test: a code still waiting for its check', lcOptions(['notify' => false]));
+    lcCheck(lcCode($lcV)['syncState'] === 'unlinked' && lcQueue($lcV)[0]['status'] === 'cancelled', $lcCase . ': setup: a new code waiting for its check is suspended (its waiting check closed)');
+    lcSetUsage($lcUsedAtLift, 0);
+    $GLOBALS['lcGo2']['requests'] = [];
+    $lcLift = dynamicQrRestore($lcV, $lcAdminRow, 'Test: lifted before it was ever made', lcOptions(['seenReportID' => 0]));
+    $lcLast = lcQueue($lcV)[count(lcQueue($lcV)) - 1];
+    lcCheck($lcLift['ok'] && lcCode($lcV)['suspendedAt'] === null && $lcLast['status'] === 'waiting' && $lcLast['occasion'] === 'create' && (int) $lcLast['wentLive'] === 0 && (int) $lcLast['requestedByUserID'] === $lcVic && $GLOBALS['lcGo2']['requests'] === [], $lcCase . ': the lift puts it back in the queue as a new code waiting for its check, asked for by its owner (nothing is made or live yet)');
+    lcCheck(str_contains($lcLift['message'], 'never made'), $lcCase . ': ...and the admin is told why in plain words');
+    lcSetUsage(0, 0);
+    linkCheckProcessQueue(lcOptions());
+    lcCheck(lcCode($lcV)['syncState'] === 'active' && lcRemote(lcCode($lcV)) === 'https://example.com/v-never-' . $lcCase, $lcCase . ': the queue job then makes it (it no longer sits "unlinked" for ever, counted against the limit)');
+}
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up
