@@ -125,6 +125,13 @@
  *   is removed; run again it skips every step; stopped half-way it
  *   finishes; the result is the fresh install's.
  *
+ *   Scenario S (#183). Upgrade 0009 on a database at 0008 that holds a
+ *   suspended code and a report: the three new tblQRRedirects columns are
+ *   empty, the new tblAbuseReports index starts with createdAt, the refused
+ *   short-link services setting is seeded (decision 0049; an owner's own
+ *   list is kept on a second run); run again it skips every structure step;
+ *   stopped half-way it finishes; the result is the fresh install's.
+ *
  *   Scenario Q (#164, WP4a). Upgrade 0007 on a database at 0006: the six
  *   new tblQRRedirects columns, tblAbuseReports and tblUserLimitOverrides,
  *   the nine settings (an owner's value set beforehand is kept); the short
@@ -542,6 +549,30 @@ function itWithout0007Pieces(array $itSnapshot): array
 }
 
 /**
+ * ✂️ Take upgrade 0009's pieces out of a schema snapshot (#183): its three
+ *    tblQRRedirects columns and index and its tblAbuseReports index, so a
+ *    database before 0009 can be compared with one after it. Scenario S
+ *    proves the pieces themselves.
+ */
+function itWithout0009Pieces(array $itSnapshot): array
+{
+    $itPieces = [
+        'tblQRRedirects'  => ['reportsCountAfterID', 'suspensionTriedAt', 'monitorComparedAt', 'idx_redirect_monitor_compared'],
+        'tblAbuseReports' => ['idx_abuse_created'],
+    ];
+    foreach ($itPieces as $itTable => $itNames) {
+        if (!isset($itSnapshot[$itTable])) {
+            continue;
+        }
+        foreach ($itNames as $itName) {
+            $itSnapshot[$itTable] = (string) preg_replace('/^\s*(?:UNIQUE KEY |KEY |CONSTRAINT )?`' . $itName . '` [^\n]*\n/m', '', $itSnapshot[$itTable]);
+        }
+        $itSnapshot[$itTable] = (string) preg_replace('/,\n/', "\n", $itSnapshot[$itTable]);
+    }
+    return $itSnapshot;
+}
+
+/**
  * ✂️ Take upgrade 0008's pieces out of a schema snapshot (#168, #169): its new
  *    table, its tblQRRedirects columns and indexes, and its tblAbuseReports
  *    columns and index, so a database before 0008 can be compared with one
@@ -824,7 +855,7 @@ $itCliResult = itCli($itDbA, 'status');
 itCheck('A fresh database', $itCliResult['exit'] === 0, 'real CLI: --status exit 0 once up to date');
 
 $itLedgerRows = $itA->query('SELECT `migrationKey`, `appliedBy` FROM `tblSchemaMigrations` ORDER BY `migrationKey`')->fetch_all(MYSQLI_ASSOC);
-itCheck('A fresh database', count($itLedgerRows) === 8, 'tblSchemaMigrations lists all eight migrations (' . count($itLedgerRows) . ')');
+itCheck('A fresh database', count($itLedgerRows) === 9, 'tblSchemaMigrations lists all nine migrations (' . count($itLedgerRows) . ')');
 itCheck('A fresh database', isset($itLedgerRows[0]['migrationKey']) && $itLedgerRows[0]['migrationKey'] === '0001_subscription_price_snapshot_columns', 'ledger: first row is 0001');
 itCheck('A fresh database', isset($itLedgerRows[1]['migrationKey']) && $itLedgerRows[1]['migrationKey'] === '0002_admin_audit_log_and_settings', 'ledger: second row is 0002');
 itCheck('A fresh database', isset($itLedgerRows[2]['migrationKey']) && $itLedgerRows[2]['migrationKey'] === '0003_sessions_valid_from', 'ledger: third row is 0003');
@@ -833,6 +864,7 @@ itCheck('A fresh database', isset($itLedgerRows[4]['migrationKey']) && $itLedger
 itCheck('A fresh database', isset($itLedgerRows[5]['migrationKey']) && $itLedgerRows[5]['migrationKey'] === '0006_three_decimal_money_columns', 'ledger: sixth row is 0006 (#176)');
 itCheck('A fresh database', isset($itLedgerRows[6]['migrationKey']) && $itLedgerRows[6]['migrationKey'] === '0007_dynamic_qr_go2mylink', 'ledger: seventh row is 0007 (#164)');
 itCheck('A fresh database', isset($itLedgerRows[7]['migrationKey']) && $itLedgerRows[7]['migrationKey'] === '0008_link_safety_and_takedown', 'ledger: eighth row is 0008 (#168, #169)');
+itCheck('A fresh database', isset($itLedgerRows[8]['migrationKey']) && $itLedgerRows[8]['migrationKey'] === '0009_abuse_counting_and_monitoring', 'ledger: ninth row is 0009 (#183)');
 // 📌 Only 0003's own two tables (0005's tblEmailSignInRequests has a column of the same name, #163).
 $itNewColumns = $itA->query("SELECT `TABLE_NAME`, `COLUMN_NAME`, `COLUMN_TYPE`, `IS_NULLABLE` FROM `information_schema`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` IN ('tblUsers', 'tblUserSessions') AND `COLUMN_NAME` IN ('sessionsValidFrom', 'sessionsValidFromSeen') ORDER BY `COLUMN_NAME`")->fetch_all(MYSQLI_ASSOC);
 itCheck('A fresh database', $itNewColumns === [
@@ -966,6 +998,7 @@ foreach (['tblUsers', 'tblUserSessions'] as $itTableWithNewColumn) {
 $itSchemaAWithoutNewTables = itWithoutPhase2Pieces($itSchemaAWithoutNewTables);
 // 🛡️ ...and 0008's table and pieces (#168, #169), then 0007's two tables
 //    and its tblQRRedirects pieces (#164).
+$itSchemaAWithoutNewTables = itWithout0009Pieces($itSchemaAWithoutNewTables);
 $itSchemaAWithoutNewTables = itWithout0008Pieces($itSchemaAWithoutNewTables);
 $itSchemaAWithoutNewTables = itWithout0007Pieces($itSchemaAWithoutNewTables);
 // 💷 ...and the six money columns 0006 widened (decision 0042).
@@ -1353,17 +1386,18 @@ $itTo0003 = migrationRun($itN, 'apply', 'test', $itDir0003, migrationDefaultInst
 itCheck('N upgrade from 0003', $itTo0003['status'] === 'ok' && count($itTo0003['migrations']) === 3, 'setup: the database is brought to migration 0003 (three applied)');
 itCheck('N upgrade from 0003', $itN->query("SHOW COLUMNS FROM `tblSubscriptionPlans` LIKE 'planKind'")->num_rows === 0 && itValue($itN, "SELECT `priceMonthly` FROM `tblSubscriptionPlans` WHERE `planKey` = 'pro'") === '4.99', 'setup: at 0003 there is no planKind column and Pro is at the placeholder £4.99');
 $itStatusN = migrationRun($itN, 'status', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
-itCheck('N upgrade from 0003', $itStatusN['pending'] === ['0004_plans_prices_currencies', '0005_human_check_settings', '0006_three_decimal_money_columns', '0007_dynamic_qr_go2mylink', '0008_link_safety_and_takedown'] && migrationExitCodeForResult('status', $itStatusN) === 3, 'the status check shows exactly 0004, 0005, 0006, 0007 and 0008 waiting (exit code 3)');
+itCheck('N upgrade from 0003', $itStatusN['pending'] === ['0004_plans_prices_currencies', '0005_human_check_settings', '0006_three_decimal_money_columns', '0007_dynamic_qr_go2mylink', '0008_link_safety_and_takedown', '0009_abuse_counting_and_monitoring'] && migrationExitCodeForResult('status', $itStatusN) === 3, 'the status check shows exactly 0004, 0005, 0006, 0007, 0008 and 0009 waiting (exit code 3)');
 $itUpN = migrationRun($itN, 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
 itCheck(
     'N upgrade from 0003',
-    $itUpN['status'] === 'ok' && count($itUpN['migrations']) === 5 && $itUpN['migrations'][0]['key'] === '0004_plans_prices_currencies'
+    $itUpN['status'] === 'ok' && count($itUpN['migrations']) === 6 && $itUpN['migrations'][0]['key'] === '0004_plans_prices_currencies'
         && $itUpN['migrations'][0]['outcome'] === 'applied' && $itUpN['migrations'][0]['stepsRun'] === 31 && $itUpN['migrations'][0]['stepsSkipped'] === 0
         && $itUpN['migrations'][1]['key'] === '0005_human_check_settings' && $itUpN['migrations'][1]['outcome'] === 'applied' && $itUpN['migrations'][1]['stepsRun'] === 12
         && $itUpN['migrations'][2]['key'] === '0006_three_decimal_money_columns' && $itUpN['migrations'][2]['outcome'] === 'applied' && $itUpN['migrations'][2]['stepsRun'] === 6
         && $itUpN['migrations'][3]['key'] === '0007_dynamic_qr_go2mylink' && $itUpN['migrations'][3]['outcome'] === 'applied' && $itUpN['migrations'][3]['stepsRun'] === 21
-        && $itUpN['migrations'][4]['key'] === '0008_link_safety_and_takedown' && $itUpN['migrations'][4]['outcome'] === 'applied' && $itUpN['migrations'][4]['stepsRun'] === 9,
-    'the upgrade applies 0004 (all 31 steps), 0005 (all 12 steps: 2 updates, 6 settings, 4 tables) then 0006 (6 columns), 0007 (21 steps) and 0008 (9 steps): ' . json_encode($itUpN['migrations'])
+        && $itUpN['migrations'][4]['key'] === '0008_link_safety_and_takedown' && $itUpN['migrations'][4]['outcome'] === 'applied' && $itUpN['migrations'][4]['stepsRun'] === 9
+        && $itUpN['migrations'][5]['key'] === '0009_abuse_counting_and_monitoring' && $itUpN['migrations'][5]['outcome'] === 'applied' && $itUpN['migrations'][5]['stepsRun'] === 6,
+    'the upgrade applies 0004 (all 31 steps), 0005 (all 12 steps: 2 updates, 6 settings, 4 tables) then 0006 (6 columns), 0007 (21 steps), 0008 (9 steps) and 0009 (6 steps): ' . json_encode($itUpN['migrations'])
 );
 // 📝 Decision 0022 (#161): the starting descriptions mark unbuilt features as coming soon.
 itCheck('N upgrade from 0003', itValue($itN, "SELECT `description` FROM `tblSubscriptionPlans` WHERE `planKey` = 'pro'") === 'For individuals who need dynamic QR codes, analytics and automation (all coming soon).', '#161: the starting Pro description now marks the unbuilt features as coming soon');
@@ -1466,7 +1500,7 @@ $itAuditProviderSql = "INSERT INTO `tblAdminAuditLog` (`actorType`, `actorLabel`
 $itO = itAt0004($itEnv, $itPort, $itDbO, $itInstallSql, $itSeedSql, $itDir0004);
 itCheck('O 0005 human check', itValue($itO, $itProviderSql) === 'none' && itNumber($itO, "SELECT COUNT(*) FROM `tblSchemaMigrations`") === 4, 'setup: at 0004 the provider is the starting "none"');
 $itUpO = migrationRun($itO, 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
-itCheck('O 0005 human check', $itUpO['status'] === 'ok' && count($itUpO['migrations']) === 4 && $itUpO['migrations'][0]['key'] === '0005_human_check_settings' && $itUpO['migrations'][0]['stepsRun'] === 12 && $itUpO['migrations'][1]['key'] === '0006_three_decimal_money_columns', '0005 applies, all 12 steps (then 0006, 0007 and 0008): ' . json_encode($itUpO['migrations']));
+itCheck('O 0005 human check', $itUpO['status'] === 'ok' && count($itUpO['migrations']) === 5 && $itUpO['migrations'][0]['key'] === '0005_human_check_settings' && $itUpO['migrations'][0]['stepsRun'] === 12 && $itUpO['migrations'][1]['key'] === '0006_three_decimal_money_columns', '0005 applies, all 12 steps (then 0006, 0007, 0008 and 0009): ' . json_encode($itUpO['migrations']));
 itCheck('O 0005 human check', itValue($itO, $itProviderSql) === 'auto', 'untouched "none" becomes "auto" (off until keys are entered)');
 itCheck('O 0005 human check', migrationDbSeedDataState($itO)['state'] === 'complete', 'the installer\'s starting-data check still reads "complete"');
 $itSettingsAfterO = itValue($itO, "SELECT GROUP_CONCAT(CONCAT(`settingKey`, '=', `settingValue`, '|', `description`) ORDER BY `settingKey` SEPARATOR ';') FROM `tblSettings` WHERE `settingGroup` = 'security'");
@@ -1833,7 +1867,7 @@ $itMoneySql = "SELECT CONCAT((SELECT GROUP_CONCAT(CONCAT(`planKey`, '=', CAST(`p
     . " ';', (SELECT GROUP_CONCAT(CONCAT(`discountID`, '=', CAST(`value` * 1000 AS SIGNED)) ORDER BY `discountID`) FROM `tblDiscounts`))";
 $itMoneyBefore = itValue($itP, $itMoneySql);
 $itUpP = migrationRun($itP, 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
-itCheck('P 0006 money columns', $itUpP['status'] === 'ok' && count($itUpP['migrations']) === 3 && $itUpP['migrations'][0]['key'] === '0006_three_decimal_money_columns' && $itUpP['migrations'][0]['stepsRun'] === 6, '0006 applies, all 6 steps (then 0007 and 0008): ' . json_encode($itUpP['migrations']));
+itCheck('P 0006 money columns', $itUpP['status'] === 'ok' && count($itUpP['migrations']) === 4 && $itUpP['migrations'][0]['key'] === '0006_three_decimal_money_columns' && $itUpP['migrations'][0]['stepsRun'] === 6, '0006 applies, all 6 steps (then 0007, 0008 and 0009): ' . json_encode($itUpP['migrations']));
 itCheck('P 0006 money columns', itMoneyColumnTypes($itP, $itMoneyColumns) === ['decimal(15,3)|NO|0.000', 'decimal(15,3)|NO|0.000', 'decimal(15,3)|NO|none', 'decimal(15,3)|NO|none', 'decimal(15,3)|NO|none', 'decimal(15,3)|NO|none'], 'every money column is DECIMAL(15,3), still NOT NULL, the price defaults 0.000: ' . json_encode(itMoneyColumnTypes($itP, $itMoneyColumns)));
 itCheck('P 0006 money columns', itValue($itP, "SELECT CONCAT(`priceMonthly`, '/', `priceYearly`) FROM `tblSubscriptionPlans` WHERE `planKey` = 'business'") === '99999999.990/0.010' && itValue($itP, "SELECT `value` FROM `tblDiscounts` WHERE `code` = 'IT-P'") === '12.500', 'the largest old value 99,999,999.99, the smallest 0.01 and a 12.50% discount are kept exactly');
 itCheck('P 0006 money columns', $itMoneyBefore !== '' && itValue($itP, $itMoneySql) === $itMoneyBefore, 'every plan price, price point and discount is exactly the same amount as before: ' . $itMoneyBefore);
@@ -1975,7 +2009,7 @@ itCheck('Q 0007 dynamic QR', $itQ->query("SHOW TABLES LIKE 'tblAbuseReports'")->
 itQExec($itQ, "INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settingType`, `isSensitive`, `isEditable`, `description`) VALUES ('abuse', 'abuse_mailbox', 'reports@example.com', 'email', 0, 1, 'owner')");
 itQExec($itQ, "INSERT INTO `tblQRRedirects` (`redirectUUID`, `destinationURL`) VALUES ('3fa85f64-5717-4562-b3fc-2c963f66afa6', 'https://example.com/old')");
 $itUpQ = migrationRun($itQ, 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
-itCheck('Q 0007 dynamic QR', $itUpQ['status'] === 'ok' && count($itUpQ['migrations']) === 2 && $itUpQ['migrations'][0]['key'] === '0007_dynamic_qr_go2mylink' && $itUpQ['migrations'][0]['stepsRun'] === 21, '0007 applies, all 21 steps (then 0008): ' . json_encode($itUpQ['migrations']));
+itCheck('Q 0007 dynamic QR', $itUpQ['status'] === 'ok' && count($itUpQ['migrations']) === 3 && $itUpQ['migrations'][0]['key'] === '0007_dynamic_qr_go2mylink' && $itUpQ['migrations'][0]['stepsRun'] === 21, '0007 applies, all 21 steps (then 0008 and 0009): ' . json_encode($itUpQ['migrations']));
 itCheck('Q 0007 dynamic QR', str_starts_with(itValue($itQ, "SELECT `description` FROM `tblSettings` WHERE `settingKey` = 'dynamic_redirect_base_url'"), 'The short-link address printed in dynamic codes ({address}/{short code})'), 'L11: the seeded "/r/{uuid}" description of the short-link address is replaced');
 
 $itQColumns = $itQ->query(
@@ -2107,7 +2141,7 @@ itQExec($itR, "INSERT INTO `tblQRRedirects` (`redirectUUID`, `destinationURL`, `
 $itRRedirectID = (int) itValue($itR, "SELECT `redirectID` FROM `tblQRRedirects` WHERE `shortCode` = 'Ab3dE9x'");
 itQExec($itR, 'INSERT INTO `tblAbuseReports` (`redirectID`, `shortCode`, `category`, `reporterAddressHash`) VALUES (?, ?, ?, ?)', 'isss', [$itRRedirectID, 'Ab3dE9x', 'phishing', abuseReporterAddressHash('198.51.100.7')]);
 $itUpR = migrationRun($itR, 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
-itCheck('R 0008 link safety', $itUpR['status'] === 'ok' && count($itUpR['migrations']) === 1 && $itUpR['migrations'][0]['key'] === '0008_link_safety_and_takedown' && $itUpR['migrations'][0]['stepsRun'] === 9, '0008 applies, all 9 steps: ' . json_encode($itUpR['migrations']));
+itCheck('R 0008 link safety', $itUpR['status'] === 'ok' && count($itUpR['migrations']) === 2 && $itUpR['migrations'][0]['key'] === '0008_link_safety_and_takedown' && $itUpR['migrations'][0]['stepsRun'] === 9, '0008 applies, all 9 steps (then 0009): ' . json_encode($itUpR['migrations']));
 
 $itRColumns = $itR->query(
     "SELECT `TABLE_NAME`, `COLUMN_NAME`, `DATA_TYPE`, `CHARACTER_MAXIMUM_LENGTH`, `IS_NULLABLE`, `COLUMN_DEFAULT` FROM `information_schema`.`COLUMNS`"
@@ -2169,9 +2203,87 @@ foreach ((array) glob($itDir0007 . '*') as $itTempFile) {
 @rmdir($itDir0007);
 
 // ==============================================================================
+// 🇸 Scenario S (#183): upgrade 0009 - report counting after a lift, the
+//    takedown retry time, the comparison time, an index on report times and
+//    the refused short-link services setting. On a database at 0008 that
+//    holds a suspended code and a report: the new columns are empty, nothing
+//    existing changes, the setting is seeded (an owner's own row is kept);
+//    run again it changes nothing; stopped half-way it finishes; the result
+//    is the fresh install's
+// ==============================================================================
+echo PHP_EOL . 'Scenario S: upgrade 0009 (report counting, retries, comparison order) on a database at 0008' . PHP_EOL;
+
+$itDbS     = $itBaseName . '_s';
+$itDir0008 = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuercode_it_mig0008_' . bin2hex(random_bytes(6)) . DIRECTORY_SEPARATOR;
+mkdir($itDir0008, 0700);
+foreach (['0001_subscription_price_snapshot_columns', '0002_admin_audit_log_and_settings', '0003_sessions_valid_from', '0004_plans_prices_currencies', '0005_human_check_settings', '0006_three_decimal_money_columns', '0007_dynamic_qr_go2mylink', '0008_link_safety_and_takedown'] as $itKey0008) {
+    copy(migrationDefaultDirectory() . $itKey0008 . '.php', $itDir0008 . $itKey0008 . '.php');
+}
+
+// S1. Upgrade a database at 0008 holding a suspended code and a report.
+$itS = itFreshDb($itEnv, $itPort, $itDbS);
+itRunSqlFile($itS, $itInstallSql);
+itRunSqlFile($itS, $itSeedSql);
+migrationRun($itS, 'apply', 'test', $itDir0008, migrationDefaultInstallSqlPath());
+itCheck('S 0009 counting and order', $itS->query("SHOW COLUMNS FROM `tblQRRedirects` LIKE 'reportsCountAfterID'")->num_rows === 0 && itNumber($itS, "SELECT COUNT(*) FROM `tblSettings` WHERE `settingKey` = 'dynamic_refused_link_hosts'") === 0, 'setup: at 0008 there is no reportsCountAfterID column and no refused short-link setting');
+itQExec($itS, "INSERT INTO `tblQRRedirects` (`redirectUUID`, `destinationURL`, `shortCode`, `syncState`, `suspendedAt`, `suspensionNote`) VALUES ('3fa85f64-5717-4562-b3fc-2c963f66afa7', 'https://example.com/old', 'Ab3dE9y', 'active', UTC_TIMESTAMP(), 'Before 0009')");
+$itSRedirectID = (int) itValue($itS, "SELECT `redirectID` FROM `tblQRRedirects` WHERE `shortCode` = 'Ab3dE9y'");
+itQExec($itS, 'INSERT INTO `tblAbuseReports` (`redirectID`, `shortCode`, `category`, `reporterAddressHash`, `countedForSuspension`) VALUES (?, ?, ?, ?, 1)', 'isss', [$itSRedirectID, 'Ab3dE9y', 'phishing', abuseReporterAddressHash('198.51.100.7')]);
+$itUpS = migrationRun($itS, 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+itCheck('S 0009 counting and order', $itUpS['status'] === 'ok' && count($itUpS['migrations']) === 1 && $itUpS['migrations'][0]['key'] === '0009_abuse_counting_and_monitoring' && $itUpS['migrations'][0]['stepsRun'] === 6, '0009 applies, all 6 steps: ' . json_encode($itUpS['migrations']));
+
+$itSColumns = $itS->query(
+    "SELECT `COLUMN_NAME`, `DATA_TYPE`, `IS_NULLABLE`, `COLUMN_DEFAULT` FROM `information_schema`.`COLUMNS`"
+    . " WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'tblQRRedirects' AND `COLUMN_NAME` IN ('reportsCountAfterID', 'suspensionTriedAt', 'monitorComparedAt') ORDER BY `ORDINAL_POSITION`"
+)->fetch_all(MYSQLI_ASSOC);
+$itSShape = [];
+foreach ($itSColumns as $itSColumn) {
+    $itSDefault = 'none';
+    if ($itSColumn['COLUMN_DEFAULT'] !== null && $itSColumn['COLUMN_DEFAULT'] !== 'NULL') {
+        $itSDefault = (string) $itSColumn['COLUMN_DEFAULT'];
+    }
+    $itSShape[] = $itSColumn['COLUMN_NAME'] . ' ' . $itSColumn['DATA_TYPE'] . ' ' . $itSColumn['IS_NULLABLE'] . ' ' . $itSDefault;
+}
+itCheck('S 0009 counting and order', $itSShape === ['monitorComparedAt datetime YES none', 'reportsCountAfterID bigint YES none', 'suspensionTriedAt datetime YES none'], 'the three new tblQRRedirects columns, empty by default: ' . json_encode($itSShape));
+itCheck('S 0009 counting and order', itNumber($itS, "SELECT COUNT(*) FROM `information_schema`.`STATISTICS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'tblAbuseReports' AND `INDEX_NAME` = 'idx_abuse_created' AND `SEQ_IN_INDEX` = 1 AND `COLUMN_NAME` = 'createdAt'") === 1, 'tblAbuseReports has an index that starts with createdAt (review Low 9)');
+itCheck('S 0009 counting and order', itValue($itS, "SELECT CONCAT(IFNULL(`reportsCountAfterID`, 'NULL'), '|', IFNULL(`suspensionTriedAt`, 'NULL'), '|', IFNULL(`monitorComparedAt`, 'NULL'), '|', `suspensionNote`) FROM `tblQRRedirects` WHERE `redirectID` = " . $itSRedirectID) === 'NULL|NULL|NULL|Before 0009', 'the code suspended before 0009 is kept as it was; the new columns are empty');
+itCheck('S 0009 counting and order', itValue($itS, "SELECT CONCAT(`countedForSuspension`, '|', `status`) FROM `tblAbuseReports`") === '1|new', 'the report from before 0009 is kept as it was');
+$itSSeeded = itValue($itS, "SELECT CONCAT(`settingGroup`, '|', `settingType`, '|', `isSensitive`, `isEditable`, '|', `settingValue`) FROM `tblSettings` WHERE `settingKey` = 'dynamic_refused_link_hosts'");
+itCheck('S 0009 counting and order', str_starts_with($itSSeeded, 'redirects|string|01|bit.ly, ') && str_contains($itSSeeded, 't.co') && str_contains($itSSeeded, 'google.com/url'), 'the refused short-link services setting is seeded (decision 0049): ' . substr($itSSeeded, 0, 80));
+itCheck('S 0009 counting and order', itValue($itS, "SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = 'dynamic_qr_enabled'") === '0', 'dynamic QR is still switched off');
+
+// S2. Run again: nothing changes, and an owner's own list is kept.
+itQExec($itS, "UPDATE `tblSettings` SET `settingValue` = 'bit.ly' WHERE `settingKey` = 'dynamic_refused_link_hosts'");
+itQExec($itS, "DELETE FROM `tblSchemaMigrations` WHERE `migrationKey` = '0009_abuse_counting_and_monitoring'");
+$itSchemaBeforeAgainS = itSchemaSnapshot($itS);
+$itAgainS = migrationRun($itS, 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+itCheck('S 0009 counting and order', $itAgainS['status'] === 'ok' && $itAgainS['migrations'][0]['stepsSkipped'] === 5 && itSchemaSnapshot($itS) === $itSchemaBeforeAgainS, 'forced to run again: all 5 structure steps are skipped: ' . json_encode($itAgainS['migrations']));
+itCheck('S 0009 counting and order', itValue($itS, "SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = 'dynamic_refused_link_hosts'") === 'bit.ly', '...and the owner\'s own list is kept exactly');
+itCheck('S 0009 counting and order', itSchemaSnapshot($itS) === $itSchemaA, 'the upgraded database\'s structure is byte-for-byte the fresh install\'s');
+itDropDb($itEnv, $itPort, $itDbS);
+
+// S3. Stopped half-way (the first two steps done, nothing recorded): the next run finishes.
+$itS = itFreshDb($itEnv, $itPort, $itDbS);
+itRunSqlFile($itS, $itInstallSql);
+itRunSqlFile($itS, $itSeedSql);
+migrationRun($itS, 'apply', 'test', $itDir0008, migrationDefaultInstallSqlPath());
+$itSteps0009 = (require migrationDefaultDirectory() . '0009_abuse_counting_and_monitoring.php')['steps'];
+foreach (array_slice($itSteps0009, 0, 2) as $itHalfStep) {
+    $itS->query($itHalfStep['sql']);
+}
+$itHalfS = migrationRun($itS, 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+itCheck('S 0009 counting and order', $itHalfS['status'] === 'ok' && $itHalfS['migrations'][0]['stepsSkipped'] === 2 && $itHalfS['migrations'][0]['stepsRun'] === 4 && itSchemaSnapshot($itS) === $itSchemaA, 'half-applied: the two done steps are skipped, the other 4 run, and the result is the fresh install\'s: ' . json_encode($itHalfS['migrations']));
+itDropDb($itEnv, $itPort, $itDbS);
+
+foreach ((array) glob($itDir0008 . '*') as $itTempFile) {
+    @unlink((string) $itTempFile);
+}
+@rmdir($itDir0008);
+
+// ==============================================================================
 // 🧹 Clean up and report
 // ==============================================================================
-foreach ([$itDbA, $itDbB, $itDbF, $itDbG, $itDbH, $itDbI, $itDbJ, $itDbK1, $itDbK2, $itDbL, $itDbL2, $itDbM, $itDbN, $itDbN2, $itDbO, $itDbP, $itDbQ, $itDbR] as $itDbToRemove) {
+foreach ([$itDbA, $itDbB, $itDbF, $itDbG, $itDbH, $itDbI, $itDbJ, $itDbK1, $itDbK2, $itDbL, $itDbL2, $itDbM, $itDbN, $itDbN2, $itDbO, $itDbP, $itDbQ, $itDbR, $itDbS] as $itDbToRemove) {
     itDropDb($itEnv, $itPort, $itDbToRemove);
 }
 

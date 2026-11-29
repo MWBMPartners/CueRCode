@@ -680,6 +680,45 @@ function dynamicQrUpgrade0008Ready(bool $forget = false): bool
 }
 
 /**
+ * 🔎 Do tblQRRedirects' upgrade-0009 columns exist yet (#183: the report
+ *    count after a lift, the takedown retry time, the comparison time)?
+ *    Remembered once they do.
+ *
+ * @param bool $forget True to ask again (tests, after an upgrade)
+ * @return bool
+ */
+function dynamicQrUpgrade0009Ready(bool $forget = false): bool
+{
+    static $ready = false;
+
+    if ($forget) {
+        $ready = false;
+    }
+    if ($ready) {
+        return true;
+    }
+    if (!function_exists('dbQuery')) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` IN (?, ?, ?)',
+            'ssss',
+            ['tblQRRedirects', 'reportsCountAfterID', 'suspensionTriedAt', 'monitorComparedAt']
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    $ready = (is_array($row) && (int) $row['found'] === 3);
+
+    return $ready;
+}
+
+/**
  * 🛡️ Keep what the link-safety check said on the row (best effort: before
  *    upgrade 0008 there is no column, and nothing is lost but the note).
  *
