@@ -40,6 +40,10 @@
  *       code, its markers, its background and its frame, on every code and
  *       on a dynamic code's kept style; a fully solid one still works.
  *
+ *   L3  The hourly picture limit is counted, and the picture recorded, under
+ *       the member's lock; the limit is a Global Admin setting (the race
+ *       itself is proved with six processes in the real-database script).
+ *
  *   NO DATABASE IS OPENED: the record is caught by a stand-in dbQuery() in a
  *   child process.
  *
@@ -304,3 +308,18 @@ foreach (['fg_color', 'bg_color', 'marker_color', 'frame_color'] as $r13ColourKe
 assertEquals(null, validateCustomization(['fg_color' => '#1a1a6e', 'bg_color' => '#fff']), 'L2: ordinary 6- and 3-digit colours are unchanged');
 $r13SeeThroughStyle = dynamicQrStyleCheck(['fg_color' => '#00000010'], 'svg');
 assertTrue($r13SeeThroughStyle['ok'] === false && $r13SeeThroughStyle['errorCode'] === 'INVALID_CUSTOMIZATION', 'L2: a dynamic code\'s style with a see-through code colour is refused before any place is taken');
+
+// ==============================================================================
+// L3. The hourly picture limit is counted under the lock, and an admin sets it
+// ==============================================================================
+$r13Draw     = substr($r13Redirects, (int) strpos($r13Redirects, 'function dynamicQrDrawPicture('), 3500);
+$r13LockAt   = strpos($r13Draw, 'acquireDynamicCodeLimitLock($ownerId)');
+$r13CountAt  = strpos($r13Draw, 'dynamicQrPicturesDrawnLastHour($ownerId)');
+$r13LogAt    = strpos($r13Draw, "logActivity('dynamic_code_picture'");
+$r13FreeAt   = strpos($r13Draw, 'releaseDynamicCodeLimitLock($ownerId)');
+assertTrue($r13LockAt !== false && $r13CountAt !== false && $r13LogAt !== false && $r13FreeAt !== false && $r13LockAt < $r13CountAt && $r13CountAt < $r13LogAt && $r13LogAt < $r13FreeAt, 'L3: the lock is taken, then the pictures of the last hour are counted, then this one is recorded, then the lock is let go');
+$r13ForOwner = substr($r13Member, (int) strpos($r13Member, 'function dynamicQrDrawPictureForOwner('), 6000);
+assertFalse(str_contains(substr($r13ForOwner, 0, (int) strpos($r13ForOwner, 'dynamicQrDrawPicture($row')), 'dynamicQrPicturesDrawnLastHour('), 'L3: nothing is counted before the lock any more');
+requireFn('fn_admin_settings.php');
+$r13Fields = adminSettingsFieldsForSection('dynamic');
+assertTrue(isset($r13Fields['dynamic_code_pictures_per_hour']) && $r13Fields['dynamic_code_pictures_per_hour']['default'] === 30 && $r13Fields['dynamic_code_pictures_per_hour']['min'] === 1 && $r13Fields['dynamic_code_pictures_per_hour']['max'] === 1000 && $r13Fields['dynamic_code_pictures_per_hour']['section'] === 'dynamic', 'L3: a Global Admin sets the hourly picture limit (1 to 1000, 30 until saved)');

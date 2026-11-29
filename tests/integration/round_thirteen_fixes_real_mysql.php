@@ -23,6 +23,9 @@
  *       creates is with Go2My.Link: the code is switched off as soon as the
  *       create's answer arrives (it pointed at the neutral page at once),
  *       and a "keep" choice still keeps it working
+ *   L3  six requests for a new picture at the same moment (six processes)
+ *       never pass the hourly picture limit; the limit is a Global Admin
+ *       setting
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process, and the link-safety check is a stand-in too.
@@ -265,6 +268,29 @@ if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-export') {
         }
     }
     echo '@@RESULT@@' . json_encode(['codes' => count($r13Export['dynamic_qr_codes']), 'styled' => $r13Styled, 'bytes' => strlen((string) json_encode($r13Export)), 'peakMb' => (int) round(memory_get_peak_usage(true) / 1048576)]) . PHP_EOL;
+    exit(0);
+}
+
+// ==============================================================================
+// 👶 CHILD: "Make a new picture" at an agreed moment (L3)
+// php <this file> --child-picture <db> <userID> <code uuid> <unix start time, with fractions>
+// ==============================================================================
+if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-picture') {
+    if (!isset($r13Arguments[1], $r13Arguments[2], $r13Arguments[3], $r13Arguments[4]) || preg_match('/^cuercode_it_[a-z0-9_]+$/', $r13Arguments[1]) !== 1 || preg_match('/^[0-9a-f-]{36}$/', $r13Arguments[3]) !== 1) {
+        exit(9);
+    }
+    r13DefineDatabase($r13Arguments[1]);
+    require_once $r13SiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+    require_once $r13SiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+    restore_error_handler();
+    restore_exception_handler();
+    getDB();
+    // ⏱️ Every child starts its request at the same moment.
+    while (microtime(true) < (float) $r13Arguments[4]) {
+        usleep(2000);
+    }
+    $r13Child = dynamicQrDrawPictureForOwner((int) $r13Arguments[2], $r13Arguments[3], 'png');
+    echo '@@RESULT@@' . json_encode(['ok' => $r13Child['ok'], 'errorCode' => $r13Child['errorCode']]) . PHP_EOL;
     exit(0);
 }
 
@@ -650,6 +676,54 @@ foreach (['switch_off' => true, 'keep_90_days' => false] as $r13Choice => $r13Wa
         r13Check($r13LateOut['ok'] === true && count($r13LateRow) === 1 && (int) $r13LateRow[0]['isActive'] === 1 && $r13LateLink === 'https://example.com/late', 'keep_90_days: the code keeps working, as the member chose');
     }
 }
+
+// ==============================================================================
+// L3. The hourly picture limit holds for requests at the same moment
+// ==============================================================================
+echo PHP_EOL . 'L3. The hourly picture limit holds for requests at the same moment' . PHP_EOL;
+$r13Quinn = r13User('quinn');
+$r13QuinnCode = createDynamicRedirectForOwner($r13Quinn, 'https://example.com/l3', r13Options());
+r13Check($r13QuinnCode['ok'] === true, 'a working code to draw pictures of');
+// 📝 28 pictures already made in the last hour: 2 more are allowed (30 by default).
+for ($r13I = 0; $r13I < 28; $r13I++) {
+    r13Exec("INSERT INTO `tblActivityLog` (`activityType`, `entityType`, `entityID`) VALUES ('dynamic_code_picture', 'redirect', ?)", 'i', [(int) $r13QuinnCode['row']['redirectID']]);
+}
+$r13Start = sprintf('%.3F', microtime(true) + 2.0);
+$r13Procs = [];
+for ($r13I = 0; $r13I < 6; $r13I++) {
+    $r13Pipes = [];
+    $r13Proc  = proc_open([PHP_BINARY, __FILE__, '--child-picture', $r13DbName, (string) $r13Quinn, (string) $r13QuinnCode['row']['redirectUUID'], $r13Start], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $r13Pipes, null, getenv());
+    fclose($r13Pipes[0]);
+    $r13Procs[] = [$r13Proc, $r13Pipes];
+}
+$r13Answers = [];
+foreach ($r13Procs as $r13Running) {
+    $r13Out = (string) stream_get_contents($r13Running[1][1]);
+    fclose($r13Running[1][1]);
+    fclose($r13Running[1][2]);
+    proc_close($r13Running[0]);
+    $r13At = strrpos($r13Out, '@@RESULT@@');
+    $r13Answers[] = ($r13At === false) ? 'crashed' : (string) json_decode(trim(substr($r13Out, $r13At + 10)), true)['errorCode'];
+}
+sort($r13Answers);
+$r13Made   = count(array_filter($r13Answers, static function (string $r13A): bool {
+    return $r13A === '';
+}));
+$r13Logged = (int) r13Rows("SELECT COUNT(*) AS `c` FROM `tblActivityLog` WHERE `activityType` = 'dynamic_code_picture' AND `entityID` = ?", 'i', [(int) $r13QuinnCode['row']['redirectID']])[0]['c'];
+r13Check($r13Made <= 2 && $r13Made >= 1 && !in_array('crashed', $r13Answers, true), 'with 2 of the 30 left, at most 2 of 6 pictures asked for at the same moment were made (' . json_encode($r13Answers) . ')');
+r13Check(count(array_filter($r13Answers, static function (string $r13A): bool {
+    return $r13A === 'PICTURE_LIMIT_REACHED' || $r13A === 'DYNAMIC_LOCK_BUSY';
+})) === 6 - $r13Made, '...the others were refused (the limit, or the lock busy)');
+r13Check($r13Logged === 28 + $r13Made, 'each picture made was recorded once (' . ($r13Logged - 28) . ')');
+// 🎚️ The limit is a Global Admin setting.
+$r13More = dynamicQrDrawPictureForOwner($r13Quinn, (string) $r13QuinnCode['row']['redirectUUID'], 'png');
+r13Check($r13More['ok'] === false && $r13More['errorCode'] === 'PICTURE_LIMIT_REACHED', 'at 30 in the hour the next one is refused (the default)');
+r13Setting('dynamic_code_pictures_per_hour', '40');
+$r13More = dynamicQrDrawPictureForOwner($r13Quinn, (string) $r13QuinnCode['row']['redirectUUID'], 'png');
+r13Check($r13More['ok'] === true, 'a Global Admin raises it to 40: the next one is made');
+r13Setting('dynamic_code_pictures_per_hour', '5');
+$r13More = dynamicQrDrawPictureForOwner($r13Quinn, (string) $r13QuinnCode['row']['redirectUUID'], 'png');
+r13Check($r13More['ok'] === false && str_contains($r13More['message'], 'made 5 new pictures'), 'lowered to 5: refused, and the message gives the number set');
 
 // ==============================================================================
 // 🏁 The end

@@ -100,9 +100,14 @@ if (!defined('CUERCODE_DYNAMIC_SCAN_REFRESH_BATCH')) {
     define('CUERCODE_DYNAMIC_SCAN_REFRESH_BATCH', 25);
 }
 
-/** @var int Most new pictures of their dynamic codes one member may have drawn in an hour (#190 Low 5). */
+/** @var int Most new pictures of their dynamic codes one member may have drawn in an hour, until a Global Admin saves another (#190 Low 5). */
 if (!defined('CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT')) {
     define('CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT', 30);
+}
+
+/** @var string tblSettings key - that limit, set by a Global Admin (#195 L3; no seeded row). */
+if (!defined('CUERCODE_SETTING_PICTURES_PER_HOUR')) {
+    define('CUERCODE_SETTING_PICTURES_PER_HOUR', 'dynamic_code_pictures_per_hour');
 }
 
 /** @var int Seconds a member waits at most for calls to Go2My.Link made while they wait (#190 Info 3: scan totals, deletion); the rest are left for later. */
@@ -585,14 +590,6 @@ function dynamicQrDrawPictureForOwner(int $callerUserId, string $uuid, string $f
         return dynamicQrOutcome(false, ['httpCode' => 400, 'errorCode' => 'INVALID_FORMAT', 'message' => 'Choose PNG, SVG or PDF for the picture.']);
     }
 
-    // 🚦 Round-eleven review, Low 5 (#190): at most
-    //    CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT new pictures an hour for one
-    //    member (each is drawn and stored on the server).
-    $drawnLastHour = dynamicQrPicturesDrawnLastHour($callerUserId);
-    if ($drawnLastHour !== null && $drawnLastHour >= CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT) {
-        return dynamicQrOutcome(false, ['httpCode' => 429, 'errorCode' => 'PICTURE_LIMIT_REACHED', 'message' => 'You have made ' . CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT . ' new pictures in the last hour, which is the most at a time. Your codes keep working, and the pictures you already made can still be downloaded. Please try again later.'], [], 600);
-    }
-
     if (dynamicQrRowIsSuspended($row)) {
         return dynamicQrOutcome(false, ['httpCode' => 409, 'errorCode' => 'REDIRECT_SUSPENDED', 'message' => 'This dynamic code has been suspended, so its picture cannot be made.']);
     }
@@ -611,16 +608,20 @@ function dynamicQrDrawPictureForOwner(int $callerUserId, string $uuid, string $f
         return dynamicQrOutcome(false, ['httpCode' => 400, 'errorCode' => 'INVALID_CUSTOMIZATION', 'message' => $problem]);
     }
 
-    $drawn = dynamicQrDrawPicture($row, $customization);
+    // 🚦 Round-eleven review, Low 5 (#190): at most so many new pictures an
+    //    hour for one member (each is drawn and stored on the server); a
+    //    Global Admin setting (#195 L3). #195 L3: counted, and this picture
+    //    recorded, UNDER the member's lock (dynamicQrDrawPicture()), so
+    //    requests at the same moment cannot all pass the count.
+    $drawn = dynamicQrDrawPicture($row, $customization, ['uuid' => (string) $row['redirectUUID'], 'format' => $format, 'styled' => $styled['styled']]);
     if ($drawn['success'] !== true) {
+        if (isset($drawn['limit']) && is_int($drawn['limit'])) {
+            return dynamicQrOutcome(false, ['httpCode' => 429, 'errorCode' => 'PICTURE_LIMIT_REACHED', 'message' => 'You have made ' . $drawn['limit'] . ' new pictures in the last hour, which is the most at a time. Your codes keep working, and the pictures you already made can still be downloaded. Please try again later.'], [], 600);
+        }
         if (isset($drawn['busy']) && $drawn['busy'] === true) {
             return dynamicQrOutcome(false, ['httpCode' => 429, 'errorCode' => 'DYNAMIC_LOCK_BUSY', 'message' => 'Another request for your account is being dealt with. Please try again in a moment.'], [], CUERCODE_DYNAMIC_LOCK_RETRY_AFTER_SECONDS);
         }
         return dynamicQrOutcome(false, ['httpCode' => 500, 'errorCode' => 'GENERATION_FAILED', 'message' => 'The picture could not be made just now. Please try again.']);
-    }
-
-    if (function_exists('logActivity')) {
-        logActivity('dynamic_code_picture', 'Drew a picture of dynamic code ' . (string) $row['redirectUUID'], 'redirect', (int) $row['redirectID'], ['uuid' => (string) $row['redirectUUID'], 'format' => $format, 'styled' => $styled['styled']]);
     }
 
     $ready = 'The picture is ready. Download it below.';
@@ -629,6 +630,27 @@ function dynamicQrDrawPictureForOwner(int $callerUserId, string $uuid, string $f
     }
 
     return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => $ready], ['picture_uuid' => (string) $drawn['uuid'], 'styled' => $styled['styled']], 0, $row);
+}
+
+/**
+ * 🚦 Most new pictures of their dynamic codes one member may have drawn in
+ *    an hour: the Global Admin setting (/admin/settings/, dynamic QR codes),
+ *    1 to 1000, or CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT until one is saved
+ *    (#195 L3).
+ *
+ * @return int
+ */
+function dynamicQrPictureHourlyLimit(): int
+{
+    $raw = '';
+    if (function_exists('getConfig')) {
+        $raw = trim((string) getConfig(CUERCODE_SETTING_PICTURES_PER_HOUR, ''));
+    }
+    if (preg_match('/^[0-9]{1,4}$/D', $raw) === 1 && (int) $raw >= 1 && (int) $raw <= 1000) {
+        return (int) $raw;
+    }
+
+    return CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT;
 }
 
 /**

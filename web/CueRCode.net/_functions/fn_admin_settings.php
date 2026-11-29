@@ -149,6 +149,10 @@ if (!defined('CUERCODE_SETTING_LINK_CHECK_DAILY_CAP')) {
 if (!defined('CUERCODE_DYNAMIC_CHANGE_LIMIT_SETTINGS')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_changes.php';
 }
+// 🖼️ #195 L3: the hourly picture limit's name and default. Pure on loading.
+if (!defined('CUERCODE_SETTING_PICTURES_PER_HOUR')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+}
 
 // ==============================================================================
 // 🔧 Constants
@@ -779,6 +783,14 @@ function adminSettingsRegistry(): array
         'help' => 'Whole number, 1 to 1000. The default is ' . CUERCODE_CHANGES_PER_DAY_DEFAULT . ' (decision 0059). Counted per code, per day in UTC: each new destination and each switch-on, before the new destination is checked. Past it the member is told to try again after midnight (UTC). Switching a code off is never limited.',
         'min' => 1, 'max' => 1000, 'rowOptional' => true, 'default' => CUERCODE_CHANGES_PER_DAY_DEFAULT,
         'description' => 'Times one dynamic code may be changed a day (decision 0059)',
+    ]);
+    // 🖼️ #195 L3: new pictures of their dynamic codes a member may make an hour.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_PICTURES_PER_HOUR, 'section' => 'dynamic', 'subgroup' => 'Limits on one member (decisions 0057, 0059)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'New pictures of their dynamic codes a member may make an hour',
+        'help' => 'Whole number, 1 to 1000. The default is ' . CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT . '. Counted over the last hour, for "Make a new picture" on My dynamic codes (each picture is drawn and stored on the server). The first picture of a new code does not count. Past it the member is told to try later; their codes keep working and pictures already made can still be downloaded.',
+        'min' => 1, 'max' => 1000, 'rowOptional' => true, 'default' => CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT,
+        'description' => 'New pictures of their dynamic codes a member may make an hour (#195)',
     ]);
     // ↩️ Decision 0059: changing a code back and forth, and the cooling-off.
     $changeLimitHelp = [

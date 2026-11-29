@@ -846,11 +846,19 @@ function dynamicQrLinkImage(int $redirectId, string $qrUuid): bool
  * picture can never be made (and linked) for a code whose owner's account was
  * deleted, suspended or lost its confirmed email while the request waited.
  *
- * @param array<string, mixed> $codeRow       The code (tblQRRedirects row)
- * @param array<string, mixed> $customization Already built and checked
- * @return array{success: bool, uuid?: string, data?: string, mimeType?: string, error?: string} generateQRCode()'s answer
+ * #195 L3: with $hourlyLog (a member's "make a new picture"), the member's
+ * hourly picture limit is counted UNDER the same lock, and the picture is
+ * recorded in the activity log (the count reads those entries) before the
+ * lock is let go, so requests at the same moment cannot all pass the count.
+ *
+ * @param array<string, mixed>      $codeRow       The code (tblQRRedirects row)
+ * @param array<string, mixed>      $customization Already built and checked
+ * @param array<string, mixed>|null $hourlyLog     null = not limited (the first picture of a new code);
+ *                                                 otherwise the activity-log details of this picture
+ * @return array{success: bool, uuid?: string, data?: string, mimeType?: string, error?: string, busy?: bool, limit?: int} generateQRCode()'s answer;
+ *         limit = the hourly limit, when it was reached
  */
-function dynamicQrDrawPicture(array $codeRow, array $customization): array
+function dynamicQrDrawPicture(array $codeRow, array $customization, ?array $hourlyLog = null): array
 {
     $notWorking = ['success' => false, 'error' => 'This dynamic code is not working just now, so its picture cannot be made.'];
     $ownerId    = dynamicQrOwnerOf($codeRow);
@@ -868,7 +876,25 @@ function dynamicQrDrawPicture(array $codeRow, array $customization): array
         ) {
             return $notWorking;
         }
-        return dynamicQrDrawPictureLocked($fresh, $customization);
+
+        // 🚦 #195 L3: the hourly picture limit, under the lock.
+        if ($hourlyLog !== null) {
+            if (!function_exists('dynamicQrPictureHourlyLimit')) {
+                require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+            }
+            $limit = dynamicQrPictureHourlyLimit();
+            $drawnLastHour = dynamicQrPicturesDrawnLastHour($ownerId);
+            if ($drawnLastHour !== null && $drawnLastHour >= $limit) {
+                return ['success' => false, 'error' => 'The hourly limit of new pictures has been reached.', 'limit' => $limit];
+            }
+        }
+
+        $drawn = dynamicQrDrawPictureLocked($fresh, $customization);
+        if ($hourlyLog !== null && $drawn['success'] === true && function_exists('logActivity')) {
+            logActivity('dynamic_code_picture', 'Drew a picture of dynamic code ' . (string) $fresh['redirectUUID'], 'redirect', (int) $fresh['redirectID'], $hourlyLog);
+        }
+
+        return $drawn;
     } finally {
         releaseDynamicCodeLimitLock($ownerId);
     }
