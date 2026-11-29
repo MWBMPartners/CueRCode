@@ -65,3 +65,4 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0053](0053-trusted-members-links-go-live-before-the-queued-check.md) | 2026-11-29 | Owner: trusted members' links go live before a queued check; 3 failures pause trust | Current; built in 0a89314 (automatic trust: #187) |
 | [0054](0054-generator-dynamic-codes-use-the-chosen-style.md) | 2026-11-29 | Owner: a dynamic code made on the generator page uses the chosen style | Current; built in d694880 |
 | [0055](0055-lead-choices-for-link-check-queue-and-trust.md) | 2026-11-29 | Lead (owner may overrule): details of the link-check queue, trusted members and round-ten fixes | Current (unapproved); built in 0585ca5, 0a89314, 0e7627f |
+| [0056](0056-trusted-member-earlier-link-fails-after-replacement.md) | 2026-11-29 | Owner: if a replaced earlier link fails, the safe one stays; the member is flagged and warned and admins told | Current; not yet built |
