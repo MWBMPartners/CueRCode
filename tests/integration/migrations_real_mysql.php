@@ -570,6 +570,7 @@ function itLaterUpgrades(): array
 {
     return [
         '0014_erasure_switch_off_retry_order' => ['steps' => 1, 'redirectPieces' => ['erasureSwitchOffTriedAt']],
+        '0015_dynamic_code_style'             => ['steps' => 1, 'redirectPieces' => ['styleJSON']],
     ];
 }
 

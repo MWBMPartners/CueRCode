@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - A dynamic code made on the generator page keeps the chosen colours, logo and frame (decision 0054, #167, 2026-11-29)
+
+Dynamic codes stay switched off by default. Database upgrade **0015** adds one empty column (`tblQRRedirects.styleJSON`); existing codes keep the plain style.
+
+- **The generator page sends the style.** "Make a dynamic code" now carries the same settings the preview uses (colours, pattern, corner markers, logo - one of the site's logos, an emoji centre icon or an uploaded picture - frame and its words, error correction, quiet zone, size) and the chosen format (PNG, SVG or PDF). Without JavaScript the code is plain, and the page says so.
+- **The style is kept with the code** and every picture of it is drawn from it, through the same one drawing step: the first picture, a picture made later because the code waited for its link-safety check or its answer from the link service was lost, and "Make a new picture" on My dynamic codes (which now says "In the colours, logo and frame chosen when it was made").
+- **Checked when saved AND every time it is used** by the generator's own rules (the same builder, the accessible preset, the SVG-logo screening, the colour checks, the 2 MB and 4096-pixel logo limits), and before any place is taken. Only style fields are kept (never a format, a pinned version or a gradient), and the logo can only be the site's own logo, its emoji or an uploaded picture - never a file path or web address (422 `LOGO_NOT_ALLOWED`; an unusable upload, 422 `LOGO_NOT_USABLE`). A kept style that no longer passes is not used: the picture is plain and the member is told.
+- **Styled codes must scan.** A logo always draws with error correction H (as on the generator). Measured by decoding the engine's own pictures with two independent QR readers (zxing-cpp and OpenCV, PNG directly, SVG drawn in Microsoft Edge, PDF drawn with MuPDF), these are refused for dynamic codes (422 `STYLE_NOT_SCANNABLE` / `STYLE_CONTRAST_TOO_LOW`): code or corner-marker colour below 3:1 contrast with the background or lighter than it; round or dotted modules with rounded corner markers (the corner squares are drawn as separate dots); a logo over 25% of the width; no quiet zone. 120 random styles that pass the rules, and all six pictures made in the real-database test, decoded with both readers.
+- **The API is the same:** `POST /generate` with `type: dynamic_url` checks its `customization` as the code's style, keeps it and draws the first picture from it; `openapi.json` describes it and the four new error codes. "Download my data" includes each code's style (an uploaded logo included); deleting the account removes it; privacy notice sections 7.2 and 11 say so.
+- Tests: the new `tests/test_dynamic_qr_style.php` (79 checks), section S and two HTTP checks in `tests/integration/dynamic_qr_real_mysql.php`, section P of `link_checks_real_mysql.php` (a styled code that waits for its check), and upgrade 0015 in `migrations_real_mysql.php`.
+
 ### Fixed - Nothing is made or changed for a member after they delete their account; deletion works before every upgrade is applied; the other round-eleven findings (#190, 2026-11-29)
 
 Dynamic codes stay switched off by default. Database upgrade **0014** adds one empty column (`tblQRRedirects.erasureSwitchOffTriedAt`).

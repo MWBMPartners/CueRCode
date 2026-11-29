@@ -372,12 +372,15 @@ $scannedFiles = [
     //    Go2My.Link failure answers (dynamicQrServiceErrorFacts()) build
     //    codes that fn_api_redirects.php passes on to the response.
     'fn_redirects.php'     => [CUERCODE_FUNCTIONS_DIR . 'fn_redirects.php', false],
+    // 🎨 Decision 0054 (#167): a dynamic code's style refusals
+    //    (dynamicQrStyleCheck()), passed on by handleGenerateDynamic().
+    'fn_dynamic_qr_style.php' => [CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_style.php', false],
 ];
 
 assertEquals(
-    16,
+    17,
     count($scannedFiles),
-    'the scanned-file allowlist has exactly the 16 files the plan specifies (14, plus fn_human_check.php for #163 and fn_redirects.php for WP4c, #166)'
+    'the scanned-file allowlist has exactly the 17 files the plan specifies (14, plus fn_human_check.php for #163, fn_redirects.php for WP4c, #166, and fn_dynamic_qr_style.php for decision 0054)'
 );
 
 foreach ($scannedFiles as $fileLabel => $fileInfo) {
@@ -502,9 +505,9 @@ assertEquals(
 );
 
 assertEquals(
-    119,
+    123,
     count($xErrorCodes),
-    'ErrorResponse.x-error-codes has exactly 119 entries (LINK_CHECK_QUEUED - #185, fn_redirects.php dynamicQrCheckDestinationSafety(): a destination that waits for its link-safety check, answered as 202 - plus the 118 earlier codes: INVALID_DYNAMIC_CODES_CHOICE and UPGRADE_WAITING - decision 0050, #184, fn_api_account.php eraseUserAccount()/handleAccountErase(): a dynamic_codes value that is not one of the five, and an account with dynamic codes while upgrade 0011 is waiting - plus the 116 earlier codes: DESTINATION_ON_SUSPENDED_CODE - eighth-round review Low 1, #183, fn_api_redirects.php dynamicQrSuspendedWebsiteRefusal(): the owner has a suspended code on the same website - '
+    'ErrorResponse.x-error-codes has exactly 123 entries (LOGO_NOT_ALLOWED, LOGO_NOT_USABLE, STYLE_CONTRAST_TOO_LOW and STYLE_NOT_SCANNABLE - decision 0054, #167, fn_dynamic_qr_style.php dynamicQrStyleCheck(): a dynamic code\'s kept style - plus the 119 earlier codes: LINK_CHECK_QUEUED - #185, fn_redirects.php dynamicQrCheckDestinationSafety(): a destination that waits for its link-safety check, answered as 202 - plus the 118 earlier codes: INVALID_DYNAMIC_CODES_CHOICE and UPGRADE_WAITING - decision 0050, #184, fn_api_account.php eraseUserAccount()/handleAccountErase(): a dynamic_codes value that is not one of the five, and an account with dynamic codes while upgrade 0011 is waiting - plus the 116 earlier codes: DESTINATION_ON_SUSPENDED_CODE - eighth-round review Low 1, #183, fn_api_redirects.php dynamicQrSuspendedWebsiteRefusal(): the owner has a suspended code on the same website - '
     . 'plus DESTINATION_NOT_CHECKABLE and LINK_SAFETY_UNAVAILABLE - eighth-round review Mediums 3 and 4, #183, '
     . 'fn_redirects.php dynamicQrCheckDestinationSafety(): an address the link-safety service refuses, and no working check at all - '
     . 'plus the 113 earlier codes: CHANGE_NOT_SAVED - round-seven review Low 4, #182, '

@@ -553,10 +553,20 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 you can point it at a new web page whenever you like.
                             </p>
                             <?php if ($generatorDynamic['mayCreate']) { ?>
+                            <p class="small text-body-secondary" id="qr-dynamic-style-note">
+                                It is drawn with the colours, logo and frame you choose below, as in the preview, and every
+                                new picture of it keeps that look.
+                            </p>
+                            <noscript>
+                                <p class="small">Without JavaScript the code is drawn in the plain black and white style.</p>
+                            </noscript>
                             <form method="POST" action="/account/dynamic-codes/" class="row g-2 align-items-end" id="qr-dynamic-form">
                                 <?php echo csrfField(); ?>
                                 <input type="hidden" name="action" value="create">
-                                <input type="hidden" name="picture_format" value="png">
+                                <input type="hidden" name="picture_format" value="png" id="qr-dynamic-format">
+                                <?php /* 🎨 Decision 0054 (#167): filled by cuercode-generator.js, as the form is sent,
+                                         with the same settings the preview uses; checked again on the server. */ ?>
+                                <input type="hidden" name="style_json" value="" id="qr-dynamic-style">
                                 <div class="col-12">
                                     <label for="qr-dynamic-destination" class="form-label">Web address to send people to</label>
                                     <input type="url" class="form-control" id="qr-dynamic-destination" name="destination_url"

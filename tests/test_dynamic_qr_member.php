@@ -169,7 +169,7 @@ assertTrue($dmGrant !== false && $dmMake !== false && $dmRevoke !== false && $dm
 $dmGenerate = $dmRead('_functions/fn_api_generate.php');
 $dmGenerateDynamic = substr($dmGenerate, (int) strpos($dmGenerate, 'function handleGenerateDynamic('));
 $dmGenerateDynamic = substr($dmGenerateDynamic, 0, (int) strpos($dmGenerateDynamic, "\n}\n"));
-assertTrue(str_contains($dmGenerateDynamic, 'dynamicQrDrawPicture($codeRow, $customization)') && !str_contains($dmGenerateDynamic, "generateQRCode('dynamic_url'"), 'POST /generate draws through the same one picture step');
+assertTrue(str_contains($dmGenerateDynamic, "dynamicQrDrawPicture(\$codeRow, \$styleCheck['customization'])") && !str_contains($dmGenerateDynamic, "generateQRCode('dynamic_url'"), 'POST /generate draws through the same one picture step (from the checked style, decision 0054)');
 
 $dmPreview = $dmRead('public_html/account/qr-preview/index.php');
 $dmNeedsAt = strpos($dmPreview, 'if (dynamicQrPictureNeedsGate($row)) {');

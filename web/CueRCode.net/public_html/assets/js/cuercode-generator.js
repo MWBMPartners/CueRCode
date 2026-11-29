@@ -2124,6 +2124,24 @@
         $('#btn-save-account').on('click', handleSaveToAccount);
 
         // ======================================================================
+        // 🔗 Dynamic (editable) link: send the chosen style (decision 0054, #167)
+        // ======================================================================
+
+        /* 📌 As the "Make a dynamic code" form is sent, it carries the SAME
+           settings the preview uses (colours, logo - including an emoji or an
+           uploaded picture - and frame) as one JSON field, and the picture
+           format chosen here (PNG, SVG or PDF; any other choice becomes PNG).
+           The server checks the style again before the code is made. */
+        $('#qr-dynamic-form').on('submit', function () {
+            $('#qr-dynamic-style').val(JSON.stringify(collectCustomization()));
+            var dynamicFormat = $('#opt-format').val();
+            if (['png', 'svg', 'pdf'].indexOf(dynamicFormat) === -1) {
+                dynamicFormat = 'png';
+            }
+            $('#qr-dynamic-format').val(dynamicFormat);
+        });
+
+        // ======================================================================
         // 🔄 Initialise Default State
         // ======================================================================
 

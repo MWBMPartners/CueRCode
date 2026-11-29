@@ -1839,6 +1839,158 @@ eraseUserAccount($dqFlo, 'Dq-pass-flo', true, 'keep_forever', dqOptions(['comman
 dqCheck(!is_file($dqThird[1]) && dqRows('SELECT `qrFilePath` FROM `tblQRCodes` WHERE `qrID` = ?', 'i', [$dqThird[0]])[0]['qrFilePath'] === null && dqLiveCodes($dqFlo) === 1, 'R11: deleting the account removes the picture file too (the kept code still works)');
 
 // ==============================================================================
+// S. Decision 0054 (#167): a dynamic code keeps the style chosen for it
+// ==============================================================================
+echo PHP_EOL . 'S. A dynamic code keeps its chosen style (decision 0054)' . PHP_EOL;
+require_once $dqSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_style.php';
+dynamicQrUpgradeColumnsReady('0015', ['styleJSON'], true);
+dqCheck(dynamicQrUpgrade0015Ready(), 'S0: upgrade 0015 is applied');
+
+/**
+ * 🎨 The kept style of a code (decoded), or null.
+ *
+ * @param int $dqId
+ * @return array<string, mixed>|null
+ */
+function dqStyleOf(int $dqId): ?array
+{
+    $dqText = dqRows('SELECT `styleJSON` FROM `tblQRRedirects` WHERE `redirectID` = ?', 'i', [$dqId])[0]['styleJSON'];
+    if ($dqText === null) {
+        return null;
+    }
+    return json_decode((string) $dqText, true);
+}
+
+/**
+ * 🖼️ The drawing settings and file of a code's current picture.
+ *
+ * @param int $dqId
+ * @return array{options: array<string, mixed>, file: string, format: string, payload: string}
+ */
+function dqPictureFacts(int $dqId): array
+{
+    $dqRow = dqRows('SELECT `q`.`qrOptions`, `q`.`qrFilePath`, `q`.`qrOutputFormat`, `q`.`qrPayload` FROM `tblQRRedirects` AS `r` INNER JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `r`.`qrID` WHERE `r`.`redirectID` = ?', 'i', [$dqId])[0];
+    return ['options' => (array) json_decode((string) $dqRow['qrOptions'], true), 'file' => (string) $dqRow['qrFilePath'], 'format' => (string) $dqRow['qrOutputFormat'], 'payload' => (string) $dqRow['qrPayload']];
+}
+
+/**
+ * 📦 Keep a copy of a code's picture for the QR reader check (only when
+ *    CUERCODE_IT_DUMP_DIR names a folder; nothing is written otherwise).
+ *
+ * @param int    $dqId
+ * @param string $dqLabel
+ * @return void
+ */
+function dqDumpPicture(int $dqId, string $dqLabel): void
+{
+    $dqDir = getenv('CUERCODE_IT_DUMP_DIR');
+    if (!is_string($dqDir) || $dqDir === '' || !is_dir($dqDir)) {
+        return;
+    }
+    $dqFacts = dqPictureFacts($dqId);
+    $dqName  = preg_replace('/[^a-z0-9-]+/', '-', strtolower($dqLabel)) . '.' . strtolower($dqFacts['format']);
+    copy($dqFacts['file'], $dqDir . DIRECTORY_SEPARATOR . $dqName);
+    $dqManifest = $dqDir . DIRECTORY_SEPARATOR . 'manifest.json';
+    $dqList = [];
+    if (is_file($dqManifest)) {
+        $dqList = (array) json_decode((string) file_get_contents($dqManifest), true);
+    }
+    $dqList[] = ['file' => $dqDir . DIRECTORY_SEPARATOR . $dqName, 'expected' => $dqFacts['payload'], 'label' => $dqLabel];
+    file_put_contents($dqManifest, (string) json_encode($dqList, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
+}
+
+$dqStyleNavy = ['fg_color' => '#1a237e', 'bg_color' => '#fffde7', 'marker_color' => '#b71c1c', 'pattern' => 'round', 'marker_border' => 'square', 'marker_center' => 'square',
+    'logo' => 'emoji:1f600', 'logo_size_pct' => 22, 'frame_style' => 'banner-bottom', 'frame_label' => 'SCAN ME', 'frame_color' => '#1a237e', 'ecc' => 'M', 'format' => 'svg', 'size' => 600];
+$dqGil = dqUser('gil');
+adminSetUserLimitOverride($dqAdmin, $dqGil, 'dynamic_codes', 10, 'Style tests');
+dqForgetLimits($dqGil);
+
+// 🎨 S1. Made on the generator page with a style: kept, and the first picture drawn from it.
+dqFakeModes([]);
+$dqDid = dynamicQrMemberAction($dqGil, ['action' => 'create', 'destination_url' => 'https://gil.example.net/menu', 'picture_format' => 'svg', 'style_json' => (string) json_encode($dqStyleNavy)], dqOptions());
+$dqG1  = (int) fetchRedirectRowByUuid((string) $dqDid['uuid'])['redirectID'];
+$dqKept = dqStyleOf($dqG1);
+dqCheck($dqDid['success'] === true && is_array($dqKept) && $dqKept['fg_color'] === '#1a237e' && $dqKept['logo'] === 'emoji:1f600' && $dqKept['frame_style'] === 'banner-bottom' && !isset($dqKept['format']), 'S1: the code keeps the chosen colours, emoji logo and frame (not the format)');
+$dqPic = dqPictureFacts($dqG1);
+dqCheck($dqPic['format'] === 'svg' && $dqPic['options']['fg_color'] === '#1a237e' && $dqPic['options']['marker_color'] === '#b71c1c' && $dqPic['options']['pattern'] === 'round' && $dqPic['options']['logo'] === 'emoji:1f600' && $dqPic['options']['frame_label'] === 'SCAN ME', 'S1: its first picture is drawn from that style');
+dqCheck($dqPic['options']['ecc'] === 'H' && stripos((string) file_get_contents($dqPic['file']), '#1a237e') !== false, 'S1: ...with error correction H because of the logo, and the colour is really in the picture');
+dqCheck(str_starts_with($dqPic['payload'], 'https://QRmy.Link/'), 'S1: the picture still prints the short address (' . $dqPic['payload'] . ')');
+dqDumpPicture($dqG1, 'S1 navy round emoji banner svg');
+
+// 🖼️ S2. "Make a new picture" (another format) keeps the style.
+$dqDid = dynamicQrMemberAction($dqGil, ['action' => 'picture', 'uuid' => (string) fetchRedirectRowById($dqG1)['redirectUUID'], 'picture_format' => 'png'], dqOptions());
+$dqPic = dqPictureFacts($dqG1);
+dqCheck($dqDid['success'] === true && $dqPic['format'] === 'png' && $dqPic['options']['fg_color'] === '#1a237e' && $dqPic['options']['frame_style'] === 'banner-bottom' && $dqPic['options']['ecc'] === 'H', 'S2: a new picture in PNG keeps the same style');
+dqDumpPicture($dqG1, 'S2 navy round emoji banner png');
+$dqDid = dynamicQrMemberAction($dqGil, ['action' => 'picture', 'uuid' => (string) fetchRedirectRowById($dqG1)['redirectUUID'], 'picture_format' => 'pdf'], dqOptions());
+dqCheck($dqDid['success'] === true && dqPictureFacts($dqG1)['format'] === 'pdf' && dqPictureFacts($dqG1)['options']['fg_color'] === '#1a237e', 'S2: ...and in PDF');
+dqDumpPicture($dqG1, 'S2 navy round emoji banner pdf');
+
+// 📤 S3. An uploaded logo: kept with the code (the member's own picture).
+$dqImg = imagecreatetruecolor(120, 120);
+imagefill($dqImg, 0, 0, imagecolorallocate($dqImg, 0, 121, 107));
+imagefilledellipse($dqImg, 60, 60, 80, 80, imagecolorallocate($dqImg, 255, 255, 255));
+ob_start();
+imagepng($dqImg);
+$dqLogoUri = 'data:image/png;base64,' . base64_encode((string) ob_get_clean());
+dqFakeModes([]);
+$dqDid = dynamicQrMemberAction($dqGil, ['action' => 'create', 'destination_url' => 'https://gil.example.net/upload', 'picture_format' => 'png', 'style_json' => (string) json_encode(['fg_color' => '#004d40', 'bg_color' => '#ffffff', 'logo' => 'upload', 'logo_data' => $dqLogoUri, 'logo_mime' => 'image/png', 'logo_size_pct' => 25, 'frame_style' => 'none'])], dqOptions());
+$dqG2 = (int) fetchRedirectRowByUuid((string) $dqDid['uuid'])['redirectID'];
+$dqKept = dqStyleOf($dqG2);
+dqCheck($dqDid['success'] === true && $dqKept['logo'] === 'upload' && $dqKept['logo_data'] === $dqLogoUri && dqPictureFacts($dqG2)['options']['ecc'] === 'H', 'S3: an uploaded logo is kept with the code and its picture uses it');
+dqDumpPicture($dqG2, 'S3 uploaded logo png');
+$dqDid = dynamicQrMemberAction($dqGil, ['action' => 'picture', 'uuid' => (string) fetchRedirectRowById($dqG2)['redirectUUID'], 'picture_format' => 'svg'], dqOptions());
+dqCheck($dqDid['success'] === true && str_contains((string) file_get_contents(dqPictureFacts($dqG2)['file']), 'data:image/png;base64,'), 'S3: ...also in a new SVG picture');
+dqDumpPicture($dqG2, 'S3 uploaded logo svg');
+
+// 🚫 S4. Refused before any place is taken.
+$dqHeldBefore = dynamicQrCountHeldCodes($dqGil);
+foreach ([
+    'STYLE_CONTRAST_TOO_LOW'  => ['fg_color' => '#cccccc', 'bg_color' => '#ffffff'],
+    'STYLE_NOT_SCANNABLE'     => ['pattern' => 'round', 'marker_border' => 'circle', 'marker_center' => 'diamond'],
+    'LOGO_NOT_ALLOWED'        => ['logo' => '/etc/passwd'],
+    'INVALID_CUSTOMIZATION'   => 'not json at all',
+] as $dqWant => $dqBadStyle) {
+    $dqStyleText = $dqBadStyle;
+    if (is_array($dqBadStyle)) {
+        $dqStyleText = (string) json_encode($dqBadStyle);
+    }
+    dqFakeModes([]);
+    $dqDid = dynamicQrMemberAction($dqGil, ['action' => 'create', 'destination_url' => 'https://gil.example.net/refused', 'picture_format' => 'png', 'style_json' => $dqStyleText], dqOptions());
+    dqCheck($dqDid['success'] === false && $dqDid['errorCode'] === $dqWant && str_contains($dqDid['text'], 'No dynamic code was made') && dynamicQrCountHeldCodes($dqGil) === $dqHeldBefore && dqFakeSeen() === [], 'S4: ' . $dqWant . ': refused in plain words, no place taken, nothing sent');
+}
+
+// ⏳ S5. A code whose answer was lost: settled later, and its picture made
+//    then (on the member page) still uses its style.
+dqFakeModes(['loseCreate', 'lookupDown']);
+$dqDid = dynamicQrMemberAction($dqGil, ['action' => 'create', 'destination_url' => 'https://gil.example.net/later', 'picture_format' => 'png', 'style_json' => (string) json_encode(['fg_color' => '#4a148c', 'bg_color' => '#ffffff', 'logo' => 'emoji:2764', 'frame_style' => 'simple', 'pattern' => 'dot'])], dqOptions());
+$dqG3 = (int) fetchRedirectRowByUuid((string) $dqDid['uuid'])['redirectID'];
+dqCheck(fetchRedirectRowById($dqG3)['syncState'] === 'pending' && dqStyleOf($dqG3)['fg_color'] === '#4a148c', 'S5: the code is waiting (its answer was lost), with its style kept');
+dqFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
+dynamicQrTidyPendingRows(array_merge(dqOptions(), ['staleMinutes' => 0, 'commandLine' => false]));
+dqFakeModes([]);
+$dqDid = dynamicQrMemberAction($dqGil, ['action' => 'picture', 'uuid' => (string) fetchRedirectRowById($dqG3)['redirectUUID'], 'picture_format' => 'png'], dqOptions());
+$dqPic = dqPictureFacts($dqG3);
+dqCheck($dqDid['success'] === true && $dqPic['options']['fg_color'] === '#4a148c' && $dqPic['options']['pattern'] === 'dot' && $dqPic['options']['logo'] === 'emoji:2764' && $dqPic['options']['ecc'] === 'H', 'S5: settled by the tidy step later, its first picture still has the chosen style');
+dqDumpPicture($dqG3, 'S5 purple dots heart simple frame png');
+
+// 🧾 S6. A kept style that no longer passes the checks is never used.
+dqExec('UPDATE `tblQRRedirects` SET `styleJSON` = ? WHERE `redirectID` = ?', 'si', [(string) json_encode(['fg_color' => '#eeeeee', 'bg_color' => '#ffffff', 'logo' => '/etc/passwd']), $dqG3]);
+$dqDid = dynamicQrMemberAction($dqGil, ['action' => 'picture', 'uuid' => (string) fetchRedirectRowById($dqG3)['redirectUUID'], 'picture_format' => 'png'], dqOptions());
+$dqPic = dqPictureFacts($dqG3);
+dqCheck($dqDid['success'] === true && str_contains($dqDid['text'], 'in the plain style') && $dqPic['options']['fg_color'] === '#000000' && !isset($dqPic['options']['logo']), 'S6: a kept style that fails the checks again (checked on read): the picture is plain, and the member is told');
+
+// 📤 S7. "Download my data" includes the style; the deletion removes it.
+$dqExportG = collectAccountExportData($dqGil);
+$dqByUuidG = [];
+foreach ($dqExportG['dynamic_qr_codes'] as $dqExported) {
+    $dqByUuidG[(string) $dqExported['uuid']] = $dqExported;
+}
+dqCheck($dqByUuidG[(string) fetchRedirectRowById($dqG1)['redirectUUID']]['style']['logo'] === 'emoji:1f600' && $dqByUuidG[(string) fetchRedirectRowById($dqG2)['redirectUUID']]['style']['logo_data'] === $dqLogoUri, 'S7: "Download my data" includes each code\'s style, an uploaded logo included');
+eraseUserAccount($dqGil, 'Dq-pass-gil', true, 'keep_forever', dqOptions(['commandLine' => false]));
+dqCheck((int) dqRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `styleJSON` IS NOT NULL', 'i', [$dqGil])[0]['c'] === 0 && dqLiveCodes($dqGil) >= 2, 'S7: deleting the account removes every kept style (the kept codes still work)');
+
+// ==============================================================================
 // Q. The wording follows the switch: "coming soon" while off, available while on (WP4i, #171)
 // ==============================================================================
 echo PHP_EOL . 'Q. Documents and pricing follow the switch (WP4i)' . PHP_EOL;
@@ -2082,6 +2234,23 @@ if ($dqStandPort > 0) {
     dqCheck($dqResp['status'] === 403 && ($dqResp['json']['error_code'] ?? '') === 'EMAIL_NOT_CONFIRMED' && dqStates($dqHal) === [], 'POST /generate by an account with no confirmed email: 403, nothing saved');
     $dqResp = $dqHttp('POST', '/api/v1/generate', '', ['type' => 'dynamic_url', 'input' => ['destination_url' => 'https://example.com/anon']]);
     dqCheck($dqResp['status'] === 401, 'POST /generate with no sign-in: 401');
+
+    // 🎨 Decision 0054: the API keeps a dynamic code's customization as its
+    //    style, checked the same way as on the generator page.
+    $dqGusBefore = dynamicQrCountHeldCodes($dqGus);
+    $dqResp = $dqHttp('POST', '/api/v1/generate', $dqGusKey, ['type' => 'dynamic_url', 'input' => ['destination_url' => 'https://example.com/styled'], 'customization' => ['format' => 'png', 'fg_color' => '#0d47a1', 'bg_color' => '#ffffff', 'logo' => 'emoji:1f600', 'frame_style' => 'banner-top', 'frame_label' => 'MENU', 'version' => 9]]);
+    $dqApiStyled = 0;
+    if (isset($dqResp['json']['data']['dynamic']['uuid'])) {
+        $dqApiStyled = (int) fetchRedirectRowByUuid((string) $dqResp['json']['data']['dynamic']['uuid'])['redirectID'];
+    }
+    $dqApiStyle = null;
+    if ($dqApiStyled > 0) {
+        $dqApiStyle = dqStyleOf($dqApiStyled);
+    }
+    dqCheck($dqResp['status'] === 200 && is_array($dqApiStyle) && $dqApiStyle['fg_color'] === '#0d47a1' && $dqApiStyle['logo'] === 'emoji:1f600' && $dqApiStyle['frame_label'] === 'MENU' && !isset($dqApiStyle['version']) && dqPictureFacts($dqApiStyled)['options']['frame_style'] === 'banner-top', 'decision 0054: POST /generate dynamic_url keeps the customization as the code\'s style (not the pinned version) and draws its picture from it');
+    $dqResp = $dqHttp('POST', '/api/v1/generate', $dqGusKey, ['type' => 'dynamic_url', 'input' => ['destination_url' => 'https://example.com/bad-logo'], 'customization' => ['format' => 'png', 'logo' => '/etc/passwd']]);
+    $dqResp2 = $dqHttp('POST', '/api/v1/generate', $dqGusKey, ['type' => 'dynamic_url', 'input' => ['destination_url' => 'https://example.com/low'], 'customization' => ['fg_color' => '#dddddd', 'bg_color' => '#ffffff']]);
+    dqCheck($dqResp['status'] === 422 && ($dqResp['json']['error_code'] ?? '') === 'LOGO_NOT_ALLOWED' && $dqResp2['status'] === 422 && ($dqResp2['json']['error_code'] ?? '') === 'STYLE_CONTRAST_TOO_LOW' && dynamicQrCountHeldCodes($dqGus) === $dqGusBefore + 1, 'decision 0054: a file path as the logo (422 LOGO_NOT_ALLOWED) and too little contrast (422 STYLE_CONTRAST_TOO_LOW) are refused before any place is taken');
 
     if ($dqWeb !== null) {
         itWebServerStop($dqWeb);

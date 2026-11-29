@@ -1493,9 +1493,14 @@ function dynamicQrPublicViewWithQueue(array $row): array
  * It never calls errorResponse()/successResponse() (both exit, which would
  * skip the lock's release).
  *
+ * 🎨 Decision 0054: options['style'] is the picture style ALREADY CHECKED by
+ * dynamicQrStyleCheck() (fn_dynamic_qr_style.php) before this is called, so a
+ * style that would be refused never takes a place. It is saved with the new
+ * row, and every picture of the code is drawn from it.
+ *
  * @param int                  $ownerUserId    Resolved by the caller from the sign-in (never from the request)
  * @param string               $destinationUrl As typed
- * @param array<string, mixed> $options        'go2mylink' => options for fn_go2mylink.php (tests)
+ * @param array<string, mixed> $options        'go2mylink' => options for fn_go2mylink.php (tests); 'style' => a checked style (decision 0054)
  * @return array Outcome (dynamicQrOutcome()); row = the code on success
  */
 function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl, #[\SensitiveParameter] array $options = []): array
@@ -1557,9 +1562,18 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
         return dynamicQrOutcome(false, ['httpCode' => 429, 'errorCode' => 'DYNAMIC_LOCK_BUSY', 'message' => 'Another request for your account is being dealt with. Please try again in a moment.'], [], CUERCODE_DYNAMIC_LOCK_RETRY_AFTER_SECONDS);
     }
 
+    // 🎨 Decision 0054: the checked style, as the text kept with the row.
+    $styleText = null;
+    if (isset($options['style']) && is_array($options['style']) && $options['style'] !== []) {
+        if (!function_exists('dynamicQrStyleEncode')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_style.php';
+        }
+        $styleText = dynamicQrStyleEncode($options['style']);
+    }
+
     $reserved = null;
     try {
-        $reserved = dynamicQrReserveRow($ownerUserId, $destination, $waitForCheck);
+        $reserved = dynamicQrReserveRow($ownerUserId, $destination, $waitForCheck, $styleText);
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'Dynamic code could not be reserved', 'userID: ' . $ownerUserId . ' | ' . get_class($e));
@@ -1716,12 +1730,13 @@ function dynamicQrCreateOnGo2MyLink(array $row, string $destination, array $safe
  *    transaction with its place in the queue, so it can never be left
  *    waiting for a check nobody will make.
  *
- * @param int    $ownerUserId
- * @param string $destination  Already checked and normalised
- * @param bool   $waitForCheck True = "unlinked" and queued (#185)
+ * @param int         $ownerUserId
+ * @param string      $destination  Already checked and normalised
+ * @param bool        $waitForCheck True = "unlinked" and queued (#185)
+ * @param string|null $styleText    The checked style to keep with the row (decision 0054); null = the plain style
  * @return array Outcome; row = the new row on success
  */
-function dynamicQrReserveRow(int $ownerUserId, string $destination, bool $waitForCheck = false): array
+function dynamicQrReserveRow(int $ownerUserId, string $destination, bool $waitForCheck = false, ?string $styleText = null): array
 {
     // 👤 Round-eleven review, Medium 1 (#190): the account is read AGAIN
     //    under the lock. The first check (step 1) ran before this request
@@ -1765,6 +1780,16 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, bool $waitFo
     // 💾 The row, "pending", with a short code CueRCode chose (L1). A clash
     //    with another row's code or UUID (vanishingly rare) draws again.
     //    (#185: "unlinked" and queued, in one transaction, when it waits.)
+    //    Decision 0054: the chosen style is saved with it (upgrade 0015; before
+    //    it, later pictures use the plain style).
+    if ($styleText !== null) {
+        if (!function_exists('dynamicQrUpgrade0015Ready')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_style.php';
+        }
+        if (!dynamicQrUpgrade0015Ready()) {
+            $styleText = null;
+        }
+    }
     for ($attempt = 0; $attempt < 3; $attempt++) {
         $uuid      = dynamicQrNewUuid();
         $shortCode = go2mylinkGenerateShortCode();
@@ -1772,23 +1797,41 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, bool $waitFo
         try {
             if ($waitForCheck) {
                 getDB()->begin_transaction();
-                $insert = dbQuery(
-                    "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
-                    . "VALUES (?, ?, 'unlinked', ?, ?, 1)",
-                    'ssis',
-                    [$uuid, $shortCode, $ownerUserId, $destination]
-                );
+                if ($styleText !== null) {
+                    $insert = dbQuery(
+                        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) "
+                        . "VALUES (?, ?, 'unlinked', ?, ?, 1, ?)",
+                        'ssiss',
+                        [$uuid, $shortCode, $ownerUserId, $destination, $styleText]
+                    );
+                } else {
+                    $insert = dbQuery(
+                        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
+                        . "VALUES (?, ?, 'unlinked', ?, ?, 1)",
+                        'ssis',
+                        [$uuid, $shortCode, $ownerUserId, $destination]
+                    );
+                }
                 $newId = (int) $insert->insert_id;
                 $insert->close();
                 linkCheckEnqueue($newId, $destination, 'create', null, false, $ownerUserId);
                 getDB()->commit();
             } else {
-                $insert = dbQuery(
-                    "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
-                    . "VALUES (?, ?, 'pending', ?, ?, 1)",
-                    'ssis',
-                    [$uuid, $shortCode, $ownerUserId, $destination]
-                );
+                if ($styleText !== null) {
+                    $insert = dbQuery(
+                        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) "
+                        . "VALUES (?, ?, 'pending', ?, ?, 1, ?)",
+                        'ssiss',
+                        [$uuid, $shortCode, $ownerUserId, $destination, $styleText]
+                    );
+                } else {
+                    $insert = dbQuery(
+                        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
+                        . "VALUES (?, ?, 'pending', ?, ?, 1)",
+                        'ssis',
+                        [$uuid, $shortCode, $ownerUserId, $destination]
+                    );
+                }
                 $newId = (int) $insert->insert_id;
                 $insert->close();
             }

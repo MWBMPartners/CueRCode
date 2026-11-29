@@ -975,6 +975,32 @@ $lcRun = linkCheckProcessQueue(lcOptions());
 lcCheck($lcRun['ok'] && lcCode($lcO1)['syncState'] === 'unlinked' && lcRemote(lcCode($lcO2)) === 'https://example.com/o-live', 'the queue job itself applies nothing of his');
 
 // ==============================================================================
+// P. Decision 0054 (#167): a code that waits for its check keeps its style,
+//    and its picture, made once it has passed, uses it
+// ==============================================================================
+echo PHP_EOL . 'P. A waiting code keeps its chosen style (decision 0054)' . PHP_EOL;
+require_once $lcSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+$lcPia = lcUser('pia');
+lcSetUsage(10, 0);
+$lcStyle = dynamicQrStyleCheck(['fg_color' => '#1b5e20', 'bg_color' => '#ffffff', 'logo' => 'emoji:1f600', 'frame_style' => 'banner-bottom', 'frame_label' => 'SCAN'], 'png');
+$lcOut = createDynamicRedirectForOwner($lcPia, 'https://example.com/p-styled', lcOptions(['style' => $lcStyle['style']]));
+$lcP1  = (int) $lcOut['row']['redirectID'];
+$lcKept = json_decode((string) lcRows('SELECT `styleJSON` FROM `tblQRRedirects` WHERE `redirectID` = ?', 'i', [$lcP1])[0]['styleJSON'], true);
+lcCheck($lcStyle['ok'] && $lcOut['ok'] && (int) $lcOut['httpCode'] === 202 && lcCode($lcP1)['syncState'] === 'unlinked' && is_array($lcKept) && $lcKept['fg_color'] === '#1b5e20' && $lcKept['logo'] === 'emoji:1f600', 'a styled new code waits for its check (202), with its style kept');
+// 🔁 Earlier sections leave other destinations waiting ahead of it, and the
+//    day's share is small here, so the job runs (with a fresh share) until
+//    this one has been dealt with - at most 10 runs.
+$lcRun = ['ok' => false];
+for ($lcRuns = 0; $lcRuns < 10 && lcQueue($lcP1)[0]['status'] === 'waiting'; $lcRuns++) {
+    lcSetUsage(0, 0);
+    $lcRun = linkCheckProcessQueue(lcOptions());
+}
+lcCheck($lcRun['ok'] && lcCode($lcP1)['syncState'] === 'active' && lcRemote(lcCode($lcP1)) === 'https://example.com/p-styled', '...the queue job checks it and makes it (' . $lcRuns . ' run(s))');
+$lcPicture = dynamicQrMemberAction($lcPia, ['action' => 'picture', 'uuid' => (string) lcCode($lcP1)['redirectUUID'], 'picture_format' => 'png'], lcOptions());
+$lcPicOptions = json_decode((string) lcRows('SELECT `q`.`qrOptions` FROM `tblQRRedirects` AS `r` INNER JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `r`.`qrID` WHERE `r`.`redirectID` = ?', 'i', [$lcP1])[0]['qrOptions'], true);
+lcCheck($lcPicture['success'] === true && $lcPicOptions['fg_color'] === '#1b5e20' && $lcPicOptions['logo'] === 'emoji:1f600' && $lcPicOptions['frame_label'] === 'SCAN' && $lcPicOptions['ecc'] === 'H', '...and its picture, made afterwards on My dynamic codes, has the chosen colours, logo and frame');
+
+// ==============================================================================
 // 🔐 No secret anywhere, then clean up
 // ==============================================================================
 $lcLogText = (string) file_get_contents($lcErrorLog);

@@ -1,0 +1,509 @@
+<?php
+/**
+ * ==============================================================================
+ * 🎨 CueRCode - Dynamic QR codes: the picture style kept with each code (decision 0054, #167)
+ * ==============================================================================
+ *
+ * Path: _functions/fn_dynamic_qr_style.php
+ *
+ * WHAT THIS IS (plain English):
+ *   Decision 0054: a dynamic code made on the generator page looks like the
+ *   preview the member designed there - the same colours, logo (including an
+ *   emoji centre icon) and frame. A dynamic code's picture is not always drawn
+ *   at once (it may wait for its link-safety check, or be finished later by
+ *   the tidy step, and the member can make a new picture at any time), so the
+ *   chosen style is KEPT WITH THE CODE (tblQRRedirects.styleJSON, upgrade
+ *   0015) and every picture of the code is drawn from it.
+ *
+ *   The style is checked when it is saved AND every time it is used, by the
+ *   generator's own checks (buildCustomizationFromRequest(),
+ *   applyAccessiblePreset(), rejectUnsafeBase64SvgLogo(),
+ *   validateCustomization(), the logo size and pixel limits), and drawn by
+ *   the same engine (generateQRCode(), through dynamicQrDrawPicture()). On top
+ *   of those, because a dynamic code is printed and takes one of a member's
+ *   few places:
+ *     - only the style fields below are kept (never a format, a pinned
+ *       version, a gradient or anything else);
+ *     - the logo can only be one of the site's own logos (by number), one of
+ *       its emoji, or a picture the member uploaded - never a file path or a
+ *       web address;
+ *     - the colours must stand out from the background: at least 3 to 1 (the
+ *       accessible preset's own minimum) for the code and for the corner
+ *       markers, dark on light;
+ *     - the choices measured unreadable are refused: rounded corner markers
+ *       with round or dotted modules, a logo over 25% of the width, no quiet
+ *       zone (dynamicQrStyleUnreadableChoice());
+ *     - a logo always makes the error correction "H" (the generator already
+ *       does this when it draws).
+ *   Every refusal comes before any place is taken. The rules come from
+ *   decoding the engine's own pictures with two independent QR readers.
+ *
+ * The style holds no personal details beyond an uploaded logo; it is part of
+ * "Download my data" and is removed when the account is deleted.
+ *
+ * House rules: full multi-line PHP (no ??, ternaries or arrow functions),
+ * MySQLi prepared statements through dbQuery(), every SQL name in back-quotes.
+ * Nothing here calls errorResponse()/successResponse() (both exit).
+ *
+ * @package     CueRCode
+ * @subpackage  Dynamic QR
+ * @copyright   2025–2026 MWBM Partners Ltd
+ * @version     1.0.0
+ * @since       2026-11-29 (decision 0054, #167)
+ * @see         _functions/fn_api_generate.php - buildCustomizationFromRequest(), validateCustomization()
+ * @see         _functions/fn_api_redirects.php - dynamicQrDrawPicture()
+ * @see         docs/decisions/0054-generator-dynamic-codes-use-the-chosen-style.md
+ */
+
+// ==============================================================================
+// 🚫 Direct access protection
+// ==============================================================================
+if (isset($_SERVER['SCRIPT_FILENAME'])) {
+    $dynamicStyleScriptFilename = $_SERVER['SCRIPT_FILENAME'];
+} else {
+    $dynamicStyleScriptFilename = '';
+}
+if (basename($dynamicStyleScriptFilename) === basename(__FILE__)) {
+    if (!headers_sent()) {
+        header('HTTP/1.1 403 Forbidden');
+    }
+    exit('Access denied.');
+}
+unset($dynamicStyleScriptFilename);
+
+// ==============================================================================
+// 📦 What this file builds on
+// ==============================================================================
+if (!function_exists('buildCustomizationFromRequest')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_generate.php';
+}
+// 🎨 validateColor(): validateCustomization() skips the colour check when it is
+//    not loaded, and a dynamic code's colours must always be checked.
+if (!function_exists('validateColor')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_validation.php';
+}
+// 🔎 dynamicQrUpgradeColumnsReady() (one helper for "has this upgrade been applied").
+if (!function_exists('dynamicQrUpgradeColumnsReady')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
+}
+
+// ==============================================================================
+// 🔧 Constants
+// ==============================================================================
+
+/** @var array<int, string> The only customisation fields a dynamic code keeps (decision 0054). */
+if (!defined('CUERCODE_DYNAMIC_STYLE_KEYS')) {
+    define('CUERCODE_DYNAMIC_STYLE_KEYS', [
+        'fg_color', 'bg_color', 'marker_color', 'transparent',
+        'pattern', 'marker_border', 'marker_center',
+        'logo', 'logo_data', 'logo_mime', 'logo_size_pct',
+        'frame_style', 'frame_label', 'frame_color',
+        'ecc', 'quiet_zone', 'preset', 'size', 'pdf_layout',
+    ]);
+}
+
+/** @var float Least contrast between the code (and its corner markers) and the background: the accessible preset's minimum (grey at 3 to 1 decoded with both QR readers, #167). */
+if (!defined('CUERCODE_DYNAMIC_STYLE_MIN_CONTRAST')) {
+    define('CUERCODE_DYNAMIC_STYLE_MIN_CONTRAST', 3.0);
+}
+
+/** @var int Largest logo on a dynamic code, as a percentage of its width (25% decoded in every combination measured, #167). */
+if (!defined('CUERCODE_DYNAMIC_STYLE_MAX_LOGO_PCT')) {
+    define('CUERCODE_DYNAMIC_STYLE_MAX_LOGO_PCT', 25);
+}
+
+/** @var int Largest stored style, in bytes (an uploaded logo is at most 2 MB, about 2.8 MB written out). */
+if (!defined('CUERCODE_DYNAMIC_STYLE_MAX_BYTES')) {
+    define('CUERCODE_DYNAMIC_STYLE_MAX_BYTES', 3 * 1024 * 1024);
+}
+
+// ==============================================================================
+// ✅ Checking a style
+// ==============================================================================
+
+/**
+ * ✅ Check a style (from the generator page, the API's "customization", or
+ *    read back from a code) and turn it into the generator's customisation
+ *    for one picture. The same checks every time (decision 0054: validated on
+ *    write AND on read).
+ *
+ * @param array<string, mixed> $raw    The style fields (anything else is ignored)
+ * @param string               $format The picture's format (png, svg, pdf...)
+ * @return array{ok: bool, httpCode: int, errorCode: string, message: string, style: array<string, mixed>, customization: array<string, mixed>}
+ *         style: what is kept with the code; customization: ready for dynamicQrDrawPicture()
+ */
+function dynamicQrStyleCheck(array $raw, string $format): array
+{
+    // 📌 Each refusal is written as 'errorCode' => 'X' so the API's error
+    //    catalogue check (tests/test_error_catalogue.php) finds every code.
+    $refuse = static function (array $facts): array {
+        return ['ok' => false, 'httpCode' => (int) $facts['httpCode'], 'errorCode' => (string) $facts['errorCode'], 'message' => (string) $facts['message'], 'style' => [], 'customization' => []];
+    };
+
+    loadQRGenerationFunctions();
+
+    // 🧺 1. Only the style fields; everything else is dropped.
+    $kept = [];
+    foreach (CUERCODE_DYNAMIC_STYLE_KEYS as $key) {
+        if (array_key_exists($key, $raw) && (is_scalar($raw[$key]) || $raw[$key] === null)) {
+            $kept[$key] = $raw[$key];
+        }
+    }
+
+    // 📏 2. The generator's own length limit on the frame wording.
+    $tooLong = validateRequestFieldLengths(['customization' => $kept]);
+    if ($tooLong !== null) {
+        return $refuse(['httpCode' => 400, 'errorCode' => 'FIELD_TOO_LONG', 'message' => $tooLong]);
+    }
+
+    // 🖼️ 3. The logo: the site's own logo, its emoji, or an uploaded picture.
+    $logoKind = dynamicQrStyleLogoKind($kept);
+    if ($logoKind === 'not_allowed') {
+        return $refuse(['httpCode' => 422, 'errorCode' => 'LOGO_NOT_ALLOWED', 'message' => 'A dynamic code\'s logo must be one of our logos or emoji, or a picture you upload. Choose another logo, or none.']);
+    }
+    if ($logoKind === 'none') {
+        unset($kept['logo'], $kept['logo_data'], $kept['logo_mime']);
+    } elseif ($logoKind === 'upload' && (!isset($kept['logo_data']) || !is_string($kept['logo_data']) || $kept['logo_data'] === '')) {
+        // 📌 A data address given as the logo itself (the API allows it).
+        $kept['logo_data'] = (string) $kept['logo'];
+        $kept['logo']      = 'upload';
+    } elseif ($logoKind === 'upload') {
+        $kept['logo'] = 'upload';
+    } else {
+        unset($kept['logo_data'], $kept['logo_mime']);
+    }
+
+    // 🧱 4. The generator's own builder and checks, in its own order.
+    $kept['format'] = $format;
+    $customization  = buildCustomizationFromRequest($kept);
+    unset($kept['format']);
+    if (function_exists('applyAccessiblePreset')) {
+        $customization = applyAccessiblePreset($customization);
+    }
+    if (isset($customization['_accessible_meta']) && is_array($customization['_accessible_meta'])) {
+        $meta = $customization['_accessible_meta'];
+        unset($customization['_accessible_meta']);
+        if (isset($meta['contrast_level']) && $meta['contrast_level'] === 'fail') {
+            return $refuse(['httpCode' => 422, 'errorCode' => 'ACCESSIBLE_CONTRAST_TOO_LOW', 'message' => 'Accessible preset rejected: the foreground/background contrast ratio (' . $meta['contrast_ratio'] . ':1) is below the WCAG minimum of 3:1 required for the accessible preset. Choose a higher-contrast foreground/background colour pair.']);
+        }
+    }
+    $svgProblem = rejectUnsafeBase64SvgLogo($customization);
+    if ($svgProblem !== null) {
+        return $refuse(['httpCode' => 422, 'errorCode' => 'LOGO_SVG_REJECTED', 'message' => $svgProblem]);
+    }
+    $problem = validateCustomization($customization);
+    if ($problem !== null) {
+        return $refuse(['httpCode' => 400, 'errorCode' => 'INVALID_CUSTOMIZATION', 'message' => $problem]);
+    }
+
+    // 🖼️ 5. An uploaded logo must pass the generator's size and pixel limits
+    //    now (when drawing, a logo that fails is silently left out).
+    if ($logoKind === 'upload') {
+        if (!isset($customization['logo']) || !is_string($customization['logo']) || !dynamicQrStyleUploadedLogoUsable($customization['logo'])) {
+            return $refuse(['httpCode' => 422, 'errorCode' => 'LOGO_NOT_USABLE', 'message' => 'The uploaded logo could not be used: it must be a PNG, JPEG, GIF, WebP or safe SVG picture of at most 2 MB and 4096 pixels each way.']);
+        }
+    }
+
+    // 🌗 6. The code and its corner markers must stand out from the background.
+    $background = '#ffffff';
+    if (isset($customization['bg_color']) && is_string($customization['bg_color']) && $customization['bg_color'] !== '') {
+        $background = $customization['bg_color'];
+    }
+    $foreground = '#000000';
+    if (isset($customization['fg_color']) && is_string($customization['fg_color']) && $customization['fg_color'] !== '') {
+        $foreground = $customization['fg_color'];
+    }
+    $pairs = ['code' => $foreground];
+    if (isset($customization['marker_color']) && is_string($customization['marker_color']) && $customization['marker_color'] !== '') {
+        $pairs['corner markers'] = $customization['marker_color'];
+    }
+    foreach ($pairs as $what => $colour) {
+        $ratio = qrContrastRatio($colour, $background);
+        if ($ratio < CUERCODE_DYNAMIC_STYLE_MIN_CONTRAST) {
+            return $refuse(['httpCode' => 422, 'errorCode' => 'STYLE_CONTRAST_TOO_LOW', 'message' => 'The colours of the ' . $what . ' and the background are too close (' . number_format($ratio, 2) . ' to 1; at least 3 to 1 is needed), so phones may not be able to read the code. Choose a darker colour for the ' . $what . ' or a lighter background.']);
+        }
+        // 🌓 Dark on light: a light code on a dark background is read by
+        //    some phone readers but not others (one of the two readers used to
+        //    measure this could not read it).
+        if (qrRelativeLuminance(hexToRgb($colour)) > qrRelativeLuminance(hexToRgb($background))) {
+            return $refuse(['httpCode' => 422, 'errorCode' => 'STYLE_NOT_SCANNABLE', 'message' => 'The ' . $what . ' must be darker than the background (a light code on a dark background cannot be read by every phone). Swap the two colours.']);
+        }
+    }
+
+    // 🔍 7. Other choices that measured unreadable (round or dotted modules
+    //    with rounded corner markers; a logo over a quarter of the width;
+    //    no quiet zone round the code).
+    $unreadable = dynamicQrStyleUnreadableChoice($customization);
+    if ($unreadable !== '') {
+        return $refuse(['httpCode' => 422, 'errorCode' => 'STYLE_NOT_SCANNABLE', 'message' => $unreadable]);
+    }
+
+    // 💾 What is kept: the checked values, never the format.
+    $style = [];
+    foreach (CUERCODE_DYNAMIC_STYLE_KEYS as $key) {
+        if (array_key_exists($key, $customization)) {
+            $style[$key] = $customization[$key];
+        }
+    }
+    if ($logoKind === 'upload') {
+        $style['logo']      = 'upload';
+        $style['logo_data'] = $customization['logo'];
+    }
+
+    return ['ok' => true, 'httpCode' => 200, 'errorCode' => '', 'message' => '', 'style' => $style, 'customization' => $customization];
+}
+
+/**
+ * 🔍 A style choice that makes a printed code unreadable, in plain words, or
+ *    '' when there is none. PURE. Each rule comes from decoding pictures the
+ *    site's own engine drew, with two independent QR readers (zxing-cpp and
+ *    OpenCV), in PNG and SVG (2026-11-29, #167):
+ *      - round or dotted modules with rounded corner markers (outer border or
+ *        centre): the three corner squares are drawn as separate dots, and
+ *        neither reader could find the code;
+ *      - a logo wider than CUERCODE_DYNAMIC_STYLE_MAX_LOGO_PCT % of the code:
+ *        at 30% with dots one reader failed, at 35% both failed; 25% passed
+ *        every combination tried;
+ *      - no quiet zone (the blank margin the QR standard requires): one
+ *        reader failed.
+ *
+ * @param array<string, mixed> $customization Built by buildCustomizationFromRequest()
+ * @return string
+ */
+function dynamicQrStyleUnreadableChoice(array $customization): string
+{
+    $pattern = 'square';
+    if (isset($customization['pattern']) && is_string($customization['pattern'])) {
+        $pattern = $customization['pattern'];
+    }
+    $border = 'square';
+    if (isset($customization['marker_border']) && is_string($customization['marker_border'])) {
+        $border = $customization['marker_border'];
+    }
+    $centre = 'square';
+    if (isset($customization['marker_center']) && is_string($customization['marker_center'])) {
+        $centre = $customization['marker_center'];
+    }
+    if (($pattern === 'round' || $pattern === 'dot') && ($border !== 'square' || $centre !== 'square')) {
+        return 'With round or dotted modules, the three large corner squares must stay square (both their border and their centre), or phones cannot find the code. Choose square corner markers, or square modules.';
+    }
+
+    if (!empty($customization['logo']) && isset($customization['logo_size_pct']) && (int) $customization['logo_size_pct'] > CUERCODE_DYNAMIC_STYLE_MAX_LOGO_PCT) {
+        return 'The logo can cover at most ' . CUERCODE_DYNAMIC_STYLE_MAX_LOGO_PCT . '% of the width of a dynamic code, or phones may not be able to read it. Make the logo smaller.';
+    }
+
+    if (isset($customization['quiet_zone']) && $customization['quiet_zone'] === false) {
+        return 'A dynamic code needs the blank margin (quiet zone) round it, or some phones cannot read it. Switch the quiet zone back on.';
+    }
+
+    return '';
+}
+
+/**
+ * 🖼️ Which kind of logo a style asks for. PURE apart from the look-ups that
+ *    prove a logo number or emoji exists.
+ *
+ * @param array<string, mixed> $kept
+ * @return string none | predefined | emoji | upload | not_allowed
+ */
+function dynamicQrStyleLogoKind(array $kept): string
+{
+    if (!array_key_exists('logo', $kept) || $kept['logo'] === null || $kept['logo'] === '' || $kept['logo'] === false) {
+        return 'none';
+    }
+    $logo = $kept['logo'];
+
+    if (is_int($logo) || (is_string($logo) && preg_match('/^[1-9][0-9]{0,9}$/', $logo) === 1)) {
+        if (getLogoPathFromDatabase((int) $logo) !== null) {
+            return 'predefined';
+        }
+        return 'not_allowed';
+    }
+    if (!is_string($logo)) {
+        return 'not_allowed';
+    }
+    if (str_starts_with($logo, 'emoji:')) {
+        if (getEmojiLogoPath(substr($logo, strlen('emoji:'))) !== null) {
+            return 'emoji';
+        }
+        return 'not_allowed';
+    }
+    if (strtolower(trim($logo)) === 'upload' && isset($kept['logo_data']) && is_string($kept['logo_data']) && preg_match('#^data:image/[a-zA-Z0-9.+-]+;base64,#', $kept['logo_data']) === 1) {
+        return 'upload';
+    }
+    if (preg_match('#^data:image/[a-zA-Z0-9.+-]+;base64,#', $logo) === 1) {
+        return 'upload';
+    }
+
+    // 🚫 Anything else - a file path, a web address - is never a dynamic code's logo.
+    return 'not_allowed';
+}
+
+/**
+ * 🖼️ Does an uploaded logo pass the generator's own decoding and its size and
+ *    pixel limits (saveBase64LogoToTemp())? The temporary copy is removed again.
+ *
+ * @param string $dataUri
+ * @return bool
+ */
+function dynamicQrStyleUploadedLogoUsable(string $dataUri): bool
+{
+    $path = saveBase64LogoToTemp($dataUri);
+    if ($path === null) {
+        return false;
+    }
+    cleanUpLogoPath($dataUri, $path);
+
+    return true;
+}
+
+// ==============================================================================
+// 💾 Keeping and reading the style
+// ==============================================================================
+
+/**
+ * 🔎 Has upgrade 0015 (tblQRRedirects.styleJSON) been applied?
+ *
+ * @param bool $forget
+ * @return bool
+ */
+function dynamicQrUpgrade0015Ready(bool $forget = false): bool
+{
+    return dynamicQrUpgradeColumnsReady('0015', ['styleJSON'], $forget);
+}
+
+/**
+ * 💾 A checked style as stored text (null for none, or when it is too big).
+ *
+ * @param array<string, mixed>|null $style From dynamicQrStyleCheck()
+ * @return string|null
+ */
+function dynamicQrStyleEncode(?array $style): ?string
+{
+    if ($style === null || $style === []) {
+        return null;
+    }
+    $text = json_encode($style, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    if (!is_string($text) || strlen($text) > CUERCODE_DYNAMIC_STYLE_MAX_BYTES) {
+        return null;
+    }
+
+    return $text;
+}
+
+/**
+ * 🔎 The stored style of one code (null for none, before upgrade 0015, or
+ *    when it cannot be read).
+ *
+ * @param int $redirectId
+ * @return string|null
+ */
+function dynamicQrStyleTextOf(int $redirectId): ?string
+{
+    if (!dynamicQrUpgrade0015Ready()) {
+        return null;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `styleJSON` FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row) || !is_string($row['styleJSON']) || $row['styleJSON'] === '') {
+        return null;
+    }
+
+    return $row['styleJSON'];
+}
+
+/**
+ * 🎨 The customisation for a new picture of a code: its kept style, checked
+ *    again (decision 0054), in the chosen format. A code without a style, or
+ *    whose kept style no longer passes the checks (for example its logo was
+ *    removed from the site), is drawn in the plain style and says so.
+ *
+ * @param string|null $styleText From dynamicQrStyleTextOf()
+ * @param string      $format    png | svg | pdf
+ * @return array{customization: array<string, mixed>, styled: bool, problem: string}
+ *         problem: '' | the plain-words reason the kept style was not used
+ */
+function dynamicQrStyleCustomization(?string $styleText, string $format): array
+{
+    $plain = buildCustomizationFromRequest(['format' => $format]);
+
+    if ($styleText === null || $styleText === '') {
+        return ['customization' => $plain, 'styled' => false, 'problem' => ''];
+    }
+
+    $decoded = null;
+    if (strlen($styleText) <= CUERCODE_DYNAMIC_STYLE_MAX_BYTES) {
+        $decoded = json_decode($styleText, true);
+    }
+    if (!is_array($decoded)) {
+        return ['customization' => $plain, 'styled' => false, 'problem' => 'The style saved with this code could not be read.'];
+    }
+
+    $checked = dynamicQrStyleCheck($decoded, $format);
+    if ($checked['ok'] !== true) {
+        if (function_exists('logError')) {
+            logError('warning', 'A dynamic code\'s saved style no longer passes the checks; drawn in the plain style', 'errorCode: ' . $checked['errorCode']);
+        }
+        return ['customization' => $plain, 'styled' => false, 'problem' => 'The style saved with this code can no longer be used (' . $checked['message'] . ')'];
+    }
+
+    return ['customization' => $checked['customization'], 'styled' => true, 'problem' => ''];
+}
+
+/**
+ * 📤 The kept style for "Download my data": the stored fields as they are
+ *    (an uploaded logo included, as the member's own picture), or null.
+ *
+ * @param string|null $styleText
+ * @return array<string, mixed>|null
+ */
+function dynamicQrStyleForExport(?string $styleText): ?array
+{
+    if ($styleText === null || $styleText === '' || strlen($styleText) > CUERCODE_DYNAMIC_STYLE_MAX_BYTES) {
+        return null;
+    }
+    $decoded = json_decode($styleText, true);
+    if (!is_array($decoded)) {
+        return null;
+    }
+
+    $style = [];
+    foreach (CUERCODE_DYNAMIC_STYLE_KEYS as $key) {
+        if (array_key_exists($key, $decoded)) {
+            $style[$key] = $decoded[$key];
+        }
+    }
+
+    return $style;
+}
+
+/**
+ * 🧾 A style sent as text by the generator page's form (style_json), checked;
+ *    an empty field means the plain style.
+ *
+ * @param mixed  $field  The posted field
+ * @param string $format The first picture's format
+ * @return array dynamicQrStyleCheck()'s answer; style [] for the plain style
+ */
+function dynamicQrStyleFromPostedText(mixed $field, string $format): array
+{
+    if ($field === null || $field === '') {
+        return ['ok' => true, 'httpCode' => 200, 'errorCode' => '', 'message' => '', 'style' => [], 'customization' => buildCustomizationFromRequest(['format' => $format])];
+    }
+    if (!is_string($field) || strlen($field) > CUERCODE_DYNAMIC_STYLE_MAX_BYTES) {
+        return ['ok' => false, 'httpCode' => 400, 'errorCode' => 'INVALID_CUSTOMIZATION', 'message' => 'The chosen style could not be read. Reload the page and try again.', 'style' => [], 'customization' => []];
+    }
+    $decoded = json_decode($field, true);
+    if (!is_array($decoded)) {
+        return ['ok' => false, 'httpCode' => 400, 'errorCode' => 'INVALID_CUSTOMIZATION', 'message' => 'The chosen style could not be read. Reload the page and try again.', 'style' => [], 'customization' => []];
+    }
+
+    return dynamicQrStyleCheck($decoded, $format);
+}

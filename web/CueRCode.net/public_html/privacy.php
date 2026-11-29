@@ -603,7 +603,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </li>
                             <li>
                                 For a code kept working, we keep only what is needed to send people on: its short address
-                                and its destination. Its earlier destination and its pictures are removed straight away,
+                                and its destination. Its earlier destination, its pictures and the picture style chosen
+                                for it (including any logo you uploaded) are removed straight away,
                                 and it stays linked only to the anonymized record described in Section&nbsp;7.1. When its
                                 time is up it is switched off as above.
                             </li>
@@ -711,7 +712,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <strong>Download my data</strong> (access &amp; portability) &mdash; produces
                                 an immediate, complete, machine-readable (JSON) copy of your profile, saved QR
                                 codes (including their content), dynamic QR codes (their short addresses,
-                                destinations, state, total scans and any change still waiting for its safety
+                                destinations, state, total scans, the picture style chosen for each, including
+                                any logo you uploaded, and any change still waiting for its safety
                                 check), active sessions, subscription and payment history, linked sign-in
                                 providers, and API keys. Secrets such as your password
                                 hash, session tokens, SSO access/refresh tokens, and API key secrets are never

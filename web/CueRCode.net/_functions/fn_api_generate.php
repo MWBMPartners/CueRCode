@@ -516,6 +516,12 @@ function handleGenerate(array $requestData, array $auth = []): void
  *      download gate can find it.
  *   5. The answer is the usual generate answer plus "dynamic" (the code's
  *      id for qrcodes/{uuid}/destination, its short address and its state).
+ *   🎨 Decision 0054 (#167): the customisation is checked as a dynamic code's
+ *      STYLE (dynamicQrStyleCheck(): the style fields only; the logo only the
+ *      site's own, an emoji or an upload; enough contrast) BEFORE the code is
+ *      made, is kept with the code, and the first picture is drawn from the
+ *      checked style - so a later picture (after a waiting link-safety check,
+ *      or "Make a new picture") looks the same.
  *
  * @param array      $inputData      The request's "input"
  * @param array      $customization  Already checked by handleGenerate()
@@ -562,8 +568,22 @@ function handleGenerateDynamic(array $inputData, array $customization, array $au
         return; // @codeCoverageIgnore - errorResponse exits
     }
 
+    // 🎨 Decision 0054: the style, checked before any place is taken.
+    if (!function_exists('dynamicQrStyleCheck')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_style.php';
+    }
+    $pictureFormat = 'png';
+    if (isset($customization['format']) && is_string($customization['format'])) {
+        $pictureFormat = strtolower(trim($customization['format']));
+    }
+    $styleCheck = dynamicQrStyleCheck($customization, $pictureFormat);
+    if ($styleCheck['ok'] !== true) {
+        errorResponse($styleCheck['message'] . ' No dynamic code was made.', $styleCheck['httpCode'], $styleCheck['errorCode']);
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
     // 🔒 The checks, the lock and Go2My.Link (the lock is let go inside).
-    $outcome = createDynamicRedirectForOwner($ownerUserId, $inputData['destination_url']);
+    $outcome = createDynamicRedirectForOwner($ownerUserId, $inputData['destination_url'], ['style' => $styleCheck['style']]);
     if ($outcome['ok'] !== true) {
         dynamicQrSendErrorResponse($outcome);
         return; // @codeCoverageIgnore - errorResponse exits
@@ -581,7 +601,7 @@ function handleGenerateDynamic(array $inputData, array $customization, array $au
     // 🎫 Draw THIS code only (dynamicQrDrawPicture(): the permission is
     //    granted for the drawing and taken back at once, and the picture is
     //    linked to the code so the download gate can find it).
-    $result = dynamicQrDrawPicture($codeRow, $customization);
+    $result = dynamicQrDrawPicture($codeRow, $styleCheck['customization']);
 
     if (!$result['success']) {
         // ✅ The code exists and works; only its picture failed. Its id and

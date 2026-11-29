@@ -268,6 +268,11 @@ function dynamicPageMessageBox(array $message, string $id): void
                             </select>
                         </div>
                         <div class="col-12">
+                            <?php /* 🎨 Decision 0054: this form makes a plain code; the generator page keeps a chosen style. */ ?>
+                            <p class="small text-body-secondary mb-2" id="dynamic-create-style-note">
+                                Made here, the code is plain black and white. To choose its colours, logo and frame, make it on the
+                                <a href="/">QR code generator</a> page instead: every picture of it then keeps that look.
+                            </p>
                             <button type="submit" class="btn btn-primary" id="dynamic-create-btn">
                                 <i class="fa-solid fa-link me-1" aria-hidden="true"></i> Make the code
                             </button>
@@ -430,6 +435,10 @@ function dynamicPageMessageBox(array $message, string $id): void
                                             <?php if ($codePicture === '') { ?>Make the picture<?php } else { ?>Make a new picture<?php } ?>
                                         </button>
                                     </form>
+                                    <?php if (isset($dynamicCode['styled']) && (int) $dynamicCode['styled'] === 1) { ?>
+                                    <?php /* 🎨 Decision 0054: pictures keep the style chosen when the code was made. */ ?>
+                                    <p class="small text-body-secondary mt-1 mb-0">In the colours, logo and frame chosen when it was made.</p>
+                                    <?php } ?>
                                     <?php } ?>
                                 </div>
                             </div>

@@ -71,6 +71,10 @@ if (!function_exists('createDynamicRedirectForOwner')) {
 if (!function_exists('buildCustomizationFromRequest')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_generate.php';
 }
+// 🎨 Decision 0054: the style kept with each code.
+if (!function_exists('dynamicQrStyleCheck')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_style.php';
+}
 
 // ==============================================================================
 // 🔧 Constants
@@ -150,6 +154,12 @@ function dynamicQrMemberListCodes(int $userId, int $limit, int $offset): ?array
     if (dynamicQrUpgrade0010Ready()) {
         $scanColumns = '`r`.`scanTotal`, `r`.`scanTotalAt`';
     }
+    // 🎨 Decision 0054: whether the code keeps a chosen style (upgrade 0015).
+    if (dynamicQrUpgrade0015Ready()) {
+        $scanColumns .= ', (`r`.`styleJSON` IS NOT NULL) AS `styled`';
+    } else {
+        $scanColumns .= ', 0 AS `styled`';
+    }
 
     $columns = [];
     foreach (explode(',', CUERCODE_DYNAMIC_ROW_COLUMNS) as $column) {
@@ -184,7 +194,8 @@ function dynamicQrMemberListCodes(int $userId, int $limit, int $offset): ?array
  *    it to its owner (dynamicQrPublicView(): state, short address, current
  *    and earlier destination, switched on or off, and any change waiting for
  *    its link-safety check, #185), plus when it was suspended, its total
- *    scans (decision 0033) and, after an account deletion, the choice made
+ *    scans (decision 0033), the picture style kept with it (decision 0054)
+ *    and, after an account deletion, the choice made
  *    (decision 0050). Codes that were never made are included too, as
  *    "failed". Never included: anything internal (sync notes, picture ids,
  *    report counters), the wording of a suspension (an administrator's note),
@@ -201,7 +212,7 @@ function dynamicQrMemberExportCodes(int $userId): array
     }
 
     // 📊 Columns added by later upgrades: NULL stands in until they exist.
-    $extra = ['NULL AS `scanTotal`', 'NULL AS `scanTotalAt`', 'NULL AS `erasureChoice`', 'NULL AS `erasureSwitchOffDueAt`'];
+    $extra = ['NULL AS `scanTotal`', 'NULL AS `scanTotalAt`', 'NULL AS `erasureChoice`', 'NULL AS `erasureSwitchOffDueAt`', 'NULL AS `styleJSON`'];
     if (dynamicQrUpgrade0010Ready()) {
         $extra[0] = '`scanTotal`';
         $extra[1] = '`scanTotalAt`';
@@ -209,6 +220,9 @@ function dynamicQrMemberExportCodes(int $userId): array
     if (dynamicQrUpgrade0011Ready()) {
         $extra[2] = '`erasureChoice`';
         $extra[3] = '`erasureSwitchOffDueAt`';
+    }
+    if (dynamicQrUpgrade0015Ready()) {
+        $extra[4] = '`styleJSON`';
     }
 
     try {
@@ -248,6 +262,9 @@ function dynamicQrMemberExportCodes(int $userId): array
         $view['scan_total_at']                = $row['scanTotalAt'];
         $view['account_deletion_choice']      = $row['erasureChoice'];
         $view['account_deletion_switch_off_at'] = $row['erasureSwitchOffDueAt'];
+        // 🎨 Decision 0054: the style kept with the code (an uploaded logo
+        //    included, as the member's own picture); null = the plain style.
+        $view['style'] = dynamicQrStyleForExport($row['styleJSON']);
         $codes[] = $view;
     }
 
@@ -566,8 +583,12 @@ function dynamicQrDrawPictureForOwner(int $callerUserId, string $uuid, string $f
         return dynamicQrOutcome(false, ['httpCode' => 409, 'errorCode' => 'DYNAMIC_CODE_NOT_ACTIVE', 'message' => 'This dynamic code is switched off or not ready yet, so its picture cannot be made.']);
     }
 
+    // 🎨 Decision 0054: drawn from the style kept with the code, checked
+    //    again now (a style that no longer passes is replaced by the plain
+    //    style, and the member is told).
     loadQRGenerationFunctions();
-    $customization = buildCustomizationFromRequest(['format' => $format]);
+    $styled        = dynamicQrStyleCustomization(dynamicQrStyleTextOf((int) $row['redirectID']), $format);
+    $customization = $styled['customization'];
     $problem       = validateCustomization($customization);
     if ($problem !== null) {
         return dynamicQrOutcome(false, ['httpCode' => 400, 'errorCode' => 'INVALID_CUSTOMIZATION', 'message' => $problem]);
@@ -582,10 +603,15 @@ function dynamicQrDrawPictureForOwner(int $callerUserId, string $uuid, string $f
     }
 
     if (function_exists('logActivity')) {
-        logActivity('dynamic_code_picture', 'Drew a picture of dynamic code ' . (string) $row['redirectUUID'], 'redirect', (int) $row['redirectID'], ['uuid' => (string) $row['redirectUUID'], 'format' => $format]);
+        logActivity('dynamic_code_picture', 'Drew a picture of dynamic code ' . (string) $row['redirectUUID'], 'redirect', (int) $row['redirectID'], ['uuid' => (string) $row['redirectUUID'], 'format' => $format, 'styled' => $styled['styled']]);
     }
 
-    return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => 'The picture is ready. Download it below.'], ['picture_uuid' => (string) $drawn['uuid']], 0, $row);
+    $ready = 'The picture is ready. Download it below.';
+    if ($styled['problem'] !== '') {
+        $ready = 'The picture is ready, in the plain style: ' . $styled['problem'] . ' Download it below.';
+    }
+
+    return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => $ready], ['picture_uuid' => (string) $drawn['uuid'], 'styled' => $styled['styled']], 0, $row);
 }
 
 /**
@@ -629,7 +655,7 @@ function dynamicQrPicturesDrawnLastHour(int $userId): ?int
  *    already checked the CSRF token. Every change goes through the API's own
  *    flows (see the file header).
  *
- *   action=create       destination_url, picture_format
+ *   action=create       destination_url, picture_format, style_json (optional; decision 0054)
  *   action=destination  uuid, destination_url
  *   action=switch_off   uuid
  *   action=switch_on    uuid
@@ -672,6 +698,19 @@ function dynamicQrMemberAction(int $userId, array $post, #[\SensitiveParameter] 
         if (!in_array($format, CUERCODE_DYNAMIC_PICTURE_FORMATS, true)) {
             return $answer(false, 'Choose PNG, SVG or PDF for the picture.', '', 'INVALID_FORMAT');
         }
+        // 🎨 Decision 0054: the style chosen on the generator page (sent by
+        //    its form as style_json), checked BEFORE the code is made, so a
+        //    style that would be refused never takes a place. No style = the
+        //    plain style.
+        $styleField = null;
+        if (array_key_exists('style_json', $post)) {
+            $styleField = $post['style_json'];
+        }
+        $styleCheck = dynamicQrStyleFromPostedText($styleField, $format);
+        if ($styleCheck['ok'] !== true) {
+            return $answer(false, (string) $styleCheck['message'] . ' No dynamic code was made.', '', (string) $styleCheck['errorCode']);
+        }
+        $options['style'] = $styleCheck['style'];
         $made = createDynamicRedirectForOwner($userId, $destination, $options);
         if ($made['ok'] !== true) {
             $about = '';
@@ -889,7 +928,8 @@ function dynamicQrErasureDueAt(string $choice, int $now): ?string
  *   - ownerErasedAt, erasureChoice and erasureSwitchOffDueAt are set;
  *   - the earlier destination copy (previousDestinationURL) is removed - only
  *     the destination in use is needed to forward scans;
- *   - every picture of these codes is set aside (nobody can download it now).
+ *   - every picture of these codes is set aside (nobody can download it now);
+ *   - the style kept with each code is removed (decision 0054).
  *
  * Due NOW, whatever the choice (round-eleven review, Low 4, #190): a code
  * there is nothing to keep working for - one its owner had switched off
@@ -909,6 +949,12 @@ function dynamicQrErasureDueAt(string $choice, int $now): ?string
 function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
 {
     $due    = dynamicQrErasureDueAt($choice, $now);
+    // 🎨 Decision 0054: the kept style (and any uploaded logo in it) goes
+    //    now - no picture can be drawn after the deletion.
+    $styleSql = '';
+    if (dynamicQrUpgrade0015Ready()) {
+        $styleSql = ', `styleJSON` = NULL';
+    }
     $offNow = 0;
     if (dynamicQrErasureChoiceFrom($choice) === CUERCODE_ERASURE_DYNAMIC_DEFAULT) {
         $offNow = 1;
@@ -918,7 +964,7 @@ function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
         'UPDATE `tblQRRedirects` SET `ownerErasedAt` = ?, `erasureChoice` = ?, '
         . "`erasureSwitchOffDueAt` = CASE WHEN ? = 1 OR (`isActive` = 0 AND `suspendedAt` IS NULL AND COALESCE(`disabledReason`, '') = 'owner') "
         . "OR `syncState` NOT IN ('active', 'pending', 'unconfirmed') THEN UTC_TIMESTAMP() ELSE ? END, "
-        . '`previousDestinationURL` = NULL '
+        . '`previousDestinationURL` = NULL' . $styleSql . ' '
         . 'WHERE `ownerUserID` = ? AND `ownerErasedAt` IS NULL',
         'ssisi',
         [gmdate('Y-m-d H:i:s', $now), $choice, $offNow, $due, $userId]
