@@ -57,3 +57,5 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0045](0045-personal-limit-is-a-raise-only.md) | 2026-11-28 | Owner: a personal limit only raises, and is ignored while payment is overdue | Current |
 | [0046](0046-abuse-reports-kept-twelve-months.md) | 2026-11-28 | Owner: abuse report details kept 12 months after being dealt with | Current |
 | [0047](0047-dynamic-codes-need-their-own-api-key-permission.md) | 2026-11-28 | Owner: dynamic codes need their own API key permission | Current |
+| [0048](0048-automatic-suspension-needs-the-human-check.md) | 2026-11-29 | Owner: dynamic codes and automatic suspension need the human check on | Current |
+| [0049](0049-refuse-known-short-link-services.md) | 2026-11-29 | Owner: refuse destinations on known short-link services (editable list) | Current |
