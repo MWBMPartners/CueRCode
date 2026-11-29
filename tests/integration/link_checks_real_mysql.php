@@ -48,6 +48,8 @@
  *      daily allowance, room kept for the queue, a daily limit per code
  *   S  #193 L1: an address the service never answers for does not hold up
  *      the queue: the run moves on, and it goes to the back next time
+ *   T  #193 L2: a trusted member's "live and waiting" limit holds when their
+ *      new codes arrive at the same moment (separate processes)
  *
  * Nothing is sent to Google, Go2My.Link or anywhere else: scripted stand-ins
  * answer in-process.
@@ -231,7 +233,7 @@ $lcArguments = array_slice($argv, 1);
 // 👶 CHILD modes: count checks at the same moment (B), run the queue job (G),
 //    render a page (M)
 // ==============================================================================
-if (isset($lcArguments[0]) && in_array($lcArguments[0], ['--reserve', '--queue', '--render'], true)) {
+if (isset($lcArguments[0]) && in_array($lcArguments[0], ['--reserve', '--queue', '--render', '--create'], true)) {
     if (!isset($lcArguments[1], $lcArguments[2], $lcArguments[3]) || preg_match('/^cuercode_it_[a-z0-9_]+$/', $lcArguments[1]) !== 1) {
         exit(9);
     }
@@ -268,6 +270,17 @@ if (isset($lcArguments[0]) && in_array($lcArguments[0], ['--reserve', '--queue',
     require_once $lcSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
     require_once $lcSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
     restore_error_handler();
+    if ($lcArguments[0] === '--create') {
+        // 🏃 #193 L2: one trusted member's new code, all children at the
+        //    same moment (the day's share is used up, so it cannot be checked).
+        $lcGo = (float) $lcArguments[3];
+        while (microtime(true) < $lcGo) {
+            usleep(1000);
+        }
+        $lcMade = createDynamicRedirectForOwner((int) ($lcArguments[4] ?? 0), 'https://example.com/t-race-' . bin2hex(random_bytes(4)), lcOptions());
+        echo json_encode(['http' => (int) $lcMade['httpCode'], 'ok' => $lcMade['ok']]);
+        exit(0);
+    }
     if ($lcArguments[0] === '--reserve') {
         // ⏱️ Start together: wait for the shared moment, then try at once.
         $lcGo = (float) $lcArguments[3];
@@ -531,15 +544,16 @@ function lcLastEmailId(): int
  * @param int    $lcCount
  * @param string $lcDbName
  * @param string $lcKey
+ * @param array<int, string> $lcExtra More arguments for each child
  * @return array<int, array<string, mixed>>
  */
-function lcChildren(string $lcMode, int $lcCount, string $lcDbName, string $lcKey): array
+function lcChildren(string $lcMode, int $lcCount, string $lcDbName, string $lcKey, array $lcExtra = []): array
 {
     $lcGo = (string) (microtime(true) + 1.5);
     $lcProcs = [];
     for ($lcI = 0; $lcI < $lcCount; $lcI++) {
         $lcPipes = [];
-        $lcProc = proc_open([PHP_BINARY, __FILE__, $lcMode, $lcDbName, $lcKey, $lcGo], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $lcPipes, null, getenv());
+        $lcProc = proc_open(array_merge([PHP_BINARY, __FILE__, $lcMode, $lcDbName, $lcKey, $lcGo], $lcExtra), [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $lcPipes, null, getenv());
         fclose($lcPipes[0]);
         $lcProcs[] = [$lcProc, $lcPipes];
     }
@@ -1139,6 +1153,24 @@ $lcRun = linkCheckProcessQueue(lcOptions());
 $GLOBALS['lcRisk']['down'] = false;
 $GLOBALS['lcRisk']['silent'] = [];
 lcCheck($lcRun['looked'] === 3 && $GLOBALS['lcRisk']['requests'] === 3 && $lcRun['reason'] === 'timeout', 'a real outage (nothing answers) still stops the run, after 3 tries in a row, not one per waiting link (' . json_encode($lcRun) . ')');
+
+// ==============================================================================
+// T. Round twelve, Low 2 (#193): a trusted member's "live and still waiting"
+//    limit holds for new codes made at the same moment
+// ==============================================================================
+echo PHP_EOL . 'T. The live-and-waiting limit holds under requests at the same moment (#193 L2)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+$lcTed = lcUser('ted');
+adminLinkTrustChange($lcAdminRow, $lcTed, 'grant', 'Test: concurrent creates');
+lcSetting('link_trust_waiting_max', '2');
+lcSetUsage(10, 0);
+$lcRaced = lcChildren('--create', 6, $lcDbName, $lcKey, [(string) $lcTed]);
+$lcHttp = array_column($lcRaced, 'http');
+sort($lcHttp);
+$lcLive = (int) lcRows("SELECT COUNT(*) AS `c` FROM `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `q`.`redirectID` WHERE `r`.`ownerUserID` = ? AND `q`.`status` = 'waiting' AND `q`.`wentLive` = 1", 'i', [$lcTed])[0]['c'];
+$lcMadeLive = (int) lcRows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `syncState` <> 'unlinked'", 'i', [$lcTed])[0]['c'];
+lcCheck($lcLive === 2 && $lcMadeLive === 2 && $lcHttp === [200, 200, 202, 202, 202, 202], '6 new codes of a trusted member at the SAME moment (separate processes), limit 2: exactly 2 go live before their check, 4 wait (' . json_encode($lcRaced) . '; live and waiting: ' . $lcLive . ')');
+lcSetting('link_trust_waiting_max', '20');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

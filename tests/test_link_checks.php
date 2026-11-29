@@ -162,11 +162,12 @@ assertContains("\$check['fromCache'] !== true", $lcHook, '...nor an answer from 
 // ➕ Create: a waiting code is saved "unlinked" and queued together, and returns before Go2My.Link.
 $lcApi = $lcFn('fn_api_redirects.php');
 $lcCreate = $lcBody($lcApi, 'createDynamicRedirectForOwner');
-assertTrue(strpos($lcCreate, "\$safety['deferred'] === true") < strpos($lcCreate, 'acquireDynamicCodeLimitLock(') && strpos($lcCreate, 'linkTrustMayGoLiveFirst($ownerUserId)') !== false, 'create: whether it waits is decided (trusted or not) before the lock and the row');
+assertTrue(strpos($lcCreate, "\$safety['deferred'] === true") < strpos($lcCreate, 'acquireDynamicCodeLimitLock(') && strpos($lcCreate, 'linkTrustMayGoLiveFirst(') === false, 'create: whether the check could be made is known before the lock; whether a trusted member\'s code goes live first is NOT decided there (#193 L2)');
 assertTrue(strpos($lcCreate, 'if ($waitForCheck) {') < strpos($lcCreate, 'dynamicQrCreateOnGo2MyLink('), 'create: a waiting code returns BEFORE anything is sent to Go2My.Link');
 $lcReserve = $lcBody($lcApi, 'dynamicQrReserveRow');
 $lcTx = strpos($lcReserve, 'getDB()->begin_transaction();');
-assertTrue($lcTx !== false && $lcTx < strpos($lcReserve, "VALUES (?, ?, 'unlinked'") && strpos($lcReserve, "VALUES (?, ?, 'unlinked'") < strpos($lcReserve, "linkCheckEnqueue(\$newId, \$destination, 'create', null, false, \$ownerUserId);") && strpos($lcReserve, 'linkCheckEnqueue(') < strpos($lcReserve, 'getDB()->commit();'), 'reserve: the "unlinked" row and its place in the queue are saved in ONE transaction (never a code waiting for a check nobody will make)');
+assertTrue($lcTx !== false && $lcTx < strpos($lcReserve, 'INSERT INTO `tblQRRedirects`') && strpos($lcReserve, 'INSERT INTO `tblQRRedirects`') < strpos($lcReserve, "linkCheckEnqueue(\$newId, \$destination, 'create', null, \$liveFirst, \$ownerUserId);") && strpos($lcReserve, 'linkCheckEnqueue(') < strpos($lcReserve, 'getDB()->commit();'), 'reserve: the waiting row and its place in the queue are saved in ONE transaction (never a code waiting for a check nobody will make)');
+assertTrue(strpos($lcReserve, 'linkTrustMayGoLiveFirst($ownerUserId)') !== false && strpos($lcReserve, 'dynamicQrOwnerMayActNow($ownerUserId)') < strpos($lcReserve, 'linkTrustMayGoLiveFirst($ownerUserId)'), '#193 L2: a trusted member\'s go-live-first is decided under the lock, and queued as live in the same transaction (simultaneous requests cannot pass the limit)');
 
 // ✏️ Change: an untrusted member's change waits, and nothing is sent.
 $lcApply = $lcBody($lcApi, 'dynamicQrApplyChange');

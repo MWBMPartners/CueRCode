@@ -1551,18 +1551,16 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     //    is not answering; decisions 0052, 0053, #185) the code waits for
     //    its check: kept here, NOT made on Go2My.Link - unless its owner is
     //    trusted, when it is made at once and checked as soon as it can be.
+    //    #193 L2: whether a trusted member's code goes live first is decided
+    //    UNDER the lock (step 5), with its place in the queue, so requests
+    //    at the same moment cannot pass their "live and waiting" limit.
     $safety = dynamicQrCheckDestinationSafety($destination, 'create', dynamicQrSafetyOptions($options, $ownerUserId, null));
-    $waitForCheck = false;
-    $liveFirst    = false;
+    $deferredReason = null;
     if ($safety['deferred'] === true) {
         if (!function_exists('linkTrustMayGoLiveFirst')) {
             require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
         }
-        // 👤 #193 M2: past the member's OWN daily allowance even a trusted
-        //    member's link waits (it is a limit on one account, not the
-        //    shared cap decision 0056 speaks of).
-        $liveFirst    = ($safety['reason'] !== 'member_allowance' && linkTrustMayGoLiveFirst($ownerUserId));
-        $waitForCheck = !$liveFirst;
+        $deferredReason = (string) $safety['reason'];
     } elseif ($safety['allowed'] !== true) {
         return dynamicQrOutcome(false, ['httpCode' => $safety['httpCode'], 'errorCode' => $safety['errorCode'], 'message' => $safety['message'] . ' No dynamic code was made.']);
     }
@@ -1584,7 +1582,7 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
 
     $reserved = null;
     try {
-        $reserved = dynamicQrReserveRow($ownerUserId, $destination, $waitForCheck, $styleText);
+        $reserved = dynamicQrReserveRow($ownerUserId, $destination, $deferredReason, $styleText);
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'Dynamic code could not be reserved', 'userID: ' . $ownerUserId . ' | ' . get_class($e));
@@ -1597,7 +1595,9 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     if ($reserved['ok'] !== true) {
         return $reserved;
     }
-    $row = $reserved['row'];
+    $row          = $reserved['row'];
+    $waitForCheck = ($row['syncState'] === 'unlinked');
+    $liveFirst    = ($deferredReason !== null && !$waitForCheck);
 
     // ⏳ Waiting for its check (#185): nothing is sent to Go2My.Link, so
     //    nobody can reach it; the every-minute job makes it once it passes.
@@ -1614,12 +1614,16 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     $state  = $made['state'];
     $saved  = $made['saved'];
 
-    // 🤝 #185: a trusted member's code went live before its check, so the
-    //    check waits in the queue (anything but "not made" may be live).
+    // 🤝 #185: a trusted member's code went live before its check; its
+    //    check already waits in the queue (#193 L2: queued under the lock).
+    //    A code that was not made at all needs no check.
     $checkNote = '';
-    if ($liveFirst && $state !== 'failed') {
-        linkCheckEnqueueQuietly((int) $row['redirectID'], $destination, 'create', null, true, $ownerUserId);
-        $checkNote = ' Its destination is checked for safety as soon as the check is available.';
+    if ($liveFirst) {
+        if ($state === 'failed') {
+            dynamicQrCancelLiveFirstCheck((int) $row['redirectID']);
+        } else {
+            $checkNote = ' Its destination is checked for safety as soon as the check is available.';
+        }
     }
 
     if ($result['ok'] === true && $saved) {
@@ -1741,13 +1745,19 @@ function dynamicQrCreateOnGo2MyLink(array $row, string $destination, array $safe
  *    transaction with its place in the queue, so it can never be left
  *    waiting for a check nobody will make.
  *
+ *    #193 L2: when the check could not be made ($deferredReason), whether
+ *    a TRUSTED member's code goes live first is decided here, under the
+ *    lock, and its check is queued (as already live) in the same
+ *    transaction as the row - so the "live and waiting" count every later
+ *    request reads already includes it.
+ *
  * @param int         $ownerUserId
- * @param string      $destination  Already checked and normalised
- * @param bool        $waitForCheck True = "unlinked" and queued (#185)
- * @param string|null $styleText    The checked style to keep with the row (decision 0054); null = the plain style
- * @return array Outcome; row = the new row on success
+ * @param string      $destination    Already checked and normalised
+ * @param string|null $deferredReason Why the check could not be made now (#185); null = it was checked
+ * @param string|null $styleText      The checked style to keep with the row (decision 0054); null = the plain style
+ * @return array Outcome; row = the new row on success ("unlinked" = it waits for its check)
  */
-function dynamicQrReserveRow(int $ownerUserId, string $destination, bool $waitForCheck = false, ?string $styleText = null): array
+function dynamicQrReserveRow(int $ownerUserId, string $destination, ?string $deferredReason = null, ?string $styleText = null): array
 {
     // 👤 Round-eleven review, Medium 1 (#190): the account is read AGAIN
     //    under the lock. The first check (step 1) ran before this request
@@ -1774,6 +1784,15 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, bool $waitFo
     $held = dynamicQrCountHeldCodes($ownerUserId);
     if ($held === null) {
         return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'SERVICE_UNAVAILABLE', 'message' => 'The dynamic-code service is temporarily unavailable. Please try again later.']);
+    }
+
+    // 🚦 #193 L2: wait, or (a trusted member within their limit, and not
+    //    past their own daily allowance, #193 M2) go live first.
+    $waitForCheck = false;
+    $liveFirst    = false;
+    if ($deferredReason !== null) {
+        $liveFirst    = ($deferredReason !== 'member_allowance' && linkTrustMayGoLiveFirst($ownerUserId));
+        $waitForCheck = !$liveFirst;
     }
 
     $quota = evaluateDynamicCodeQuota($held, $limit);
@@ -1805,49 +1824,42 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, bool $waitFo
         $uuid      = dynamicQrNewUuid();
         $shortCode = go2mylinkGenerateShortCode();
 
+        // 📌 The state word is one of this fixed pair (never from outside).
+        $state = 'pending';
+        if ($waitForCheck) {
+            $state = 'unlinked';
+        }
+        $queued = ($waitForCheck || $liveFirst);
+
         try {
-            if ($waitForCheck) {
+            if ($queued) {
                 getDB()->begin_transaction();
-                if ($styleText !== null) {
-                    $insert = dbQuery(
-                        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) "
-                        . "VALUES (?, ?, 'unlinked', ?, ?, 1, ?)",
-                        'ssiss',
-                        [$uuid, $shortCode, $ownerUserId, $destination, $styleText]
-                    );
-                } else {
-                    $insert = dbQuery(
-                        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
-                        . "VALUES (?, ?, 'unlinked', ?, ?, 1)",
-                        'ssis',
-                        [$uuid, $shortCode, $ownerUserId, $destination]
-                    );
-                }
-                $newId = (int) $insert->insert_id;
-                $insert->close();
-                linkCheckEnqueue($newId, $destination, 'create', null, false, $ownerUserId);
-                getDB()->commit();
+            }
+            if ($styleText !== null) {
+                $insert = dbQuery(
+                    "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) "
+                    . "VALUES (?, ?, '" . $state . "', ?, ?, 1, ?)",
+                    'ssiss',
+                    [$uuid, $shortCode, $ownerUserId, $destination, $styleText]
+                );
             } else {
-                if ($styleText !== null) {
-                    $insert = dbQuery(
-                        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) "
-                        . "VALUES (?, ?, 'pending', ?, ?, 1, ?)",
-                        'ssiss',
-                        [$uuid, $shortCode, $ownerUserId, $destination, $styleText]
-                    );
-                } else {
-                    $insert = dbQuery(
-                        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
-                        . "VALUES (?, ?, 'pending', ?, ?, 1)",
-                        'ssis',
-                        [$uuid, $shortCode, $ownerUserId, $destination]
-                    );
-                }
-                $newId = (int) $insert->insert_id;
-                $insert->close();
+                $insert = dbQuery(
+                    "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
+                    . "VALUES (?, ?, '" . $state . "', ?, ?, 1)",
+                    'ssis',
+                    [$uuid, $shortCode, $ownerUserId, $destination]
+                );
+            }
+            $newId = (int) $insert->insert_id;
+            $insert->close();
+            if ($queued) {
+                // ⏳ Waiting (not live), or #193 L2: a trusted member's code
+                //    that goes live first, counted at once as live and waiting.
+                linkCheckEnqueue($newId, $destination, 'create', null, $liveFirst, $ownerUserId);
+                getDB()->commit();
             }
         } catch (\Throwable $e) {
-            if ($waitForCheck) {
+            if ($queued) {
                 try {
                     getDB()->rollback();
                 } catch (\Throwable $rollbackError) {
@@ -1983,6 +1995,30 @@ function dynamicQrOwnerOf(array $row): ?int
     }
 
     return (int) $row['ownerUserID'];
+}
+
+/**
+ * 🚫 #193 L2: a trusted member's new code queued to go live first was not
+ *    made at all on Go2My.Link, so its waiting check is closed (nothing
+ *    went live). Never throws.
+ *
+ * @param int $redirectId
+ * @return void
+ */
+function dynamicQrCancelLiveFirstCheck(int $redirectId): void
+{
+    try {
+        $stmt = dbQuery(
+            "UPDATE `tblLinkCheckQueue` SET `status` = 'cancelled', `decidedAt` = UTC_TIMESTAMP(), `lastReason` = 'not_made' WHERE `redirectID` = ? AND `status` = 'waiting' AND `occasion` = 'create'",
+            'i',
+            [$redirectId]
+        );
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'The waiting check of a code that was not made could not be closed (it is checked anyway)', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+    }
 }
 
 /**

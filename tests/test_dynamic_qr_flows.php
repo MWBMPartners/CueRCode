@@ -443,7 +443,8 @@ $dqInOrder($dqReserve, [
     'limit'       => "limitFor('dynamic_codes'",
     'count'       => 'dynamicQrCountHeldCodes(',
     'decision'    => 'evaluateDynamicCodeQuota(',
-    'pending row' => "VALUES (?, ?, 'pending'",
+    'pending row' => "\$state = 'pending';",
+    'insert'      => 'INSERT INTO `tblQRRedirects`',
 ], 'reserve (under the lock)');
 assertFalse(str_contains($dqReserve, 'go2mylink') && !str_contains($dqReserve, 'go2mylinkGenerateShortCode('), 'reserve: Go2My.Link is never called while the lock is held');
 assertEquals(1, substr_count($dqCode, 'dynamicQrReserveRow(') - substr_count($dqCode, 'function dynamicQrReserveRow('), 'the reserve step has one caller: the create flow, inside the lock');

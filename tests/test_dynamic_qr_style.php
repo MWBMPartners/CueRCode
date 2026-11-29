@@ -176,7 +176,8 @@ assertEquals(null, dynamicQrStyleForExport(str_repeat('x', CUERCODE_DYNAMIC_STYL
 $dsApi = $dsRead('_functions/fn_api_redirects.php');
 $dsReserve = substr($dsApi, (int) strpos($dsApi, 'function dynamicQrReserveRow('));
 $dsReserve = substr($dsReserve, 0, (int) strpos($dsReserve, "\n}\n"));
-assertEquals(2, substr_count($dsReserve, '`styleJSON`'), 'the style is saved with the new row (both kinds: made now, and waiting for its check)');
+assertEquals(1, substr_count($dsReserve, '`styleJSON`'), 'the style is saved with the new row by the one insert used for both kinds (made now, and waiting for its check; #193 L2 joined the two)');
+assertContains("VALUES (?, ?, '\" . \$state . \"', ?, ?, 1, ?)", $dsReserve, '...whose state is "pending" or "unlinked"');
 $dsMember = $dsRead('_functions/fn_dynamic_qr_member.php');
 $dsDraw = substr($dsMember, (int) strpos($dsMember, 'function dynamicQrDrawPictureForOwner('));
 $dsDraw = substr($dsDraw, 0, (int) strpos($dsDraw, "\n}\n"));
