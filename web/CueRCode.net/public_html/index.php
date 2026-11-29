@@ -1101,16 +1101,24 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <label for="opt-pdf-layout" class="form-label fw-semibold">
                                             <i class="fa-solid fa-braille me-1" aria-hidden="true"></i> PDF Print Layout
                                         </label>
+                                        <?php /* 📱 #195: short option names, so the chosen one fits the box on
+                                             a 320 px phone screen (the long ones ran past its edge); what
+                                            each layout holds is said in the list below. */ ?>
                                         <select class="form-select" id="opt-pdf-layout" name="pdf_layout" aria-describedby="pdf-layout-help">
-                                            <option value="standard" selected>Standard - the QR code as previewed</option>
-                                            <option value="accessible_caption">Accessible caption - large-print + Braille caption line</option>
-                                            <option value="tactile">Tactile frame - accessible caption + locator-frame overlay page</option>
-                                            <option value="avery_5160">Avery 5160 label sheet (US Letter, 3&times;10)</option>
-                                            <option value="avery_l7160">Avery L7160 label sheet (A4, 3&times;7)</option>
+                                            <option value="standard" selected>Standard (as previewed)</option>
+                                            <option value="accessible_caption">Accessible caption</option>
+                                            <option value="tactile">Tactile frame</option>
+                                            <option value="avery_5160">Avery 5160 (US Letter)</option>
+                                            <option value="avery_l7160">Avery L7160 (A4)</option>
                                         </select>
-                                        <small class="text-body-secondary mt-1 d-block" id="pdf-layout-help">
+                                        <div class="text-body-secondary small mt-1" id="pdf-layout-help">
+                                            <ul class="ps-3 mb-1">
+                                                <li><strong>Standard</strong>: the QR code as previewed, with your colours, shapes, logo and frame.</li>
+                                                <li><strong>Accessible caption</strong>: the code, a large-print caption and a Braille caption line.</li>
+                                                <li><strong>Tactile frame</strong>: the accessible caption page, plus a page with a locator frame to emboss or raise over the code.</li>
+                                                <li><strong>Avery 5160</strong> (US Letter, 3&times;10 labels) and <strong>Avery L7160</strong> (A4, 3&times;7 labels): a label sheet.</li>
+                                            </ul>
                                             <?php /* 🗣️ #195 M3: say plainly what the print layouts leave out. */ ?>
-                                            The Standard PDF looks like the preview, with your colours, shapes, logo and frame.
                                             <?php if (defined('CUERCODE_QR_PRINT_LAYOUT_NOTE')) { echo htmlspecialchars(CUERCODE_QR_PRINT_LAYOUT_NOTE, ENT_QUOTES, 'UTF-8'); } ?>
                                             Braille dots are Grade-1 (uncontracted) and geometrically drawn (not a
                                             Unicode font). Avery layouts fill one label on a full printable sheet
@@ -1118,7 +1126,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                             <code>pdf_layout</code> to fill a whole sheet from multiple codes. See the
                                             <a href="/accessibility/">accessible/tactile printing guide</a> for
                                             best-practice sizing, placement and embossing workflow.
-                                        </small>
+                                        </div>
                                     </div>
 
                                     <?php /* Output Size */ ?>

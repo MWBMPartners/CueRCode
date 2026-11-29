@@ -374,3 +374,20 @@ $r13StyleAt = strpos($r13GenerateDyn, 'dynamicQrStyleCheck(');
 assertTrue($r13OffAt !== false && $r13StyleAt !== false && $r13OffAt < $r13StyleAt, 'I3: "dynamic codes are not available" (503) is answered before any style problem');
 $r13Monitor = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_monitor.php');
 assertFalse(str_contains($r13Monitor, '$intro =['), 'I4: no "=[" spacing slip in the monitoring email\'s code');
+
+// ==============================================================================
+// 📱 The PDF print layout choice fits a 320-pixel phone screen
+// ==============================================================================
+$r13LayoutSelect = '';
+if (preg_match('#<select class="form-select" id="opt-pdf-layout"[^>]*>(.*?)</select>#s', $r13Index, $r13LayoutMatch) === 1) {
+    $r13LayoutSelect = $r13LayoutMatch[1];
+}
+preg_match_all('#<option value="([a-z0-9_]+)"[^>]*>([^<]*)</option>#', $r13LayoutSelect, $r13LayoutOptions, PREG_SET_ORDER);
+assertEquals(['standard', 'accessible_caption', 'tactile', 'avery_5160', 'avery_l7160'], array_column($r13LayoutOptions, 1), 'the five PDF print layouts are offered');
+foreach ($r13LayoutOptions as $r13LayoutOption) {
+    // 📏 Measured in WebKit and Edge at 320 px: 212 px of room in the box;
+    //    the widest of these 23 characters takes 177 px (the old ones, up to
+    //    63 characters, took 457 px and ran past the box's edge).
+    assertTrue(mb_strlen(html_entity_decode($r13LayoutOption[2])) <= 24, 'the "' . $r13LayoutOption[2] . '" choice is short enough to fit the box on a 320-pixel screen');
+}
+assertContains('id="pdf-layout-help"', $r13Index, 'what each layout holds is listed under the box');
