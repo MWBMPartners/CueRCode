@@ -51,6 +51,8 @@
  *   T  #193 L2: a trusted member's "live and waiting" limit holds when their
  *      new codes arrive at the same moment (separate processes)
  *   V  #193 L3: a never-made code suspended then lifted waits for its check again
+ *   W  #193 I1, I2: a lift's waiting check is nobody's failed link; a waiting
+ *      change dropped for a suspended account is told to the member
  *   U  decision 0059: one undo a code a day; the third undo within 30 days
  *      starts a 7-day cooling-off (switch-off, suspension, lift and deletion
  *      still act; a Global Admin can end it early); a queued undo counts;
@@ -1376,6 +1378,41 @@ foreach (['deferred' => 10, 'checked' => 0] as $lcCase => $lcUsedAtLift) {
     linkCheckProcessQueue(lcOptions());
     lcCheck(lcCode($lcV)['syncState'] === 'active' && lcRemote(lcCode($lcV)) === 'https://example.com/v-never-' . $lcCase, $lcCase . ': the queue job then makes it (it no longer sits "unlinked" for ever, counted against the limit)');
 }
+
+// ==============================================================================
+// W. Round twelve, Info 1 and Info 2 (#193): a harmful answer to a lift's
+//    waiting check is never recorded against the admin; a waiting change
+//    dropped because the member's account is suspended is told to them
+// ==============================================================================
+echo PHP_EOL . 'W. A lift\'s check is not the admin\'s failed link; a dropped change is told (#193 I1, I2)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcExec('DELETE FROM `tblLinkSafetyHits`');
+$lcWes = lcUser('wes');
+lcSetUsage(0, 0);
+$lcW1 = (int) createDynamicRedirectForOwner($lcWes, 'https://lift-bad.example/w', lcOptions())['row']['redirectID'];
+dynamicQrSuspend($lcW1, ['type' => 'admin', 'admin' => $lcAdminRow], 'Admin test: suspended, to be lifted', lcOptions(['notify' => false]));
+lcSetUsage(10, 0);
+dynamicQrRestore($lcW1, $lcAdminRow, 'Test: lifted while the check cannot be made', lcOptions(['seenReportID' => 0]));
+$GLOBALS['lcRisk']['listed'] = ['https://lift-bad.example/w'];
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions());
+$GLOBALS['lcRisk']['listed'] = [];
+$lcHitsW = lcRows('SELECT `userID`, `redirectID` FROM `tblLinkSafetyHits` WHERE `destinationURL` = ?', 's', ['https://lift-bad.example/w']);
+lcCheck(lcCode($lcW1)['suspendedAt'] !== null && count($lcHitsW) === 1 && $lcHitsW[0]['userID'] === null && (int) $lcHitsW[0]['redirectID'] === $lcW1, 'the lift\'s waiting check finds it harmful: suspended again, and the record names the code but NOT the admin who lifted it');
+lcCheck(linkTrustFailureCount($lcAdmin, 30, null) === 0 && linkTrustFailureCount($lcWes, 30, null) === 0, '...so it counts as nobody\'s failed link (not the admin\'s, and not the owner\'s: decision 0055 item 4)');
+lcSetUsage(0, 0);
+$lcW2 = (int) createDynamicRedirectForOwner($lcWes, 'https://example.com/w-live', lcOptions())['row']['redirectID'];
+lcSetUsage(10, 0);
+dynamicQrChangeForOwner($lcWes, (string) lcCode($lcW2)['redirectUUID'], ['destination_url' => 'https://example.com/w-waiting'], lcOptions());
+$lcW3 = (int) createDynamicRedirectForOwner($lcWes, 'https://example.com/w-new', lcOptions())['row']['redirectID'];
+lcExec("UPDATE `tblUsers` SET `status` = 'suspended' WHERE `userID` = ?", 'i', [$lcWes]);
+$lcBefore = lcLastEmailId();
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions());
+$lcWesMail = implode(' ', array_column(lcEmails('lc-wes@lc.cuercode.invalid', $lcBefore), 'paramsJSON'));
+lcCheck(lcQueue($lcW2)[0]['status'] === 'cancelled' && lcRemote(lcCode($lcW2)) === 'https://example.com/w-live' && lcCode($lcW3)['syncState'] === 'failed', 'the member\'s account is suspended: the waiting change is dropped (the code is as it was) and the waiting new code is not made (it stops counting)');
+lcCheck(str_contains($lcWesMail, 'w-waiting') && str_contains($lcWesMail, 'w-new') && str_contains($lcWesMail, 'your account cannot change dynamic codes'), '...and the member is told about each, in plain words');
+lcExec("UPDATE `tblUsers` SET `status` = 'active' WHERE `userID` = ?", 'i', [$lcWes]);
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

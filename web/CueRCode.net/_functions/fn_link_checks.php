@@ -1589,8 +1589,19 @@ function linkCheckProcessEntry(array $entry, #[\SensitiveParameter] array $safet
     // 🚫 A waiting link of a suspended code, or of a deleted account, is
     //    never applied (suspension and deletion close them too; this is the
     //    second line).
-    if (!$wentLive && (dynamicQrRowIsSuspended($row) || !dynamicQrAccountMayChangeCodes(dynamicQrLoadAccount((int) dynamicQrOwnerOf($row))))) {
+    if (!$wentLive && dynamicQrRowIsSuspended($row)) {
         linkCheckCloseEntry($queueId, 'cancelled', 'not_changeable');
+        return $answer('cancelled');
+    }
+    if (!$wentLive && !dynamicQrAccountMayChangeCodes(dynamicQrLoadAccount((int) dynamicQrOwnerOf($row)))) {
+        // 🗣️ Round-twelve review, Info 2 (#193): the member's account cannot
+        //    change codes now (suspended, or its email no longer confirmed):
+        //    the waiting change is dropped and the member TOLD (a deleted
+        //    account has no address, so nobody is emailed); a waiting new
+        //    code is marked "not made", so it stops counting.
+        if (linkCheckCloseEntry($queueId, 'cancelled', 'not_changeable')) {
+            linkCheckDropForAccount($row, $occasion, $destination);
+        }
         return $answer('cancelled');
     }
 
@@ -1614,7 +1625,11 @@ function linkCheckProcessEntry(array $entry, #[\SensitiveParameter] array $safet
     } else {
         $safetyOptions = $safetyBase;
         $safetyOptions['redirectID'] = $redirectId;
-        if ($requestedBy !== null) {
+        // 🧑‍💼 Round-twelve review, Info 1 (#193): an admin's lift is never
+        //    recorded as anybody's failed link - not the admin's who asked
+        //    for it, nor the owner's (decision 0055 item 4): the record
+        //    names only the code.
+        if ($requestedBy !== null && $occasion !== 'restore') {
             $safetyOptions['userID'] = $requestedBy;
             // 👤 #193 M2: a member's link still waiting (not live) counts
             //    against their own daily allowance; one already live is
@@ -1837,6 +1852,47 @@ function linkCheckApplyWaitingCreate(array $row, string $destination, array $saf
     // ✅ Made, held, or not known yet (the tidy step settles a lost answer):
     //    either way the check is done and the code no longer waits for it.
     return ['ok' => true, 'retry' => false, 'reason' => ''];
+}
+
+/**
+ * 🗣️ #193 Info 2: a waiting change or new code is dropped because its
+ *    owner's account cannot change dynamic codes now. A waiting NEW code is
+ *    marked "not made" (it never worked and stops counting towards the
+ *    limit); the owner is told in plain words (nobody, for a deleted
+ *    account: dynamicQrAccountEmail() gives no address then).
+ *
+ * @param array<string, mixed> $row
+ * @param string               $occasion
+ * @param string               $destination
+ * @return void
+ */
+function linkCheckDropForAccount(array $row, string $occasion, string $destination): void
+{
+    $why = 'your account cannot change dynamic codes just now (it is suspended, or its email address is not confirmed).';
+    if ($occasion === 'create') {
+        try {
+            $failed = dbQuery(
+                "UPDATE `tblQRRedirects` SET `syncState` = 'failed', `lastSyncError` = 'account_not_able', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked'",
+                'i',
+                [(int) $row['redirectID']]
+            );
+            $failed->close();
+        } catch (\Throwable $e) {
+            if (function_exists('logError')) {
+                logError('error', 'A dropped waiting code could not be marked "not made"', 'redirectID: ' . (int) $row['redirectID'] . ' | ' . get_class($e));
+            }
+        }
+        linkCheckTellOwner($row, 'Your CueRCode dynamic QR code was not made', [
+            'Your new dynamic code for ' . dynamicQrDefangUrl($destination) . ' was waiting for its safety check, and it was not made, because ' . $why,
+            'It does not count towards your limit. If you think this is a mistake, contact us.',
+        ]);
+        return;
+    }
+
+    linkCheckTellOwner($row, 'Your CueRCode dynamic QR code change was not made', [
+        'Your waiting change of a dynamic code to ' . dynamicQrDefangUrl($destination) . ' was not made, because ' . $why,
+        'Your code is as it was: it still sends people to its earlier destination (or stays switched off). If you think this is a mistake, contact us.',
+    ]);
 }
 
 /**
