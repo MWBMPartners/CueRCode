@@ -1731,7 +1731,14 @@ function linkCheckProcessEntry(array $entry, #[\SensitiveParameter] array $safet
     if ($entry['requestedByUserID'] !== null) {
         $requestedBy = (int) $entry['requestedByUserID'];
     }
-    if ((int) $entry['safeRecently'] === 1 && !$wentLive) {
+    // 🚩 Decision 0056 ("never leave a known-harmful address live"): the
+    //    "safe a moment ago" answer is used only while the address is not on
+    //    record as harmful since; otherwise it is checked again (the record
+    //    answers at once, with no check spent).
+    if (!function_exists('urlReputationCachedHit')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_url_reputation.php';
+    }
+    if ((int) $entry['safeRecently'] === 1 && !$wentLive && urlReputationCachedHit($destination) === null) {
         $safety = ['allowed' => true, 'deferred' => false, 'verdict' => 'safe', 'reason' => '', 'provider' => '', 'threatTypes' => [], 'httpCode' => 200, 'errorCode' => '', 'message' => ''];
     } else {
         $safetyOptions = $safetyBase;

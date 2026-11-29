@@ -1550,6 +1550,20 @@ linkCheckProcessQueue(lcOptions());
 lcCheck(lcCode($lcY5)['suspendedAt'] === null && (int) lcRows('SELECT COUNT(*) AS `c` FROM `tblLinkReviewFlags`')[0]['c'] === $lcFlagsBefore && str_contains(implode(' ', array_column(lcEmails('abuse@cuercode.net', $lcBefore), 'paramsJSON')), 'administrator\'s lift'), 'an address put live by an admin\'s LIFT, already replaced by the owner, is found harmful: not suspended, the member not flagged (not their link), the administrators told');
 $GLOBALS['lcRisk']['listed'] = [];
 
+// 6️⃣ A waiting change that said "safe" a moment ago (but could not be made
+//    yet) is not applied once its address is on record as harmful.
+$lcY6 = (int) createDynamicRedirectForOwner($lcYan, 'https://example.com/y6-old', lcOptions(['linkSafety' => ['budget' => static function (string $a, string $o, string $d): string {
+    return '2026-01-01';
+}]]))['row']['redirectID'];
+lcSetting('link_trust_waiting_max', '1');
+lcExec("INSERT INTO `tblLinkCheckQueue` (`redirectID`, `destinationURL`, `occasion`, `wentLive`, `requestedByUserID`, `status`, `safeAt`) VALUES (?, 'https://y6-bad.example/now-listed', 'change', 0, ?, 'waiting', UTC_TIMESTAMP())", 'ii', [$lcY6, $lcYan]);
+lcSetting('link_trust_waiting_max', '20');
+urlReputationRecordHit('https://y6-bad.example/now-listed', ['provider' => 'webrisk', 'threatTypes' => ['MALWARE'], 'expiresAt' => time() + 600], 'recheck', null, null);
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions());
+$lcY6Queue = lcQueue($lcY6);
+lcCheck(lcRemote(lcCode($lcY6)) === 'https://example.com/y6-old' && $lcY6Queue[count($lcY6Queue) - 1]['status'] === 'unsafe', 'a waiting change that said "safe" a moment ago is NOT applied once its address is on record as harmful: refused');
+
 // 🖥️ The screens, and the review.
 $lcYanToken = bin2hex(random_bytes(32));
 lcExec('INSERT INTO `tblUserSessions` (`sessionID`, `userID`, `expiresAt`) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))', 'si', [$lcYanToken, $lcYan]);
