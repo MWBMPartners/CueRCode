@@ -18,7 +18,8 @@
  *       (decision 0046);
  *     - SUSPEND a code by its short code, with a written reason;
  *     - LIFT a suspension, with a written reason (dynamicQrRestore(): the
- *       destination is checked again first, and Go2My.Link is changed first).
+ *       destination is checked again first, and Go2My.Link is changed first;
+ *       only the reports this page showed are dismissed, #183 Medium 2).
  *   Every change needs a fresh password confirmation and is written to the
  *   admin change log. The owner of a code can never lift a suspension.
  *   A destination is only ever shown as text here, never as a link.
@@ -96,10 +97,16 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
         if (isset($_POST['redirect']) && is_string($_POST['redirect']) && preg_match('/^[1-9][0-9]{0,18}$/D', $_POST['redirect']) === 1) {
             $abuseRedirect = (int) $_POST['redirect'];
         }
+        // 👀 #183 Medium 2: the newest report this screen showed for the code;
+        //    reports after it stay open. Missing or odd: none is dismissed.
+        $abuseSeen = 0;
+        if (isset($_POST['seen_report']) && is_string($_POST['seen_report']) && preg_match('/^(?:0|[1-9][0-9]{0,18})$/D', $_POST['seen_report']) === 1) {
+            $abuseSeen = (int) $_POST['seen_report'];
+        }
         if ($abuseRedirect === 0) {
             $abuseMessages[] = ['type' => 'danger', 'text' => 'That code was not recognised, so nothing was changed.'];
         } else {
-            $abuseDone = dynamicQrRestore($abuseRedirect, $adminUser, $abuseReason);
+            $abuseDone = dynamicQrRestore($abuseRedirect, $adminUser, $abuseReason, ['seenReportID' => $abuseSeen]);
             if ($abuseDone['ok'] === true) {
                 adminReauthTouch($adminUser);
                 adminFlashAdd('success', $abuseDone['message']);
@@ -131,7 +138,7 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
 // ==============================================================================
 // 📥 What the page shows
 // ==============================================================================
-$abuseReady = (adminTableExists('tblAbuseReports') && dynamicQrUpgrade0008Ready());
+$abuseReady = (adminTableExists('tblAbuseReports') && dynamicQrUpgrade0008Ready() && dynamicQrUpgrade0009Ready());
 $abuseOpen      = [];
 $abuseDealt     = [];
 $abuseSuspended = [];
@@ -346,6 +353,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <?php echo csrfField(); ?>
                                         <input type="hidden" name="abuse_action" value="restore">
                                         <input type="hidden" name="redirect" value="<?php echo (int) $abuseRow['redirectID']; ?>">
+                                        <input type="hidden" name="seen_report" value="<?php echo (int) $abuseRow['lastReportID']; ?>">
                                         <div class="mb-2">
                                             <label class="form-label small mb-1" for="abuse-restore-<?php echo (int) $abuseRow['redirectID']; ?>">Reason for lifting the suspension (required)</label>
                                             <input class="form-control form-control-sm" type="text" id="abuse-restore-<?php echo (int) $abuseRow['redirectID']; ?>" name="reason" maxlength="500" required>
@@ -353,7 +361,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <button type="submit" class="btn btn-outline-primary btn-sm">
                                             <i class="fa-solid fa-rotate-left me-1" aria-hidden="true"></i> Lift this suspension
                                         </button>
-                                        <p class="form-text mb-0">The destination is checked with the link-safety service again first. The code's open reports are dismissed.</p>
+                                        <p class="form-text mb-0">The destination is checked with the link-safety service again first. The code's open reports shown on this page are dismissed, and no report up to now counts towards an automatic suspension again. Reports that arrive after this page was shown stay open.</p>
                                     </form>
                                     <?php } ?>
                                 </li>

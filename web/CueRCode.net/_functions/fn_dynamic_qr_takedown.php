@@ -650,15 +650,23 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
  *      3. Go2My.Link FIRST (confirmed by its answer or a look-up): not
  *         confirmed = refused, the code stays suspended;
  *      4. then here, in one transaction with the admin change log row: the
- *         suspension is cleared and the code's open reports are dismissed
- *         (their handled date set, decision 0046), so they never count again.
- *         If that fails, the takedown is sent to Go2My.Link again.
+ *         suspension is cleared, the code's open reports UP TO THE ONE THE
+ *         ADMIN SAW are dismissed (their handled date set, decision 0046),
+ *         and no report up to it counts again, whatever its status
+ *         (reportsCountAfterID, upgrade 0009; eighth-round review Medium 1,
+ *         #183). If that fails, the takedown is sent to Go2My.Link again.
+ *      5. the code's reports are counted again (abuseReportEvaluate()):
+ *         reports that arrived while the lift was being made stay open and
+ *         unread, and if they are enough the code is suspended again at
+ *         once (Medium 2).
  *    The owner and the abuse mailbox are told.
  *
  * @param int                  $redirectId
  * @param array<string, mixed> $admin   From requireGlobalAdminPage()
  * @param string               $reason  Written by the admin (one line, up to 500 characters)
- * @param array<string, mixed> $options 'go2mylink' and 'linkSafety' (tests)
+ * @param array<string, mixed> $options 'seenReportID' (the newest report about the code the admin's
+ *                                      screen showed; reports after it are left open), and
+ *                                      'go2mylink' and 'linkSafety' (tests)
  * @return array{ok: bool, outcome: string, message: string}
  *         outcome: restored | not_suspended | refused | unsafe | busy | failed
  */
@@ -668,7 +676,7 @@ function dynamicQrRestore(int $redirectId, array $admin, string $reason, #[\Sens
         return ['ok' => $ok, 'outcome' => $outcome, 'message' => $message];
     };
 
-    if (!function_exists('dbQuery') || !dynamicQrUpgrade0008Ready() || !adminTableExists('tblAdminAuditLog')) {
+    if (!function_exists('dbQuery') || !dynamicQrUpgrade0008Ready() || !dynamicQrUpgrade0009Ready() || !adminTableExists('tblAdminAuditLog')) {
         return $answer(false, 'failed', 'Database upgrades are waiting, so the suspension cannot be lifted yet.');
     }
 
@@ -693,13 +701,25 @@ function dynamicQrRestore(int $redirectId, array $admin, string $reason, #[\Sens
         return $answer(false, 'not_suspended', 'That dynamic code is not suspended, so nothing was changed.');
     }
 
+    // 👀 #183 Medium 2: the newest report the lift covers, taken BEFORE
+    //    anything is sent: the one the admin's screen showed, never later
+    //    than the newest there is now. A report that arrives after this
+    //    stays open, and still counts.
+    $reportsUpTo = dynamicQrLatestReportId($redirectId);
+    if ($reportsUpTo === null) {
+        return $answer(false, 'failed', 'The code\'s reports could not be read, so the suspension was not lifted. Please try again.');
+    }
+    if (isset($options['seenReportID']) && is_int($options['seenReportID']) && $options['seenReportID'] >= 0) {
+        $reportsUpTo = min($reportsUpTo, $options['seenReportID']);
+    }
+
     $ownerId = dynamicQrOwnerOf($row);
     if ($ownerId !== null && !acquireDynamicCodeLimitLock($ownerId)) {
         return $answer(false, 'busy', 'The code\'s owner has a change on its way just now. Please try again in a moment; nothing was changed.');
     }
 
     try {
-        $outcome = dynamicQrRestoreLocked($redirectId, $admin, $adminUserId, $reason, $options);
+        $outcome = dynamicQrRestoreLocked($redirectId, $admin, $adminUserId, $reason, $reportsUpTo, $options);
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'A suspension could not be lifted', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
@@ -725,9 +745,46 @@ function dynamicQrRestore(int $redirectId, array $admin, string $reason, #[\Sens
                 'Their reason: ' . $reason,
             ]);
         }
+
+        // 🧮 5. Reports sent while the lift was on its way still count.
+        if (!function_exists('abuseReportEvaluate')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
+        }
+        $again = abuseReportEvaluate($redirectId, true, abuseReportSettings(), $options);
+        if ($again['suspended'] === true) {
+            $outcome['message'] .= ' Reports sent while it was being lifted have suspended it again; they are open on this page.';
+        }
     }
 
     return $outcome;
+}
+
+/**
+ * 🔢 The newest report number about a code (0 when it has none), or null when
+ *    the reports cannot be read.
+ *
+ * @param int $redirectId
+ * @return int|null
+ */
+function dynamicQrLatestReportId(int $redirectId): ?int
+{
+    if (!adminTableExists('tblAbuseReports')) {
+        return 0;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT COALESCE(MAX(`reportID`), 0) AS `latest` FROM `tblAbuseReports` WHERE `redirectID` = ?', 'i', [$redirectId]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return (int) $row['latest'];
 }
 
 /**
@@ -737,10 +794,11 @@ function dynamicQrRestore(int $redirectId, array $admin, string $reason, #[\Sens
  * @param array<string, mixed> $admin
  * @param int                  $adminUserId
  * @param string               $reason
+ * @param int                  $reportsUpTo The newest report the lift covers (dynamicQrRestore())
  * @param array<string, mixed> $options
  * @return array{ok: bool, outcome: string, message: string}
  */
-function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId, string $reason, #[\SensitiveParameter] array $options): array
+function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId, string $reason, int $reportsUpTo, #[\SensitiveParameter] array $options): array
 {
     $row = dynamicQrLoadTakedownRow($redirectId);
     if ($row === null || !dynamicQrRowIsSuspended($row)) {
@@ -802,20 +860,24 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
         if (in_array($row['disabledReason'], ['abuse', 'admin'], true)) {
             $clearDisabled = ', `disabledReason` = NULL';
         }
+        // 🧮 #183 Medium 1: no report up to $reportsUpTo counts again,
+        //    whatever its status (an earlier lift's number is never lowered).
         $update = dbQuery(
-            'UPDATE `tblQRRedirects` SET `suspendedAt` = NULL, `suspendedByUserID` = NULL, `suspensionNote` = NULL, `suspensionAppliedAt` = NULL, `lastSyncError` = NULL' . $clearDisabled . ' '
+            'UPDATE `tblQRRedirects` SET `suspendedAt` = NULL, `suspendedByUserID` = NULL, `suspensionNote` = NULL, `suspensionAppliedAt` = NULL, `suspensionTriedAt` = NULL, `lastSyncError` = NULL, '
+            . '`reportsCountAfterID` = GREATEST(COALESCE(`reportsCountAfterID`, 0), ?)' . $clearDisabled . ' '
             . 'WHERE `redirectID` = ? AND (`suspendedAt` IS NOT NULL OR `disabledReason` IN (\'abuse\', \'admin\'))',
-            'i',
-            [$redirectId]
+            'ii',
+            [$reportsUpTo, $redirectId]
         );
         $changed = ($update->affected_rows === 1);
         $update->close();
 
+        // 👀 #183 Medium 2: only the open reports up to the one the admin saw.
         if ($changed && adminTableExists('tblAbuseReports')) {
             $reports = dbQuery(
-                "UPDATE `tblAbuseReports` SET `status` = 'dismissed', `handledByUserID` = ?, `handledAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `status` IN ('new', 'reviewing')",
-                'ii',
-                [$adminUserId, $redirectId]
+                "UPDATE `tblAbuseReports` SET `status` = 'dismissed', `handledByUserID` = ?, `handledAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `reportID` <= ? AND `status` IN ('new', 'reviewing')",
+                'iii',
+                [$adminUserId, $redirectId, $reportsUpTo]
             );
             $reports->close();
         }

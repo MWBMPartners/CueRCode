@@ -789,6 +789,64 @@ daCheck($daOut['ok'], 'the owner can change it again');
 $daI2 = $daReport('2001:db8:8:1::1', true);
 daCheck(!$daI2['suspended'] && daCode($daCodeG)['suspendedAt'] === null, 'a new report after the lift does not re-suspend it: the dismissed reports never count again');
 
+// 🧮 #183 Medium 1: reports an admin marked "dealt with" before lifting never
+//    count again either, so ONE repeat report cannot undo the lift.
+$daReportOn = static function (string $daCode, string $daIp): array {
+    return abuseReportSubmit(['code' => $daCode, 'category' => 'phishing', 'details' => 'Repeat test.', 'email' => ''], ['ip' => $daIp, 'counted' => true]);
+};
+$daOutM1  = createDynamicRedirectForOwner($daCarol, 'https://example.com/carol-m1', daOptions());
+$daCodeM1 = (int) $daOutM1['row']['redirectID'];
+$daShortM1 = (string) daCode($daCodeM1)['shortCode'];
+$daM1Reports = [];
+foreach (['198.51.100.21', '203.0.113.21', '2001:db8:21:1::1'] as $daM1Ip) {
+    $daM1Reports[] = $daReportOn($daShortM1, $daM1Ip);
+}
+daCheck($daM1Reports[2]['suspended'] === true, 'setup: three counted reports from three networks suspend the code');
+foreach ($daM1Reports as $daM1Report) {
+    abuseReportSetStatus($daAdminRow, (int) $daM1Report['reportID'], 'actioned');
+}
+dynamicQrApplyPendingSuspensions(daOptions());
+$daI = dynamicQrRestore($daCodeM1, $daAdminRow, 'Checked: the reports were wrong', daOptions());
+daCheck($daI['ok'] && daCode($daCodeM1)['suspendedAt'] === null, 'the admin marks the three reports "dealt with" and lifts the suspension');
+$daRepeat = $daReportOn($daShortM1, '198.51.100.21');
+daCheck(!$daRepeat['suspended'] && daCode($daCodeM1)['suspendedAt'] === null, '#183 Medium 1: ONE repeat report from the first reporter does NOT suspend it again (the reports before the lift never count again)');
+$daM1Statuses = daRows('SELECT `status` FROM `tblAbuseReports` WHERE `reportID` IN (?, ?, ?) ORDER BY `reportID`', 'iii', array_map(static function (array $daR): int {
+    return (int) $daR['reportID'];
+}, $daM1Reports));
+daCheck(array_column($daM1Statuses, 'status') === ['actioned', 'actioned', 'actioned'], '...and the admin\'s "dealt with" stays as the admin set it');
+// 🔁 The same after an admin's own suspension (which marks the reports "dealt with" itself).
+dynamicQrSuspend($daCodeM1, ['type' => 'admin', 'admin' => $daAdminRow], 'Admin test: suspended by hand', daOptions(['notify' => false]));
+dynamicQrApplyPendingSuspensions(daOptions());
+dynamicQrRestore($daCodeM1, $daAdminRow, 'Checked again: fine', daOptions());
+$daRepeat = $daReportOn($daShortM1, '203.0.113.21');
+daCheck(!$daRepeat['suspended'] && daCode($daCodeM1)['suspendedAt'] === null, '#183 Medium 1: after an admin suspension and lift, one repeat report does not suspend it again');
+foreach (['198.51.100.22', '2001:db8:22:1::1'] as $daM1Ip) {
+    $daRepeat = $daReportOn($daShortM1, $daM1Ip);
+}
+daCheck($daRepeat['suspended'] && daCode($daCodeM1)['suspendedAt'] !== null, '...but three NEW counted reports after the lift (people, networks) still suspend it (decision 0034 still works)');
+
+// 🏃 #183 Medium 2: reports that arrive while the lift is on its way to
+//    Go2My.Link stay open and unread, and still count once the lift is done.
+dynamicQrApplyPendingSuspensions(daOptions());
+$daDuring = [];
+$GLOBALS['daGo2']['onPut'] = static function () use ($daShortM1, $daReportOn, &$daDuring): void {
+    foreach (['198.51.100.23', '203.0.113.23', '2001:db8:23:1::1'] as $daDuringIp) {
+        $daDuring[] = (int) $daReportOn($daShortM1, $daDuringIp)['reportID'];
+    }
+};
+$daI = dynamicQrRestore($daCodeM1, $daAdminRow, 'Checked: lifting while reports arrive', daOptions());
+$daDuringRows = daRows('SELECT `status`, `handledByUserID` FROM `tblAbuseReports` WHERE `reportID` IN (?, ?, ?)', 'iii', $daDuring);
+daCheck($daI['ok'] && count($daDuringRows) === 3 && array_unique(array_column($daDuringRows, 'status')) === ['new'] && array_unique(array_column($daDuringRows, 'handledByUserID')) === [null], '#183 Medium 2: the three reports sent DURING the lift stay "new", never dismissed under the admin\'s name');
+daCheck(daCode($daCodeM1)['suspendedAt'] !== null, '...and, being enough to suspend it, the code is suspended again as soon as the lift is done');
+// 👀 The lift dismisses only what the admin saw: a report sent after the
+//    page was shown (a higher number than the screen sent) stays open.
+dynamicQrApplyPendingSuspensions(daOptions());
+$daSeen = (int) daRows('SELECT MAX(`reportID`) AS `m` FROM `tblAbuseReports` WHERE `redirectID` = ?', 'i', [$daCodeM1])[0]['m'];
+$daLate = abuseReportSubmit(['code' => $daShortM1, 'category' => 'scam', 'details' => 'Sent after the page was shown.', 'email' => ''], ['ip' => '192.0.2.24', 'counted' => false]);
+$daI = dynamicQrRestore($daCodeM1, $daAdminRow, 'Checked: the earlier ones were wrong', daOptions(['seenReportID' => $daSeen]));
+$daLateRow = daRows('SELECT `status` FROM `tblAbuseReports` WHERE `reportID` = ?', 'i', [(int) $daLate['reportID']])[0];
+daCheck($daI['ok'] && $daLateRow['status'] === 'new' && (int) daRows("SELECT COUNT(*) AS `c` FROM `tblAbuseReports` WHERE `redirectID` = ? AND `reportID` <= ? AND `status` IN ('new', 'reviewing')", 'ii', [$daCodeM1, $daSeen])[0]['c'] === 0, '#183 Medium 2: the lift dismisses the reports up to the one the admin saw; one sent after the page was shown stays open');
+
 // ==============================================================================
 // J. The real pages
 // ==============================================================================
@@ -864,6 +922,8 @@ $daPage = $daRender($daAdminReq);
 daCheck($daPage['exit'] === 0 && $daPage['err'] === '' && substr_count($daPage['html'], '<h1') === 1 && str_contains($daPage['html'], 'Reports still open') && str_contains($daPage['html'], 'Suspended codes'), '/admin/abuse/ renders for a Global Admin' . substr($daPage['err'], 0, 300));
 daCheck(str_contains($daPage['html'], 'Fake shop.') && str_contains($daPage['html'], '<code>https://example.com/carol-j</code>') && !str_contains($daPage['html'], 'href="https://example.com'), '...the reports with what was written, and destinations as text, never links');
 daCheck(!str_contains($daPage['html'], '<script>') && preg_match('/\son[a-z]+="/', $daPage['html']) === 0, '...no inline script or handler');
+$daLastJ = (int) daRows('SELECT COALESCE(MAX(`reportID`), 0) AS `m` FROM `tblAbuseReports` WHERE `redirectID` = ?', 'i', [(int) $daRowJ['redirectID']])[0]['m'];
+daCheck($daLastJ > 0 && str_contains($daPage['html'], 'name="seen_report" value="' . $daLastJ . '"'), '#183 Medium 2: each lift form sends the newest report the screen showed for that code (' . $daLastJ . ')');
 $daSuspendPost = ['csrf_token' => $daCsrf, 'abuse_action' => 'suspend', 'code' => 'QRmy.Link/' . $daCodeJ, 'reason' => 'Admin test: suspended from the screen'];
 $daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'reauth' => false, 'post' => $daSuspendPost]));
 daCheck(daCode($daCodeG)['suspendedAt'] === null && str_contains($daPage['html'], 'confirm your password'), 'suspending without a fresh password confirmation: nothing happens');

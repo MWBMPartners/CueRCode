@@ -46,8 +46,12 @@
  *   3. each address may send only a few reports an hour (abuse_report_ip_per_hour,
  *      5 by default, counted per /64 like every other form, before the human
  *      check is asked);
- *   4. reports an admin has dismissed (for example when lifting a
- *      suspension) never count again.
+ *   4. reports an admin has dismissed never count again, and when an admin
+ *      lifts a suspension NO report made up to then counts again, whatever
+ *      its status (tblQRRedirects.reportsCountAfterID, upgrade 0009; #183
+ *      Medium 1) - so one repeat report can never undo the admin's decision.
+ *      Reports that arrive while the lift is being made still count, and the
+ *      code is counted again as soon as the lift is done (Medium 2).
  *   Nothing is counted more aggressively than decision 0034 says: the number
  *   and the window are the owner's (3 in 24 hours by default).
  *
@@ -468,7 +472,7 @@ function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context)
     if (!function_exists('dynamicQrSuspend')) {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
     }
-    if (!function_exists('dbQuery') || !dynamicQrUpgrade0008Ready()) {
+    if (!function_exists('dbQuery') || !dynamicQrUpgrade0008Ready() || !dynamicQrUpgrade0009Ready()) {
         if (function_exists('logError')) {
             logError('error', 'An abuse report could not be stored: database upgrades are waiting', '');
         }
@@ -534,58 +538,93 @@ function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context)
         return $result;
     }
 
-    // 🧮 Counting, and the automatic suspension (decision 0034).
-    $people = 0;
-    $networks = 0;
+    // 🧮 Counting, and the automatic suspension (decision 0034). Decision
+    //    0048: only a report that passed the human check can tip a code
+    //    into an automatic suspension.
     $reportsInWindow = 0;
     if ($row !== null) {
-        try {
-            $countStmt = dbQuery(
-                'SELECT COUNT(*) AS `reports`, '
-                . 'COUNT(DISTINCT CASE WHEN `countedForSuspension` = 1 THEN `reporterAddressHash` END) AS `people`, '
-                . 'COUNT(DISTINCT CASE WHEN `countedForSuspension` = 1 THEN `reporterNetworkHash` END) AS `networks` '
-                . "FROM `tblAbuseReports` WHERE `redirectID` = ? AND `status` <> 'dismissed' AND `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR)",
-                'ii',
-                [(int) $row['redirectID'], (int) $settings['windowHours']]
-            );
-            $counts = $countStmt->get_result()->fetch_assoc();
-            $countStmt->close();
-            $reportsInWindow = (int) $counts['reports'];
-            $people          = (int) $counts['people'];
-            $networks        = (int) $counts['networks'];
-        } catch (\Throwable $e) {
-            if (function_exists('logError')) {
-                logError('error', 'Abuse reports could not be counted', get_class($e));
-            }
+        $takedownOptions = [];
+        if (isset($context['takedown']) && is_array($context['takedown'])) {
+            $takedownOptions = $context['takedown'];
         }
-
-        // 🤖 Decision 0048: only a report that passed the human check can
-        //    tip a code into an automatic suspension.
-        if ($counted && $row['suspendedAt'] === null && abuseReportShouldSuspend($people, $networks, (int) $settings['autoSuspendReports'])) {
-            // 👥 "Different people": the smaller of the two counts.
-            $people = min($people, $networks);
-            if (!function_exists('dynamicQrSuspend')) {
-                require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
-            }
-            $takedownOptions = [];
-            if (isset($context['takedown']) && is_array($context['takedown'])) {
-                $takedownOptions = $context['takedown'];
-            }
-            // ⏱️ Go2My.Link is told by the every-minute cron job, not here,
-            //    so this answer takes the same time as any other report.
-            $suspension = dynamicQrSuspend(
-                (int) $row['redirectID'],
-                ['type' => 'system', 'label' => 'abuse reports'],
-                'Suspended automatically: ' . $people . ' reports from different people within ' . (int) $settings['windowHours'] . ' hours (decision 0034).',
-                array_merge($takedownOptions, ['source' => 'reports', 'facts' => ['reports' => $people, 'hours' => (int) $settings['windowHours']], 'applyNow' => false])
-            );
-            $result['suspended'] = ($suspension['outcome'] === 'suspended');
-        }
+        // ⏱️ Go2My.Link is told by the every-minute cron job, not here, so
+        //    this answer takes the same time as any other report.
+        $evaluation = abuseReportEvaluate((int) $row['redirectID'], $counted, $settings, array_merge($takedownOptions, ['applyNow' => false]));
+        $reportsInWindow     = $evaluation['reports'];
+        $result['suspended'] = $evaluation['suspended'];
     }
 
     abuseReportNotify($report, $row, $result, $counted, $reportsInWindow, $settings);
 
     return $result;
+}
+
+/**
+ * 🧮 Count a code's reports and suspend it when the rule says so (decision
+ *    0034). Only reports in the window, not dismissed, and made AFTER the
+ *    code's last lift count (tblQRRedirects.reportsCountAfterID, upgrade
+ *    0009; eighth-round review Medium 1, #183: an admin's lift can never be
+ *    undone by one repeat report). Used when a report arrives and again
+ *    straight after a lift (Medium 2: reports sent during the lift still
+ *    count). Never throws.
+ *
+ * @param int                  $redirectId
+ * @param bool                 $mayCount        False = count only, never suspend (the new report did not pass the human check)
+ * @param array<string, mixed> $settings        abuseReportSettings()
+ * @param array<string, mixed> $takedownOptions Options for dynamicQrSuspend() ('applyNow', tests' 'go2mylink')
+ * @return array{reports: int, people: int, networks: int, suspended: bool}
+ */
+function abuseReportEvaluate(int $redirectId, bool $mayCount, array $settings, #[\SensitiveParameter] array $takedownOptions = []): array
+{
+    $evaluation = ['reports' => 0, 'people' => 0, 'networks' => 0, 'suspended' => false];
+
+    try {
+        $countStmt = dbQuery(
+            'SELECT COUNT(`a`.`reportID`) AS `reports`, '
+            . 'COUNT(DISTINCT CASE WHEN `a`.`countedForSuspension` = 1 THEN `a`.`reporterAddressHash` END) AS `people`, '
+            . 'COUNT(DISTINCT CASE WHEN `a`.`countedForSuspension` = 1 THEN `a`.`reporterNetworkHash` END) AS `networks`, '
+            . 'MAX(`r`.`suspendedAt`) AS `suspendedAt` '
+            . 'FROM `tblQRRedirects` AS `r` LEFT JOIN `tblAbuseReports` AS `a` ON `a`.`redirectID` = `r`.`redirectID` '
+            . "AND `a`.`status` <> 'dismissed' AND `a`.`createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR) "
+            . 'AND `a`.`reportID` > COALESCE(`r`.`reportsCountAfterID`, 0) '
+            . 'WHERE `r`.`redirectID` = ?',
+            'ii',
+            [(int) $settings['windowHours'], $redirectId]
+        );
+        $counts = $countStmt->get_result()->fetch_assoc();
+        $countStmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Abuse reports could not be counted', get_class($e));
+        }
+        return $evaluation;
+    }
+    if (!is_array($counts)) {
+        return $evaluation;
+    }
+
+    $evaluation['reports']  = (int) $counts['reports'];
+    $evaluation['people']   = (int) $counts['people'];
+    $evaluation['networks'] = (int) $counts['networks'];
+
+    if (!$mayCount || $counts['suspendedAt'] !== null || !abuseReportShouldSuspend($evaluation['people'], $evaluation['networks'], (int) $settings['autoSuspendReports'])) {
+        return $evaluation;
+    }
+
+    // 👥 "Different people": the smaller of the two counts.
+    $people = min($evaluation['people'], $evaluation['networks']);
+    if (!function_exists('dynamicQrSuspend')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
+    }
+    $suspension = dynamicQrSuspend(
+        $redirectId,
+        ['type' => 'system', 'label' => 'abuse reports'],
+        'Suspended automatically: ' . $people . ' reports from different people within ' . (int) $settings['windowHours'] . ' hours (decision 0034).',
+        array_merge($takedownOptions, ['source' => 'reports', 'facts' => ['reports' => $people, 'hours' => (int) $settings['windowHours']]])
+    );
+    $evaluation['suspended'] = ($suspension['outcome'] === 'suspended');
+
+    return $evaluation;
 }
 
 /**
@@ -784,8 +823,10 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
 
 /**
  * 🚫 Every suspended code, newest suspension first, for the admin screen:
- *    who owns it, when and by whom it was suspended, why, and whether
- *    Go2My.Link has confirmed the takedown yet.
+ *    who owns it, when and by whom it was suspended, why, whether
+ *    Go2My.Link has confirmed the takedown yet, and the newest report about
+ *    it (lastReportID: the lift form sends it, so a lift dismisses only the
+ *    reports the admin could see, #183 Medium 2).
  *
  * @param int $limit
  * @return array<int, array<string, mixed>>|null Null when it cannot be read
@@ -795,7 +836,8 @@ function abuseSuspendedList(int $limit): ?array
     try {
         $stmt = dbQuery(
             'SELECT `r`.`redirectID`, `r`.`redirectUUID`, `r`.`shortCode`, `r`.`ownerUserID`, `r`.`destinationURL`, `r`.`isActive`, `r`.`disabledReason`, '
-            . '`r`.`suspendedAt`, `r`.`suspensionNote`, `r`.`suspensionAppliedAt`, `r`.`suspendedByUserID`, `s`.`email` AS `suspendedByEmail`, `o`.`email` AS `ownerEmail` '
+            . '`r`.`suspendedAt`, `r`.`suspensionNote`, `r`.`suspensionAppliedAt`, `r`.`suspendedByUserID`, `s`.`email` AS `suspendedByEmail`, `o`.`email` AS `ownerEmail`, '
+            . '(SELECT COALESCE(MAX(`x`.`reportID`), 0) FROM `tblAbuseReports` AS `x` WHERE `x`.`redirectID` = `r`.`redirectID`) AS `lastReportID` '
             . 'FROM `tblQRRedirects` AS `r` LEFT JOIN `tblUsers` AS `s` ON `s`.`userID` = `r`.`suspendedByUserID` '
             . 'LEFT JOIN `tblUsers` AS `o` ON `o`.`userID` = `r`.`ownerUserID` '
             . 'WHERE `r`.`suspendedAt` IS NOT NULL ORDER BY `r`.`suspendedAt` DESC, `r`.`redirectID` DESC LIMIT ?',
