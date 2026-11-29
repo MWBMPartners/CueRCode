@@ -1327,7 +1327,8 @@ function dynamicQrCheckDestinationSafety(string $destinationUrl, string $occasio
     //    let-through any more: 'allowed' is false, so a caller that does not
     //    know about waiting refuses (the safe direction); the create, change
     //    and lift flows queue it instead (fn_link_checks.php).
-    $deferred = ($check['verdict'] === 'unchecked' && ($check['allowed'] === true || $check['reason'] === 'cap_reached'));
+    //    #193 M2: the member's own daily allowance used up waits the same way.
+    $deferred = ($check['verdict'] === 'unchecked' && ($check['allowed'] === true || $check['reason'] === 'cap_reached' || $check['reason'] === 'member_allowance'));
 
     // ⏸️ Decision 0053: a member's link listed as harmful may pause their
     //    trust (3 within 30 days by default). Not for an admin's lift, and

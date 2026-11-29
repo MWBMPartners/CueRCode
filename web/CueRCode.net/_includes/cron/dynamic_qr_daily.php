@@ -24,6 +24,8 @@
  *      keeping period (link_safety_hits_retention_days, 90 by default; never
  *      sooner than the window a member's failed links are counted over,
  *      decision 0053), and today's use of the daily cap is reported (#185).
+ *      The per-member and per-code daily counts of earlier days (#193) are
+ *      deleted (only today's is ever read).
  *      The re-check uses only its own share of the daily cap (decision 0052);
  *      when that is used up it stops, and the codes left are first the next day.
  *   3. The comparison with Go2My.Link (WP4g, #170, lead choice L5): every
@@ -176,6 +178,12 @@ if ($dailyPurged === null) {
     $dailyExit = 3;
 } elseif ($dailyPurged > 0) {
     $dailyLines[] = 'Link-safety records: deleted ' . $dailyPurged . ' older than ' . $dailyKeepDays . ' days.';
+}
+// 🧹 #193 M2: the per-member and per-code daily counts of earlier days.
+$dailyCountsPurged = linkCheckPurgeOldCounts();
+if ($dailyCountsPurged === null) {
+    $dailyProblems[] = 'Daily link-check counts: the old ones could not be deleted (database problem, see the error log).';
+    $dailyExit = 3;
 }
 // 🔢 #185: today's use of the daily cap and what is waiting, for the cron output.
 foreach (linkCheckStatusLines() as $dailyLine) {

@@ -963,6 +963,9 @@ function dynamicQrSafetyOptions(#[\SensitiveParameter] array $options, ?int $use
     }
     if ($userId !== null) {
         $safetyOptions['userID'] = $userId;
+        // 👤 #193 M2: a member's own create or change counts against their
+        //    daily allowance of checks too (linkCheckBudget()).
+        $safetyOptions['budgetMember'] = $userId;
     }
     if ($redirectId !== null) {
         $safetyOptions['redirectID'] = $redirectId;
@@ -1555,7 +1558,10 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
         if (!function_exists('linkTrustMayGoLiveFirst')) {
             require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
         }
-        $liveFirst    = linkTrustMayGoLiveFirst($ownerUserId);
+        // 👤 #193 M2: past the member's OWN daily allowance even a trusted
+        //    member's link waits (it is a limit on one account, not the
+        //    shared cap decision 0056 speaks of).
+        $liveFirst    = ($safety['reason'] !== 'member_allowance' && linkTrustMayGoLiveFirst($ownerUserId));
         $waitForCheck = !$liveFirst;
     } elseif ($safety['allowed'] !== true) {
         return dynamicQrOutcome(false, ['httpCode' => $safety['httpCode'], 'errorCode' => $safety['errorCode'], 'message' => $safety['message'] . ' No dynamic code was made.']);
@@ -1980,6 +1986,22 @@ function dynamicQrOwnerOf(array $row): ?int
 }
 
 /**
+ * ⏱️ Seconds until the next midnight in UTC (a Retry-After for the daily
+ *    limits, which reset then). PURE given the clock.
+ *
+ * @param int|null $now Unix time (tests); null = now
+ * @return int 1 to 86400
+ */
+function dynamicQrSecondsToUtcMidnight(?int $now = null): int
+{
+    if ($now === null) {
+        $now = time();
+    }
+
+    return 86400 - ($now % 86400);
+}
+
+/**
  * 🔁 Replace this code's changes still waiting for their check (and not
  *    live) by the direct change just made (#193 M1; linkCheckSupersedeWaitingQuietly()
  *    in fn_link_checks.php, loaded here at call time). Never throws.
@@ -2067,6 +2089,24 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
         }
     }
 
+    // ✏️ #193 M2: each code's address may be changed only so many times a
+    //    day (a Global Admin setting), counted BEFORE the check, so changing
+    //    an address back and forth cannot use up the day's checks. The queue
+    //    job applying a change that already waited is not counted again.
+    if ($plan['destinationChanged'] === true && $replacesWaiting) {
+        if (!function_exists('linkCheckCountAddressChange')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+        }
+        $counted = linkCheckCountAddressChange($redirectId);
+        if ($counted === 'limit') {
+            $perDay = (int) linkCheckSettings()['addressChangesPerDay'];
+            return dynamicQrOutcome(false, ['httpCode' => 429, 'errorCode' => 'ADDRESS_CHANGES_LIMIT_REACHED', 'message' => 'The address of this code has been changed ' . $perDay . ' time(s) today, the most allowed in one day. You can change it again after midnight (UTC). Nothing was changed; switching the code off still works.'], [], dynamicQrSecondsToUtcMidnight());
+        }
+        if ($counted !== 'ok') {
+            return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'SERVICE_UNAVAILABLE', 'message' => 'The change could not be counted just now, so it was not made. Please try again later.']);
+        }
+    }
+
     // 🛡️ The link-safety hook, on the destination about to go live (#168).
     //    The queue job applying a destination that has just passed its
     //    check gives that answer instead ('checkedSafety', #185).
@@ -2087,7 +2127,7 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
                 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
             }
             $makesLive = ($plan['remoteTarget'] !== null && $plan['remoteTarget'] === $plan['checkDestination']);
-            if (!$makesLive || !linkTrustMayGoLiveFirst($callerUserId)) {
+            if (!$makesLive || $safety['reason'] === 'member_allowance' || !linkTrustMayGoLiveFirst($callerUserId)) {
                 return dynamicQrQueueChangeForCheck($callerUserId, $redirectId, $plan, $body, (string) $safety['reason'], $go2Options, $options);
             }
             $liveFirst = true;

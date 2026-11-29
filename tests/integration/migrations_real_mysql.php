@@ -560,17 +560,19 @@ function itWithout0007Pieces(array $itSnapshot): array
  */
 /**
  * 🆕 The upgrades after 0013 (#190 and later), in order: how many steps each
- *    runs on a database that does not have it yet, and the tblQRRedirects
- *    columns or indexes it adds. ONE list, so each scenario below that
- *    upgrades "everything after X" expects these too without its own copy.
+ *    runs on a database that does not have it yet, the tblQRRedirects
+ *    columns or indexes it adds, and the brand-new tables it makes. ONE
+ *    list, so each scenario below that upgrades "everything after X" expects
+ *    these too without its own copy.
  *
- * @return array<string, array{steps: int, redirectPieces: array<int, string>}>
+ * @return array<string, array{steps: int, redirectPieces: array<int, string>, tables: array<int, string>}>
  */
 function itLaterUpgrades(): array
 {
     return [
-        '0014_erasure_switch_off_retry_order' => ['steps' => 1, 'redirectPieces' => ['erasureSwitchOffTriedAt']],
-        '0015_dynamic_code_style'             => ['steps' => 1, 'redirectPieces' => ['styleJSON']],
+        '0014_erasure_switch_off_retry_order' => ['steps' => 1, 'redirectPieces' => ['erasureSwitchOffTriedAt'], 'tables' => []],
+        '0015_dynamic_code_style'             => ['steps' => 1, 'redirectPieces' => ['styleJSON'], 'tables' => []],
+        '0016_link_check_member_allowance'    => ['steps' => 2, 'redirectPieces' => [], 'tables' => ['tblLinkCheckMemberUsage', 'tblLinkCheckCodeChanges']],
     ];
 }
 
@@ -595,7 +597,7 @@ function itEndsWithLaterUpgrades(array $itMigrations, int $itFrom): bool
 }
 
 /**
- * ✂️ Take the later upgrades' tblQRRedirects pieces out of a snapshot.
+ * ✂️ Take the later upgrades' tblQRRedirects pieces and brand-new tables out of a snapshot.
  *
  * @param array<string, string> $itSnapshot
  * @return array<string, string>
@@ -606,6 +608,9 @@ function itWithoutLaterPieces(array $itSnapshot): array
         return $itSnapshot;
     }
     foreach (itLaterUpgrades() as $itFacts) {
+        foreach ($itFacts['tables'] as $itTable) {
+            unset($itSnapshot[$itTable]);
+        }
         foreach ($itFacts['redirectPieces'] as $itName) {
             $itSnapshot['tblQRRedirects'] = (string) preg_replace('/^\s*(?:UNIQUE KEY |KEY |CONSTRAINT )?`' . $itName . '` [^\n]*\n/m', '', $itSnapshot['tblQRRedirects']);
         }
@@ -2494,9 +2499,43 @@ foreach ((array) glob($itDir0013 . '*') as $itTempFile) {
 @rmdir($itDir0013);
 
 // ==============================================================================
+// 🇼 Scenario W (#193 M2): upgrade 0016 - two new tables, each member's daily
+//    link-check allowance and each code's daily address changes. On a
+//    database at 0015 they are made (empty); forced to run again, both steps
+//    are skipped; the result is the fresh install's
+// ==============================================================================
+echo PHP_EOL . 'Scenario W: upgrade 0016 (per-member allowance, per-code changes) on a database at 0015' . PHP_EOL;
+
+$itDbW     = $itBaseName . '_w';
+$itDir0015 = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuercode_it_mig0015_' . bin2hex(random_bytes(6)) . DIRECTORY_SEPARATOR;
+mkdir($itDir0015, 0700);
+foreach ((array) glob(migrationDefaultDirectory() . '00*.php') as $itFile0015) {
+    if (strcmp(basename((string) $itFile0015), '0016') < 0) {
+        copy((string) $itFile0015, $itDir0015 . basename((string) $itFile0015));
+    }
+}
+$itW = itFreshDb($itEnv, $itPort, $itDbW);
+itRunSqlFile($itW, $itInstallSql);
+itRunSqlFile($itW, $itSeedSql);
+migrationRun($itW, 'apply', 'test', $itDir0015, migrationDefaultInstallSqlPath());
+itCheck('W 0016 allowance', $itW->query("SHOW TABLES LIKE 'tblLinkCheckMemberUsage'")->num_rows === 0 && $itW->query("SHOW TABLES LIKE 'tblLinkCheckCodeChanges'")->num_rows === 0, 'setup: at 0015 neither table exists');
+$itUpW = migrationRun($itW, 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+itCheck('W 0016 allowance', $itUpW['status'] === 'ok' && isset($itUpW['migrations'][0]) && $itUpW['migrations'][0]['key'] === '0016_link_check_member_allowance' && $itUpW['migrations'][0]['stepsRun'] === 2 && count($itUpW['migrations']) === count(itLaterUpgrades()) - 2, '0016 applies, its 2 steps: ' . json_encode($itUpW['migrations']));
+itCheck('W 0016 allowance', itNumber($itW, 'SELECT (SELECT COUNT(*) FROM `tblLinkCheckMemberUsage`) + (SELECT COUNT(*) FROM `tblLinkCheckCodeChanges`)') === 0, 'both tables are empty: nothing is counted until a member is checked');
+itQExec($itW, "DELETE FROM `tblSchemaMigrations` WHERE `migrationKey` = '0016_link_check_member_allowance'");
+$itAgainW = migrationRun($itW, 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+itCheck('W 0016 allowance', $itAgainW['status'] === 'ok' && $itAgainW['migrations'][0]['stepsSkipped'] === 2 && $itAgainW['migrations'][0]['stepsRun'] === 0, 'forced to run again: both steps are skipped');
+itCheck('W 0016 allowance', itSchemaSnapshot($itW) === $itSchemaA, 'the upgraded database\'s structure is byte-for-byte the fresh install\'s');
+itDropDb($itEnv, $itPort, $itDbW);
+foreach ((array) glob($itDir0015 . '*') as $itTempFile) {
+    @unlink((string) $itTempFile);
+}
+@rmdir($itDir0015);
+
+// ==============================================================================
 // 🧹 Clean up and report
 // ==============================================================================
-foreach ([$itDbA, $itDbB, $itDbF, $itDbG, $itDbH, $itDbI, $itDbJ, $itDbK1, $itDbK2, $itDbL, $itDbL2, $itDbM, $itDbN, $itDbN2, $itDbO, $itDbP, $itDbQ, $itDbR, $itDbS, $itDbT, $itDbU, $itDbV] as $itDbToRemove) {
+foreach ([$itDbA, $itDbB, $itDbF, $itDbG, $itDbH, $itDbI, $itDbJ, $itDbK1, $itDbK2, $itDbL, $itDbL2, $itDbM, $itDbN, $itDbN2, $itDbO, $itDbP, $itDbQ, $itDbR, $itDbS, $itDbT, $itDbU, $itDbV, $itDbW] as $itDbToRemove) {
     itDropDb($itEnv, $itPort, $itDbToRemove);
 }
 

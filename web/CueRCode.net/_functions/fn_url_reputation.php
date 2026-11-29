@@ -528,6 +528,7 @@ function urlReputationReasonText(string $reason): string
         'unavailable'    => 'it answered that it is not working just now',
         'bad_reply'      => 'it gave an answer CueRCode could not read (not the usual shape, too large, or a redirect)',
         'cap_reached'    => 'today\'s share of link-safety checks is used up (decision 0052), so the destination waits for the next check',
+        'member_allowance' => 'the member has used their own daily number of link-safety checks (#193), so the destination waits for the next day',
     ];
 
     if (isset($texts[$reason])) {
@@ -717,6 +718,13 @@ function urlReputationCheck(string $url, string $occasion, #[\SensitiveParameter
             $result['reason']  = 'cap_reached';
             return $result;
         }
+        // 👤 #193 M2: the member's OWN daily allowance is used up (the shared
+        //    cap was not touched): it waits the same way, for its own reason.
+        if (defined('CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED') && $budgetDay === CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED) {
+            $result['allowed'] = false;
+            $result['reason']  = 'member_allowance';
+            return $result;
+        }
     }
 
     // 🌐 3. Ask each, in order. One "unsafe" is enough to refuse.
@@ -784,6 +792,8 @@ function urlReputationCheck(string $url, string $occasion, #[\SensitiveParameter
  *    $occasion, string $day): string), or the site's own linkCheckBudget()
  *    (fn_link_checks.php) when a database is there; null = no cap (only
  *    where there is no database at all, such as the pure unit tests).
+ *    #193 M2: 'budgetMember' (a member's number) also counts the check
+ *    against that member's own daily allowance.
  *
  * @param array<string, mixed> $options
  * @return callable|null
@@ -798,6 +808,13 @@ function urlReputationBudget(#[\SensitiveParameter] array $options): ?callable
     }
     if (!function_exists('linkCheckBudget')) {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+    }
+
+    if (isset($options['budgetMember']) && is_int($options['budgetMember']) && $options['budgetMember'] > 0) {
+        $memberId = $options['budgetMember'];
+        return static function (string $action, string $occasion, string $day) use ($memberId): string {
+            return linkCheckBudget($action, $occasion, $day, null, $memberId);
+        };
     }
 
     return 'linkCheckBudget';

@@ -44,6 +44,8 @@
  *   P  a code that waits for its check keeps its chosen style (decision 0054)
  *   Q  #193 M1: a member's later direct change replaces an older change still
  *      waiting for its check (also a switch-off), so it is never applied over it
+ *   R  #193 M2: one member cannot use up the shared daily checks: their own
+ *      daily allowance, room kept for the queue, a daily limit per code
  *
  * Nothing is sent to Google, Go2My.Link or anywhere else: scripted stand-ins
  * answer in-process.
@@ -266,7 +268,7 @@ if (isset($lcArguments[0]) && in_array($lcArguments[0], ['--reserve', '--queue',
         while (microtime(true) < $lcGo) {
             usleep(1000);
         }
-        $lcGot = linkCheckBudget('reserve', 'create');
+        $lcGot = linkCheckBudget('reserve', 'queued');
         echo json_encode(['got' => $lcGot]);
         exit(0);
     }
@@ -593,8 +595,17 @@ foreach ($lcRaced as $lcChild) {
         $lcBroken++;
     }
 }
-lcCheck($lcBroken === 0 && $lcGot === 10 && lcUsage()['newChecks'] === 10, '30 separate processes asking at the same moment: EXACTLY 10 got a check (the share), the count says 10 - the cap holds (' . $lcGot . ' got one, ' . $lcBroken . ' broken)');
-lcCheck(linkCheckBudget('reserve', 'create') === '' && lcUsage()['newChecks'] === 10, '...and one more is refused');
+lcCheck($lcBroken === 0 && $lcGot === 10 && lcUsage()['newChecks'] === 10, '30 separate processes asking at the same moment for waiting links: EXACTLY 10 got a check (the share), the count says 10 - the cap holds (' . $lcGot . ' got one, ' . $lcBroken . ' broken)');
+lcCheck(linkCheckBudget('reserve', 'queued') === '' && linkCheckBudget('reserve', 'create') === '' && lcUsage()['newChecks'] === 10, '...and one more is refused');
+lcExec('DELETE FROM `tblLinkCheckUsage`');
+$lcDirectGot = 0;
+for ($lcI = 0; $lcI < 10; $lcI++) {
+    if (linkCheckBudget('reserve', 'create') !== '') {
+        $lcDirectGot++;
+    }
+}
+lcCheck($lcDirectGot === 8 && linkCheckBudget('reserve', 'queued') !== '' && lcUsage()['newChecks'] === 9, '#193 M2: checks made straight away stop at 8 of the 10 (20% kept for the queue by default); a waiting link still gets one');
+lcExec('DELETE FROM `tblLinkCheckUsage`');
 $lcRecheckGot = 0;
 for ($lcI = 0; $lcI < 12; $lcI++) {
     if (linkCheckBudget('reserve', 'recheck') !== '') {
@@ -1037,6 +1048,56 @@ lcCheck(lcQueue($lcQ2)[0]['status'] === 'superseded', '...which replaces the wai
 lcSetUsage(0, 0);
 linkCheckProcessQueue(lcOptions());
 lcCheck((int) lcCode($lcQ2)['isActive'] === 0 && lcRemote($lcQ2Row) === 'https://cuercode.net/unavailable/?code=' . $lcQ2Row['shortCode'] && lcCode($lcQ2)['destinationURL'] === 'https://example.com/q2-a', 'the queue job afterwards leaves it switched off, at its checked destination');
+
+// ==============================================================================
+// R. Round twelve, Medium 2 (#193): one member cannot use up the day's
+//    shared checks: a daily allowance per member, room kept for the queue,
+//    and a daily limit on each code's address changes (Global Admin settings)
+// ==============================================================================
+echo PHP_EOL . 'R. One member cannot use up the shared daily checks (#193 M2)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcSetting('link_check_member_daily_allowance', '5');
+lcSetting('link_check_queue_reserve_percent', '20');
+lcSetting('dynamic_code_address_changes_per_day', '4');
+$lcRex = lcUser('rex');
+$lcUma = lcUser('uma');
+lcSetUsage(0, 0);
+$GLOBALS['lcRisk']['listed'] = [];
+$lcR1 = (int) createDynamicRedirectForOwner($lcRex, 'https://example.com/r-0', lcOptions())['row']['redirectID'];
+$lcR1Uuid = (string) lcCode($lcR1)['redirectUUID'];
+$lcFlips = [];
+for ($lcI = 1; $lcI <= 6; $lcI++) {
+    $lcTarget = 'https://example.com/r-' . ($lcI % 2);
+    if ($lcI === 6) {
+        $lcTarget = 'https://example.com/r-other';
+    }
+    $lcFlip = dynamicQrChangeForOwner($lcRex, $lcR1Uuid, ['destination_url' => $lcTarget], lcOptions());
+    $lcFlips[] = (int) $lcFlip['httpCode'] . ':' . (string) $lcFlip['errorCode'];
+}
+lcCheck(array_slice($lcFlips, 0, 4) === ['200:', '200:', '200:', '200:'] && $lcFlips[4] === '429:ADDRESS_CHANGES_LIMIT_REACHED' && $lcFlips[5] === '429:ADDRESS_CHANGES_LIMIT_REACHED', 'flipping one code\'s address: 4 changes a day are made, then each is refused (429, the per-code daily limit) (' . implode(' ', $lcFlips) . ')');
+lcCheck(str_contains((string) $lcFlip['message'], 'address of this code') && lcUsage()['newChecks'] === 5, '...in plain words, and the refused ones use no check (5 used: the code and its 4 changes)');
+$lcOut = createDynamicRedirectForOwner($lcRex, 'https://example.com/r-second', lcOptions());
+$lcR2 = (int) $lcOut['row']['redirectID'];
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202 && lcCode($lcR2)['syncState'] === 'unlinked' && str_contains($lcOut['message'], 'your account'), 'his 6th check of the day is past his own daily allowance (5): his new code waits, and he is told it is his account\'s checks that are used up');
+lcCheck(lcUsage()['newChecks'] === 5, '...and it did not use one of the shared checks');
+$lcUmaCodes = [];
+for ($lcI = 0; $lcI < 4; $lcI++) {
+    $lcOut = createDynamicRedirectForOwner($lcUma, 'https://example.com/u-' . $lcI, lcOptions());
+    $lcUmaCodes[] = ['id' => (int) $lcOut['row']['redirectID'], 'http' => (int) $lcOut['httpCode']];
+}
+lcCheck(array_column($lcUmaCodes, 'http') === [200, 200, 200, 202] && lcUsage()['newChecks'] === 8, 'another member still gets checks at once; the last 2 of the 10 are kept for the waiting queue, so her 4th code waits (' . implode(',', array_column($lcUmaCodes, 'http')) . ')');
+$lcRun = linkCheckProcessQueue(lcOptions());
+lcCheck(lcCode($lcUmaCodes[3]['id'])['syncState'] === 'active' && lcUsage()['newChecks'] === 9, 'the queue job, the same day, uses the room kept for it: her waiting code is checked and made (' . json_encode($lcRun) . ')');
+lcCheck(lcCode($lcR2)['syncState'] === 'unlinked' && lcQueue($lcR2)[0]['status'] === 'waiting' && lcQueue($lcR2)[0]['lastReason'] === 'member_allowance', '...while his waits for tomorrow (his own allowance is used up), without stopping the run for anyone else');
+lcExec('UPDATE `tblLinkCheckUsage` SET `usageDate` = DATE_SUB(`usageDate`, INTERVAL 1 DAY)');
+lcExec('UPDATE `tblLinkCheckMemberUsage` SET `usageDate` = DATE_SUB(`usageDate`, INTERVAL 1 DAY)');
+lcExec('UPDATE `tblLinkCheckCodeChanges` SET `changeDate` = DATE_SUB(`changeDate`, INTERVAL 1 DAY)');
+linkCheckProcessQueue(lcOptions());
+lcCheck(lcCode($lcR2)['syncState'] === 'active', 'the next day his waiting code is checked and made');
+$lcOut = dynamicQrChangeForOwner($lcRex, $lcR1Uuid, ['destination_url' => 'https://example.com/r-next-day'], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200, '...and his code\'s address can be changed again');
+lcSetting('link_check_member_daily_allowance', '100');
+lcSetting('dynamic_code_address_changes_per_day', '10');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

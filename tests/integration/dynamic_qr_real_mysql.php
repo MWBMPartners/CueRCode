@@ -642,6 +642,10 @@ dqCheck($dqUpgrade['status'] === 'ok', 'every database upgrade applied (' . (str
 dqCheck(dynamicQrMasterSwitchOn() === false, 'dynamic codes are switched OFF on a new install');
 dqSetting('site_url', 'https://cuercode.net');
 dqSetting('dynamic_redirect_base_url', 'https://QRmy.Link');
+// ✏️ #193 M2: this script changes one code's address many times on purpose;
+//    the per-code daily limit (10 by default) is proved in link_checks_real_mysql.php.
+dqExec("INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settingType`, `isSensitive`, `isEditable`, `description`) VALUES ('link_safety', 'dynamic_code_address_changes_per_day', '1000', 'integer', 0, 1, 'integration test') ON DUPLICATE KEY UPDATE `settingValue` = '1000'");
+clearConfigCache();
 
 $dqAmy     = dqUser('amy');
 $dqBob     = dqUser('bob');

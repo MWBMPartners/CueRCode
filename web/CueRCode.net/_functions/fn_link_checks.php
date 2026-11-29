@@ -142,6 +142,38 @@ if (!defined('CUERCODE_SETTING_LINK_TRUST_WAITING_MAX')) {
 if (!defined('CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT')) {
     define('CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT', 20);
 }
+/** @var string tblSettings key - link-safety checks one member may use a day (#193 M2; no seeded row). */
+if (!defined('CUERCODE_SETTING_LINK_CHECK_MEMBER_ALLOWANCE')) {
+    define('CUERCODE_SETTING_LINK_CHECK_MEMBER_ALLOWANCE', 'link_check_member_daily_allowance');
+}
+/** @var int A member's daily allowance until a Global Admin saves another (provisional, #193: the owner is asked). */
+if (!defined('CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_DEFAULT')) {
+    define('CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_DEFAULT', 100);
+}
+/** @var string tblSettings key - per cent of the new-link share kept for the waiting queue (#193 M2; no seeded row). */
+if (!defined('CUERCODE_SETTING_LINK_CHECK_QUEUE_RESERVE')) {
+    define('CUERCODE_SETTING_LINK_CHECK_QUEUE_RESERVE', 'link_check_queue_reserve_percent');
+}
+/** @var int The queue's kept room until an admin saves another (the lead's choice, #193). */
+if (!defined('CUERCODE_LINK_CHECK_QUEUE_RESERVE_DEFAULT')) {
+    define('CUERCODE_LINK_CHECK_QUEUE_RESERVE_DEFAULT', 20);
+}
+/** @var string tblSettings key - times one code's address may be changed a day (#193 M2; no seeded row). */
+if (!defined('CUERCODE_SETTING_ADDRESS_CHANGES_PER_DAY')) {
+    define('CUERCODE_SETTING_ADDRESS_CHANGES_PER_DAY', 'dynamic_code_address_changes_per_day');
+}
+/** @var int A code's address changes a day until an admin saves another (the lead's choice, #193). */
+if (!defined('CUERCODE_ADDRESS_CHANGES_PER_DAY_DEFAULT')) {
+    define('CUERCODE_ADDRESS_CHANGES_PER_DAY_DEFAULT', 10);
+}
+/** @var string What linkCheckBudget() answers when the MEMBER's own allowance (not the shared cap) is used up. */
+if (!defined('CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED')) {
+    define('CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED', 'member_allowance');
+}
+/** @var int Days the per-member and per-code daily counts are kept (only today's is read; yesterday's for the record). */
+if (!defined('CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS')) {
+    define('CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS', 2);
+}
 /** @var int Most waiting checks the every-minute job looks at in one run (bounds the calls). */
 if (!defined('CUERCODE_LINK_CHECK_QUEUE_BATCH')) {
     define('CUERCODE_LINK_CHECK_QUEUE_BATCH', 25);
@@ -168,8 +200,13 @@ if (!defined('CUERCODE_LINK_TRUST_FAILURE_OCCASIONS')) {
  *    "Dynamic QR codes"), each within its bounds or its default, and the two
  *    shares worked out from them. PURE given the reader.
  *
+ *    #193 M2: the new-link share is split once more - the queue keeps a part
+ *    (queueReserve) that checks made straight away may not use (directLimit
+ *    is the rest), so the waiting queue is never starved - and each member's
+ *    daily allowance and each code's daily address changes are read here too.
+ *
  * @param callable|null $configGetter Stand-in for getConfig() (tests)
- * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, failureLimit: int, failureWindowDays: int, waitingMax: int}
+ * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, queueReservePercent: int, queueReserve: int, directLimit: int, memberAllowance: int, addressChangesPerDay: int, failureLimit: int, failureWindowDays: int, waitingMax: int}
  */
 function linkCheckSettings(?callable $configGetter = null): array
 {
@@ -179,19 +216,30 @@ function linkCheckSettings(?callable $configGetter = null): array
 
     $dailyCap     = abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_CHECK_DAILY_CAP, CUERCODE_LINK_CHECK_DAILY_CAP_DEFAULT, 10, 999999);
     $recheckShare = abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_CHECK_RECHECK_SHARE, CUERCODE_LINK_CHECK_RECHECK_SHARE_DEFAULT, 10, 90);
+    $reservePct   = abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_CHECK_QUEUE_RESERVE, CUERCODE_LINK_CHECK_QUEUE_RESERVE_DEFAULT, 0, 90);
 
     // ✂️ The two shares: whole checks, and each at least one (the bounds
     //    above make sure of that).
     $recheckLimit = intdiv($dailyCap * $recheckShare, 100);
+    $newLimit     = $dailyCap - $recheckLimit;
+
+    // 🧺 #193 M2: the queue's kept room, rounded down, so at least one check
+    //    is always left for checks made straight away (90% of n < n).
+    $queueReserve = intdiv($newLimit * $reservePct, 100);
 
     return [
-        'dailyCap'          => $dailyCap,
-        'recheckShare'      => $recheckShare,
-        'recheckLimit'      => $recheckLimit,
-        'newLimit'          => $dailyCap - $recheckLimit,
-        'failureLimit'      => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT, CUERCODE_LINK_TRUST_FAILURE_LIMIT_DEFAULT, 1, 100),
-        'failureWindowDays' => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_WINDOW_DAYS, CUERCODE_LINK_TRUST_FAILURE_WINDOW_DEFAULT, 1, 365),
-        'waitingMax'        => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_WAITING_MAX, CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT, 1, 1000),
+        'dailyCap'             => $dailyCap,
+        'recheckShare'         => $recheckShare,
+        'recheckLimit'         => $recheckLimit,
+        'newLimit'             => $newLimit,
+        'queueReservePercent'  => $reservePct,
+        'queueReserve'         => $queueReserve,
+        'directLimit'          => $newLimit - $queueReserve,
+        'memberAllowance'      => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_CHECK_MEMBER_ALLOWANCE, CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_DEFAULT, 1, 100000),
+        'addressChangesPerDay' => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_ADDRESS_CHANGES_PER_DAY, CUERCODE_ADDRESS_CHANGES_PER_DAY_DEFAULT, 1, 1000),
+        'failureLimit'         => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT, CUERCODE_LINK_TRUST_FAILURE_LIMIT_DEFAULT, 1, 100),
+        'failureWindowDays'    => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_WINDOW_DAYS, CUERCODE_LINK_TRUST_FAILURE_WINDOW_DEFAULT, 1, 365),
+        'waitingMax'           => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_WAITING_MAX, CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT, 1, 1000),
     ];
 }
 
@@ -252,6 +300,67 @@ function linkCheckUpgrade0013Ready(bool $forget = false): bool
     return $ready;
 }
 
+/**
+ * 🔎 Do upgrade 0016's tables exist (the per-member allowance and the
+ *    per-code change count, #193 M2)? Remembered once they do. Before it,
+ *    neither is counted (the shared cap still is).
+ *
+ * @param bool $forget True to ask again (tests, after an upgrade)
+ * @return bool
+ */
+function linkCheckUpgrade0016Ready(bool $forget = false): bool
+{
+    static $ready = false;
+
+    if ($forget) {
+        $ready = false;
+    }
+    if ($ready) {
+        return true;
+    }
+    if (!function_exists('dbQuery')) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` IN (?, ?)',
+            'ss',
+            ['tblLinkCheckMemberUsage', 'tblLinkCheckCodeChanges']
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    $ready = (is_array($row) && (int) $row['found'] === 2);
+
+    return $ready;
+}
+
+/**
+ * 📅 Today's date in UTC, from the database's clock (the one every count
+ *    uses), or '' when it cannot be read.
+ *
+ * @return string Y-m-d or ''
+ */
+function linkCheckTodayUtc(): string
+{
+    try {
+        $dayStmt = dbQuery('SELECT UTC_DATE() AS `today`', '', []);
+        $dayRow  = $dayStmt->get_result()->fetch_assoc();
+        $dayStmt->close();
+    } catch (\Throwable $e) {
+        return '';
+    }
+    if (!is_array($dayRow) || !is_string($dayRow['today'])) {
+        return '';
+    }
+
+    return $dayRow['today'];
+}
+
 // ==============================================================================
 // 🔢 The daily cap
 // ==============================================================================
@@ -267,15 +376,26 @@ function linkCheckUpgrade0013Ready(bool $forget = false): bool
  *            check counts on, or '' when the share is used up or the count
  *            cannot be read (the safe direction: the destination waits).
  *            Before upgrade 0013 there is no cap: 'no_cap'.
- *   release: takes one off that day's share again; returns the day.
+ *   release: takes one off that day's share again (and the member's own
+ *            count, when one was given); returns the day.
+ *
+ *   #193 M2 (round-twelve review): a check made straight away (anything but
+ *   a waiting one, occasion "queued") may use only the share less the room
+ *   kept for the queue (settings directLimit), so the queue is never
+ *   starved. A check made for a MEMBER ($memberId) is also counted against
+ *   their own daily allowance first (upgrade 0016), the same way; when that
+ *   is used up the answer is CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED and
+ *   nothing is counted against the shared cap.
  *
  * @param string               $action   reserve | release
  * @param string               $occasion create, change, switch_on, restore, queued or recheck
  * @param string               $day      release: the day reserve gave
  * @param array<string, mixed> $settings linkCheckSettings() (tests)
+ * @param int|null             $memberId The member the check is made for (their allowance); null = none
+ *                                       (the daily re-check, an admin's lift, a link already live)
  * @return string
  */
-function linkCheckBudget(string $action, string $occasion, string $day = '', ?array $settings = null): string
+function linkCheckBudget(string $action, string $occasion, string $day = '', ?array $settings = null, ?int $memberId = null): string
 {
     if (!function_exists('dbQuery')) {
         return '';
@@ -286,11 +406,16 @@ function linkCheckBudget(string $action, string $occasion, string $day = '', ?ar
     if ($settings === null) {
         $settings = linkCheckSettings();
     }
+    $countMember = ($memberId !== null && $memberId > 0 && linkCheckUpgrade0016Ready());
 
     // 📌 The column is chosen from this fixed pair only (never from outside).
     $share  = linkCheckShareFor($occasion);
     $column = '`newChecks`';
-    $limit  = (int) $settings['newLimit'];
+    $limit  = (int) $settings['directLimit'];
+    if ($occasion === 'queued') {
+        // 🧺 #193 M2: a waiting check may also use the room kept for the queue.
+        $limit = (int) $settings['newLimit'];
+    }
     if ($share === 'recheck') {
         $column = '`recheckChecks`';
         $limit  = (int) $settings['recheckLimit'];
@@ -303,23 +428,43 @@ function linkCheckBudget(string $action, string $occasion, string $day = '', ?ar
             }
             $release = dbQuery('UPDATE `tblLinkCheckUsage` SET ' . $column . ' = ' . $column . ' - 1 WHERE `usageDate` = ? AND ' . $column . ' > 0', 's', [$day]);
             $release->close();
+            if ($countMember) {
+                $releaseMember = dbQuery('UPDATE `tblLinkCheckMemberUsage` SET `checks` = `checks` - 1 WHERE `userID` = ? AND `usageDate` = ? AND `checks` > 0', 'is', [$memberId, $day]);
+                $releaseMember->close();
+            }
             return $day;
         }
 
-        $dayStmt = dbQuery('SELECT UTC_DATE() AS `today`', '', []);
-        $dayRow  = $dayStmt->get_result()->fetch_assoc();
-        $dayStmt->close();
-        if (!is_array($dayRow) || !is_string($dayRow['today'])) {
+        $today = linkCheckTodayUtc();
+        if ($today === '') {
             return '';
         }
-        $today = $dayRow['today'];
 
+        // 👤 1. The member's own allowance (one statement, as the cap).
+        if ($countMember) {
+            $ensureMember = dbQuery('INSERT INTO `tblLinkCheckMemberUsage` (`userID`, `usageDate`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `usageDate` = `usageDate`', 'is', [$memberId, $today]);
+            $ensureMember->close();
+            $countMemberStmt = dbQuery('UPDATE `tblLinkCheckMemberUsage` SET `checks` = `checks` + 1 WHERE `userID` = ? AND `usageDate` = ? AND `checks` < ?', 'isi', [$memberId, $today, (int) $settings['memberAllowance']]);
+            $memberCounted = ($countMemberStmt->affected_rows === 1);
+            $countMemberStmt->close();
+            if (!$memberCounted) {
+                return CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED;
+            }
+        }
+
+        // 🔢 2. The shared cap.
         $ensure = dbQuery('INSERT INTO `tblLinkCheckUsage` (`usageDate`) VALUES (?) ON DUPLICATE KEY UPDATE `usageDate` = `usageDate`', 's', [$today]);
         $ensure->close();
 
         $count = dbQuery('UPDATE `tblLinkCheckUsage` SET ' . $column . ' = ' . $column . ' + 1 WHERE `usageDate` = ? AND ' . $column . ' < ?', 'si', [$today, $limit]);
         $counted = ($count->affected_rows === 1);
         $count->close();
+
+        if (!$counted && $countMember) {
+            // ↩️ The shared cap said no: the member's check is given back.
+            $giveBack = dbQuery('UPDATE `tblLinkCheckMemberUsage` SET `checks` = `checks` - 1 WHERE `userID` = ? AND `usageDate` = ? AND `checks` > 0', 'is', [$memberId, $today]);
+            $giveBack->close();
+        }
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'The daily link-check count could not be read or changed, so the check waits', get_class($e));
@@ -335,10 +480,85 @@ function linkCheckBudget(string $action, string $occasion, string $day = '', ?ar
 }
 
 /**
+ * ✏️ #193 M2: count one change of a code's address against today's limit
+ *    for that code (a Global Admin setting, 10 a day by default), BEFORE it
+ *    is checked: one statement that adds one only while the limit is not
+ *    reached. Called while the owner's lock is held.
+ *
+ * @param int        $redirectId
+ * @param array|null $settings linkCheckSettings() (tests)
+ * @return string 'ok' (counted, or nothing to count before upgrade 0016), 'limit' (today's limit reached)
+ *                or 'unreadable' (the count could not be read or changed: the change is not made)
+ */
+function linkCheckCountAddressChange(int $redirectId, ?array $settings = null): string
+{
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0016Ready()) {
+        return 'ok';
+    }
+    if ($settings === null) {
+        $settings = linkCheckSettings();
+    }
+
+    try {
+        $today = linkCheckTodayUtc();
+        if ($today === '') {
+            return 'unreadable';
+        }
+        $ensure = dbQuery('INSERT INTO `tblLinkCheckCodeChanges` (`redirectID`, `changeDate`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `changeDate` = `changeDate`', 'is', [$redirectId, $today]);
+        $ensure->close();
+        $count = dbQuery('UPDATE `tblLinkCheckCodeChanges` SET `changes` = `changes` + 1 WHERE `redirectID` = ? AND `changeDate` = ? AND `changes` < ?', 'isi', [$redirectId, $today, (int) $settings['addressChangesPerDay']]);
+        $counted = ($count->affected_rows === 1);
+        $count->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A code\'s address changes today could not be counted, so the change was not made', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+        return 'unreadable';
+    }
+
+    if (!$counted) {
+        return 'limit';
+    }
+
+    return 'ok';
+}
+
+/**
+ * 🧹 The daily job: delete the per-member and per-code daily counts older
+ *    than CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS (only today's is ever read;
+ *    they hold no address). At most $limit rows of each a run.
+ *
+ * @param int $limit
+ * @return int|null How many rows were deleted, or null on a database problem
+ */
+function linkCheckPurgeOldCounts(int $limit = 5000): ?int
+{
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0016Ready()) {
+        return 0;
+    }
+
+    try {
+        $member = dbQuery('DELETE FROM `tblLinkCheckMemberUsage` WHERE `usageDate` < DATE_SUB(UTC_DATE(), INTERVAL ? DAY) LIMIT ?', 'ii', [CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS, $limit]);
+        $deleted = (int) $member->affected_rows;
+        $member->close();
+        $codes = dbQuery('DELETE FROM `tblLinkCheckCodeChanges` WHERE `changeDate` < DATE_SUB(UTC_DATE(), INTERVAL ? DAY) LIMIT ?', 'ii', [CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS, $limit]);
+        $deleted += (int) $codes->affected_rows;
+        $codes->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Old daily link-check counts could not be deleted', get_class($e));
+        }
+        return null;
+    }
+
+    return $deleted;
+}
+
+/**
  * 📊 Today's use of the cap, for the admin screens and the daily email.
  *
  * @param array|null $settings linkCheckSettings() (tests)
- * @return array{day: string, newChecks: int, recheckChecks: int, newLimit: int, recheckLimit: int, dailyCap: int}|null Null when it cannot be read
+ * @return array{day: string, newChecks: int, recheckChecks: int, newLimit: int, queueReserve: int, recheckLimit: int, dailyCap: int}|null Null when it cannot be read
  */
 function linkCheckUsageToday(?array $settings = null): ?array
 {
@@ -365,6 +585,7 @@ function linkCheckUsageToday(?array $settings = null): ?array
         'newChecks'     => (int) $row['newChecks'],
         'recheckChecks' => (int) $row['recheckChecks'],
         'newLimit'      => (int) $settings['newLimit'],
+        'queueReserve'  => (int) $settings['queueReserve'],
         'recheckLimit'  => (int) $settings['recheckLimit'],
         'dailyCap'      => (int) $settings['dailyCap'],
     ];
@@ -1016,6 +1237,9 @@ function linkCheckQueuedMessage(string $what, string $reason): string
     $because = 'the link-safety service is not answering just now';
     if ($reason === 'cap_reached' || $reason === 'budget_unreadable') {
         $because = 'today\'s number of link-safety checks has been used up';
+    } elseif ($reason === CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED) {
+        // 👤 #193 M2: the member's own allowance, not everybody's.
+        $because = 'your account has used today\'s number of link-safety checks';
     }
 
     if ($what === 'create') {
@@ -1350,12 +1574,23 @@ function linkCheckProcessEntry(array $entry, #[\SensitiveParameter] array $safet
         $safetyOptions['redirectID'] = $redirectId;
         if ($requestedBy !== null) {
             $safetyOptions['userID'] = $requestedBy;
+            // 👤 #193 M2: a member's link still waiting (not live) counts
+            //    against their own daily allowance; one already live is
+            //    checked whatever it is (people are being sent there).
+            if (!$wentLive) {
+                $safetyOptions['budgetMember'] = $requestedBy;
+            }
         }
         $safety = dynamicQrCheckDestinationSafety($destination, 'queued', $safetyOptions);
     }
 
     if ($safety['deferred'] === true) {
         linkCheckNoteTry($queueId, (string) $safety['reason']);
+        // 👤 #193 M2: only THIS member's allowance is used up: the run goes
+        //    on with everybody else's.
+        if ($safety['reason'] === CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED) {
+            return $answer('waiting');
+        }
         return $answer('waiting', true, (string) $safety['reason']);
     }
 
@@ -1669,8 +1904,8 @@ function linkCheckStatusLines(): array
         return [];
     }
 
-    $lines = ['Link checks today (' . $usage['day'] . ', UTC): ' . $usage['newChecks'] . ' of ' . $usage['newLimit'] . ' for new and changed destinations, '
-        . $usage['recheckChecks'] . ' of ' . $usage['recheckLimit'] . ' for the daily re-check (daily cap ' . $usage['dailyCap'] . ').'];
+    $lines = ['Link checks today (' . $usage['day'] . ', UTC): ' . $usage['newChecks'] . ' of ' . $usage['newLimit'] . ' for new and changed destinations (the last '
+        . $usage['queueReserve'] . ' kept for those waiting), ' . $usage['recheckChecks'] . ' of ' . $usage['recheckLimit'] . ' for the daily re-check (daily cap ' . $usage['dailyCap'] . ').'];
     if ($waiting > 0) {
         $lines[] = 'Waiting for their check: ' . $waiting . ' destination(s), ' . $live . ' of them already live (trusted members, or lifts); the oldest has waited since ' . $oldest . ' UTC.';
     } else {

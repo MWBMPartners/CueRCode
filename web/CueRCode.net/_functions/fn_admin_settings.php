@@ -731,6 +731,28 @@ function adminSettingsRegistry(): array
         'min' => 10, 'max' => 90, 'rowOptional' => true, 'default' => CUERCODE_LINK_CHECK_RECHECK_SHARE_DEFAULT,
         'description' => 'Per cent of the daily link-check cap the daily re-check may use (#185)',
     ]);
+    // 👤 #193 M2 (round-twelve review): one member cannot use up the day.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_LINK_CHECK_QUEUE_RESERVE, 'section' => 'dynamic', 'subgroup' => 'Link-safety check (Google Web Risk)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'Room kept for links already waiting (per cent of the new-link checks)',
+        'help' => 'Whole number, 0 to 90. The default is ' . CUERCODE_LINK_CHECK_QUEUE_RESERVE_DEFAULT . '. Checks made straight away (a new or changed link) may not use this part of the day\'s checks for new and changed links; only links already waiting in the queue may. So the queue always moves, even on a busy day. 0 keeps no room.',
+        'min' => 0, 'max' => 90, 'rowOptional' => true, 'default' => CUERCODE_LINK_CHECK_QUEUE_RESERVE_DEFAULT,
+        'description' => 'Per cent of the new-link checks kept for the waiting queue (#193)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_LINK_CHECK_MEMBER_ALLOWANCE, 'section' => 'dynamic', 'subgroup' => 'Limits on one member (#193)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'Link-safety checks one member may use a day',
+        'help' => 'Whole number, 1 to 100000. The default is ' . CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_DEFAULT . ' (provisional). Counted per day in UTC, for the member\'s own new and changed links (including those checked from the queue). Past it their links wait until the next day - a trusted member\'s too - so one account cannot use up everybody\'s checks. Links already live are always checked.',
+        'min' => 1, 'max' => 100000, 'rowOptional' => true, 'default' => CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_DEFAULT,
+        'description' => 'Link-safety checks one member may use a day (#193)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_ADDRESS_CHANGES_PER_DAY, 'section' => 'dynamic', 'subgroup' => 'Limits on one member (#193)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'Times one code\'s address may be changed a day',
+        'help' => 'Whole number, 1 to 1000. The default is ' . CUERCODE_ADDRESS_CHANGES_PER_DAY_DEFAULT . '. Counted per code, per day in UTC, before the new address is checked. Past it the member is told to try again after midnight (UTC); switching the code off or on is not limited by this.',
+        'min' => 1, 'max' => 1000, 'rowOptional' => true, 'default' => CUERCODE_ADDRESS_CHANGES_PER_DAY_DEFAULT,
+        'description' => 'Times one dynamic code\'s address may be changed a day (#193)',
+    ]);
     // 🤝 Decision 0053 (#185): trusted members.
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT, 'section' => 'dynamic', 'subgroup' => 'Trusted members (decision 0053)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
