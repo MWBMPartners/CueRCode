@@ -27,12 +27,12 @@
  *     - the logo can only be one of the site's own logos (by number), one of
  *       its emoji, or a picture the member uploaded - never a file path or a
  *       web address;
- *     - the colours must stand out from the background: at least 3 to 1 (the
- *       accessible preset's own minimum) for the code and for the corner
- *       markers, dark on light;
- *     - the choices measured unreadable are refused: rounded corner markers
- *       with round or dotted modules, a logo over 25% of the width, no quiet
- *       zone (dynamicQrStyleUnreadableChoice());
+ *     - the colours must stand out from the background: at least 4.5 to 1
+ *       (#195 L5, measured; it was the accessible preset's 3 to 1) for the
+ *       code and for the corner markers, dark on light;
+ *     - the choices measured unreadable are refused: a logo over 25% of the
+ *       width, no quiet zone, round or dotted modules with a logo in a
+ *       picture under 150 pixels (dynamicQrStyleUnreadableChoice());
  *     - a logo always makes the error correction "H" (the generator already
  *       does this when it draws).
  *   Every refusal comes before any place is taken. The rules come from
@@ -102,9 +102,14 @@ if (!defined('CUERCODE_DYNAMIC_STYLE_KEYS')) {
     ]);
 }
 
-/** @var float Least contrast between the code (and its corner markers) and the background: the accessible preset's minimum (grey at 3 to 1 decoded with both QR readers, #167). */
+/** @var float Least contrast between the code (and its corner markers) and the background (#195 L5, measured: greys at 3.0, 3.5 and 4.0 to 1 were not read by one of two QR readers at some sizes, with a frame or a logo; 4.3 and 4.5 to 1 were read at every size tried, like black). */
 if (!defined('CUERCODE_DYNAMIC_STYLE_MIN_CONTRAST')) {
-    define('CUERCODE_DYNAMIC_STYLE_MIN_CONTRAST', 3.0);
+    define('CUERCODE_DYNAMIC_STYLE_MIN_CONTRAST', 4.5);
+}
+
+/** @var int Narrowest picture of a dynamic code with round or dotted modules AND a logo, in pixels (#195 L5, measured: at 100 one of two QR readers failed every such style; from 150 both read them). */
+if (!defined('CUERCODE_DYNAMIC_STYLE_MIN_SIZE_ROUND_LOGO')) {
+    define('CUERCODE_DYNAMIC_STYLE_MIN_SIZE_ROUND_LOGO', 150);
 }
 
 /** @var int Largest logo on a dynamic code, as a percentage of its width (25% decoded in every combination measured, #167). */
@@ -220,7 +225,7 @@ function dynamicQrStyleCheck(array $raw, string $format): array
     foreach ($pairs as $what => $colour) {
         $ratio = qrContrastRatio($colour, $background);
         if ($ratio < CUERCODE_DYNAMIC_STYLE_MIN_CONTRAST) {
-            return $refuse(['httpCode' => 422, 'errorCode' => 'STYLE_CONTRAST_TOO_LOW', 'message' => 'The colours of the ' . $what . ' and the background are too close (' . number_format($ratio, 2) . ' to 1; at least 3 to 1 is needed), so phones may not be able to read the code. Choose a darker colour for the ' . $what . ' or a lighter background.']);
+            return $refuse(['httpCode' => 422, 'errorCode' => 'STYLE_CONTRAST_TOO_LOW', 'message' => 'The colours of the ' . $what . ' and the background are too close (' . number_format($ratio, 2) . ' to 1; at least ' . number_format(CUERCODE_DYNAMIC_STYLE_MIN_CONTRAST, 1) . ' to 1 is needed), so phones may not be able to read the code. Choose a darker colour for the ' . $what . ' or a lighter background.']);
         }
         // 🌓 Dark on light: a light code on a dark background is read by
         //    some phone readers but not others (one of the two readers used to
@@ -267,7 +272,10 @@ function dynamicQrStyleCheck(array $raw, string $format): array
  *        at 30% with dots one reader failed, at 35% both failed; 25% passed
  *        every combination tried;
  *      - no quiet zone (the blank margin the QR standard requires): one
- *        reader failed.
+ *        reader failed;
+ *      - (#195 L5, 2026-11-29) round or dotted modules with a logo in a
+ *        picture under CUERCODE_DYNAMIC_STYLE_MIN_SIZE_ROUND_LOGO pixels:
+ *        one reader failed every such style at 100.
  *
  * @param array<string, mixed> $customization Built by buildCustomizationFromRequest()
  * @return string
@@ -280,6 +288,19 @@ function dynamicQrStyleUnreadableChoice(array $customization): string
 
     if (isset($customization['quiet_zone']) && $customization['quiet_zone'] === false) {
         return 'A dynamic code needs the blank margin (quiet zone) round it, or some phones cannot read it. Switch the quiet zone back on.';
+    }
+
+    // 📏 #195 L5: small pictures with round or dotted modules and a logo.
+    $pattern = '';
+    if (isset($customization['pattern']) && is_string($customization['pattern'])) {
+        $pattern = strtolower(trim($customization['pattern']));
+    }
+    $size = 800;
+    if (isset($customization['size'])) {
+        $size = (int) $customization['size'];
+    }
+    if (!empty($customization['logo']) && ($pattern === 'round' || $pattern === 'dot') && $size < CUERCODE_DYNAMIC_STYLE_MIN_SIZE_ROUND_LOGO) {
+        return 'With round or dotted modules and a logo, a dynamic code must be at least ' . CUERCODE_DYNAMIC_STYLE_MIN_SIZE_ROUND_LOGO . ' pixels wide, or phones may not be able to read it. Make it bigger, or choose square modules.';
     }
 
     return '';

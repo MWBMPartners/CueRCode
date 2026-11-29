@@ -127,10 +127,12 @@ $dsMarker = dynamicQrStyleCheck(['fg_color' => '#000000', 'marker_color' => '#f5
 assertTrue(!$dsMarker['ok'] && $dsMarker['errorCode'] === 'STYLE_CONTRAST_TOO_LOW' && str_contains($dsMarker['message'], 'corner markers'), 'corner markers that vanish into the background: refused');
 $dsInverted = dynamicQrStyleCheck(['fg_color' => '#ffffff', 'bg_color' => '#1a237e'], 'png');
 assertTrue(!$dsInverted['ok'] && $dsInverted['errorCode'] === 'STYLE_NOT_SCANNABLE' && str_contains($dsInverted['message'], 'darker than the background'), 'white on dark blue (light on dark, which one QR reader could not read): refused');
-$dsAtThree = dynamicQrStyleCheck(['fg_color' => '#949494', 'bg_color' => '#ffffff'], 'png');
-assertTrue($dsAtThree['ok'] && qrContrastRatio('#949494', '#ffffff') >= 3.0, 'grey at 3 to 1 (#949494 on white: ' . round(qrContrastRatio('#949494', '#ffffff'), 2) . ', decoded by both QR readers) is allowed: the line is the accessible preset\'s 3 to 1');
-$dsBelowThree = dynamicQrStyleCheck(['fg_color' => '#999999', 'bg_color' => '#ffffff'], 'png');
-assertTrue(!$dsBelowThree['ok'] && $dsBelowThree['errorCode'] === 'STYLE_CONTRAST_TOO_LOW', '...and just below it (#999999 on white: ' . round(qrContrastRatio('#999999', '#ffffff'), 2) . ') is refused');
+// 🌗 #195 L5: the line was 3 to 1; greys at 3.0, 3.5 and 4.0 to 1 were not
+//    read by one of two QR readers at some sizes, so it is 4.5 to 1 now.
+$dsAtLine = dynamicQrStyleCheck(['fg_color' => '#767676', 'bg_color' => '#ffffff'], 'png');
+assertTrue($dsAtLine['ok'] && qrContrastRatio('#767676', '#ffffff') >= 4.5, 'grey at 4.5 to 1 (#767676 on white: ' . round(qrContrastRatio('#767676', '#ffffff'), 2) . ', decoded by both QR readers at every size measured) is allowed');
+$dsBelowLine = dynamicQrStyleCheck(['fg_color' => '#949494', 'bg_color' => '#ffffff'], 'png');
+assertTrue(!$dsBelowLine['ok'] && $dsBelowLine['errorCode'] === 'STYLE_CONTRAST_TOO_LOW' && str_contains($dsBelowLine['message'], 'at least 4.5 to 1'), 'grey at 3 to 1 (#949494 on white: ' . round(qrContrastRatio('#949494', '#ffffff'), 2) . ', allowed before #195 and not read by one reader with a frame) is refused, naming the line');
 foreach ([
     'a logo over 25% of the width'         => ['logo' => 'emoji:1f600', 'logo_size_pct' => 26],
     'no quiet zone'                        => ['quiet_zone' => false],

@@ -48,6 +48,10 @@
  *       database account that may not read the table is "could not tell"
  *       (proved with a real restricted account in the real-database script).
  *
+ *   L5  A dynamic code's style that measured unreadable is refused: a code
+ *       or marker colour under 4.5 to 1 against the background (it was 3),
+ *       and round or dotted modules with a logo under 150 pixels.
+ *
  *   NO DATABASE IS OPENED: the record is caught by a stand-in dbQuery() in a
  *   child process.
  *
@@ -335,3 +339,14 @@ assertTrue(dynamicQrErrorMeansMissing(new \mysqli_sql_exception('Unknown column'
 assertFalse(dynamicQrErrorMeansMissing(new \mysqli_sql_exception('SELECT command denied', 1142)) || dynamicQrErrorMeansMissing(new \mysqli_sql_exception('Server has gone away', 2006)) || dynamicQrErrorMeansMissing(new \RuntimeException('x', 1146)), 'L4: a missing permission, a lost connection or any other failure is "could not tell", never "no codes"');
 $r13Count = substr($r13Redirects, (int) strpos($r13Redirects, 'function dynamicQrCountHeldCodes('), 2500);
 assertTrue(str_contains($r13Count, 'dynamicQrErrorMeansMissing($e)') && !str_contains($r13Count, 'INFORMATION_SCHEMA'), 'L4: the count of codes decides "missing" from the error, never from the dictionary of columns (which hides a table the account may not read)');
+
+// ==============================================================================
+// L5. The dynamic-code styles measured unreadable are refused
+// ==============================================================================
+$r13GreyBanner = dynamicQrStyleCheck(['fg_color' => '#949494', 'frame_style' => 'banner-bottom', 'frame_label' => 'SCAN ME', 'frame_color' => '#000000'], 'png');
+assertTrue($r13GreyBanner['ok'] === false && $r13GreyBanner['errorCode'] === 'STYLE_CONTRAST_TOO_LOW', 'L5: grey at 3 to 1 with a black banner (not read by one reader) is refused');
+$r13SmallRound = dynamicQrStyleCheck(['pattern' => 'round', 'size' => 100, 'logo' => 'upload', 'logo_data' => $r13LogoUri, 'logo_size_pct' => 25], 'png');
+assertTrue($r13SmallRound['ok'] === false && $r13SmallRound['errorCode'] === 'STYLE_NOT_SCANNABLE' && str_contains($r13SmallRound['message'], 'at least 150 pixels'), 'L5: round modules with a logo at 100 pixels (not read by one reader) are refused in plain words');
+foreach ([['pattern' => 'dot', 'size' => 150, 'logo' => 'upload', 'logo_data' => $r13LogoUri, 'logo_size_pct' => 25], ['pattern' => 'round', 'size' => 100], ['pattern' => 'square', 'size' => 100, 'logo' => 'upload', 'logo_data' => $r13LogoUri, 'logo_size_pct' => 25], ['fg_color' => '#767676', 'frame_style' => 'banner-bottom', 'frame_label' => 'SCAN ME', 'frame_color' => '#000000']] as $r13Readable) {
+    assertTrue(dynamicQrStyleCheck($r13Readable, 'png')['ok'] === true, 'L5: still allowed (read by both readers): ' . json_encode(array_diff_key($r13Readable, ['logo_data' => 1])));
+}
