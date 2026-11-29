@@ -385,7 +385,11 @@ $base = ['format' => 'pdf', 'size' => 500, 'ecc' => 'M', 'save_file' => false];
 $withoutKey = generateQRCode('url', ['url' => 'https://cuercode.net/parity'], $base);
 $withStandard = generateQRCode('url', ['url' => 'https://cuercode.net/parity'], $base + ['pdf_layout' => 'standard']);
 
-if ($withoutKey['success'] && $withStandard['success'] && $withoutKey['data'] === $withStandard['data']) {
+// 📄 #195 M3: a real PDF now, which names the second it was made: that one
+//    line is set aside before the two are compared byte for byte.
+$withoutDate = preg_replace('/\/CreationDate \(D:[0-9+\-\']*\)/', '', (string) base64_decode(substr((string) $withoutKey['data'], strlen('data:application/pdf;base64,')), true));
+$withDate    = preg_replace('/\/CreationDate \(D:[0-9+\-\']*\)/', '', (string) base64_decode(substr((string) $withStandard['data'], strlen('data:application/pdf;base64,')), true));
+if ($withoutKey['success'] && $withStandard['success'] && str_starts_with((string) $withoutDate, '%PDF') && $withoutDate === $withDate) {
     echo 'PARITY_OK';
 } else {
     echo 'PARITY_FAIL';
@@ -410,7 +414,9 @@ requireFn('fn_qr_generate.php');
 $customization = ['format' => 'pdf', 'size' => 500, 'ecc' => 'M', 'save_file' => false, 'pdf_layout' => 'accessible_caption'];
 $result = generateQRCode('url', ['url' => 'https://cuercode.net/braille-test'], $customization);
 
-if ($result['success'] && str_starts_with($result['data'], '%PDF') && strlen($result['data']) > 2000) {
+// 📄 #195 M3: a PDF arrives as a data address (it is binary).
+$pdfBytes = (string) base64_decode(substr((string) $result['data'], strlen('data:application/pdf;base64,')), true);
+if ($result['success'] && str_starts_with((string) $result['data'], 'data:application/pdf;base64,') && str_starts_with($pdfBytes, '%PDF') && strlen($pdfBytes) > 2000) {
     echo 'PDF_OK';
 } else {
     echo 'PDF_FAIL';
@@ -435,7 +441,9 @@ requireFn('fn_qr_generate.php');
 $customization = ['format' => 'pdf', 'size' => 500, 'ecc' => 'M', 'save_file' => false, 'pdf_layout' => 'tactile'];
 $result = generateQRCode('url', ['url' => 'https://cuercode.net/tactile-test'], $customization);
 
-if ($result['success'] && str_starts_with($result['data'], '%PDF') && strlen($result['data']) > 2000) {
+// 📄 #195 M3: a PDF arrives as a data address (it is binary).
+$pdfBytes = (string) base64_decode(substr((string) $result['data'], strlen('data:application/pdf;base64,')), true);
+if ($result['success'] && str_starts_with((string) $result['data'], 'data:application/pdf;base64,') && str_starts_with($pdfBytes, '%PDF') && strlen($pdfBytes) > 2000) {
     echo 'PDF_OK';
 } else {
     echo 'PDF_FAIL';
@@ -460,7 +468,9 @@ requireFn('fn_qr_generate.php');
 $customization = ['format' => 'pdf', 'size' => 500, 'ecc' => 'M', 'save_file' => false, 'pdf_layout' => 'avery_5160'];
 $result = generateQRCode('url', ['url' => 'https://cuercode.net/avery-test'], $customization);
 
-if ($result['success'] && str_starts_with($result['data'], '%PDF') && strlen($result['data']) > 1000) {
+// 📄 #195 M3: a PDF arrives as a data address (it is binary).
+$pdfBytes = (string) base64_decode(substr((string) $result['data'], strlen('data:application/pdf;base64,')), true);
+if ($result['success'] && str_starts_with((string) $result['data'], 'data:application/pdf;base64,') && str_starts_with($pdfBytes, '%PDF') && strlen($pdfBytes) > 1000) {
     echo 'PDF_OK';
 } else {
     echo 'PDF_FAIL';

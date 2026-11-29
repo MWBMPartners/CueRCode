@@ -17,6 +17,8 @@
  *   M2  a code that was never made keeps no style (at the moment it fails,
  *       and older rows by the tidy step), and "Download my data" for a member
  *       with 30 such rows of about 2.6 MB each fits in 64 MB of memory
+ *   M3  a dynamic code's PDF picture, drawn from a kept style with an
+ *       uploaded logo and a frame, is a real PDF, in the answer and on disk
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process, and the link-safety check is a stand-in too.
@@ -91,6 +93,23 @@ function r13DefineDatabase(string $r13DbName, string $r13User = '', string $r13P
         $r13EncryptionKey = str_repeat('ab', 16);
     }
     define('ENCRYPTION_KEY', $r13EncryptionKey);
+    // 📂 Pictures are written to a private folder of this run, never the site's.
+    $r13Uploads = r13UploadsDir($r13DbName);
+    if (!is_dir($r13Uploads . 'qrcodes')) {
+        mkdir($r13Uploads . 'qrcodes', 0700, true);
+    }
+    define('CUERCODE_UPLOADS_DIR', $r13Uploads);
+}
+
+/**
+ * 📂 This run's private picture folder (the same in every child process).
+ *
+ * @param string $r13DbName
+ * @return string With a trailing separator
+ */
+function r13UploadsDir(string $r13DbName): string
+{
+    return sys_get_temp_dir() . DIRECTORY_SEPARATOR . $r13DbName . '_uploads' . DIRECTORY_SEPARATOR;
 }
 
 // ==============================================================================
@@ -572,10 +591,39 @@ $r13Kept = r13Rows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `syncStat
 r13Check((int) $r13Kept[0]['c'] === 1, '...and never a working code\'s');
 
 // ==============================================================================
+// M3. A dynamic code's PDF is a real PDF
+// ==============================================================================
+echo PHP_EOL . 'M3. A dynamic code\'s PDF is a real PDF' . PHP_EOL;
+$r13Pia      = r13User('pia');
+$r13PdfStyle = dynamicQrStyleCheck(['logo' => 'upload', 'logo_data' => $r13LogoUri, 'logo_mime' => 'image/png', 'logo_size_pct' => 20, 'frame_style' => 'banner-bottom', 'frame_label' => 'MENU', 'pattern' => 'round'], 'pdf');
+r13Check($r13PdfStyle['ok'] === true, 'a PDF style with an uploaded logo, a frame and round modules passes the dynamic-code checks');
+$r13PdfCode = createDynamicRedirectForOwner($r13Pia, 'https://example.com/m3', r13Options(['style' => $r13PdfStyle['style']]));
+$r13PdfDrawn = ['success' => false, 'data' => '', 'filePath' => null];
+if ($r13PdfCode['ok'] === true) {
+    $r13PdfDrawn = dynamicQrDrawPicture($r13PdfCode['row'], $r13PdfStyle['customization']);
+}
+$r13PdfAnswer = '';
+if (is_string($r13PdfDrawn['data']) && str_starts_with($r13PdfDrawn['data'], 'data:application/pdf;base64,')) {
+    $r13PdfAnswer = (string) base64_decode(substr($r13PdfDrawn['data'], strlen('data:application/pdf;base64,')), true);
+}
+r13Check($r13PdfDrawn['success'] === true && str_starts_with($r13PdfAnswer, '%PDF-') && str_contains($r13PdfAnswer, '/Subtype /Image'), 'the answer holds a real PDF with the preview\'s picture (logo and frame) on its page');
+$r13PdfFile = '';
+if (is_string($r13PdfDrawn['filePath']) && is_file($r13PdfDrawn['filePath'])) {
+    $r13PdfFile = (string) file_get_contents($r13PdfDrawn['filePath']);
+}
+r13Check(str_starts_with($r13PdfFile, '%PDF-') && $r13PdfFile === $r13PdfAnswer && str_ends_with((string) $r13PdfDrawn['filePath'], '.pdf'), 'the stored .pdf file (what "Download PDF" gives) is that same PDF');
+
+// ==============================================================================
 // 🏁 The end
 // ==============================================================================
 $r13Server->query('DROP DATABASE IF EXISTS `' . $r13DbName . '`');
 $r13Server->close();
+// 🧹 This run's private picture folder.
+foreach ((array) glob(r13UploadsDir($r13DbName) . 'qrcodes' . DIRECTORY_SEPARATOR . '*') as $r13File) {
+    @unlink((string) $r13File);
+}
+@rmdir(r13UploadsDir($r13DbName) . 'qrcodes');
+@rmdir(r13UploadsDir($r13DbName));
 $r13Logged = '';
 if (is_string($r13ErrorLog) && is_file($r13ErrorLog)) {
     $r13Logged = (string) file_get_contents($r13ErrorLog);

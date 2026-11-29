@@ -1432,6 +1432,15 @@
                     downloadFile(response.data.image, filename, mimeType);
 
                     CueRCode.notify('QR code downloaded successfully!', 'success');
+
+                    /* 🗣️ #195 M3: anything the file could not hold (for
+                       example a PDF print layout leaves the logo out), said
+                       in plain words and kept on screen until closed. */
+                    if (response.data.notes && Array.isArray(response.data.notes)) {
+                        response.data.notes.forEach(function (note) {
+                            CueRCode.notify(note, 'warning', 0);
+                        });
+                    }
                 } else {
                     /* 📌 API returned an error (text is in `message`) */
                     var errorMsg = getApiErrorText(response, 'We couldn\'t create your QR code. Please try again.');

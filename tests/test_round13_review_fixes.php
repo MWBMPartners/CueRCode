@@ -24,6 +24,14 @@
  *       download reads each kept style on its own (the database half, with
  *       the memory measured, is in the real-database script).
  *
+ *   M3  Choosing PDF gives a real PDF (it was SVG text): colours and round
+ *       or dotted modules drawn as shapes, a logo, a frame or a see-through
+ *       background as the preview's picture on a PDF page of its size; a
+ *       print layout says plainly what it leaves out (and keeps no empty
+ *       space for a logo it does not draw); the API answer carries it as a
+ *       data address (a binary PDF cannot travel in JSON as it is). The
+ *       pictures were also read by two QR readers outside the repository.
+ *
  *   NO DATABASE IS OPENED: the record is caught by a stand-in dbQuery() in a
  *   child process.
  *
@@ -190,3 +198,77 @@ $r13Member = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_
 $r13Export = substr($r13Member, (int) strpos($r13Member, 'function dynamicQrMemberExportCodes('), 5000);
 assertTrue(!str_contains($r13Export, "'`styleJSON`'") && str_contains($r13Export, 'dynamicQrStyleTextOf((int) $row[\'redirectID\'])'), 'M2: "Download my data" reads each kept style on its own, never all at once');
 assertContains('dynamicQrForgetStylesOfFailedCodes(null, $userId, PHP_INT_MAX);', $r13Export, 'M2: ... after forgetting the member\'s never-made codes\' styles');
+
+// ==============================================================================
+// M3. Choosing PDF gives a real PDF that looks like the preview
+// ==============================================================================
+
+/**
+ * 📄 The PDF bytes inside a generate answer's data address ('' when it is not one).
+ *
+ * @param array<string, mixed> $r13Result
+ * @return string
+ */
+function r13PdfBytes(array $r13Result): string
+{
+    $r13Prefix = 'data:application/pdf;base64,';
+    if (!isset($r13Result['data']) || !is_string($r13Result['data']) || !str_starts_with($r13Result['data'], $r13Prefix)) {
+        return '';
+    }
+    return (string) base64_decode(substr($r13Result['data'], strlen($r13Prefix)), true);
+}
+
+assertEquals('fpdf', mapOutputFormat('pdf')['outputType'], 'M3: PDF names the library\'s PDF writer (it was empty, so the library wrote SVG)');
+$r13PdfCases = [
+    'plain'       => [[], false],
+    'colours'     => [['fg_color' => '#1a1a6e', 'bg_color' => '#fff8e0', 'marker_color' => '#8b0000'], false],
+    'round'       => [['pattern' => 'round'], false],
+    'dot markers' => [['pattern' => 'dot', 'marker_border' => 'round', 'marker_center' => 'circle'], false],
+    'logo'        => [['logo' => $r13LogoUri, 'logo_size_pct' => 20], true],
+    'frame'       => [['frame_style' => 'banner-bottom', 'frame_label' => 'SCAN ME'], true],
+    'see-through' => [['transparent' => true], true],
+];
+foreach ($r13PdfCases as $r13Label => $r13Case) {
+    $r13Custom = buildCustomizationFromRequest(array_merge(['format' => 'pdf', 'size' => 400], $r13Case[0]));
+    $r13Custom['save_file'] = false;
+    $r13Made = generateQRCode('url', ['url' => 'https://example.com/m3'], $r13Custom);
+    $r13Pdf  = r13PdfBytes($r13Made);
+    assertTrue($r13Made['success'] === true && $r13Made['mimeType'] === 'application/pdf' && str_starts_with($r13Pdf, '%PDF-') && str_contains($r13Pdf, '%%EOF') && !str_contains($r13Pdf, '<svg'), 'M3 (' . $r13Label . '): a real PDF document, as a data address');
+    assertEquals($r13Case[1], str_contains($r13Pdf, '/Subtype /Image'), 'M3 (' . $r13Label . '): ' . ($r13Case[1] ? 'the preview\'s picture is placed on the page (a logo, frame or see-through background)' : 'drawn as shapes (sharp at any print size)'));
+    assertEquals($r13Case[1], qrPdfNeedsPicture($r13Custom), 'M3 (' . $r13Label . '): qrPdfNeedsPicture() agrees');
+}
+// 📐 The page is the picture's size, so nothing is cropped or squashed.
+$r13Framed = buildCustomizationFromRequest(['format' => 'pdf', 'size' => 400, 'frame_style' => 'banner-bottom', 'frame_label' => 'SCAN ME']);
+$r13Framed['save_file'] = false;
+$r13FramedPng = $r13Framed;
+$r13FramedPng['format'] = 'png';
+$r13PngMade = generateQRCode('url', ['url' => 'https://example.com/m3'], $r13FramedPng);
+$r13PngSize = getimagesizefromstring((string) base64_decode(substr((string) $r13PngMade['data'], strlen('data:image/png;base64,'))));
+$r13FramedPdf = r13PdfBytes(generateQRCode('url', ['url' => 'https://example.com/m3'], $r13Framed));
+$r13Media = [];
+preg_match('#/MediaBox \[0 0 ([0-9.]+) ([0-9.]+)\]#', $r13FramedPdf, $r13Media);
+assertTrue(isset($r13Media[2]) && (int) round((float) $r13Media[1]) === $r13PngSize[0] && (int) round((float) $r13Media[2]) === $r13PngSize[1], 'M3: a framed PDF\'s page is exactly the size of the framed PNG (' . json_encode([$r13Media[1] ?? null, $r13Media[2] ?? null, $r13PngSize[0], $r13PngSize[1]]) . ')');
+// 🔳 Round modules are drawn round in the PDF too (CueRCode's PDF writer).
+assertEquals('CueRCodeQRFpdf', buildQROptions(['format' => 'pdf', 'pattern' => 'round', 'payload' => 'x'])->outputInterface, 'M3: round modules in a PDF use CueRCode\'s writer, which draws them round');
+assertTrue(qrFinderShapesNeeded('round', 'square', 'square', 'pdf') && !qrFinderShapesNeeded('square', 'square', 'square', 'pdf'), 'M3: ... with square markers too; square modules keep the library\'s writer');
+// ♿ Print layouts: plain squares, said plainly, no empty space for a logo.
+foreach (['accessible_caption', 'tactile', 'avery_5160', 'avery_l7160'] as $r13Layout) {
+    $r13Custom = buildCustomizationFromRequest(['format' => 'pdf', 'pdf_layout' => $r13Layout, 'logo' => $r13LogoUri, 'frame_style' => 'banner-bottom', 'pattern' => 'round']);
+    $r13Custom['save_file'] = false;
+    $r13Made = generateQRCode('url', ['url' => 'https://example.com/m3/' . $r13Layout], $r13Custom);
+    assertTrue(str_starts_with(r13PdfBytes($r13Made), '%PDF-') && $r13Made['notes'] === [CUERCODE_QR_PRINT_LAYOUT_NOTE], 'M3 (' . $r13Layout . '): a real PDF, and the answer says plainly that the logo, frame and round modules are left out');
+    $r13Plain = generateQRCode('url', ['url' => 'https://example.com/m3/' . $r13Layout], ['format' => 'pdf', 'pdf_layout' => $r13Layout, 'save_file' => false]);
+    assertEquals([], $r13Plain['notes'], 'M3 (' . $r13Layout . '): nothing to say when nothing was left out');
+}
+$r13Stripped = qrPrintLayoutCustomization(['logo' => 5, 'logo_size_pct' => 20, 'frame_style' => 'rounded', 'pattern' => 'dot', 'fg_color' => '#123456', 'ecc' => 'Q']);
+assertTrue($r13Stripped['leftOut'] === true && $r13Stripped['customization'] === ['fg_color' => '#123456', 'ecc' => 'Q'], 'M3: a print layout keeps the dark colour and error correction, and nothing it cannot draw (so no space is kept for a logo)');
+assertContains('left out', CUERCODE_QR_PRINT_LAYOUT_NOTE, 'M3: the note says plainly what is left out');
+// 🗣️ The API and the page say it too.
+$r13Generate = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_generate.php');
+assertEquals(2, substr_count($r13Generate, "\$responseData['notes'] = \$result['notes'];"), 'M3: POST /generate (ordinary and dynamic codes) answers the notes');
+$r13Index = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'index.php');
+assertContains("echo htmlspecialchars(CUERCODE_QR_PRINT_LAYOUT_NOTE, ENT_QUOTES, 'UTF-8');", $r13Index, 'M3: the generator page says it next to the PDF print layout choice');
+$r13Js = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'js' . DIRECTORY_SEPARATOR . 'cuercode-generator.js');
+assertContains('response.data.notes.forEach(function (note) {', $r13Js, 'M3: and shows the answer\'s notes after a download');
+$r13PatchRender = substr($r13PatchSource, (int) strpos($r13PatchSource, 'function regenerateQrOutputForPatch('), 9000);
+assertContains('qrPdfFromPicture($qrOutput)', $r13PatchRender, 'M3: PATCH /qrcodes/{uuid} draws a real PDF the same way');

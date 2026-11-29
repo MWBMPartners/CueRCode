@@ -93,7 +93,8 @@ use chillerlan\QRCode\QRCode;
  * @return array Result array:
  *   - 'success'  (bool)        Whether generation was successful
  *   - 'uuid'     (string)      UUID v4 identifier for this QR code
- *   - 'data'     (string)      Base64 data URI or raw SVG/PDF content
+ *   - 'data'     (string)      Base64 data URI (PNG, JPG, GIF, WebP, PDF) or raw SVG markup
+ *   - 'notes'    (array)       Plain-words notes about choices the picture could not hold (#195 M3)
  *   - 'mimeType' (string)      MIME type of the output
  *   - 'filePath' (string|null) Absolute file path if saved to disk
  *   - 'payload'  (string)      The encoded payload data
@@ -127,6 +128,9 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         'filePath' => null,
         'payload'  => '',
         'error'    => null,
+        // 🗣️ #195 M3: plain-words notes about what the picture could not
+        //    hold (for example a print layout leaves the logo out).
+        'notes'    => [],
     ];
 
     // ==================================================================
@@ -197,6 +201,32 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     }
     $format = strtolower(trim($genFormatValue));
 
+    // 📄 #195 M3: a PDF in a print layout (accessible caption, tactile,
+    //    label sheet) draws the code in plain squares, dark on white: the
+    //    choices it cannot hold are left out of the drawing and the record,
+    //    and the answer says so in plain words.
+    $pdfLayout = 'standard';
+    if ($format === 'pdf' && function_exists('normalisePdfLayout')) {
+        if (isset($customization['pdf_layout'])) {
+            $pdfLayout = normalisePdfLayout($customization['pdf_layout']);
+        }
+        if ($pdfLayout !== 'standard') {
+            $printLayout = qrPrintLayoutCustomization($customization);
+            $customization = $printLayout['customization'];
+            if ($printLayout['leftOut']) {
+                $result['notes'][] = CUERCODE_QR_PRINT_LAYOUT_NOTE;
+            }
+        }
+    }
+
+    // 🖼️ #195 M3: a standard PDF with a logo, a frame or a see-through
+    //    background is drawn as the same picture as the preview (PNG) and
+    //    put on a PDF page; any other PDF is drawn as shapes (vector).
+    $drawFormat = $format;
+    if ($format === 'pdf' && $pdfLayout === 'standard' && qrPdfNeedsPicture($customization)) {
+        $drawFormat = 'png';
+    }
+
     try {
         if (!function_exists('buildQROptions')) {
             throw new \RuntimeException(
@@ -221,7 +251,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             }
         }
 
-        $qrOptions = buildQROptions($customization);
+        $qrOptions = buildQROptions(array_merge($customization, ['format' => $drawFormat]));
     } catch (\Throwable $e) {
         $result['error'] = 'Failed to build QR code options: ' . $e->getMessage();
         if (function_exists('logError')) {
@@ -260,25 +290,14 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     // ♿ Step 4a: Accessible/tactile/Avery PDF layout composition (E5 / #49)
     // Only applies when format === 'pdf' AND a non-'standard' pdf_layout was
     // requested. 'standard' (the default/absent case) is a COMPLETE NO-OP -
-    // $qrOutput stays EXACTLY the chillerlan QRFpdf bytes from Step 4 above,
-    // preserving byte-for-byte compatibility with pre-#49 PDF output. A
-    // composition failure falls back to the standard PDF already in
-    // $qrOutput rather than failing the whole generation.
+    // $qrOutput stays the PDF (or, for a logo, frame or see-through
+    // background, the picture put on a PDF page in Step 6b, #195 M3) from
+    // Step 4 above. A composition failure falls back to the standard PDF
+    // already in $qrOutput rather than failing the whole generation.
     // @see fn_qr_accessible_pdf.php - normalisePdfLayout(), renderAccessiblePdfLayout()
     // ==================================================================
     if ($format === 'pdf') {
-        if (isset($customization['pdf_layout'])) {
-            $pdfLayoutRawValue = $customization['pdf_layout'];
-        } else {
-            $pdfLayoutRawValue = 'standard';
-        }
-
-        if (function_exists('normalisePdfLayout')) {
-            $pdfLayout = normalisePdfLayout($pdfLayoutRawValue);
-        } else {
-            $pdfLayout = 'standard';
-        }
-
+        // 📌 $pdfLayout was read in Step 3 (#195 M3).
         if ($pdfLayout !== 'standard' && function_exists('renderAccessiblePdfLayout')) {
             try {
                 if (function_exists('deriveAccessiblePdfCaptionText')) {
@@ -367,15 +386,16 @@ function generateQRCode(string $typeName, array $inputData, array $customization
                     'padding'       => $logoPaddingVal,
                     'padding_pct'   => $logoPaddingPctVal,
                     'padding_shape' => $logoPaddingShapeVal,
-                    'output_format' => $format,
+                    'output_format' => $drawFormat,
                 ];
 
-                if ($format === 'svg') {
+                // 📌 $drawFormat: a PDF with a logo is drawn as PNG first (#195 M3).
+                if ($drawFormat === 'svg') {
                     // 📌 SVG logo overlay
                     if (function_exists('overlayLogoOnSVG')) {
                         $qrOutput = overlayLogoOnSVG($qrOutput, $logoPath, $logoConfig);
                     }
-                } elseif ($format !== 'pdf') {
+                } elseif ($drawFormat !== 'pdf') {
                     // 📌 Raster logo overlay (PNG, JPG, GIF, WEBP)
                     if (function_exists('overlayLogoOnRaster')) {
                         $qrOutput = overlayLogoOnRaster($qrOutput, $logoPath, $logoConfig);
@@ -430,15 +450,15 @@ function generateQRCode(string $typeName, array $inputData, array $customization
                 $frameConfigStyleVal = 'none';
             }
             if (!empty($frameConfig) && $frameConfigStyleVal !== 'none') {
-                if ($format === 'svg') {
+                if ($drawFormat === 'svg') {
                     // 📌 SVG frame rendering
                     if (function_exists('addFrameToSVG')) {
                         $qrOutput = addFrameToSVG($qrOutput, $frameConfig);
                     }
-                } elseif ($format !== 'pdf') {
-                    // 📌 Raster frame rendering
+                } elseif ($drawFormat !== 'pdf') {
+                    // 📌 Raster frame rendering (a PDF with a frame is drawn as PNG first, #195 M3)
                     if (function_exists('addFrameToRaster')) {
-                        $qrOutput = addFrameToRaster($qrOutput, $frameConfig, $format);
+                        $qrOutput = addFrameToRaster($qrOutput, $frameConfig, $drawFormat);
                     }
                 }
             }
@@ -451,6 +471,22 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     }
 
     // ==================================================================
+    // 📄 Step 6b (#195 M3): the picture drawn for a PDF goes on a PDF page.
+    //    Failing here fails the request: a PNG is never handed out as a PDF.
+    // ==================================================================
+    if ($drawFormat !== $format) {
+        try {
+            $qrOutput = qrPdfFromPicture($qrOutput);
+        } catch (\Throwable $e) {
+            $result['error'] = 'The PDF could not be made: ' . $e->getMessage();
+            if (function_exists('logError')) {
+                logError('error', 'QR picture could not be put on a PDF page', $e->getMessage());
+            }
+            return $result;
+        }
+    }
+
+    // ==================================================================
     // 📌 Step 7: Generate UUID v4
     // @see https://datatracker.ietf.org/doc/html/rfc4122
     // ==================================================================
@@ -459,14 +495,17 @@ function generateQRCode(string $typeName, array $inputData, array $customization
 
     // ==================================================================
     // 📌 Step 8: Format the output data
-    // For raster formats, encode as base64 data URI.
-    // For SVG and PDF, return the raw content.
+    // For raster formats and PDF, encode as base64 data URI.
+    // For SVG, return the raw content.
+    // 🐛 #195 M3: a real PDF is binary, which cannot travel in a JSON
+    //    answer as it is (the "PDF" used to be SVG text), so it is a
+    //    data address like the raster formats.
     // ==================================================================
-    if ($format === 'svg' || $format === 'pdf') {
-        // 📌 SVG and PDF: return raw content
+    if ($format === 'svg') {
+        // 📌 SVG: return raw content
         $result['data'] = $qrOutput;
     } else {
-        // 📌 Raster formats: encode as base64 data URI for HTML embedding
+        // 📌 Raster formats and PDF: encode as base64 data URI for HTML embedding
         // @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Basics_of_HTTP/Data_URIs
         // @see https://www.php.net/manual/en/function.base64-encode.php
         $result['data'] = 'data:' . $mimeType . ';base64,' . base64_encode($qrOutput);
@@ -848,6 +887,125 @@ function generateUUIDv4(): string
         bin2hex(substr($bytes, 8, 2)),   // 4 hex chars (clock-seq)
         bin2hex(substr($bytes, 10, 6))   // 12 hex chars (node)
     );
+}
+
+// ==============================================================================
+// 📄 PDF pictures (#195 M3)
+// ==============================================================================
+
+/** @var string What a print-layout PDF says when it leaves choices out (#195 M3). */
+if (!defined('CUERCODE_QR_PRINT_LAYOUT_NOTE')) {
+    define('CUERCODE_QR_PRINT_LAYOUT_NOTE', 'The accessible, tactile and label-sheet PDF layouts print the code in plain squares, in its dark colour on white, so a logo, a frame, round or dotted modules, shaped corner markers, a background colour and a see-through background are left out. Choose the Standard layout to keep them.');
+}
+
+/**
+ * 🖼️ Does a STANDARD PDF need the code drawn as a picture (the same PNG
+ *    as the preview) and put on the page, because PDF shapes alone cannot
+ *    draw it (#195 M3)? A logo or a frame is drawn by the picture tools,
+ *    and a see-through background needs a picture with see-through parts.
+ *    Everything else (colours, round or dotted modules, corner-marker
+ *    shapes) is drawn as shapes, which stay sharp at any print size. PURE.
+ *
+ * @param array<string, mixed> $customization
+ * @return bool
+ */
+function qrPdfNeedsPicture(array $customization): bool
+{
+    if (!empty($customization['logo'])) {
+        return true;
+    }
+    foreach (['frame_style', 'frame'] as $frameKey) {
+        if (isset($customization[$frameKey]) && is_string($customization[$frameKey])) {
+            $frame = strtolower(trim($customization[$frameKey]));
+            if ($frame !== '' && $frame !== 'none') {
+                return true;
+            }
+            // 📌 frame_style wins over the older "frame" name.
+            break;
+        }
+    }
+
+    return isset($customization['transparent']) && (bool) $customization['transparent'] === true;
+}
+
+/**
+ * 📄 Put a PNG picture on a PDF page of the same size (one pixel = one
+ *    point, the size the shape-drawn PDF has too), with its see-through
+ *    parts kept (#195 M3). The picture passes through a private temporary
+ *    file (FPDF reads pictures from files), removed again whatever happens.
+ *
+ * @param string $png The PNG bytes
+ * @return string The PDF bytes
+ * @throws \RuntimeException When it is not a PNG, or FPDF is missing
+ */
+function qrPdfFromPicture(string $png): string
+{
+    if (!class_exists('FPDF')) {
+        throw new \RuntimeException('the PDF library (FPDF) is not available');
+    }
+    $size = @getimagesizefromstring($png);
+    if (!is_array($size) || $size[2] !== IMAGETYPE_PNG || $size[0] < 1 || $size[1] < 1) {
+        throw new \RuntimeException('the picture is not a PNG');
+    }
+    $width  = (float) $size[0];
+    $height = (float) $size[1];
+
+    $file = tempnam(sys_get_temp_dir(), 'cuercode_pdf_');
+    if ($file === false) {
+        throw new \RuntimeException('no temporary file could be made');
+    }
+
+    try {
+        if (file_put_contents($file, $png) !== strlen($png)) {
+            throw new \RuntimeException('the temporary file could not be written');
+        }
+        // 📐 FPDF turns a page size the "portrait" way round; a wider
+        //    picture needs a landscape page to keep its shape.
+        $orientation = 'P';
+        if ($width > $height) {
+            $orientation = 'L';
+        }
+        $pdf = new \FPDF($orientation, 'pt', [$width, $height]);
+        $pdf->SetMargins(0, 0, 0);
+        $pdf->SetAutoPageBreak(false);
+        $pdf->SetTitle('CueRCode QR code');
+        $pdf->AddPage();
+        $pdf->Image($file, 0, 0, $width, $height, 'PNG');
+
+        return $pdf->Output('S');
+    } finally {
+        @unlink($file);
+    }
+}
+
+/**
+ * ♿ The customisation a print-layout PDF (accessible caption, tactile,
+ *    label sheet) is drawn from: plain squares, dark on white (#195 M3).
+ *    The choices those layouts cannot hold are removed, so the code has no
+ *    empty space kept for a logo that is not drawn, and the record says what
+ *    was really drawn. leftOut says whether anything chosen was removed.
+ *    PURE.
+ *
+ * @param array<string, mixed> $customization
+ * @return array{customization: array<string, mixed>, leftOut: bool}
+ */
+function qrPrintLayoutCustomization(array $customization): array
+{
+    $leftOut = qrPdfNeedsPicture($customization);
+    foreach (['pattern', 'marker_border', 'marker_center'] as $shapeKey) {
+        if (isset($customization[$shapeKey]) && is_string($customization[$shapeKey]) && !in_array(strtolower(trim($customization[$shapeKey])), ['', 'square'], true)) {
+            $leftOut = true;
+        }
+    }
+    if (isset($customization['bg_color']) && is_string($customization['bg_color']) && !in_array(strtolower(trim($customization['bg_color'])), ['', '#fff', '#ffffff', '#ffffffff'], true)) {
+        $leftOut = true;
+    }
+
+    foreach (['logo', 'logo_data', 'logo_mime', 'logo_size_pct', 'logo_padding', 'logo_padding_pct', 'logo_padding_shape', 'frame_style', 'frame', 'frame_label', 'frame_color', 'pattern', 'marker_border', 'marker_center', 'transparent', 'bg_color', 'gradient'] as $key) {
+        unset($customization[$key]);
+    }
+
+    return ['customization' => $customization, 'leftOut' => $leftOut];
 }
 
 // ==============================================================================

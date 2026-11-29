@@ -376,7 +376,10 @@ class CueRCodeQRFpdf extends QRFpdf
     }
 
     /**
-     * 🖌️ One module as the library draws it; after the last one, the markers.
+     * 🖌️ One module as the library draws it - except that round or dotted
+     *    modules are drawn as circles (#195 M3: the library's PDF writer
+     *    draws every module as a square, so the PDF did not look like the
+     *    preview); after the last one, the markers.
      *
      * @param int $x
      * @param int $y
@@ -385,7 +388,19 @@ class CueRCodeQRFpdf extends QRFpdf
      */
     protected function module(int $x, int $y, int $M_TYPE): void
     {
-        parent::module($x, $y, $M_TYPE);
+        if ($this->drawCircularModules && $this->fpdf instanceof CueRCodeFpdf && !$this->matrix->checkTypeIn($x, $y, $this->keepAsSquare)) {
+            if ($this->drawLightModules || $this->matrix->isDark($M_TYPE)) {
+                $colour = $this->getModuleValue($M_TYPE);
+                if ($colour !== null && $colour !== $this->prevColor) {
+                    $this->fpdf->SetFillColor(...$colour);
+                    $this->prevColor = $colour;
+                }
+                $scale = (float) $this->scale;
+                $this->fpdf->cuercodeCircle(($x + 0.5) * $scale, ($y + 0.5) * $scale, $this->circleRadius * $scale);
+            }
+        } else {
+            parent::module($x, $y, $M_TYPE);
+        }
 
         $last = $this->matrix->getSize() - 1;
         if ($x !== $last || $y !== $last || !($this->fpdf instanceof CueRCodeFpdf)) {

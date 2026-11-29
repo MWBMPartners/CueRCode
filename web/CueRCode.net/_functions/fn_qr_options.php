@@ -862,10 +862,13 @@ function mapOutputFormat(string $format): array
 
         // 📄 PDF: Portable Document Format (via FPDF library)
         // Requires the FPDF library to be available.
+        // 🐛 #195 M3: the library picks its writer from outputType (it reads
+        //    outputInterface only for "custom"), and this was null, so every
+        //    "PDF" was really SVG text. FPDF is the library's PDF writer.
         // @see http://www.fpdf.org/
         'pdf' => [
             'outputInterface' => QRFpdf::class,
-            'outputType'      => null,
+            'outputType'      => QROutputInterface::FPDF,
             'mimeType'        => 'application/pdf',
             'fileExtension'   => 'pdf',
         ],

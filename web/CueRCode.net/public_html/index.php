@@ -1101,14 +1101,17 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <label for="opt-pdf-layout" class="form-label fw-semibold">
                                             <i class="fa-solid fa-braille me-1" aria-hidden="true"></i> PDF Print Layout
                                         </label>
-                                        <select class="form-select" id="opt-pdf-layout" name="pdf_layout">
-                                            <option value="standard" selected>Standard - QR code only (today's PDF)</option>
+                                        <select class="form-select" id="opt-pdf-layout" name="pdf_layout" aria-describedby="pdf-layout-help">
+                                            <option value="standard" selected>Standard - the QR code as previewed</option>
                                             <option value="accessible_caption">Accessible caption - large-print + Braille caption line</option>
                                             <option value="tactile">Tactile frame - accessible caption + locator-frame overlay page</option>
                                             <option value="avery_5160">Avery 5160 label sheet (US Letter, 3&times;10)</option>
                                             <option value="avery_l7160">Avery L7160 label sheet (A4, 3&times;7)</option>
                                         </select>
-                                        <small class="text-body-secondary mt-1 d-block">
+                                        <small class="text-body-secondary mt-1 d-block" id="pdf-layout-help">
+                                            <?php /* 🗣️ #195 M3: say plainly what the print layouts leave out. */ ?>
+                                            The Standard PDF looks like the preview, with your colours, shapes, logo and frame.
+                                            <?php if (defined('CUERCODE_QR_PRINT_LAYOUT_NOTE')) { echo htmlspecialchars(CUERCODE_QR_PRINT_LAYOUT_NOTE, ENT_QUOTES, 'UTF-8'); } ?>
                                             Braille dots are Grade-1 (uncontracted) and geometrically drawn (not a
                                             Unicode font). Avery layouts fill one label on a full printable sheet
                                             template; use <code>/api/v1/bulk-generate</code> with the same
@@ -1298,8 +1301,27 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php if ($generatedResult !== null && $generatedResult['success']) { ?>
                             <?php /* Server-side generated result (no-JS fallback) */ ?>
                             <div id="qr-server-result" class="mt-3">
-                                <img src="<?php echo htmlspecialchars($generatedResult['data'], ENT_QUOTES, 'UTF-8'); ?>"
+                                <?php
+                                // 📄 #195 M3: a PDF is a document, not a picture: offered as
+                                //    a download. SVG markup becomes a data address for <img>.
+                                $serverResultSrc = (string) $generatedResult['data'];
+                                if (!str_starts_with($serverResultSrc, 'data:')) {
+                                    $serverResultSrc = 'data:image/svg+xml;base64,' . base64_encode($serverResultSrc);
+                                }
+                                ?>
+                                <?php if ($generatedResult['mimeType'] === 'application/pdf') { ?>
+                                <a class="btn btn-outline-primary" href="<?php echo htmlspecialchars($serverResultSrc, ENT_QUOTES, 'UTF-8'); ?>" download="cuercode-qr.pdf">
+                                    <i class="fa-solid fa-file-pdf me-1" aria-hidden="true"></i> Download the PDF
+                                </a>
+                                <?php } else { ?>
+                                <img src="<?php echo htmlspecialchars($serverResultSrc, ENT_QUOTES, 'UTF-8'); ?>"
                                      alt="Generated QR Code" class="img-fluid" style="max-width: 300px;">
+                                <?php } ?>
+                                <?php if (isset($generatedResult['notes']) && is_array($generatedResult['notes'])) { ?>
+                                <?php foreach ($generatedResult['notes'] as $generatedNote) { ?>
+                                <p class="small text-body-secondary mt-2 mb-0"><?php echo htmlspecialchars((string) $generatedNote, ENT_QUOTES, 'UTF-8'); ?></p>
+                                <?php } ?>
+                                <?php } ?>
                             </div>
                             <?php } elseif ($generatedResult !== null && !$generatedResult['success']) { ?>
                             <div class="alert alert-danger mt-3">

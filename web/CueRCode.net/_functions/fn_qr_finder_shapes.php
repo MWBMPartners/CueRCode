@@ -86,8 +86,10 @@ function qrFinderShapesNeeded(string $pattern, string $border, string $centre, s
     if ($pattern !== 'round' && $pattern !== 'dot') {
         return false;
     }
-    if ($format === 'svg') {
-        // 🖼️ Round SVG modules always get the solid background.
+    if ($format === 'svg' || $format === 'pdf') {
+        // 🖼️ Round SVG modules always get the solid background, and round
+        //    PDF modules are drawn round (#195 M3: the library's PDF writer
+        //    draws every module as a square).
         return true;
     }
 

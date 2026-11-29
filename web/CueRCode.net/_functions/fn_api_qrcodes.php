@@ -699,7 +699,14 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
             }
         }
 
-        $qrOptions = buildQROptions($customization);
+        // 📄 #195 M3: a PDF with a logo, a frame or a see-through background
+        //    is drawn as the preview's PNG first and put on a PDF page.
+        $drawFormat = $format;
+        if ($format === 'pdf' && qrPdfNeedsPicture($customization)) {
+            $drawFormat = 'png';
+        }
+
+        $qrOptions = buildQROptions(array_merge($customization, ['format' => $drawFormat]));
         // 🔳 #194: CueRCode's writers for solid corner markers when chosen.
         $qrcode    = qrCodeRendererFor($qrOptions);
         $qrOutput  = $qrcode->render($payload);
@@ -754,12 +761,12 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
                     'padding'       => $patchLogoPadding,
                     'padding_pct'   => $patchLogoPaddingPct,
                     'padding_shape' => $patchLogoPaddingShape,
-                    'output_format' => $format,
+                    'output_format' => $drawFormat,
                 ];
 
-                if ($format === 'svg' && function_exists('overlayLogoOnSVG')) {
+                if ($drawFormat === 'svg' && function_exists('overlayLogoOnSVG')) {
                     $qrOutput = overlayLogoOnSVG($qrOutput, $logoPath, $logoConfig);
-                } elseif ($format !== 'pdf' && function_exists('overlayLogoOnRaster')) {
+                } elseif ($drawFormat !== 'pdf' && function_exists('overlayLogoOnRaster')) {
                     $qrOutput = overlayLogoOnRaster($qrOutput, $logoPath, $logoConfig);
                 }
             }
@@ -796,16 +803,26 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
             }
 
             if (!empty($frameConfig) && $frameConfigStyle !== 'none') {
-                if ($format === 'svg' && function_exists('addFrameToSVG')) {
+                if ($drawFormat === 'svg' && function_exists('addFrameToSVG')) {
                     $qrOutput = addFrameToSVG($qrOutput, $frameConfig);
-                } elseif ($format !== 'pdf' && function_exists('addFrameToRaster')) {
-                    $qrOutput = addFrameToRaster($qrOutput, $frameConfig, $format);
+                } elseif ($drawFormat !== 'pdf' && function_exists('addFrameToRaster')) {
+                    $qrOutput = addFrameToRaster($qrOutput, $frameConfig, $drawFormat);
                 }
             }
         } catch (\Throwable $e) {
             if (function_exists('logError')) {
                 logError('warning', 'Frame rendering failed during PATCH regeneration', $e->getMessage());
             }
+        }
+    }
+
+    // 📄 #195 M3: the picture drawn for a PDF goes on a PDF page (or fails).
+    if ($drawFormat !== $format) {
+        try {
+            $qrOutput = qrPdfFromPicture($qrOutput);
+        } catch (\Throwable $e) {
+            $result['error'] = 'The PDF could not be made: ' . $e->getMessage();
+            return $result;
         }
     }
 

@@ -454,6 +454,10 @@ function handleGenerate(array $requestData, array $auth = []): void
         'mime_type'    => $result['mimeType'],
         'format'       => $format,
     ];
+    // 🗣️ #195 M3: what the picture could not hold, in plain words.
+    if (isset($result['notes']) && is_array($result['notes']) && $result['notes'] !== []) {
+        $responseData['notes'] = $result['notes'];
+    }
 
     // ♿ Accessible-preset metadata (E5 / #48): only present when the request
     //    used preset=accessible. Surfaces the computed WCAG contrast ratio,
@@ -629,6 +633,10 @@ function handleGenerateDynamic(array $inputData, array $customization, array $au
         'format'       => $format,
         'dynamic'      => dynamicQrPublicView($codeRow),
     ];
+    // 🗣️ #195 M3: what the picture could not hold, in plain words.
+    if (isset($result['notes']) && is_array($result['notes']) && $result['notes'] !== []) {
+        $responseData['notes'] = $result['notes'];
+    }
 
     if ($accessibleMeta !== null) {
         $responseData['metadata'] = [
@@ -1546,9 +1554,8 @@ function buildCustomizationFromRequest(array $raw): array
     }
 
     // 📌 PDF print layout (string enum) - E5 (#49). Only meaningful when
-    //    format=pdf; harmless/ignored for any other format (mirrors how
-    //    frame_style documents "not applied to PDF output" in reverse).
-    //    'standard' (default) preserves today's PDF output byte-for-byte -
+    //    format=pdf; harmless/ignored for any other format.
+    //    'standard' (default) is the code alone, as previewed (#195 M3) -
     //    fn_qr_generate.php only calls into fn_qr_accessible_pdf.php for any
     //    OTHER value. Kept as an inline allowlist (not a call into
     //    fn_qr_accessible_pdf.php's own normalisePdfLayout()) because this
