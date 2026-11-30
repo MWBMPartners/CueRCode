@@ -130,6 +130,8 @@ if (!defined('CUERCODE_API_MAX_SYMBOLOGY_LEN')) {
  *                     human-readable error message describing the first
  *                     field that exceeded its limit.
  *
+ * 🔤 #206 L2: plain text, escaped by whoever shows it (see validateCustomization()).
+ *
  * @see https://www.php.net/manual/en/function.mb-strlen.php
  */
 function validateRequestFieldLengths(array $requestData): ?string
@@ -152,7 +154,7 @@ function validateRequestFieldLengths(array $requestData): ?string
                         && mb_strlen($nestedValue) > CUERCODE_API_MAX_INPUT_FIELD_LEN
                     ) {
                         return 'Input field "'
-                            . htmlspecialchars((string) $inputKey . '.' . (string) $nestedKey, ENT_QUOTES, 'UTF-8')
+                            . (string) $inputKey . '.' . (string) $nestedKey
                             . '" is too long. Maximum '
                             . CUERCODE_API_MAX_INPUT_FIELD_LEN . ' characters.';
                     }
@@ -164,7 +166,7 @@ function validateRequestFieldLengths(array $requestData): ?string
                 && mb_strlen($inputValue) > CUERCODE_API_MAX_INPUT_FIELD_LEN
             ) {
                 return 'Input field "'
-                    . htmlspecialchars((string) $inputKey, ENT_QUOTES, 'UTF-8')
+                    . (string) $inputKey
                     . '" is too long. Maximum '
                     . CUERCODE_API_MAX_INPUT_FIELD_LEN . ' characters.';
             }
@@ -1738,6 +1740,11 @@ function buildCustomizationFromRequest(array $raw): array
  * are within acceptable ranges. Returns null if all values are valid,
  * or a string error message describing the first validation failure.
  *
+ * 🔤 #206 L2: the message is PLAIN TEXT (it used to be HTML-escaped here,
+ *    and every place that shows it escapes it again, so a visitor saw
+ *    "&amp;quot;"). Whoever shows it escapes it: the website pages with
+ *    htmlspecialchars(), the page scripts with .text(), the API as JSON/XML.
+ *
  * @param array $customization The sanitised customization array
  *
  * @return string|null Null if valid, or an error message string
@@ -1755,7 +1762,7 @@ function validateCustomization(array $customization): ?string
     foreach (['fg_color' => 'foreground', 'bg_color' => 'background', 'marker_color' => 'marker', 'frame_color' => 'frame'] as $colourKey => $colourName) {
         if (isset($customization[$colourKey]) && is_string($customization[$colourKey]) && qrColourIsSeeThrough($customization[$colourKey])) {
             return 'Invalid ' . $colourName . ' colour: '
-                . htmlspecialchars($customization[$colourKey], ENT_QUOTES, 'UTF-8')
+                . $customization[$colourKey]
                 . '. See-through colours can make the code invisible, so use a solid colour (for example #000000)'
                 . ', or the transparent background option.';
         }
@@ -1765,7 +1772,7 @@ function validateCustomization(array $customization): ?string
     if (isset($customization['fg_color']) && $customization['fg_color'] !== '') {
         if (function_exists('validateColor') && !validateColor($customization['fg_color'])) {
             return 'Invalid foreground colour: '
-                . htmlspecialchars($customization['fg_color'], ENT_QUOTES, 'UTF-8')
+                . $customization['fg_color']
                 . '. Must be a valid hex colour code (e.g., #000000).';
         }
     }
@@ -1774,7 +1781,7 @@ function validateCustomization(array $customization): ?string
     if (isset($customization['bg_color']) && $customization['bg_color'] !== '') {
         if (function_exists('validateColor') && !validateColor($customization['bg_color'])) {
             return 'Invalid background colour: '
-                . htmlspecialchars($customization['bg_color'], ENT_QUOTES, 'UTF-8')
+                . $customization['bg_color']
                 . '. Must be a valid hex colour code (e.g., #ffffff).';
         }
     }
@@ -1783,7 +1790,7 @@ function validateCustomization(array $customization): ?string
     if (isset($customization['marker_color']) && $customization['marker_color'] !== '') {
         if (function_exists('validateColor') && !validateColor($customization['marker_color'])) {
             return 'Invalid marker colour: '
-                . htmlspecialchars($customization['marker_color'], ENT_QUOTES, 'UTF-8')
+                . $customization['marker_color']
                 . '. Must be a valid hex colour code.';
         }
     }
@@ -1792,7 +1799,7 @@ function validateCustomization(array $customization): ?string
     if (isset($customization['frame_color']) && $customization['frame_color'] !== '') {
         if (function_exists('validateColor') && !validateColor($customization['frame_color'])) {
             return 'Invalid frame colour: '
-                . htmlspecialchars($customization['frame_color'], ENT_QUOTES, 'UTF-8')
+                . $customization['frame_color']
                 . '. Must be a valid hex colour code.';
         }
     }
@@ -1821,7 +1828,7 @@ function validateCustomization(array $customization): ?string
                 $versionDisplay = gettype($version);
             }
             return 'Invalid version: '
-                . htmlspecialchars($versionDisplay, ENT_QUOTES, 'UTF-8')
+                . $versionDisplay
                 . '. Must be an integer between 1 and 40, or "auto".';
         }
     }

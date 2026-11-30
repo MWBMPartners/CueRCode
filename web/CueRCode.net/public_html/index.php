@@ -271,7 +271,17 @@ $generatedResult = null;
 // ♿ #198: the Accessible QR checks for the no-JavaScript result (null when not used).
 $noScriptAccessibleMeta = null;
 
-if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['qr_type'])) {
+// 📦 #206 L2: a form bigger than the server takes (post_max_size, for
+//    example a very large logo) arrives with NOTHING in it. That used to show
+//    no answer at all; now the visitor is told why.
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST) && isset($_SERVER['CONTENT_LENGTH']) && (int) $_SERVER['CONTENT_LENGTH'] > 0) {
+    http_response_code(413);
+    $generatedResult = ['success' => false, 'error' => 'What you sent was too large for the server. Choose a logo of at most 2 MB and try again.'];
+}
+
+// 📤 #206 L2: any posted form is answered (a missing type means a web address,
+//    as before); it used to need a type, and gave no answer without one.
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST)) {
     // 🛡️ Validate CSRF token
     if (isset($_POST['csrf_token'])) {
         $csrfTokenValue = $_POST['csrf_token'];
@@ -284,11 +294,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['qr_type'])) {
         $csrfValid = true;
     }
 
-    if ($csrfValid) {
-        if (isset($_POST['qr_type'])) {
-            $postType = trim((string) $_POST['qr_type']);
-        } else {
-            $postType = 'url';
+    if (!$csrfValid) {
+        // 🛡️ #206 L2: an out-of-date or missing form token used to give no
+        //    answer at all.
+        http_response_code(400);
+        $generatedResult = ['success' => false, 'error' => 'This page was open for too long, so the form could not be sent safely. Please make your choices again and press "Make my QR code".'];
+    } else {
+        $postType = 'url';
+        if (isset($_POST['qr_type']) && is_string($_POST['qr_type']) && trim($_POST['qr_type']) !== '') {
+            $postType = trim($_POST['qr_type']);
         }
 
         // 📌 Collect input data from POST (all fields except the options)
@@ -348,6 +362,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['qr_type'])) {
                 if (is_array($noScriptPrepared['accessibleMeta']) && isset($noScriptPrepared['accessibleMeta']['contrast_ratio'])) {
                     $noScriptAccessibleMeta = $noScriptPrepared['accessibleMeta'];
                 }
+                // 🗣️ #206 L2: a visitor sees plain words, never the QR
+                //    library's own message (that stays in the log).
+                if (!$generatedResult['success']) {
+                    $noScriptVisitorError = 'The QR code could not be made. Please try again.';
+                    if (isset($generatedResult['visitorError']) && is_string($generatedResult['visitorError']) && $generatedResult['visitorError'] !== '') {
+                        $noScriptVisitorError = $generatedResult['visitorError'];
+                    }
+                    $generatedResult['error'] = $noScriptVisitorError;
+                }
+            } else {
+                // 🛑 #206 L2: never a silent page.
+                $generatedResult = ['success' => false, 'error' => 'The QR code maker is not available just now. Please try again later.'];
             }
         }
     }

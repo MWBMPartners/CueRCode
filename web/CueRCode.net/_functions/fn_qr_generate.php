@@ -128,6 +128,10 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         'filePath' => null,
         'payload'  => '',
         'error'    => null,
+        // 🗣️ #206 L2: when it failed, what a VISITOR may be shown (plain
+        //    words, never a library's own message). 'error' keeps the full
+        //    detail for the programming interface and the logs.
+        'visitorError' => null,
         // 🗣️ #195 M3: plain-words notes about what the picture could not
         //    hold (for example a print layout leaves the logo out).
         'notes'    => [],
@@ -160,7 +164,8 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             }
         }
     } catch (\InvalidArgumentException $e) {
-        $result['error'] = $e->getMessage();
+        $result['error']        = $e->getMessage();
+        $result['visitorError'] = qrGenerationVisitorError($e, 'input');
         if (function_exists('logError')) {
             logError('warning', 'QR generation input validation failed', $e->getMessage());
         }
@@ -181,7 +186,8 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         $payload = buildQRPayload($typeName, $inputData);
         $result['payload'] = $payload;
     } catch (\Throwable $e) {
-        $result['error'] = 'Failed to build QR code payload: ' . $e->getMessage();
+        $result['error']        = 'Failed to build QR code payload: ' . $e->getMessage();
+        $result['visitorError'] = qrGenerationVisitorError($e, 'input');
         if (function_exists('logError')) {
             logError('error', 'QR payload build failed', $e->getMessage(), [
                 'typeName' => $typeName,
@@ -264,7 +270,8 @@ function generateQRCode(string $typeName, array $inputData, array $customization
 
         $qrOptions = buildQROptions(array_merge($customization, $drawOverrides));
     } catch (\Throwable $e) {
-        $result['error'] = 'Failed to build QR code options: ' . $e->getMessage();
+        $result['error']        = 'Failed to build QR code options: ' . $e->getMessage();
+        $result['visitorError'] = qrGenerationVisitorError($e, 'options');
         if (function_exists('logError')) {
             logError('error', 'QR options build failed', $e->getMessage());
         }
@@ -286,7 +293,8 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         // The render() method returns a string (binary image data or SVG markup).
         $qrOutput = $qrcode->render($payload);
     } catch (\Throwable $e) {
-        $result['error'] = 'QR code generation failed: ' . $e->getMessage();
+        $result['error']        = 'QR code generation failed: ' . $e->getMessage();
+        $result['visitorError'] = qrGenerationVisitorError($e, 'drawing');
         if (function_exists('logError')) {
             logError('error', 'QR code render failed', $e->getMessage(), [
                 'typeName'      => $typeName,
@@ -492,7 +500,8 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         try {
             $qrOutput = qrPdfFromPicture($qrOutput, $pdfPageScale);
         } catch (\Throwable $e) {
-            $result['error'] = 'The PDF could not be made: ' . $e->getMessage();
+            $result['error']        = 'The PDF could not be made: ' . $e->getMessage();
+            $result['visitorError'] = qrGenerationVisitorError($e, 'pdf');
             if (function_exists('logError')) {
                 logError('error', 'QR picture could not be put on a PDF page', $e->getMessage());
             }
@@ -901,6 +910,49 @@ function generateUUIDv4(): string
         bin2hex(substr($bytes, 8, 2)),   // 4 hex chars (clock-seq)
         bin2hex(substr($bytes, 10, 6))   // 12 hex chars (node)
     );
+}
+
+
+// ==============================================================================
+// 🗣️ qrGenerationVisitorError() - what a visitor is told when a code fails (#206 L2)
+// ==============================================================================
+
+/**
+ * 🗣️ The plain-words reason a visitor is shown when generateQRCode() fails
+ *    (#206 L2). PURE.
+ *
+ * Our own checks of the content (InvalidArgumentException, for example
+ * "URL is required for URL-type QR codes.") are already plain words and are
+ * shown as they are. Anything else - a message from the QR library such as
+ * "code length overflow. (4012 > 152 bit)" - is never shown; the visitor
+ * gets a plain sentence instead (too much content gets its own advice).
+ * The full message still goes to the log and the programming interface.
+ *
+ * @param \Throwable $error What was thrown
+ * @param string     $stage 'input', 'options', 'drawing' or 'pdf'
+ * @return string
+ */
+function qrGenerationVisitorError(\Throwable $error, string $stage): string
+{
+    if ($error instanceof \InvalidArgumentException && $stage === 'input') {
+        return $error->getMessage();
+    }
+
+    // 📏 The library's "too much data" messages ("code length overflow",
+    //    "estimated data exceeds ... bits").
+    $libraryText = strtolower($error->getMessage());
+    if (str_contains($libraryText, 'overflow') || str_contains($libraryText, 'data exceeds')) {
+        return 'There is too much content for one QR code. Use shorter content, a lower error-correction level, or leave the QR version on automatic.';
+    }
+
+    if ($stage === 'pdf') {
+        return 'The PDF could not be made. Please try again, or choose PNG or SVG.';
+    }
+    if ($stage === 'input') {
+        return 'The content could not be turned into a QR code. Please check it and try again.';
+    }
+
+    return 'The QR code could not be made with these settings. Please try different settings.';
 }
 
 // ==============================================================================

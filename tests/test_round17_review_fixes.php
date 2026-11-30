@@ -30,6 +30,13 @@
  *       cut-off file sent as "200 OK". Proved with stand-ins in separate
  *       PHP processes.
  *
+ *   L2  The no-JavaScript generator always answers, in plain words: a form
+ *       too large for the server, an out-of-date form token and a missing
+ *       generator each get a message (they showed nothing); a check's
+ *       message is escaped once, not twice (colour "x" used to show as
+ *       &amp;quot;); a QR library message ("code length overflow ...") is
+ *       never shown, a plain reason is.
+ *
  *   NO DATABASE IS OPENED.
  *
  * @package     CueRCode
@@ -273,3 +280,36 @@ assertFalse(str_contains($r17ExportPage, 'accountExportWrite((int) $currentUserI
 $r17AccountFns = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php');
 assertContains("errorResponse('Your data download could not be made just now. Please try again later.', 500, 'EXPORT_FAILED');", $r17AccountFns, 'L1: GET /api/v1/account/export answers 500 EXPORT_FAILED the same way');
 assertFalse(str_contains($r17AccountFns, "return 'null';"), 'L1: no part is ever written as a silent "null"');
+
+// ==============================================================================
+// L2. The no-JavaScript generator always answers, in plain words
+// ==============================================================================
+requireLibraryAutoloader();
+loadQRGenerationFunctions();
+
+// 🔤 Escaped once: the message is plain text; the page escapes it.
+$r17ColourError = (string) validateCustomization(['fg_color' => '"red"', 'size' => 400]);
+assertContains('Invalid foreground colour: "red".', $r17ColourError, 'L2: a check\'s message is plain text (it was HTML-escaped here AND by the page, so a visitor saw &amp;quot;)');
+assertFalse(str_contains($r17ColourError, '&quot;'), 'L2: ...with no HTML escape codes in it');
+assertContains('&quot;red&quot;', htmlspecialchars($r17ColourError, ENT_QUOTES, 'UTF-8'), 'L2: escaped once by the page, a visitor sees "red" again');
+assertContains('Input field "a<b" is too long.', (string) validateRequestFieldLengths(['input' => ['a<b' => str_repeat('x', CUERCODE_API_MAX_INPUT_FIELD_LEN + 1)]]), 'L2: the field-length message is plain text too');
+
+// 🗣️ A library message is never shown to a visitor.
+$r17Overflow = generateQRCode('text', ['text' => str_repeat('x', 500)], ['format' => 'png', 'size' => 200, 'version' => 1, 'ecc' => 'L']);
+assertFalse($r17Overflow['success'], 'L2 set-up: 500 characters do not fit a version-1 code');
+assertContains('overflow', (string) $r17Overflow['error'], 'L2: the full library reason is still kept for the log and the programming interface');
+assertEquals('There is too much content for one QR code. Use shorter content, a lower error-correction level, or leave the QR version on automatic.', $r17Overflow['visitorError'], 'L2: a visitor is told plainly that there is too much content');
+$r17NoUrl = generateQRCode('url', ['url' => ''], ['format' => 'png', 'size' => 200]);
+assertTrue(is_string($r17NoUrl['visitorError']) && $r17NoUrl['visitorError'] !== '' && !str_contains($r17NoUrl['visitorError'], 'Failed to build'), 'L2: our own content check is shown in its own words (' . (string) $r17NoUrl['visitorError'] . ')');
+assertEquals('The QR code could not be made with these settings. Please try different settings.', qrGenerationVisitorError(new \RuntimeException('GD: imagecreatetruecolor(): Argument #1 must be greater than 0'), 'drawing'), 'L2: any other library message becomes a plain sentence');
+assertEquals('The PDF could not be made. Please try again, or choose PNG or SVG.', qrGenerationVisitorError(new \RuntimeException('FPDF error: x'), 'pdf'), 'L2: ...also for a PDF');
+assertEquals('The content could not be turned into a QR code. Please check it and try again.', qrGenerationVisitorError(new \TypeError('Argument #2 ($x) must be of type array'), 'input'), 'L2: a PHP error while reading the content is not shown either');
+
+// 📄 The page never stays silent, and shows the plain reason.
+$r17Page = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'index.php');
+assertContains("if (\$_SERVER['REQUEST_METHOD'] === 'POST' && empty(\$_POST) && isset(\$_SERVER['CONTENT_LENGTH']) && (int) \$_SERVER['CONTENT_LENGTH'] > 0) {\n    http_response_code(413);", $r17Page, 'L2: a form too large for the server is answered (413), not ignored');
+assertContains("if (\$_SERVER['REQUEST_METHOD'] === 'POST' && !empty(\$_POST)) {", $r17Page, 'L2: any posted form is answered, with or without a type');
+assertContains("if (!\$csrfValid) {\n        // 🛡️ #206 L2", $r17Page, 'L2: an out-of-date form token gets a message');
+assertContains("'The QR code maker is not available just now. Please try again later.'", $r17Page, 'L2: a missing generator gets a message');
+assertContains("\$generatedResult['error'] = \$noScriptVisitorError;", $r17Page, 'L2: a failed code shows the visitor\'s words, not the library\'s');
+assertContains("echo htmlspecialchars(\$generatedResult['error'], ENT_QUOTES, 'UTF-8');", $r17Page, 'L2: ...escaped once, where it is shown');
