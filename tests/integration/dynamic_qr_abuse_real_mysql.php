@@ -992,7 +992,7 @@ $daCsrf = str_repeat('c', 64);
 $daPublic = ['page' => 'report', 'userID' => 0, 'token' => '', 'method' => 'GET', 'get' => [], 'post' => [], 'reauth' => false, 'csrf' => $daCsrf, 'ip' => '198.18.0.1'];
 $daPage = $daRender(array_merge($daPublic, ['get' => ['code' => 'QRmy.Link/Ab3dE9x']]));
 daCheck($daPage['exit'] === 0 && $daPage['err'] === '' && substr_count($daPage['html'], '<h1') === 1 && str_contains($daPage['html'], 'value="Ab3dE9x"') && str_contains($daPage['html'], 'We act on reports within one working day.'), '/report/ renders (one h1, no errors), the code filled in from the address, the promise shown' . substr($daPage['err'], 0, 300));
-daCheck(!str_contains($daPage['html'], '<script>') && preg_match('/\son[a-z]+="/', $daPage['html']) === 0 && str_contains($daPage['html'], '<legend'), '...no inline script or handler; the choices are a fieldset with a legend');
+daCheck(!str_contains(str_replace('<script>' . CUERCODE_SCRIPT_MARK_JS . '</script>', '', $daPage['html']), '<script>') && preg_match('/\son[a-z]+="/', $daPage['html']) === 0 && str_contains($daPage['html'], '<legend'), '...no inline script (but the "scripts run" mark, #206 M1) or handler; the choices are a fieldset with a legend');
 
 // 🤝 One answer: an unknown code, a working code and a suspended code.
 $daCodeJ  = (string) daCode($daCodeG)['shortCode'];
@@ -1045,7 +1045,7 @@ $daAdminReq = ['page' => 'admin/abuse', 'userID' => $daAdmin, 'token' => $daToke
 $daPage = $daRender($daAdminReq);
 daCheck($daPage['exit'] === 0 && $daPage['err'] === '' && substr_count($daPage['html'], '<h1') === 1 && str_contains($daPage['html'], 'Reports still open') && str_contains($daPage['html'], 'Suspended codes'), '/admin/abuse/ renders for a Global Admin' . substr($daPage['err'], 0, 300));
 daCheck(str_contains($daPage['html'], 'Fake shop.') && str_contains($daPage['html'], '<code>https://example.com/carol-j</code>') && !str_contains($daPage['html'], 'href="https://example.com'), '...the reports with what was written, and destinations as text, never links');
-daCheck(!str_contains($daPage['html'], '<script>') && preg_match('/\son[a-z]+="/', $daPage['html']) === 0, '...no inline script or handler');
+daCheck(!str_contains(str_replace('<script>' . CUERCODE_SCRIPT_MARK_JS . '</script>', '', $daPage['html']), '<script>') && preg_match('/\son[a-z]+="/', $daPage['html']) === 0, '...no inline script (but the "scripts run" mark, #206 M1) or handler');
 $daLastJ = (int) daRows('SELECT COALESCE(MAX(`reportID`), 0) AS `m` FROM `tblAbuseReports` WHERE `redirectID` = ?', 'i', [(int) $daRowJ['redirectID']])[0]['m'];
 daCheck($daLastJ > 0 && str_contains($daPage['html'], 'name="seen_report" value="' . $daLastJ . '"'), '#183 Medium 2: each lift form sends the newest report the screen showed for that code (' . $daLastJ . ')');
 // 🌊 #183 Medium 6: the open reports, real codes first and grouped by code, then those about no code here.

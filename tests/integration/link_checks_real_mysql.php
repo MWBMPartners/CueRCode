@@ -1011,7 +1011,7 @@ lcExec('INSERT INTO `tblUserSessions` (`sessionID`, `userID`, `expiresAt`) VALUE
 $lcAdminReq = ['page' => 'admin/trust', 'userID' => $lcAdmin, 'token' => $lcAdminToken, 'method' => 'GET', 'get' => ['person' => (string) $lcTia], 'post' => [], 'reauth' => true, 'csrf' => $lcCsrf];
 $lcPage = $lcRender($lcAdminReq);
 lcCheck(substr_count($lcPage, '<h1') === 1 && str_contains($lcPage, 'Link checks today') && str_contains($lcPage, 'lc-tia@lc.cuercode.invalid') && str_contains($lcPage, 'Trusted') && !str_contains($lcPage, 'Fatal') && !str_contains($lcPage, 'Warning:'), '/admin/trust/ renders for a Global Admin: today\'s checks, the member and their trust');
-lcCheck(!str_contains($lcPage, '<script>') && preg_match('/\son[a-z]+="/', $lcPage) === 0, '...no inline script or handler');
+lcCheck(!str_contains(str_replace('<script>' . CUERCODE_SCRIPT_MARK_JS . '</script>', '', $lcPage), '<script>') && preg_match('/\son[a-z]+="/', $lcPage) === 0, '...no inline script (but the "scripts run" mark, #206 M1) or handler');
 $lcPage = $lcRender(array_merge($lcAdminReq, ['method' => 'POST', 'reauth' => false, 'post' => ['csrf_token' => $lcCsrf, 'trust_action' => 'remove', 'person' => (string) $lcTia, 'reason' => 'Test without a fresh password']]));
 lcCheck(linkTrustIsTrusted($lcTia) && str_contains($lcPage, 'confirm your password'), 'removing trust without a fresh password confirmation: nothing happens');
 $lcRender(array_merge($lcAdminReq, ['method' => 'POST', 'post' => ['csrf_token' => $lcCsrf, 'trust_action' => 'remove', 'person' => (string) $lcTia, 'reason' => 'Test: removed from the screen']]));

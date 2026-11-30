@@ -1166,7 +1166,7 @@ $dqBase = ['userID' => $dqAdminID, 'token' => $dqToken, 'method' => 'GET', 'get'
 $dqPage = $dqRender($dqBase);
 dqCheck($dqPage['exit'] === 0 && str_contains($dqPage['html'], 'People\'s own limits') && substr_count($dqPage['html'], '<h1') === 1 && $dqPage['err'] === '', 'the page renders for a Global Admin (one h1, no errors)' . substr($dqPage['err'], 0, 300));
 dqCheck(str_contains($dqPage['html'], adminEscape(adminMaskEmail('dq-amy@dq.cuercode.invalid'))) && !str_contains($dqPage['html'], 'dq-amy@dq.cuercode.invalid'), 'the list shows Amy with her address masked');
-dqCheck(!str_contains($dqPage['html'], '<script>') && preg_match('/\son[a-z]+="/', $dqPage['html']) === 0, 'no inline script or inline event handler');
+dqCheck(!str_contains(str_replace('<script>' . CUERCODE_SCRIPT_MARK_JS . '</script>', '', $dqPage['html']), '<script>') && preg_match('/\son[a-z]+="/', $dqPage['html']) === 0, 'no inline script (but the "scripts run" mark, #206 M1) or inline event handler');
 $dqPage = $dqRender(array_merge($dqBase, ['get' => ['person' => (string) $dqAmy]]));
 dqCheck(str_contains($dqPage['html'], 'dq-amy@dq.cuercode.invalid') && str_contains($dqPage['html'], 'Number that applies now') && str_contains($dqPage['html'], 'Approved for the pilot') && str_contains($dqPage['html'], 'name="own_number"'), 'a person\'s card: their numbers, the reason and the form');
 $dqPage = $dqRender(array_merge($dqBase, ['method' => 'POST', 'post' => ['csrf_token' => str_repeat('b', 64), 'limits_action' => 'save', 'person' => (string) $dqBob, 'own_number' => '10', 'reason' => 'Shop pilot']]));
