@@ -76,4 +76,5 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0064](0064-open-a-draft-alpha-pull-request-now.md) | 2026-11-30 | Owner: open a draft pull request into `alpha` now; the owner decides when it is merged | Current; #202 |
 | [0065](0065-keep-refusing-see-through-colours.md) | 2026-11-30 | Owner: keep refusing see-through colours, and note it in the developer notes | Current; refusal built, note not yet written |
 | [0066](0066-lead-choices-for-address-comparison-and-replacement-checks.md) | 2026-11-30 | Lead (owner may overrule): address comparison and replacement checks | Current (unapproved); built in 611a02b, 7ef5d83, 0069d98, e97fbcc |
-| [0067](0067-twenty-extra-go-live-links-a-day-for-trusted-members.md) | 2026-11-30 | Owner: past their own daily checks, a trusted member may put at most 20 more links live per day | Current; not yet built |
+| [0067](0067-twenty-extra-go-live-links-a-day-for-trusted-members.md) | 2026-11-30 | Owner: past their own daily checks, a trusted member may put at most 20 more links live per day | Current; built in d3a3dc4 |
+| [0068](0068-large-logos-are-shrunk-in-the-browser.md) | 2026-11-30 | Owner: logos over 2,000 dots are made smaller in the browser; vector logos are left alone | Current; not yet built |
