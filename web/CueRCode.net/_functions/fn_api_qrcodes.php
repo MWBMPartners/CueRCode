@@ -610,6 +610,59 @@ function releaseSaveLimitLock(int $userId): void
 }
 
 // ------------------------------------------------------------------------
+// 📄 qrPatchDrawnLayout() - a PATCH records only the PDF layout it draws
+//    (#197)
+// ------------------------------------------------------------------------
+
+/** @var string What a PATCH answers when it could not redraw a print layout (#197). */
+if (!defined('CUERCODE_QR_PATCH_LAYOUT_NOTE')) {
+    define('CUERCODE_QR_PATCH_LAYOUT_NOTE', 'Changing a saved code redraws a PDF in the Standard layout only, so this code is now a Standard PDF and is recorded as one. To get the accessible, tactile or label-sheet layout, make the code again with POST /generate.');
+}
+
+/**
+ * 📄 The customisation a PATCH keeps, saying only what it really drew (#197).
+ *
+ * regenerateQrOutputForPatch() draws every PDF in the Standard layout (the
+ * accessible, tactile and label-sheet layouts need the original typed
+ * details for their caption, which are not kept). Before this, a code made
+ * in, say, the tactile layout and then restyled was drawn Standard but still
+ * recorded as tactile. Now:
+ *   - a PDF is recorded with pdf_layout 'standard', and when another layout
+ *     was asked for (or kept) the answer carries a plain note saying so;
+ *   - any other format keeps no pdf_layout at all (it has no layout).
+ * PURE.
+ *
+ * @param array<string, mixed> $customization After buildCustomizationFromRequest()
+ * @return array{customization: array<string, mixed>, note: string|null}
+ */
+function qrPatchDrawnLayout(array $customization): array
+{
+    $format = 'png';
+    if (isset($customization['format']) && is_string($customization['format'])) {
+        $format = strtolower(trim($customization['format']));
+    }
+
+    $askedLayout = 'standard';
+    if (isset($customization['pdf_layout']) && is_string($customization['pdf_layout'])) {
+        $askedLayout = strtolower(trim($customization['pdf_layout']));
+    }
+
+    if ($format !== 'pdf') {
+        unset($customization['pdf_layout']);
+
+        return ['customization' => $customization, 'note' => null];
+    }
+
+    $customization['pdf_layout'] = 'standard';
+    $note = null;
+    if ($askedLayout !== '' && $askedLayout !== 'standard') {
+        $note = CUERCODE_QR_PATCH_LAYOUT_NOTE;
+    }
+
+    return ['customization' => $customization, 'note' => $note];
+}
+
+// ------------------------------------------------------------------------
 // 🖼️ qrPatchNeedsLogoAgain() - a restyle of a code made with an uploaded
 //    logo, without the logo (#195 M1)
 // ------------------------------------------------------------------------
@@ -651,10 +704,9 @@ function qrPatchNeedsLogoAgain(array $mergedRaw): bool
  *
  * ⚠️ Scope note: unlike generateQRCode(), this does NOT apply the E5/#49
  * accessible/tactile/Avery PDF composition step (fn_qr_accessible_pdf.php) -
- * a `pdf_layout` other than 'standard' passed here still renders the
- * STANDARD chillerlan PDF. Regenerating an accessible/tactile/Avery PDF
- * layout in place is deferred; use POST /generate + POST /save for those
- * layouts today.
+ * every PDF is drawn in the STANDARD layout. The PATCH handler records it as
+ * Standard and tells the caller (qrPatchDrawnLayout(), #197); use POST
+ * /generate + POST /save for those layouts.
  *
  * @param string $payload       The QR code's existing, already-encoded payload string.
  * @param array  $customization Sanitised customisation (buildCustomizationFromRequest() shape).
@@ -706,7 +758,17 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
             $drawFormat = 'png';
         }
 
-        $qrOptions = buildQROptions(array_merge($customization, ['format' => $drawFormat]));
+        // 🧠 #197 M1: that picture is drawn at most CUERCODE_QR_PDF_PICTURE_MAX_PX
+        //    wide and enlarged on the PDF page (as generateQRCode() does).
+        $drawOverrides = ['format' => $drawFormat];
+        $pdfPageScale  = 1.0;
+        if ($drawFormat !== $format) {
+            $pdfPicturePlan        = qrPdfPicturePlan($customization);
+            $drawOverrides['size'] = $pdfPicturePlan['size'];
+            $pdfPageScale          = $pdfPicturePlan['pageScale'];
+        }
+
+        $qrOptions = buildQROptions(array_merge($customization, $drawOverrides));
         // 🔳 #194: CueRCode's writers for solid corner markers when chosen.
         $qrcode    = qrCodeRendererFor($qrOptions);
         $qrOutput  = $qrcode->render($payload);
@@ -819,7 +881,7 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
     // 📄 #195 M3: the picture drawn for a PDF goes on a PDF page (or fails).
     if ($drawFormat !== $format) {
         try {
-            $qrOutput = qrPdfFromPicture($qrOutput);
+            $qrOutput = qrPdfFromPicture($qrOutput, $pdfPageScale);
         } catch (\Throwable $e) {
             $result['error'] = 'The PDF could not be made: ' . $e->getMessage();
             return $result;
@@ -1451,6 +1513,8 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
     $newFormat        = null;
     $newFilePath      = null;
     $newFileSize      = null;
+    // 🗣️ #197: plain-English notes for the caller (empty when there is nothing to say).
+    $patchNotes       = [];
 
     if ($customizationProvided) {
         if (function_exists('loadQRGenerationFunctions')) {
@@ -1531,6 +1595,13 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         if ($validationError !== null) {
             errorResponse($validationError, 400, 'INVALID_CUSTOMIZATION');
             return;
+        }
+
+        // 📄 #197: record only the PDF layout this PATCH really draws.
+        $patchLayout   = qrPatchDrawnLayout($customization);
+        $customization = $patchLayout['customization'];
+        if ($patchLayout['note'] !== null) {
+            $patchNotes[] = $patchLayout['note'];
         }
 
         $renderResult = regenerateQrOutputForPatch((string) $row['qrPayload'], $customization);
@@ -1648,6 +1719,8 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             'is_public'  => (bool) ($refreshed['isPublic'] ?? 0),
             'format'     => $refreshed['qrOutputFormat'] ?? null,
             'updated_at' => $refreshed['updatedAt'] ?? null,
+            // 🗣️ #197: what the change could not do as asked (an empty list when nothing).
+            'notes'      => $patchNotes,
         ],
         'QR code updated successfully.'
     );

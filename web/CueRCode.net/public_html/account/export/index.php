@@ -68,14 +68,12 @@ if ($currentUserData === null) {
 
 $currentUserId = $currentUserData['userID'];
 
-if (!function_exists('collectAccountExportData')) {
+if (!function_exists('accountExportWrite')) {
     // 📌 Defensive fail-safe - should never happen in normal operation since
     // fn_api_account.php was just required above.
     header('HTTP/1.1 503 Service Unavailable');
     exit('The data-export service is temporarily unavailable.');
 }
-
-$exportData = collectAccountExportData($currentUserId);
 
 if (function_exists('logActivity')) {
     // 📌 PII-free by design: only the userID (entityID) is logged, never the
@@ -86,26 +84,22 @@ if (function_exists('logActivity')) {
 // ==============================================================================
 // 📥 Stream the JSON file as a download attachment
 // ==============================================================================
-
-$jsonOutput = json_encode(
-    $exportData,
-    JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT
-);
-
-if ($jsonOutput === false) {
-    header('HTTP/1.1 500 Internal Server Error');
-    exit('Your data export could not be generated. Please try again later.');
-}
+// #197 M2: written a piece at a time (accountExportWrite()), so a member with
+// many dynamic codes and large uploaded logos gets their data instead of an
+// "out of memory" error. No Content-Length: the size is not known until the
+// end.
+// ==============================================================================
 
 if (!headers_sent()) {
     header('Content-Type: application/json; charset=utf-8');
     header('Content-Disposition: attachment; filename="cuercode-data-export.json"');
-    header('Content-Length: ' . strlen($jsonOutput));
     // 📌 This is one specific user's own data - never cached, never shared.
     header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
     header('Pragma: no-cache');
     header('X-Content-Type-Options: nosniff');
 }
 
-echo $jsonOutput;
+accountExportWrite((int) $currentUserId, static function (string $piece): void {
+    echo $piece;
+});
 exit;

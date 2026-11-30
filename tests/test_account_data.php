@@ -173,14 +173,16 @@ assertEquals([], $emptyExport['linked_sso_providers'], 'collectAccountExportData
 assertEquals([], $emptyExport['api_keys'], 'collectAccountExportData(): api_keys is an empty array (listApiKeysForUser() is not even loaded in this harness)');
 assertEquals([], $emptyExport['dynamic_qr_codes'], '#188 collectAccountExportData(): dynamic_qr_codes is an empty array when dbQuery() is unavailable');
 $adMember = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php');
-$adExportFn = substr($adMember, (int) strpos($adMember, 'function dynamicQrMemberExportCodes('), 4000);
+// 📤 #197 M2: the codes are read one at a time by dynamicQrMemberExportCodesEach().
+$adExportFn = substr($adMember, (int) strpos($adMember, 'function dynamicQrMemberExportCodesEach('), 6000);
 assertContains("WHERE `ownerUserID` = ? ORDER BY", $adExportFn, '#188: the export of dynamic codes is scoped to the member\'s own codes only');
 assertContains('dynamicQrPublicView($row, $entry, $until)', $adExportFn, '#188: each code is shown exactly as the API shows it to its owner (one view, no extra internal fields)');
 foreach (['suspensionNote', 'tblAbuseReports', 'reporterEmail', 'lastSyncError'] as $adNever) {
     assertFalse(str_contains($adExportFn, $adNever), '#188: the export of dynamic codes never reads ' . $adNever);
 }
 $adAccount = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php');
-assertContains("\$export['dynamic_qr_codes'] = dynamicQrMemberExportCodes(\$userID);", $adAccount, '#188: "Download my data" includes the dynamic codes');
+assertContains("\$export['dynamic_qr_codes'] = dynamicQrMemberExportCodes(\$userID, \$exportLogos);", $adAccount, '#188: "Download my data" includes the dynamic codes');
+assertContains('foreach (dynamicQrMemberExportCodesEach($userID, $logos) as $code) {', $adAccount, '#197 M2: ...and the written-a-piece-at-a-time download too');
 
 assertTrue(
     (new \ReflectionFunction('collectAccountExportData'))->getNumberOfParameters() === 1,

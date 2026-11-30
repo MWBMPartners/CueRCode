@@ -206,14 +206,42 @@ function dynamicQrMemberListCodes(int $userId, int $limit, int $offset): ?array
  *    report counters), the wording of a suspension (an administrator's note),
  *    and nothing about the people who scanned or reported a code. Scoped to
  *    `ownerUserID = ?` only. An empty list when it cannot be read.
+ *    An uploaded logo in a style is named by logo_data_ref; the pictures
+ *    themselves come from dynamicQrMemberExportLogosEach() (#197 M2).
  *
- * @param int $userId Resolved server-side by the export handler (never from the request)
+ * @param int               $userId Resolved server-side by the export handler (never from the request)
+ * @param \ArrayObject|null $logos  Filled with each uploaded logo met (see dynamicQrMemberExportCodesEach())
  * @return array<int, array<string, mixed>>
  */
-function dynamicQrMemberExportCodes(int $userId): array
+function dynamicQrMemberExportCodes(int $userId, ?\ArrayObject $logos = null): array
+{
+    if ($logos === null) {
+        $logos = new \ArrayObject();
+    }
+
+    return iterator_to_array(dynamicQrMemberExportCodesEach($userId, $logos), false);
+}
+
+/**
+ * 📤 The same codes as dynamicQrMemberExportCodes(), ONE AT A TIME (#197
+ *    M2), so "Download my data" can write each code out as soon as it is
+ *    read instead of holding every code (and every logo) in memory at once.
+ *
+ * Each uploaded logo is written ONCE (#197 M2): in a code's style,
+ * logo_data (the picture, up to about 2.7 MB) is replaced by logo_data_ref,
+ * a name made from the picture itself ('sha256-' and its SHA-256), and
+ * $logos records, for each name, the first code that holds it, so
+ * dynamicQrMemberExportLogosEach() can read each picture again, once, for
+ * the download's uploaded_logos list.
+ *
+ * @param int          $userId Resolved server-side by the export handler (never from the request)
+ * @param \ArrayObject $logos  Filled: logo_data_ref => the redirectID that holds it
+ * @return \Generator<int, array<string, mixed>>
+ */
+function dynamicQrMemberExportCodesEach(int $userId, \ArrayObject $logos): \Generator
 {
     if (!function_exists('dbQuery')) {
-        return [];
+        return;
     }
 
     // 📊 Columns added by later upgrades: NULL stands in until they exist.
@@ -246,7 +274,7 @@ function dynamicQrMemberExportCodes(int $userId): array
         if (function_exists('logError')) {
             logError('error', 'Account export: dynamic codes lookup failed', 'userID: ' . $userId . ' | ' . get_class($e));
         }
-        return [];
+        return;
     }
 
     if (!function_exists('linkCheckWaitingFor')) {
@@ -259,7 +287,6 @@ function dynamicQrMemberExportCodes(int $userId): array
     }
     $cooling = dynamicQrCoolingOffUntil(array_map('intval', array_column($rows, 'redirectID')));
 
-    $codes = [];
     foreach ($rows as $row) {
         $entry = null;
         if (isset($waiting[(int) $row['redirectID']])) {
@@ -287,10 +314,40 @@ function dynamicQrMemberExportCodes(int $userId): array
         if ((int) $row['styled'] === 1) {
             $view['style'] = dynamicQrStyleForExport(dynamicQrStyleTextOf((int) $row['redirectID']));
         }
-        $codes[] = $view;
+        // 🖼️ #197 M2: an uploaded logo is written once, in uploaded_logos.
+        if (is_array($view['style']) && isset($view['style']['logo_data']) && is_string($view['style']['logo_data'])) {
+            $logoRef = 'sha256-' . hash('sha256', $view['style']['logo_data']);
+            if (!isset($logos[$logoRef])) {
+                $logos[$logoRef] = (int) $row['redirectID'];
+            }
+            unset($view['style']['logo_data']);
+            $view['style']['logo_data_ref'] = $logoRef;
+        }
+        yield $view;
     }
+}
 
-    return $codes;
+/**
+ * 🖼️ Each uploaded logo met by dynamicQrMemberExportCodesEach(), once
+ *    (#197 M2): logo_data_ref => the picture's data address, read again
+ *    from the code that holds it, one at a time. A picture that has changed
+ *    or gone since (its name no longer matches) is left out.
+ *
+ * @param \ArrayObject $logos From dynamicQrMemberExportCodesEach()
+ * @return \Generator<string, string>
+ */
+function dynamicQrMemberExportLogosEach(\ArrayObject $logos): \Generator
+{
+    foreach ($logos as $logoRef => $redirectId) {
+        $style = dynamicQrStyleForExport(dynamicQrStyleTextOf((int) $redirectId));
+        if (!is_array($style) || !isset($style['logo_data']) || !is_string($style['logo_data'])) {
+            continue;
+        }
+        if ('sha256-' . hash('sha256', $style['logo_data']) !== $logoRef) {
+            continue;
+        }
+        yield (string) $logoRef => $style['logo_data'];
+    }
 }
 
 /**

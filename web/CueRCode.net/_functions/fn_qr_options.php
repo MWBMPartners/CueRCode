@@ -359,6 +359,20 @@ function buildQROptions(array $customization): QROptions
         }
 
         $optionsArray['keepAsSquare'] = $keepAsSquare;
+
+        // 🧠 #197 M1: below a scale of 20 the library draws round modules on
+        //    a canvas TEN times wider and shrinks it afterwards (smoother
+        //    circles). That canvas grows with the square of the size: a
+        //    1,500-pixel code with a long address needed about 1 GB. The
+        //    larger canvas is used only while it stays within
+        //    CUERCODE_QR_UPSCALE_MAX_SIDE; otherwise the circles are drawn
+        //    at their own size (a little less smooth, same code).
+        if ($qrVersion === QRCodeVersion::AUTO) {
+            $upscaleModules = estimateModuleCount($eccLevel, strlen($payload)) + 8;
+        } else {
+            $upscaleModules = 17 + (4 * $qrVersion) + 8;
+        }
+        $optionsArray['gdImageUseUpscale'] = qrCircleUpscaleFits($scale, $upscaleModules);
     } else {
         // 📌 Default square modules
         $optionsArray['drawCircularModules'] = false;
@@ -476,6 +490,38 @@ function buildQROptions(array $customization): QROptions
 // ==============================================================================
 
 /** @var int The widest a centre logo is drawn, in per cent of the code's width (#194, measured). */
+/**
+ * @var int The widest canvas (in pixels) the QR library may use to draw
+ *          round or dotted modules more smoothly (#197 M1). A canvas this
+ *          wide needs about 64 MB, which keeps a request inside a 128 MB
+ *          PHP memory limit.
+ */
+if (!defined('CUERCODE_QR_UPSCALE_MAX_SIDE')) {
+    define('CUERCODE_QR_UPSCALE_MAX_SIDE', 4000);
+}
+
+/**
+ * 🧠 May the QR library draw round or dotted modules on its ten-times-wider
+ *    canvas (#197 M1)? It does so only below a scale of 20, and the canvas
+ *    side is about modules x scale x 10. The module count is an ESTIMATE
+ *    (estimateModuleCount() can be a version or two low), so a 30% margin is
+ *    added before comparing with CUERCODE_QR_UPSCALE_MAX_SIDE. PURE.
+ *
+ * @param int $scale        Pixels per module
+ * @param int $totalModules Estimated modules per side, quiet zone included
+ * @return bool
+ */
+function qrCircleUpscaleFits(int $scale, int $totalModules): bool
+{
+    if ($scale >= 20) {
+        // 📌 The library does not enlarge at this scale; nothing to limit.
+        return true;
+    }
+    $upscaledSide = (int) ceil($totalModules * $scale * 10 * 1.3);
+
+    return $upscaledSide <= CUERCODE_QR_UPSCALE_MAX_SIDE;
+}
+
 if (!defined('CUERCODE_QR_LOGO_MAX_DRAWN_PCT')) {
     define('CUERCODE_QR_LOGO_MAX_DRAWN_PCT', 35);
 }

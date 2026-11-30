@@ -944,6 +944,12 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
     $tmpDir  = sys_get_temp_dir();
     $tmpFile = tempnam($tmpDir, 'cuercode-bulk-');
 
+    // 🧹 #197 M1: gone at the end of the request even if PHP stops part-way
+    //    (for example out of memory while drawing an item).
+    if ($tmpFile !== false && function_exists('qrDeleteTempFileAtShutdown')) {
+        qrDeleteTempFileAtShutdown($tmpFile);
+    }
+
     if ($tmpFile === false) {
         errorResponse(
             'Failed to allocate a temporary file for the bulk archive.',

@@ -558,6 +558,36 @@ function detectEmbeddableLogoMime(string $bytes): ?string
 // ==============================================================================
 
 /**
+ * 🧹 Make sure a temporary file is gone when this request ends, however it
+ *    ends (#197 M1).
+ *
+ * The usual clean-up runs in a `finally` block, but a fatal error (for
+ * example running out of memory while a large picture is drawn) skips every
+ * `finally` block. PHP still runs shutdown functions after a fatal error, so
+ * each path given here is deleted then if it still exists. One shutdown
+ * function serves every path; a path already deleted is simply skipped.
+ *
+ * @param string $path Absolute path of a temporary file this request made
+ * @return void
+ * @see https://www.php.net/manual/en/function.register-shutdown-function.php
+ */
+function qrDeleteTempFileAtShutdown(string $path): void
+{
+    static $paths = null;
+    if ($paths === null) {
+        $paths = new \ArrayObject();
+        register_shutdown_function(static function () use ($paths): void {
+            foreach ($paths as $pendingPath) {
+                if (is_string($pendingPath) && is_file($pendingPath)) {
+                    @unlink($pendingPath);
+                }
+            }
+        });
+    }
+    $paths[$path] = $path;
+}
+
+/**
  * 🧹 Delete the temporary file getLogoPath() made from a base64 logo, once the
  *    QR code has been drawn (independent review, Codex C5 finding 3,
  *    2026-11-25 - before this, every base64 logo left a file behind in the
@@ -1362,6 +1392,10 @@ function saveBase64LogoToTemp(string $dataUri): ?string
     // 📌 Rename with the correct extension
     $tempFileWithExt = $tempFile . '.' . $extension;
     rename($tempFile, $tempFileWithExt);
+
+    // 🧹 #197 M1: gone at the end of the request even if PHP stops part-way
+    //    (a fatal error skips cleanUpLogoPath()'s finally block).
+    qrDeleteTempFileAtShutdown($tempFileWithExt);
 
     // 📌 Write the decoded image data to the temp file
     // @see https://www.php.net/manual/en/function.file-put-contents.php

@@ -33,6 +33,11 @@
  *   L6  the tidy step, run by a database account that cannot read the
  *       accounts table, leaves a waiting code waiting (never "switched off
  *       by its owner"); with the account readable it settles it as usual
+ *   #197 M2  "Download my data" for a member with the largest plan's 1,000
+ *       dynamic codes, 40 of them with the largest uploaded logos (20 the
+ *       same, 20 different), is written a piece at a time within 128 MB of
+ *       memory, as valid JSON, each logo written once (the API answer and
+ *       the /account/export/ page)
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process, and the link-safety check is a stand-in too.
@@ -275,6 +280,33 @@ if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-export') {
         }
     }
     echo '@@RESULT@@' . json_encode(['codes' => count($r13Export['dynamic_qr_codes']), 'styled' => $r13Styled, 'bytes' => strlen((string) json_encode($r13Export)), 'peakMb' => (int) round(memory_get_peak_usage(true) / 1048576)]) . PHP_EOL;
+    exit(0);
+}
+
+// ==============================================================================
+// 👶 CHILD: "Download my data" written a piece at a time, in 128 MB (#197 M2)
+// php <this file> --child-export-stream <db> <userID> <out file> <api|page>
+// ==============================================================================
+if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-export-stream') {
+    if (!isset($r13Arguments[1], $r13Arguments[2], $r13Arguments[3], $r13Arguments[4]) || preg_match('/^cuercode_it_[a-z0-9_]+$/', $r13Arguments[1]) !== 1) {
+        exit(9);
+    }
+    r13DefineDatabase($r13Arguments[1]);
+    require_once $r13SiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+    require_once $r13SiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_account.php';
+    restore_error_handler();
+    restore_exception_handler();
+    ini_set('memory_limit', '128M');
+    $r13Out = fopen($r13Arguments[3], 'wb');
+    $r13Message = null;
+    if ($r13Arguments[4] === 'api') {
+        $r13Message = 'Your account data export is ready.';
+    }
+    accountExportWrite((int) $r13Arguments[2], static function (string $r13Piece) use ($r13Out): void {
+        fwrite($r13Out, $r13Piece);
+    }, $r13Message);
+    fclose($r13Out);
+    echo '@@RESULT@@' . json_encode(['peakMb' => (int) round(memory_get_peak_usage(true) / 1048576)]) . PHP_EOL;
     exit(0);
 }
 
@@ -837,6 +869,80 @@ r13Exec("UPDATE `tblQRRedirects` SET `updatedAt` = DATE_SUB(NOW(), INTERVAL 1 HO
 dynamicQrTidyPendingRows(r13Options(['staleMinutes' => 0]));
 $r13SidRow = r13Rows('SELECT `syncState`, `isActive`, `disabledReason` FROM `tblQRRedirects` WHERE `redirectUUID` = ?', 's', [$r13SidUuid])[0];
 r13Check($r13SidRow['syncState'] !== 'pending' && (int) $r13SidRow['isActive'] === 1 && $r13SidRow['disabledReason'] === null, 'with the account readable, the next run settles it, still switched on (' . json_encode($r13SidRow) . ')');
+
+// ==============================================================================
+// #197 M2. "Download my data" with the largest plan and the largest logos
+// ==============================================================================
+echo PHP_EOL . '#197 M2. "Download my data" with the largest plan and the largest logos' . PHP_EOL;
+$r13Pat = r13User('pat');
+// 📏 The largest plan's dynamic-code limit (seed data: 1,000).
+$r13LargestLimit = 0;
+foreach (r13Rows('SELECT `limitsJSON` FROM `tblSubscriptionPlans`') as $r13PlanRow) {
+    $r13PlanLimits = json_decode((string) $r13PlanRow['limitsJSON'], true);
+    if (is_array($r13PlanLimits) && isset($r13PlanLimits['dynamic_codes']) && (int) $r13PlanLimits['dynamic_codes'] > $r13LargestLimit) {
+        $r13LargestLimit = (int) $r13PlanLimits['dynamic_codes'];
+    }
+}
+r13Check($r13LargestLimit >= 1000, 'set-up: the largest plan allows ' . $r13LargestLimit . ' dynamic codes');
+// 🖼️ The largest uploaded logo: 2 MB of picture is about 2.7 MB as a data address.
+$r13SharedLogo = 'data:image/png;base64,' . str_repeat('S', 2796000);
+for ($r13I = 0; $r13I < $r13LargestLimit; $r13I++) {
+    $r13StyleText = null;
+    if ($r13I < 20) {
+        $r13StyleText = (string) json_encode(['logo' => 'upload', 'logo_data' => $r13SharedLogo, 'fg_color' => '#000000'], JSON_UNESCAPED_SLASHES);
+    } elseif ($r13I < 40) {
+        $r13StyleText = (string) json_encode(['logo' => 'upload', 'logo_data' => 'data:image/png;base64,' . str_repeat(chr(97 + ($r13I - 20)), 2796000), 'fg_color' => '#000000'], JSON_UNESCAPED_SLASHES);
+    }
+    r13Exec(
+        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) VALUES (?, ?, 'active', ?, ?, 1, ?)",
+        'ssiss',
+        [generateUUIDv4(), 'P' . sprintf('%06d', $r13I), $r13Pat, 'https://example.com/pat/' . $r13I, $r13StyleText]
+    );
+}
+ini_set('memory_limit', '-1');
+foreach (['api', 'page'] as $r13Kind) {
+    $r13ExportFile = tempnam(sys_get_temp_dir(), 'cuercode_r13_export_');
+    $r13Stream = r13Child(['--child-export-stream', $r13DbName, (string) $r13Pat, (string) $r13ExportFile, $r13Kind]);
+    $r13Bytes  = (int) @filesize((string) $r13ExportFile);
+    $r13Doc    = json_decode((string) file_get_contents((string) $r13ExportFile), true);
+    @unlink((string) $r13ExportFile);
+    $r13Data = $r13Doc;
+    if ($r13Kind === 'api' && is_array($r13Doc)) {
+        $r13Data = $r13Doc['data'] ?? null;
+    }
+    r13Check(is_array($r13Stream) && $r13Stream['peakMb'] <= 128 && is_array($r13Data), $r13Kind . ': the download is written within 128 MB of memory and is valid JSON (' . json_encode($r13Stream) . ', ' . round($r13Bytes / 1048576, 1) . ' MB)');
+    if (!is_array($r13Data)) {
+        continue;
+    }
+    $r13Styled  = 0;
+    $r13Refs    = [];
+    $r13Inline  = 0;
+    foreach ($r13Data['dynamic_qr_codes'] ?? [] as $r13Code) {
+        if (is_array($r13Code['style'] ?? null)) {
+            $r13Styled++;
+            if (isset($r13Code['style']['logo_data'])) {
+                $r13Inline++;
+            }
+            if (isset($r13Code['style']['logo_data_ref'])) {
+                $r13Refs[(string) $r13Code['style']['logo_data_ref']] = true;
+            }
+        }
+    }
+    $r13Logos = $r13Data['uploaded_logos'] ?? [];
+    r13Check(count($r13Data['dynamic_qr_codes'] ?? []) === $r13LargestLimit && $r13Styled === 40, $r13Kind . ': all ' . $r13LargestLimit . ' codes are in it, 40 with their style');
+    r13Check($r13Inline === 0 && count($r13Refs) === 21 && count($r13Logos) === 21, $r13Kind . ': each of the 21 different logos is written once, in uploaded_logos, and the styles name them (' . count($r13Refs) . ' names, ' . count($r13Logos) . ' logos)');
+    $r13AllFound = true;
+    foreach (array_keys($r13Refs) as $r13Ref) {
+        if (!isset($r13Logos[$r13Ref]) || 'sha256-' . hash('sha256', (string) $r13Logos[$r13Ref]) !== $r13Ref) {
+            $r13AllFound = false;
+        }
+    }
+    r13Check($r13AllFound && in_array($r13SharedLogo, $r13Logos, true), $r13Kind . ': every name leads to its logo (the name is the picture\'s own SHA-256), the shared one included');
+    r13Check($r13Bytes < 21 * 2796000 + 2 * 1048576, $r13Kind . ': the file holds each logo once, not 40 times (' . round($r13Bytes / 1048576, 1) . ' MB)');
+    if ($r13Kind === 'api') {
+        r13Check(($r13Doc['success'] ?? null) === true && ($r13Doc['message'] ?? '') === 'Your account data export is ready.' && isset($r13Doc['timestamp']), 'api: the API\'s usual envelope (success, message, data, timestamp)');
+    }
+}
 
 // ==============================================================================
 // 🏁 The end

@@ -1455,15 +1455,36 @@ function handleAccountChangePassword(array $requestBody, array $auth): void
  *   subscriptions: array,
  *   linked_sso_providers: array,
  *   api_keys: array,
- *   dynamic_qr_codes: array,
- *   dynamic_qr_review_flags: array
+ *   dynamic_qr_codes: array|null,
+ *   dynamic_qr_review_flags: array,
+ *   uploaded_logos: array|null
  * }
+ *   (#197 M2) uploaded_logos holds each uploaded logo once, by the
+ *   logo_data_ref a dynamic code's style names it with.
  *
  * @see handleAccountDataExport() - the HTTP handler that calls this
  * @see fn_oauth.php   - listLinkedOAuthProvidersForUser()
  * @see fn_api_keys.php - listApiKeysForUser()
  */
 function collectAccountExportData(int $userID): array
+{
+    return accountExportParts($userID, false);
+}
+
+/**
+ * 📤 The parts of a member's data download (#197 M2): collectAccountExportData()
+ *    with everything, or - with $streamed true - everything except the two
+ *    parts that can be large, dynamic_qr_codes and uploaded_logos, which are
+ *    then null and written one at a time by accountExportWrite().
+ *
+ * Scoped to the one member exactly as collectAccountExportData() describes;
+ * $streamed only decides WHEN the dynamic codes are read, never whose.
+ *
+ * @param int  $userID   The caller's own tblUsers.userID (resolved server-side)
+ * @param bool $streamed Leave the two large parts for accountExportWrite()
+ * @return array<string, mixed> The keys collectAccountExportData() documents
+ */
+function accountExportParts(int $userID, bool $streamed): array
 {
     $export = [
         // 📌 gmdate('c')-equivalent (ISO 8601, UTC) - matches the rest of this
@@ -1477,6 +1498,8 @@ function collectAccountExportData(int $userID): array
         'api_keys'             => [],
         'dynamic_qr_codes'     => [],
         'dynamic_qr_review_flags' => [],
+        // 🖼️ #197 M2: each uploaded logo once (always the last part).
+        'uploaded_logos'       => [],
     ];
 
     if (!function_exists('dbQuery')) {
@@ -1706,7 +1729,13 @@ function collectAccountExportData(int $userID): array
     if (!function_exists('dynamicQrMemberExportCodes')) {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
     }
-    $export['dynamic_qr_codes'] = dynamicQrMemberExportCodes($userID);
+    $exportLogos = new \ArrayObject();
+    if ($streamed) {
+        // 📤 #197 M2: written one at a time by accountExportWrite().
+        $export['dynamic_qr_codes'] = null;
+    } else {
+        $export['dynamic_qr_codes'] = dynamicQrMemberExportCodes($userID, $exportLogos);
+    }
 
     // 🚩 Decision 0056: any review flag on the account (when it was raised,
     //    the earlier address found harmful, whether it has been reviewed;
@@ -1716,7 +1745,112 @@ function collectAccountExportData(int $userID): array
     }
     $export['dynamic_qr_review_flags'] = linkReviewFlagsForExport($userID);
 
+    // 🖼️ #197 M2: each uploaded logo once, last.
+    if ($streamed) {
+        $export['uploaded_logos'] = null;
+    } else {
+        $export['uploaded_logos'] = iterator_to_array(dynamicQrMemberExportLogosEach($exportLogos), true);
+    }
+
     return $export;
+}
+
+// ------------------------------------------------------------------------
+// 📤 accountExportWrite() - write "Download my data" a piece at a time
+// ------------------------------------------------------------------------
+
+/**
+ * 📤 Write a member's data download as JSON, a piece at a time (#197 M2).
+ *
+ * Before, the whole download was built in memory and then turned into one
+ * JSON text: with about 30 dynamic codes carrying large uploaded logos that
+ * passed PHP's memory limit, and the member got an error instead of their
+ * data. Now everything except the dynamic codes is gathered as before
+ * (small), each dynamic code is read, written and forgotten in turn, and
+ * each uploaded logo is written once at the end (uploaded_logos). Memory
+ * stays about the size of one code's style, however many codes there are.
+ *
+ * The result is the same JSON document collectAccountExportData() gives
+ * (the same keys in the same order), optionally inside the API's usual
+ * envelope ({"success": true, "message": ..., "data": ..., "timestamp": ...}).
+ *
+ * @param int           $userID   The member (resolved server-side)
+ * @param callable      $write    Receives each piece of text, in order
+ * @param string|null   $message  The API envelope's message; null writes the bare document
+ * @return void
+ */
+function accountExportWrite(int $userID, callable $write, ?string $message = null): void
+{
+    $flags  = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
+    $encode = static function (mixed $value) use ($flags): string {
+        $json = json_encode($value, $flags);
+        if ($json === false) {
+            // 📌 Keep the document valid; say what went wrong in the log.
+            if (function_exists('logError')) {
+                logError('error', 'Account export: a part could not be written as JSON', json_last_error_msg());
+            }
+            return 'null';
+        }
+        return $json;
+    };
+
+    $export = accountExportParts($userID, true);
+
+    if ($message !== null) {
+        $write('{"success":true,"message":' . $encode($message) . ',"data":');
+    }
+    $write('{');
+
+    $logos = new \ArrayObject();
+    $first = true;
+    foreach ($export as $key => $value) {
+        // 📌 A comma before every part but the first.
+        $separator = ',';
+        if ($first) {
+            $separator = '';
+        }
+        $write($separator . PHP_EOL . $encode((string) $key) . ':');
+        $first = false;
+
+        if ($key === 'dynamic_qr_codes' && $value === null) {
+            // 🔗 One code at a time.
+            $write('[');
+            $firstCode = true;
+            if (function_exists('dynamicQrMemberExportCodesEach')) {
+                foreach (dynamicQrMemberExportCodesEach($userID, $logos) as $code) {
+                    $separator = ',';
+                    if ($firstCode) {
+                        $separator = '';
+                    }
+                    $write($separator . PHP_EOL . $encode($code));
+                    $firstCode = false;
+                }
+            }
+            $write(']');
+        } elseif ($key === 'uploaded_logos' && $value === null) {
+            // 🖼️ Each uploaded logo once.
+            $write('{');
+            $firstLogo = true;
+            if (function_exists('dynamicQrMemberExportLogosEach')) {
+                foreach (dynamicQrMemberExportLogosEach($logos) as $logoRef => $logoData) {
+                    $separator = ',';
+                    if ($firstLogo) {
+                        $separator = '';
+                    }
+                    $write($separator . PHP_EOL . $encode((string) $logoRef) . ':' . $encode($logoData));
+                    $firstLogo = false;
+                }
+            }
+            $write('}');
+        } else {
+            $write($encode($value));
+        }
+    }
+
+    $write(PHP_EOL . '}');
+    if ($message !== null) {
+        $write(',"timestamp":' . $encode(gmdate('Y-m-d\TH:i:s+00:00')) . '}');
+    }
 }
 
 // ------------------------------------------------------------------------
@@ -1766,8 +1900,6 @@ function handleAccountDataExport(array $auth): void
         return;
     }
 
-    $exportData = collectAccountExportData($currentUserId);
-
     if (function_exists('logActivity')) {
         // 📌 PII-free by design: only the userID (entityID) is logged, never
         // the email/display name/payloads that were just exported.
@@ -1780,7 +1912,28 @@ function handleAccountDataExport(array $auth): void
         header('Content-Disposition: attachment; filename="cuercode-data-export.json"');
     }
 
-    successResponse($exportData, 'Your account data export is ready.');
+    // 📄 XML answers are still built in one piece (successResponse()).
+    if (function_exists('determineResponseFormat') && determineResponseFormat() === 'xml') {
+        successResponse(collectAccountExportData($currentUserId), 'Your account data export is ready.');
+        return; // @codeCoverageIgnore - successResponse exits
+    }
+
+    // 📤 #197 M2: JSON is written a piece at a time, with the same headers
+    //    and envelope as jsonResponse() (fn_response.php).
+    if (!headers_sent()) {
+        http_response_code(200);
+        header('Content-Type: application/json; charset=utf-8');
+        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
+        header('Pragma: no-cache');
+        header('X-Content-Type-Options: nosniff');
+        if (function_exists('emitCorsHeaders')) {
+            emitCorsHeaders();
+        }
+    }
+    accountExportWrite($currentUserId, static function (string $piece): void {
+        echo $piece;
+    }, 'Your account data export is ready.');
+    exit;
 }
 
 // ------------------------------------------------------------------------

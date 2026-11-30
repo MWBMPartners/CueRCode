@@ -299,7 +299,7 @@ assertContains("echo htmlspecialchars(CUERCODE_QR_PRINT_LAYOUT_NOTE, ENT_QUOTES,
 $r13Js = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'js' . DIRECTORY_SEPARATOR . 'cuercode-generator.js');
 assertContains('response.data.notes.forEach(function (note) {', $r13Js, 'M3: and shows the answer\'s notes after a download');
 $r13PatchRender = substr($r13PatchSource, (int) strpos($r13PatchSource, 'function regenerateQrOutputForPatch('), 9000);
-assertContains('qrPdfFromPicture($qrOutput)', $r13PatchRender, 'M3: PATCH /qrcodes/{uuid} draws a real PDF the same way');
+assertContains('qrPdfFromPicture($qrOutput, $pdfPageScale)', $r13PatchRender, 'M3: PATCH /qrcodes/{uuid} draws a real PDF the same way');
 
 // ==============================================================================
 // L1. A create finished after its owner deleted the account is switched off

@@ -188,7 +188,7 @@ assertFalse(str_contains($dsDraw, "buildCustomizationFromRequest(['format' => \$
 $dsMark = substr($dsMember, (int) strpos($dsMember, 'function dynamicQrMarkOwnerErased('));
 $dsMark = substr($dsMark, 0, (int) strpos($dsMark, "\n}\n"));
 assertContains('`styleJSON` = NULL', $dsMark, 'the style (and any uploaded logo) is removed at account deletion');
-$dsExport = substr($dsMember, (int) strpos($dsMember, 'function dynamicQrMemberExportCodes('));
+$dsExport = substr($dsMember, (int) strpos($dsMember, 'function dynamicQrMemberExportCodesEach('));
 $dsExport = substr($dsExport, 0, (int) strpos($dsExport, "\n}\n"));
 assertContains("\$view['style']", $dsExport, '"Download my data" includes each code\'s style');
 $dsAction = substr($dsMember, (int) strpos($dsMember, 'function dynamicQrMemberAction('));

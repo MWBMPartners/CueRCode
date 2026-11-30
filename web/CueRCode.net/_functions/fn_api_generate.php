@@ -318,83 +318,18 @@ function handleGenerate(array $requestData, array $auth = []): void
         $rawCustomization = [];
     }
 
-    $customization = buildCustomizationFromRequest($rawCustomization);
-
     // ==================================================================
-    // 📌 Step 3: Load QR generation functions if not already loaded
-    // The QR generation files are not loaded by bootstrap.php by default
-    // since they are only needed for QR code operations. Moved ahead of
-    // validation (was Step 4) because the accessible-preset enforcement
-    // immediately below lives in fn_qr_options.php and must run before the
-    // customisation is validated/generated.
-    // @see fn_qr_payloads.php, fn_qr_options.php, fn_qr_generate.php
+    // 📌 Steps 2-4 (#197 L2): build, apply the accessible preset, screen an
+    //    SVG logo and validate - qrPrepareCustomization(), the SAME steps the
+    //    website's no-JavaScript form uses.
     // ==================================================================
-    loadQRGenerationFunctions();
-
-    // ==================================================================
-    // ♿ Step 3a: Apply the "Accessible QR" preset (E5 / #48)
-    // A complete no-op unless customization['preset'] === 'accessible'. When
-    // active it forces ecc=H + quiet_zone=true + auto version, and evaluates
-    // the chosen fg/bg contrast against WCAG thresholds. A sub-3:1 ratio is
-    // rejected here with a 422 (distinct from the 400s validateCustomization()
-    // returns for malformed values); a 3:1-4.5:1 ratio is allowed through but
-    // recorded as a warning surfaced in the success response metadata below.
-    // @see fn_qr_options.php - applyAccessiblePreset()
-    // ==================================================================
-    if (function_exists('applyAccessiblePreset')) {
-        $customization = applyAccessiblePreset($customization);
+    $prepared = qrPrepareCustomization($rawCustomization);
+    if ($prepared['error'] !== null) {
+        errorResponse($prepared['error'], $prepared['status'], (string) $prepared['errorCode']);
+        return; // @codeCoverageIgnore - errorResponse exits
     }
-
-    $accessibleMeta = null;
-    if (isset($customization['_accessible_meta']) && is_array($customization['_accessible_meta'])) {
-        $accessibleMeta = $customization['_accessible_meta'];
-        // 🧹 Never let the internal bookkeeping key reach buildQROptions()/
-        //    generateQRCode() - it is meaningless to the QR engine.
-        unset($customization['_accessible_meta']);
-
-        if (isset($accessibleMeta['contrast_level']) && $accessibleMeta['contrast_level'] === 'fail') {
-            errorResponse(
-                'Accessible preset rejected: the foreground/background contrast ratio ('
-                    . $accessibleMeta['contrast_ratio']
-                    . ':1) is below the WCAG minimum of 3:1 required for the accessible preset. '
-                    . 'Choose a higher-contrast foreground/background colour pair.',
-                422,
-                'ACCESSIBLE_CONTRAST_TOO_LOW'
-            );
-            return; // @codeCoverageIgnore - errorResponse exits
-        }
-    }
-
-    // ==================================================================
-    // 🛡️ Step 3b: Reject an unsafe base64 SVG logo (F-024, #52)
-    // Checked BEFORE validateCustomization() so a malicious SVG logo gets a
-    // distinct, actionable 422 rather than falling through to a generic 400
-    // INVALID_CUSTOMIZATION or — worse — silently generating a logo-less QR
-    // code (saveBase64LogoToTemp() rejecting the logo further downstream is
-    // a silent no-logo fallback, not a visible error). The ACTUAL security
-    // enforcement (never writing unscreened SVG bytes to disk) lives in
-    // saveBase64LogoToTemp() itself (fn_qr_logo.php) — this is the
-    // API-contract layer on top of that, for a clear caller-facing error.
-    // @see fn_qr_logo.php - rejectUnsafeBase64SvgLogo(), screenBase64LogoDataUri()
-    // ==================================================================
-    if (function_exists('rejectUnsafeBase64SvgLogo')) {
-        $logoSvgRejection = rejectUnsafeBase64SvgLogo($customization);
-
-        if ($logoSvgRejection !== null) {
-            errorResponse($logoSvgRejection, 422, 'LOGO_SVG_REJECTED');
-            return; // @codeCoverageIgnore - errorResponse exits
-        }
-    }
-
-    // ==================================================================
-    // 📌 Step 4: Validate customization values
-    // ==================================================================
-    $validationError = validateCustomization($customization);
-
-    if ($validationError !== null) {
-        errorResponse($validationError, 400, 'INVALID_CUSTOMIZATION');
-        return;
-    }
+    $customization  = $prepared['customization'];
+    $accessibleMeta = $prepared['accessibleMeta'];
 
     // ==================================================================
     // 🔗 Step 4b (WP4c, #166): a dynamic code has its own flow. Checked
@@ -1249,6 +1184,210 @@ function buildBarcodeOptionsFromRequest(array $raw): array
 // ==============================================================================
 // 🔧 buildCustomizationFromRequest() - Build customization array from request
 // ==============================================================================
+
+/**
+ * 📝 The generator page's no-JavaScript form, turned into the API's raw
+ *    customisation (#198, #197 L2). PURE.
+ *
+ * The form's field names are older than the API's, so they are mapped here
+ * and then go through qrPrepareCustomization(), the same checks as POST
+ * /generate:
+ *   output_format -> format       output_size -> size      ecc_level -> ecc
+ *   fg_color, bg_color, marker_color, pattern, marker_border, marker_center,
+ *   frame_style, frame_label, frame_color, pdf_layout     (same names)
+ *   logo (a site logo's number) or an uploaded file       -> logo / logo_data / logo_mime
+ *   logo_size -> logo_size_pct    transparent_bg -> transparent
+ *   quiet_zone (a tick box: absent = off, when generator_options was sent)
+ *   qr_version -> version
+ *   preset (a tick box: present = 'accessible')           scan_distance_cm
+ *
+ * A colour picker always sends a colour, so a corner-marker colour left at
+ * the colour the page started with ($startingMarkerColour) means "same as
+ * the code colour", as the page says (the script leaves it empty instead).
+ *
+ * @param array<string, mixed> $post                  The posted fields ($_POST)
+ * @param string|null          $uploadBytes           An uploaded logo's bytes, or null for none
+ * @param int                  $uploadError           Its UPLOAD_ERR_* code (UPLOAD_ERR_NO_FILE when none)
+ * @param string               $startingMarkerColour  The marker colour the page started with
+ * @return array{raw: array<string, mixed>, error: string|null}
+ * @see https://www.php.net/manual/en/features.file-upload.errors.php
+ */
+function noScriptGeneratorRawCustomization(array $post, ?string $uploadBytes, int $uploadError, string $startingMarkerColour): array
+{
+    $raw = [];
+
+    // 🔁 Renamed fields.
+    $renamed = [
+        'output_format' => 'format',
+        'output_size'   => 'size',
+        'ecc_level'     => 'ecc',
+        'logo_size'     => 'logo_size_pct',
+        'qr_version'    => 'version',
+    ];
+    foreach ($renamed as $formName => $apiName) {
+        if (isset($post[$formName]) && is_string($post[$formName]) && trim($post[$formName]) !== '') {
+            $raw[$apiName] = trim($post[$formName]);
+        }
+    }
+    // 🔢 The API takes numbers as numbers; "auto" leaves the version unset.
+    foreach (['size', 'logo_size_pct'] as $numberField) {
+        if (isset($raw[$numberField])) {
+            $raw[$numberField] = (int) $raw[$numberField];
+        }
+    }
+    if (isset($raw['version'])) {
+        if (ctype_digit($raw['version'])) {
+            $raw['version'] = (int) $raw['version'];
+        } else {
+            unset($raw['version']);
+        }
+    }
+
+    // 📋 Fields with the same name.
+    foreach (['fg_color', 'bg_color', 'pattern', 'marker_border', 'marker_center', 'frame_style', 'frame_label', 'frame_color', 'pdf_layout', 'scan_distance_cm'] as $field) {
+        if (isset($post[$field]) && is_string($post[$field]) && trim($post[$field]) !== '') {
+            $raw[$field] = trim($post[$field]);
+        }
+    }
+
+    // 🎨 A marker colour left where the page started follows the code colour.
+    if (isset($post['marker_color']) && is_string($post['marker_color'])) {
+        $markerColour = trim($post['marker_color']);
+        if ($markerColour !== '' && strcasecmp($markerColour, $startingMarkerColour) !== 0) {
+            $raw['marker_color'] = $markerColour;
+        }
+    }
+
+    // ☑️ Tick boxes: a browser sends a tick box only when it is ticked. When
+    //    the page's options came with the form (its hidden generator_options
+    //    field), a missing one means "off"; otherwise it was simply not sent,
+    //    and the API's default stands (the quiet zone stays on).
+    if (isset($post['generator_options'])) {
+        $raw['transparent'] = isset($post['transparent_bg']);
+        $raw['quiet_zone']  = isset($post['quiet_zone']);
+    } else {
+        if (isset($post['transparent_bg'])) {
+            $raw['transparent'] = true;
+        }
+        if (isset($post['quiet_zone'])) {
+            $raw['quiet_zone'] = true;
+        }
+    }
+    if (isset($post['preset'])) {
+        $raw['preset'] = 'accessible';
+    }
+
+    // 🖼️ A logo: an uploaded file wins over a site logo chosen from the list.
+    if ($uploadError !== UPLOAD_ERR_NO_FILE) {
+        if ($uploadError !== UPLOAD_ERR_OK || $uploadBytes === null || $uploadBytes === '') {
+            return ['raw' => $raw, 'error' => 'The logo could not be uploaded. Choose a picture of at most 2 MB and try again.'];
+        }
+        $mime = null;
+        if (function_exists('detectEmbeddableLogoMime')) {
+            $mime = detectEmbeddableLogoMime($uploadBytes);
+        }
+        if ($mime === null) {
+            return ['raw' => $raw, 'error' => 'The logo must be a PNG, JPEG, GIF, WebP or SVG picture.'];
+        }
+        if (defined('CUERCODE_LOGO_MAX_DECODED_BYTES') && strlen($uploadBytes) > CUERCODE_LOGO_MAX_DECODED_BYTES) {
+            return ['raw' => $raw, 'error' => 'The logo is too large. Choose a picture of at most 2 MB.'];
+        }
+        $raw['logo']      = 'upload';
+        $raw['logo_data'] = 'data:' . $mime . ';base64,' . base64_encode($uploadBytes);
+        $raw['logo_mime'] = $mime;
+    } elseif (isset($post['logo']) && is_string($post['logo']) && ctype_digit(trim($post['logo']))) {
+        // 📌 Only a site logo's number is taken from this form.
+        $raw['logo'] = (int) trim($post['logo']);
+    }
+
+    return ['raw' => $raw, 'error' => null];
+}
+
+/**
+ * 🧰 Turn a raw customisation (the API's field names) into the checked one
+ *    generateQRCode() draws from, or say why it is refused (#197 L2).
+ *
+ * The SAME steps for POST /generate and for the website's no-JavaScript
+ * form (public_html/index.php), so both apply the same rules:
+ *   1. buildCustomizationFromRequest() - sensible defaults, clamping;
+ *   2. the "Accessible QR" preset (E5 / #48): forces ECC H, the quiet zone
+ *      and an automatic version, and refuses colours under 3:1 contrast
+ *      (422 ACCESSIBLE_CONTRAST_TOO_LOW);
+ *   3. an unsafe base64 SVG logo is refused (422 LOGO_SVG_REJECTED, F-024);
+ *   4. validateCustomization() - every value checked (400
+ *      INVALID_CUSTOMIZATION).
+ * The QR generation functions are loaded first (the preset lives there).
+ *
+ * @param array<string, mixed> $rawCustomization
+ * @return array{customization: array<string, mixed>, accessibleMeta: array<string, mixed>|null, error: string|null, status: int, errorCode: string|null}
+ * @see fn_qr_options.php - applyAccessiblePreset()
+ * @see fn_qr_logo.php - rejectUnsafeBase64SvgLogo()
+ * @see fn_validation.php - validateCustomization()
+ */
+function qrPrepareCustomization(array $rawCustomization): array
+{
+    $answer = ['customization' => [], 'accessibleMeta' => null, 'error' => null, 'status' => 200, 'errorCode' => null];
+
+    $customization = buildCustomizationFromRequest($rawCustomization);
+
+    // 📌 The preset below lives in fn_qr_options.php, so the QR generation
+    //    functions are loaded before it runs (a no-op once loaded).
+    // @see fn_qr_payloads.php, fn_qr_options.php, fn_qr_generate.php
+    loadQRGenerationFunctions();
+
+    // ♿ The "Accessible QR" preset (E5 / #48): a no-op unless
+    //    customization['preset'] === 'accessible'. Under 3:1 contrast is
+    //    refused; 3:1 to 4.5:1 goes through with a warning in the metadata.
+    if (function_exists('applyAccessiblePreset')) {
+        $customization = applyAccessiblePreset($customization);
+    }
+
+    if (isset($customization['_accessible_meta']) && is_array($customization['_accessible_meta'])) {
+        $answer['accessibleMeta'] = $customization['_accessible_meta'];
+        // 🧹 Never let the internal bookkeeping key reach buildQROptions()/
+        //    generateQRCode() - it is meaningless to the QR engine.
+        unset($customization['_accessible_meta']);
+
+        if (isset($answer['accessibleMeta']['contrast_level']) && $answer['accessibleMeta']['contrast_level'] === 'fail') {
+            $answer['error'] = 'Accessible preset rejected: the foreground/background contrast ratio ('
+                . $answer['accessibleMeta']['contrast_ratio']
+                . ':1) is below the WCAG minimum of 3:1 required for the accessible preset. '
+                . 'Choose a higher-contrast foreground/background colour pair.';
+            $answer['status']    = 422;
+            $answer['errorCode'] = 'ACCESSIBLE_CONTRAST_TOO_LOW';
+
+            return $answer;
+        }
+    }
+
+    // 🛡️ An unsafe base64 SVG logo gets a distinct 422 rather than a generic
+    //    400 or a silently logo-less code (F-024, #52). The real enforcement
+    //    (never writing unscreened SVG to disk) is in saveBase64LogoToTemp().
+    if (function_exists('rejectUnsafeBase64SvgLogo')) {
+        $logoSvgRejection = rejectUnsafeBase64SvgLogo($customization);
+        if ($logoSvgRejection !== null) {
+            $answer['error']     = $logoSvgRejection;
+            $answer['status']    = 422;
+            $answer['errorCode'] = 'LOGO_SVG_REJECTED';
+
+            return $answer;
+        }
+    }
+
+    // ✅ Every value checked.
+    $validationError = validateCustomization($customization);
+    if ($validationError !== null) {
+        $answer['error']     = $validationError;
+        $answer['status']    = 400;
+        $answer['errorCode'] = 'INVALID_CUSTOMIZATION';
+
+        return $answer;
+    }
+
+    $answer['customization'] = $customization;
+
+    return $answer;
+}
 
 /**
  * 🔧 Build a sanitised customization array from API request data

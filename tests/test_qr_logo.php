@@ -328,9 +328,16 @@ assertContains(
 // wired to reject an unsafe base64 SVG logo with a distinct 422
 // LOGO_SVG_REJECTED BEFORE validateCustomization() runs.
 assertEquals(
-    2,
+    1,
     substr_count((string) $apiGenerateSource, "errorResponse(\$logoSvgRejection, 422, 'LOGO_SVG_REJECTED')"),
-    'fn_api_generate.php wires the LOGO_SVG_REJECTED 422 into BOTH handleGenerate() and handlePreview()'
+    'fn_api_generate.php wires the LOGO_SVG_REJECTED 422 into handlePreview()'
+);
+// 🧰 #197 L2: handleGenerate() (and the website's no-JavaScript form) run the
+//    shared qrPrepareCustomization(), which gives the same 422.
+assertTrue(
+    str_contains((string) $apiGenerateSource, "\$answer['errorCode'] = 'LOGO_SVG_REJECTED';")
+        && str_contains((string) $apiGenerateSource, '$prepared = qrPrepareCustomization($rawCustomization);'),
+    'fn_api_generate.php: handleGenerate() gets the LOGO_SVG_REJECTED 422 from qrPrepareCustomization() (#197 L2)'
 );
 
 assertContains(

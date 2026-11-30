@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-fifteen check findings: large PDFs, the data download, PDF descriptions, the no-JavaScript checks, PATCH layouts (#197, 2026-11-30)
+
+- **M1:** large PDFs with a logo, a frame or a see-through background ran out of memory under a 128 MB limit and left a temporary file behind. The picture inside such a PDF is now drawn at most 2,000 pixels wide and enlarged to the size asked for, FPDF reads it from memory (no temporary file), and any temporary logo file is deleted even when PHP stops part-way. Round or dotted modules no longer draw on a canvas ten times wider when that would be huge (a 1,500-pixel code with a long address needed about 1 GB). Tested at 128 MB on PHP 8.4 with GD built in (where GD's memory counts) and on PHP 8.5: a 4,000-pixel PDF with a 3,000-pixel logo, a frame, a see-through background and round modules. Not fixed, recorded for the owner: a 4,096-pixel logo cannot be loaded within 128 MB where GD's memory counts, and plain PNGs near 4,000 pixels use 110-160 MB there.
+- **M2:** "Download my data" ran out of memory at about 30 dynamic codes with large uploaded logos. It is now written a piece at a time, and each uploaded logo is written once (`uploaded_logos`; a style names its logo with `logo_data_ref`). Tested with the largest plan's 1,000 codes and 40 logos of 2.7 MB: 19 MB of memory, valid JSON, both from the API and from `/account/export/`.
+- **L1:** `GET /formats` and `openapi.json` said a PDF cannot have a logo, a frame or a see-through background; they now say it can (since #195), and how big the picture inside is drawn.
+- **L2:** the generator page without JavaScript skipped the colour and option checks. It now maps every option on the form to the API's fields and runs the same checks as `POST /generate`.
+- **PATCH `/qrcodes/{uuid}`** redrew a PDF in the Standard layout but kept recording another layout. It now records Standard and says so in a new `data.notes` list.
+- Tests: new `tests/test_round15_review_fixes.php` and section "#197 M2" of `tests/integration/round_thirteen_fixes_real_mysql.php` (each failed on the code before the fix); two source checks moved with the code (`test_qr_logo.php`, `test_round13_review_fixes.php`, `test_account_data.php`, `test_dynamic_qr_style.php`).
+
 ### Fixed - The four code-scanner alerts on the alpha pull request (#162, 2026-11-30)
 
 - **Human check:** the widget script loaded a provider's script from an address written in the page. The page now names only the provider; the script keeps its own fixed copy of the three addresses (checked against the server's list by a test), so nothing written into a page can make it load a script from elsewhere.

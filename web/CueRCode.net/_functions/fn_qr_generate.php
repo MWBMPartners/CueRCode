@@ -227,6 +227,17 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         $drawFormat = 'png';
     }
 
+    // 🧠 #197 M1: that picture is drawn at most CUERCODE_QR_PDF_PICTURE_MAX_PX
+    //    wide and enlarged on the PDF page; $drawOverrides changes only the
+    //    DRAWING, never the customisation that is answered or kept.
+    $drawOverrides = ['format' => $drawFormat];
+    $pdfPageScale  = 1.0;
+    if ($drawFormat !== $format) {
+        $pdfPicturePlan          = qrPdfPicturePlan($customization);
+        $drawOverrides['size']   = $pdfPicturePlan['size'];
+        $pdfPageScale            = $pdfPicturePlan['pageScale'];
+    }
+
     try {
         if (!function_exists('buildQROptions')) {
             throw new \RuntimeException(
@@ -251,7 +262,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             }
         }
 
-        $qrOptions = buildQROptions(array_merge($customization, ['format' => $drawFormat]));
+        $qrOptions = buildQROptions(array_merge($customization, $drawOverrides));
     } catch (\Throwable $e) {
         $result['error'] = 'Failed to build QR code options: ' . $e->getMessage();
         if (function_exists('logError')) {
@@ -437,8 +448,11 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             if (function_exists('getFrameConfig')) {
                 $frameConfig = getFrameConfig($customization);
             }
-            // 📏 #194: an SVG frame draws the code at the size asked for.
-            if (isset($customization['size'])) {
+            // 📏 #194: an SVG frame draws the code at the size asked for
+            //    (#197 M1: a PDF's picture at the size it is drawn at).
+            if (isset($drawOverrides['size'])) {
+                $frameConfig['qrSize'] = cuercodeClampInt((int) $drawOverrides['size'], 100, 8000);
+            } elseif (isset($customization['size'])) {
                 $frameConfig['qrSize'] = cuercodeClampInt((int) $customization['size'], 100, 8000);
             } else {
                 $frameConfig['qrSize'] = 800;
@@ -476,7 +490,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     // ==================================================================
     if ($drawFormat !== $format) {
         try {
-            $qrOutput = qrPdfFromPicture($qrOutput);
+            $qrOutput = qrPdfFromPicture($qrOutput, $pdfPageScale);
         } catch (\Throwable $e) {
             $result['error'] = 'The PDF could not be made: ' . $e->getMessage();
             if (function_exists('logError')) {
@@ -929,53 +943,85 @@ function qrPdfNeedsPicture(array $customization): bool
 }
 
 /**
- * 📄 Put a PNG picture on a PDF page of the same size (one pixel = one
- *    point, the size the shape-drawn PDF has too), with its see-through
- *    parts kept (#195 M3). The picture passes through a private temporary
- *    file (FPDF reads pictures from files), removed again whatever happens.
+ * @var int The widest picture (in pixels) drawn for a PDF that needs one
+ *          (#197 M1). Larger PDFs show the same picture enlarged to the size
+ *          asked for, so a 4,000-pixel PDF with a logo, a frame and a
+ *          see-through background stays inside a 128 MB PHP memory limit.
+ *          2,000 pixels across the code is still well over 300 dots per
+ *          inch when the code is printed 15 cm wide.
+ */
+if (!defined('CUERCODE_QR_PDF_PICTURE_MAX_PX')) {
+    define('CUERCODE_QR_PDF_PICTURE_MAX_PX', 2000);
+}
+
+/**
+ * 📐 The size to draw a PDF's picture at, and how much the PDF page
+ *    enlarges it (#197 M1). Up to CUERCODE_QR_PDF_PICTURE_MAX_PX the picture
+ *    is drawn at the size asked for (page scale 1); above it, at that
+ *    limit, and the page is made larger by the same factor, so the PDF
+ *    still has the size asked for. PURE.
  *
- * @param string $png The PNG bytes
+ * @param array<string, mixed> $customization Uses 'size' (default 800, as the generator)
+ * @return array{size: int, pageScale: float}
+ */
+function qrPdfPicturePlan(array $customization): array
+{
+    $requested = 800;
+    if (isset($customization['size']) && is_numeric($customization['size'])) {
+        $requested = max(1, (int) $customization['size']);
+    }
+    if ($requested <= CUERCODE_QR_PDF_PICTURE_MAX_PX) {
+        return ['size' => $requested, 'pageScale' => 1.0];
+    }
+
+    return ['size' => CUERCODE_QR_PDF_PICTURE_MAX_PX, 'pageScale' => (float) $requested / (float) CUERCODE_QR_PDF_PICTURE_MAX_PX];
+}
+
+/**
+ * 📄 Put a PNG picture on a PDF page (#195 M3): one pixel is $pageScale
+ *    points, so with the default of 1 the page is exactly the picture's
+ *    size, like a shape-drawn PDF. Its see-through parts are kept.
+ *
+ * #197 M1: the picture is handed to FPDF from memory (CueRCodeFpdf), so no
+ * temporary file exists that could be left behind if PHP stops part-way.
+ *
+ * @param string $png       The PNG bytes
+ * @param float  $pageScale Points per picture pixel (qrPdfPicturePlan())
  * @return string The PDF bytes
  * @throws \RuntimeException When it is not a PNG, or FPDF is missing
  */
-function qrPdfFromPicture(string $png): string
+function qrPdfFromPicture(string $png, float $pageScale = 1.0): string
 {
-    if (!class_exists('FPDF')) {
+    if (!function_exists('qrFinderShapeClassesLoad')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_finder_shapes.php';
+    }
+    if (!class_exists('FPDF') || !qrFinderShapeClassesLoad() || !class_exists('CueRCodeFpdf', false)) {
         throw new \RuntimeException('the PDF library (FPDF) is not available');
     }
     $size = @getimagesizefromstring($png);
     if (!is_array($size) || $size[2] !== IMAGETYPE_PNG || $size[0] < 1 || $size[1] < 1) {
         throw new \RuntimeException('the picture is not a PNG');
     }
-    $width  = (float) $size[0];
-    $height = (float) $size[1];
-
-    $file = tempnam(sys_get_temp_dir(), 'cuercode_pdf_');
-    if ($file === false) {
-        throw new \RuntimeException('no temporary file could be made');
+    if ($pageScale <= 0) {
+        $pageScale = 1.0;
     }
+    $width  = (float) $size[0] * $pageScale;
+    $height = (float) $size[1] * $pageScale;
 
-    try {
-        if (file_put_contents($file, $png) !== strlen($png)) {
-            throw new \RuntimeException('the temporary file could not be written');
-        }
-        // 📐 FPDF turns a page size the "portrait" way round; a wider
-        //    picture needs a landscape page to keep its shape.
-        $orientation = 'P';
-        if ($width > $height) {
-            $orientation = 'L';
-        }
-        $pdf = new \FPDF($orientation, 'pt', [$width, $height]);
-        $pdf->SetMargins(0, 0, 0);
-        $pdf->SetAutoPageBreak(false);
-        $pdf->SetTitle('CueRCode QR code');
-        $pdf->AddPage();
-        $pdf->Image($file, 0, 0, $width, $height, 'PNG');
-
-        return $pdf->Output('S');
-    } finally {
-        @unlink($file);
+    // 📐 FPDF turns a page size the "portrait" way round; a wider
+    //    picture needs a landscape page to keep its shape.
+    $orientation = 'P';
+    if ($width > $height) {
+        $orientation = 'L';
     }
+    $pdf = new \CueRCodeFpdf($orientation, 'pt', [$width, $height]);
+    $pdf->SetMargins(0, 0, 0);
+    $pdf->SetAutoPageBreak(false);
+    $pdf->SetTitle('CueRCode QR code');
+    $pdf->AddPage();
+    $pdf->cuercodeImagePng($png, 0, 0, $width, $height);
+
+    return $pdf->Output('S');
 }
 
 /**

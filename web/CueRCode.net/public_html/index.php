@@ -50,6 +50,9 @@ $qrFunctionFiles = [
     'fn_qr_frames.php',
     // 🔳 #194: the solid corner markers (and the note about them below).
     'fn_qr_finder_shapes.php',
+    // 🧰 #198 / #197 L2: the no-JavaScript form is checked by the same steps
+    //    as POST /generate (qrPrepareCustomization()).
+    'fn_api_generate.php',
 ];
 
 foreach ($qrFunctionFiles as $qrFile) {
@@ -276,23 +279,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['qr_type'])) {
 
     if ($csrfValid) {
         if (isset($_POST['qr_type'])) {
-            $postType = trim($_POST['qr_type']);
+            $postType = trim((string) $_POST['qr_type']);
         } else {
             $postType = 'url';
         }
-        if (isset($_POST['output_format'])) {
-            $postFormat = trim($_POST['output_format']);
-        } else {
-            $postFormat = $defaults['format'];
-        }
 
-        // 📌 Collect input data from POST (all fields except internal ones)
+        // 📌 Collect input data from POST (all fields except the options)
         $internalFields = [
             'qr_type', 'csrf_token', 'output_format', 'output_size',
             'ecc_level', 'fg_color', 'bg_color', 'marker_color',
             'pattern', 'marker_border', 'marker_center', 'logo',
             'logo_upload', 'logo_size', 'frame_style', 'frame_label',
-            'frame_color', 'transparent_bg', 'pdf_layout',
+            'frame_color', 'transparent_bg', 'pdf_layout', 'quiet_zone',
+            'qr_version', 'preset', 'scan_distance_cm', 'generator_options',
         ];
 
         $inputData = [];
@@ -302,94 +301,33 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['qr_type'])) {
             }
         }
 
-        // 📌 Build customization array from POST data
-        if (isset($_POST['output_size'])) {
-            $custSize = (int) $_POST['output_size'];
-        } else {
-            $custSize = $defaults['size'];
-        }
-        if (isset($_POST['ecc_level'])) {
-            $custEcc = $_POST['ecc_level'];
-        } else {
-            $custEcc = $defaults['ecc'];
-        }
-        if (isset($_POST['fg_color'])) {
-            $custFgColor = $_POST['fg_color'];
-        } else {
-            $custFgColor = $defaults['fg_color'];
-        }
-        if (isset($_POST['bg_color'])) {
-            $custBgColor = $_POST['bg_color'];
-        } else {
-            $custBgColor = $defaults['bg_color'];
-        }
-        if (isset($_POST['marker_color'])) {
-            $custMarkerColor = $_POST['marker_color'];
-        } else {
-            $custMarkerColor = '';
-        }
-        if (isset($_POST['pattern'])) {
-            $custPattern = $_POST['pattern'];
-        } else {
-            $custPattern = $defaults['pattern'];
-        }
-        if (isset($_POST['frame_style'])) {
-            $custFrameStyle = $_POST['frame_style'];
-        } else {
-            $custFrameStyle = 'none';
-        }
-        if (isset($_POST['frame_label'])) {
-            $custFrameLabel = $_POST['frame_label'];
-        } else {
-            $custFrameLabel = '';
-        }
-        if (isset($_POST['frame_color'])) {
-            $custFrameColor = $_POST['frame_color'];
-        } else {
-            $custFrameColor = '';
-        }
-
-        // 📌 PDF print layout (E5 / #49) - only meaningful when output_format=pdf.
-        //    Validated against the same allowlist as the API/AJAX path
-        //    (buildCustomizationFromRequest() in fn_api_generate.php).
-        if (isset($_POST['pdf_layout'])) {
-            $custPdfLayout = strtolower(trim((string) $_POST['pdf_layout']));
-        } else {
-            $custPdfLayout = 'standard';
-        }
-        $validPdfLayoutsNoJs = ['standard', 'accessible_caption', 'tactile', 'avery_5160', 'avery_l7160'];
-        if (!in_array($custPdfLayout, $validPdfLayoutsNoJs, true)) {
-            $custPdfLayout = 'standard';
-        }
-
-        $customization = [
-            'format'       => $postFormat,
-            'size'         => $custSize,
-            'ecc'          => $custEcc,
-            'fg_color'     => $custFgColor,
-            'bg_color'     => $custBgColor,
-            'marker_color' => $custMarkerColor,
-            'pattern'      => $custPattern,
-            'transparent'  => isset($_POST['transparent_bg']),
-            'frame_style'  => $custFrameStyle,
-            'frame_label'  => $custFrameLabel,
-            'frame_color'  => $custFrameColor,
-            'pdf_layout'   => $custPdfLayout,
-        ];
-
-        // 📌 Handle logo from POST
-        if (!empty($_POST['logo'])) {
-            $customization['logo'] = $_POST['logo'];
-            if (isset($_POST['logo_size'])) {
-                $customization['logo_size_pct'] = (int) $_POST['logo_size'];
-            } else {
-                $customization['logo_size_pct'] = $defaults['logo_size'];
+        // 🖼️ #198: an uploaded logo (only a real upload is read).
+        // @see https://www.php.net/manual/en/function.is-uploaded-file.php
+        $noScriptUploadError = UPLOAD_ERR_NO_FILE;
+        $noScriptUploadBytes = null;
+        if (isset($_FILES['logo_upload']) && is_array($_FILES['logo_upload']) && isset($_FILES['logo_upload']['error']) && is_int($_FILES['logo_upload']['error'])) {
+            $noScriptUploadError = $_FILES['logo_upload']['error'];
+            if ($noScriptUploadError === UPLOAD_ERR_OK && isset($_FILES['logo_upload']['tmp_name']) && is_string($_FILES['logo_upload']['tmp_name']) && is_uploaded_file($_FILES['logo_upload']['tmp_name'])) {
+                $noScriptUploadRead = file_get_contents($_FILES['logo_upload']['tmp_name']);
+                if (is_string($noScriptUploadRead)) {
+                    $noScriptUploadBytes = $noScriptUploadRead;
+                }
             }
         }
 
-        // 🎯 Generate the QR code
-        if (function_exists('generateQRCode')) {
-            $generatedResult = generateQRCode($postType, $inputData, $customization);
+        // 🧰 #198 / #197 L2: every option on the form, mapped to the API's
+        //    names and checked by exactly the same steps as POST /generate.
+        $noScriptForm = noScriptGeneratorRawCustomization($_POST, $noScriptUploadBytes, $noScriptUploadError, (string) $defaults['fg_color']);
+        if ($noScriptForm['error'] !== null) {
+            $generatedResult = ['success' => false, 'error' => $noScriptForm['error']];
+        } else {
+            $noScriptPrepared = qrPrepareCustomization($noScriptForm['raw']);
+            if ($noScriptPrepared['error'] !== null) {
+                $generatedResult = ['success' => false, 'error' => $noScriptPrepared['error']];
+            } elseif (function_exists('generateQRCode')) {
+                // 🎯 Generate the QR code
+                $generatedResult = generateQRCode($postType, $inputData, $noScriptPrepared['customization']);
+            }
         }
     }
 }

@@ -14,6 +14,9 @@
  *   also puts one solid background behind round or dotted modules. They
  *   are used only for round or dotted modules (qrFinderShapesNeeded()).
  *
+ *   CueRCodeFpdf also places PNG pictures from memory, for PDFs drawn as
+ *   a picture (qrPdfFromPicture(), fn_qr_generate.php; #197 M1).
+ *
  *   Loaded ONLY through qrFinderShapeClassesLoad(), after the library: the
  *   classes below extend its classes, so this file must never be loaded on
  *   its own (it defines classes only, nothing runs).
@@ -271,10 +274,70 @@ class CueRCodeQRMarkupSVG extends QRMarkupSVG
 
 /**
  * 📄 The PDF writer's page, with the curves FPDF itself lacks (rounded
- *    rectangles, circles and polygons; the published FPDF scripts' method).
+ *    rectangles, circles and polygons; the published FPDF scripts' method),
+ *    and PNG pictures placed straight from memory (#197 M1: FPDF otherwise
+ *    reads pictures only from files, and a temporary file was left behind
+ *    when PHP stopped part-way, for example out of memory).
  */
 class CueRCodeFpdf extends \FPDF
 {
+    /** @var array<string, string> PNG pictures waiting to be read, by the name given to Image() (#197 M1). */
+    private array $cuercodePngPictures = [];
+
+    /** @var int Numbers the in-memory pictures, so each name is new. */
+    private int $cuercodePngCount = 0;
+
+    /**
+     * 🖼️ Put a PNG picture, given as bytes, on the page (#197 M1). Nothing is
+     *    written to disk: FPDF's own PNG reader is given an in-memory stream.
+     *
+     * @param string $png The PNG bytes
+     * @param float  $x
+     * @param float  $y
+     * @param float  $w
+     * @param float  $h
+     * @return void
+     */
+    public function cuercodeImagePng(string $png, float $x, float $y, float $w, float $h): void
+    {
+        $this->cuercodePngCount = $this->cuercodePngCount + 1;
+        $name = 'cuercode-picture-' . $this->cuercodePngCount;
+        $this->cuercodePngPictures[$name] = $png;
+        try {
+            $this->Image($name, $x, $y, $w, $h, 'PNG');
+        } finally {
+            // 🧹 FPDF keeps its own parsed copy; the bytes are not needed again.
+            unset($this->cuercodePngPictures[$name]);
+        }
+    }
+
+    /**
+     * 📥 FPDF's PNG reader, given an in-memory stream for a picture added by
+     *    cuercodeImagePng(); any other name is read from its file as usual.
+     *
+     * @param string $file
+     * @return array<string, mixed> FPDF's picture details
+     */
+    protected function _parsepng($file)
+    {
+        if (!is_string($file) || !array_key_exists($file, $this->cuercodePngPictures)) {
+            return parent::_parsepng($file);
+        }
+        // @see https://www.php.net/manual/en/wrappers.php.php (php://memory)
+        $stream = fopen('php://memory', 'r+b');
+        if ($stream === false) {
+            $this->Error('Could not hold the picture in memory');
+        }
+        try {
+            fwrite($stream, $this->cuercodePngPictures[$file]);
+            rewind($stream);
+
+            return $this->_parsepngstream($stream, $file);
+        } finally {
+            fclose($stream);
+        }
+    }
+
     /**
      * ⬛ A filled rectangle with round corners (radius $r, user units).
      *
