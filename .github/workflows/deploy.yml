@@ -43,8 +43,24 @@
 #   uploads the whole site and a password/key to whatever answers on that
 #   address.
 #
+#   🔐 (#210 P0) The secrets are read from the GitHub Environment
+#   `sftp-deploy` (repository Settings, Environments), which should allow
+#   only the deploy branches. Keep them there and NOT as repository or
+#   organisation secrets: older copies of this file on other branches have
+#   no `environment:` line and so can never read environment secrets.
+#
 # 📋 Required GitHub Variables:
-#   SFTP_ENABLED = 'true'
+#   CUERCODE_DEPLOY_ENABLED = 'true'   (a REPOSITORY variable: a job's `if:`
+#                                       is read before the environment is)
+#
+#   🚫 (#210 P0) NEVER create the old switch SFTP_ENABLED. The copies of this
+#   file still on main, beta, alpha and release-candidate read SFTP_ENABLED,
+#   and they upload alpha's and beta's code into the folders the LIVE site
+#   runs from. Only CUERCODE_DEPLOY_ENABLED arms this workflow.
+#
+#   🚧 (#210 P0) Until the separate test copies are built (decisions 0071 and
+#   0072, #210 P2), this file uploads `main` only. A run on any other branch
+#   stops with an error in the deploy job before anything is uploaded.
 #
 # @see https://github.com/MWBMPartners/phpWhoIs/blob/main/.github/workflows/deploy.yml
 # @copyright 2025-2026 MWBM Partners Ltd. All rights reserved.
@@ -84,7 +100,7 @@ jobs:
   php-checks:
     name: PHP checks (PHP ${{ matrix.php }})
     runs-on: ubuntu-latest
-    if: ${{ vars.SFTP_ENABLED == 'true' }}
+    if: ${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}
     # ⏱️ A hung job must not hold the queue for the 6-hour default.
     timeout-minutes: 20
     continue-on-error: ${{ matrix.php == '8.6' }}
@@ -133,7 +149,7 @@ jobs:
   tests:
     name: Test suite (PHP ${{ matrix.php }})
     runs-on: ubuntu-latest
-    if: ${{ vars.SFTP_ENABLED == 'true' }}
+    if: ${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}
     # ⏱️ A hung job must not hold the queue for the 6-hour default.
     timeout-minutes: 20
     continue-on-error: ${{ matrix.php == '8.6' }}
@@ -171,7 +187,7 @@ jobs:
   integration:
     name: Real-database tests (${{ matrix.database }})
     runs-on: ubuntu-latest
-    if: ${{ vars.SFTP_ENABLED == 'true' }}
+    if: ${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}
     # ⏱️ A hung job must not hold the queue for the 6-hour default.
     timeout-minutes: 30
     strategy:
@@ -219,11 +235,33 @@ jobs:
     needs: [php-checks, tests, integration]
 
     # =========================================================================
-    # 🔒 Only run if SFTP deployment is explicitly enabled
+    # 🔒 Only run if SFTP deployment is explicitly enabled (#210 P0: the NEW
+    #    switch CUERCODE_DEPLOY_ENABLED, never the old SFTP_ENABLED)
     # =========================================================================
-    if: ${{ vars.SFTP_ENABLED == 'true' }}
+    if: ${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}
+
+    # 🔐 #210 P0: the SFTP secrets live in this GitHub Environment, which
+    #    hands them only to the branches it allows (owner set-up, docs/INSTALL.md).
+    environment: sftp-deploy
 
     steps:
+
+      # =======================================================================
+      # 🚧 Step 0 (#210 P0): only `main` may upload with this workflow
+      # =======================================================================
+      # This version still uploads ONE set of private folders that every
+      # copy of the site runs from, so an alpha or beta upload would change
+      # the code the live site runs. Until each copy has its own full set of
+      # files (decisions 0071 and 0072, #210 P2), anything but main stops
+      # here, before the checkout and before any connection.
+      - name: Refuse every branch except main
+        env:
+          DEPLOY_REF: ${{ github.ref }}
+        run: |
+          if [[ "${DEPLOY_REF}" != "refs/heads/main" ]]; then
+            echo "::error::Deploy stopped: only main may be uploaded until alpha and beta have their own separate copies on the server (#210, decisions 0071 and 0072). Nothing was uploaded."
+            exit 1
+          fi
 
       # =======================================================================
       # 📥 Step 1: Checkout the repository

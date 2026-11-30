@@ -17,7 +17,7 @@ Written 2026-11-25 (queue task B8, #113). One ordered list, from an empty DreamH
 > **Owner-only steps.** An assistant cannot do these for you. Each is also written in the step where it belongs.
 >
 > 1. Choose and pay for the DreamHost plan; create the domain, database and SSH user (steps 0 to 2).
-> 2. Create the GitHub secrets `SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_KEY` (or `SFTP_PASSWORD`), `SFTP_REMOTE_BASE`, `SFTP_KNOWN_HOSTS` and the variable `SFTP_ENABLED` (step 1).
+> 2. Create the GitHub Environment `sftp-deploy` holding the secrets `SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_KEY` (or `SFTP_PASSWORD`), `SFTP_REMOTE_BASE` and `SFTP_KNOWN_HOSTS`, and the repository variable `CUERCODE_DEPLOY_ENABLED` (step 1). **Never create the old variable `SFTP_ENABLED`** (#210).
 > 3. Put `auth_creds.php` on the server, with your own database password and encryption key (step 2).
 > 4. Set the website address, then create the Microsoft 365 app registration and shared mailbox, and type the details into `/admin/settings/` (step 6).
 > 5. Add the DreamHost cron job (step 7).
@@ -52,7 +52,7 @@ Written 2026-11-25 (queue task B8, #113). One ordered list, from an empty DreamH
 
 ### 1a. Automatic upload (the normal way)
 
-**Nothing is cloned on the server.** GitHub Actions (`.github/workflows/deploy.yml`) uploads the files over SFTP whenever the `alpha`, `beta` or `main` branch is pushed, and only when the repository variable `SFTP_ENABLED` is `true`. It first runs the PHP checks on 8.4, 8.5 and 8.6 and will not upload if they fail. (As of today it has never run a real upload: every run so far was skipped because the switch was off.)
+**Nothing is cloned on the server.** GitHub Actions (`.github/workflows/deploy.yml`) uploads the files over SFTP when the `main` branch is pushed, and only when the repository variable `CUERCODE_DEPLOY_ENABLED` is `true`. It first runs the PHP checks on 8.4, 8.5 and 8.6 and the tests, and will not upload if they fail. (As of today it has never run a real upload: every run so far was skipped because the switch was off.) **For now a push to `alpha` or `beta` stops with an error and uploads nothing** (#210): the private folders would be shared with the live site until each copy gets its own full set of files.
 
 Which branch uploads which public folder (the private `_` folders go up with every branch):
 
@@ -64,7 +64,7 @@ Which branch uploads which public folder (the private `_` folders go up with eve
 
 In the DreamHost panel set each domain's **web directory** to the matching folder (verify on your panel: Websites, then Manage Websites). The alpha and beta folders ship **locked to everyone** (`Require all denied`, DS-1) until you set up a password for them (step 10), so a 403 "Forbidden" there is expected at first.
 
-**Set these in GitHub (owner-only), under Settings, then Secrets and variables, then Actions:**
+**Set these in GitHub (owner-only).** The secrets go in the Environment `sftp-deploy` (Settings, then Environments, then New environment; allow only the deploy branches), never as repository or organisation secrets, because older copies of the upload on other branches can only read those. The switch goes under Settings, then Secrets and variables, then Actions, then Variables:
 
 | Name | Kind | What to put |
 | --- | --- | --- |
@@ -75,7 +75,7 @@ In the DreamHost panel set each domain's **web directory** to the matching folde
 | `SFTP_PASSWORD` | secret | Only used when `SFTP_KEY` is empty. |
 | `SFTP_REMOTE_BASE` | secret (repository) | The server folder that **holds** the `CueRCode.net` folder, a full path starting with `/`, for example `/home/your-user`. The upload refuses to run if it is empty, not a full path, or just `/` (#138). |
 | `SFTP_KNOWN_HOSTS` | secret | The server's identity, so GitHub can tell the real DreamHost server from an impostor. Without it the upload **refuses to connect**. How to make it: below. |
-| `SFTP_ENABLED` | **variable** (not a secret) | `true`. The master switch. Leave it unset to keep the deploy off. |
+| `CUERCODE_DEPLOY_ENABLED` | **repository variable** (not a secret) | `true`. The master switch. Leave it unset to keep the deploy off. **Never create the old `SFTP_ENABLED`**: older copies of the upload on other branches read it and would put alpha's code into the live site's folders (#210). |
 
 **Making `SFTP_KNOWN_HOSTS`:** on a computer you trust, run `ssh-keyscan -p 22 your-sftp-host` (use your real host and port). Check that the fingerprint matches DreamHost's own records for that server, then paste the printed lines as the secret. Detail is in `DEV_NOTES.md`, "CI/CD".
 
@@ -327,7 +327,7 @@ Together they say: if the visit is not over HTTPS, send the visitor to the same 
 | --- | --- | --- |
 | `Deploy stopped: the server's SSH identity (host key) is not pinned ...` | GitHub Actions log | `SFTP_KNOWN_HOSTS` is empty. Make it (step 1) and save it as a secret. |
 | `Deploy stopped: SFTP_REMOTE_BASE is missing or isn't a full folder path ...` | GitHub Actions log | Set `SFTP_REMOTE_BASE` to the folder that holds `CueRCode.net`, starting with `/`, not just `/`. |
-| Deploy runs show as skipped | GitHub Actions | `SFTP_ENABLED` is not `true`. |
+| Deploy runs show as skipped | GitHub Actions | `CUERCODE_DEPLOY_ENABLED` is not `true`. |
 | Actions jobs "fail" in about 2 seconds with no log | GitHub Actions | GitHub did not start them (billing or minutes). It is not a code fault: run the checks locally. |
 | Blank 403 Forbidden at `/install/` | Browser | Expected: the deny-all `.htaccess` is in place. Do step 3.1. |
 | `Installation was refused before anything was changed. Fix the problems above, then try again.` | Installer | A prerequisite line is red. Fix what it names. |

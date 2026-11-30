@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Separate test copies, part 1: the upload's new safety switch (#210 P0, 2026-11-30)
+
+- **New switch `CUERCODE_DEPLOY_ENABLED`:** the upload workflow is armed only by this repository variable. The old `SFTP_ENABLED` must never be created: the older copies of the workflow on `main`, `beta`, `alpha` and `release-candidate` read it and would upload alpha's code into the folders the live site runs from.
+- **Secrets from the GitHub Environment `sftp-deploy`:** only the upload job reads secrets, and it reads them from that environment, which older copies of the workflow (with no `environment:` line) can never use.
+- **Only `main` uploads for now:** any other branch stops with an error before anything is uploaded, until each copy has its own files (P2).
+- Tests: new `tests/test_deploy_copies.php` (the switch, the environment, and each weakening caught); `tests/test_deploy_test_gate.php` follows the new switch name.
+
 ### Fixed - Round-twenty check findings: picture sizes, a saved code's logo, damaged and odd logos (#208, #207, 2026-11-30)
 
 - **M1 - `PATCH /api/v1/qrcodes/{uuid}` really takes a logo now:** its "takes a picture" mark sat inside its list of permissions, where the router never read it, so a 1.5 MB logo still answered 413. It is a route key now; the test LOADS the route table instead of searching its text, and a real PATCH with a 1.5 MB logo answers 200 (section G of `logo_uploads_real_mysql.php`; 413 on 4a08814).
