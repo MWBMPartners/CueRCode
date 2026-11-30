@@ -331,6 +331,7 @@ foreach ($asRegistry as $asKey => $asField) {
 }
 assertEquals(
     [
+        'logo_max_side_px',
         'error_log_retention_days', 'activity_visitor_details_retention_days', 'abuse_report_retention_days',
         'abuse_report_unknown_code_retention_days',
         'link_safety_hits_retention_days', 'link_check_queue_keep_days',
@@ -347,9 +348,9 @@ assertEquals(
         'password_reset_request_min_gap_seconds', 'password_reset_request_daily_cap', 'password_reset_request_ip_per_hour',
     ],
     $asOptionalKeys,
-    'only the two #179 log periods, the two abuse-report periods (decisions 0046 and 0051), the link-safety record period and waiting time (#168), the waiting list\'s keeping period (#193 L4), the daily link-check cap and its re-check share and the three trust settings (#185) and the extra go-live-first links a day (decision 0067), the queue\'s kept room, the per-person allowances (decision 0057), the hourly picture limit (#195 L3) and the per-code change limits and cooling-off (decision 0059), the four abuse-report limits (#169, #183), trusted_proxy_ips, the no-JavaScript route\'s per-account password checks (third-round review, Medium 1) and the six emailed-link limits may lack a seeded row'
+    'only the logo picture size limit (decision 0068), the two #179 log periods, the two abuse-report periods (decisions 0046 and 0051), the link-safety record period and waiting time (#168), the waiting list\'s keeping period (#193 L4), the daily link-check cap and its re-check share and the three trust settings (#185) and the extra go-live-first links a day (decision 0067), the queue\'s kept room, the per-person allowances (decision 0057), the hourly picture limit (#195 L3) and the per-code change limits and cooling-off (decision 0059), the four abuse-report limits (#169, #183), trusted_proxy_ips, the no-JavaScript route\'s per-account password checks (third-round review, Medium 1) and the six emailed-link limits may lack a seeded row'
 );
-assertEquals(11, count(adminSettingsSections()), 'there are eleven sections (plan §7.2, plus the website address section, #113 B9, dynamic QR codes, #165, and abuse reports, #169)');
+assertEquals(12, count(adminSettingsSections()), 'there are twelve sections (plan §7.2, plus the website address section, #113 B9, dynamic QR codes, #165, abuse reports, #169, and the QR code generator, decision 0068)');
 
 // 📣 Decision 0046: the abuse-report keeping period is a Global Admin setting, 365 days (12 months) by default.
 assertTrue(isset($asRegistry['abuse_report_retention_days']) && $asRegistry['abuse_report_retention_days']['section'] === 'email-records' && $asRegistry['abuse_report_retention_days']['default'] === 365 && $asRegistry['abuse_report_retention_days']['max'] === 3650, 'decision 0046: "keep abuse-report details for (days)" is on the Email records section, 365 by default, 1 to 3650');

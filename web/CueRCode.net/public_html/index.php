@@ -247,6 +247,15 @@ if (defined('CUERCODE_LOGO_MAX_DECODED_BYTES') && $defaultMaxLogoSize > CUERCODE
     $defaultMaxLogoSize = CUERCODE_LOGO_MAX_DECODED_BYTES;
 }
 
+// 📏 Decision 0068: the most pixels a logo picture may have on its longer
+//    side (a Global Admin setting, 2000 by default). The page's script makes
+//    a larger picture smaller before sending; without JavaScript it is refused.
+if (function_exists('qrLogoMaxSide')) {
+    $defaultMaxLogoSide = qrLogoMaxSide();
+} else {
+    $defaultMaxLogoSide = 2000;
+}
+
 $defaults = [
     'size'           => $defaultSize,
     'ecc'            => $defaultEcc,
@@ -261,6 +270,7 @@ $defaults = [
     'logo_size'      => $defaultLogoSize,
     'max_size'       => $defaultMaxSize,
     'max_logo_size'  => $defaultMaxLogoSize,
+    'max_logo_side'  => $defaultMaxLogoSide,
 ];
 
 // ==============================================================================
@@ -407,7 +417,8 @@ $pageTitle       = 'QR Code Generator';
 $pageDescription = 'Create beautiful, customisable QR codes for URLs, text, email, phone, vCard, Wi-Fi, and more. Free online QR code generator with logo, colours, and frame customisation.';
 $bodyClass       = 'page-generator';
 $pageCSS         = []; // 🎨 cuercode.css is already loaded by the shared header (#137)
-$pageJS          = ['/assets/js/cuercode-generator.js'];
+// 🖼️ Decision 0068: the logo shrinker loads first; the generator uses it.
+$pageJS          = ['/assets/js/cuercode-logo-shrink.js', '/assets/js/cuercode-generator.js'];
 
 // ==============================================================================
 // 📄 Render Page
@@ -883,6 +894,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                                name="logo_upload" form="qr-form" accept="image/png,image/jpeg,image/gif,image/svg+xml,image/webp">
                                         <small class="text-body-secondary">
                                             PNG, JPG, GIF, SVG, or WEBP. Max <?php echo number_format($defaults['max_logo_size'] / 1048576, 0); ?>MB.
+                                            <?php /* 📏 Decision 0068: the pixel limit, said plainly for both ways in. */ ?>
+                                            <span class="cuercode-needs-js">A picture wider or taller than <?php echo number_format((int) $defaults['max_logo_side']); ?> pixels is made smaller in your browser before it is sent, keeping its shape and see-through parts. SVG logos are not changed.</span>
+                                            <noscript>A picture (not SVG) may be at most <?php echo number_format((int) $defaults['max_logo_side']); ?> pixels wide and high.</noscript>
                                         </small>
                                         <?php /* Logo Preview */ ?>
                                         <div id="logo-upload-preview" class="mt-2 d-none">

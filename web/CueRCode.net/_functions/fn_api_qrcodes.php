@@ -1590,6 +1590,15 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             }
         }
 
+        // 📏 Decision 0068: a picture logo over the size limit, refused plainly.
+        if (function_exists('rejectOversizedBase64Logo')) {
+            $logoSizeRejection = rejectOversizedBase64Logo($customization);
+            if ($logoSizeRejection !== null) {
+                errorResponse($logoSizeRejection, 422, 'LOGO_TOO_LARGE');
+                return;
+            }
+        }
+
         $validationError = validateCustomization($customization);
 
         if ($validationError !== null) {

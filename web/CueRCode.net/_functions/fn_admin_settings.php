@@ -140,6 +140,12 @@ if (!defined('CUERCODE_ERROR_LOG_RETENTION_DAYS_DEFAULT')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_email.php';
 }
 
+// 📏 Decision 0068: the logo picture size limit's name, default and bounds
+//    live with the logo code that applies them. Pure on loading.
+if (!defined('CUERCODE_SETTING_LOGO_MAX_SIDE')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_logo.php';
+}
+
 // 🔢 #185: the daily link-check cap and the trust settings' names and
 //    defaults. Pure on loading.
 if (!defined('CUERCODE_SETTING_LINK_CHECK_DAILY_CAP')) {
@@ -358,6 +364,12 @@ function adminSettingsSections(): array
             'icon'  => 'fa-solid fa-gift',
             'intro' => 'Saved now; nothing changes for visitors until the trial sign-up flow is built.',
         ],
+        'generator' => [
+            'saveLabel' => 'Save generator settings',
+            'title' => 'QR code generator',
+            'icon'  => 'fa-solid fa-qrcode',
+            'intro' => 'Limits on what visitors may put into a QR code (decision 0068).',
+        ],
         'admin-security' => [
             'saveLabel' => 'Save admin security settings',
             'title' => 'Admin security',
@@ -424,6 +436,15 @@ function adminSettingsRegistry(): array
         'help' => 'Start with https:// and give only the website name, for example https://www.example.com. No page path, no port, no IP number and no localhost; a trailing slash is removed for you. Emailed links, the Microsoft and Google callback addresses, the main-address and share-preview tags of every page, and the example addresses on the developer pages are all built from this.',
         'allowEmpty' => false, 'maxLength' => 253,
         'description' => 'The base URL of the website',
+    ]);
+
+    // ------------------------------------------- 0b. Generator (decision 0068)
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_LOGO_MAX_SIDE, 'section' => 'generator', 'kind' => 'int', 'group' => 'qr_defaults', 'type' => 'integer',
+        'label' => 'Largest logo picture (pixels on its longer side)',
+        'help' => 'Whole number, ' . CUERCODE_LOGO_MAX_SIDE_MIN . ' to ' . CUERCODE_LOGO_MAX_SIDE_MAX . '. The default is ' . CUERCODE_LOGO_MAX_SIDE_DEFAULT . '. A PNG, JPEG, GIF or WebP logo wider or taller than this is made smaller in the visitor\'s browser before it is sent (keeping its shape and see-through parts); without JavaScript, and through the API, it is refused with a plain message. SVG logos are not limited by it. Above 2000 a large code with a large logo may need more memory than shared hosting gives one request (#205).',
+        'min' => CUERCODE_LOGO_MAX_SIDE_MIN, 'max' => CUERCODE_LOGO_MAX_SIDE_MAX, 'rowOptional' => true, 'default' => CUERCODE_LOGO_MAX_SIDE_DEFAULT,
+        'description' => 'Largest uploaded logo picture, in pixels on its longer side (decision 0068)',
     ]);
 
     // ---------------------------------------------------------------- 1. Email

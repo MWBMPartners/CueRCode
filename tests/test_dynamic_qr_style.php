@@ -114,7 +114,9 @@ assertTrue($dsUploadAgain['styled'] && str_starts_with((string) $dsUploadAgain['
 $dsDirect = dynamicQrStyleCheck(['logo' => dsPngDataUri(32)], 'png');
 assertTrue($dsDirect['ok'] && $dsDirect['style']['logo'] === 'upload', 'a picture sent as the logo itself (the API allows it) is kept the same way');
 $dsHuge = dynamicQrStyleCheck(['logo' => 'upload', 'logo_data' => dsPngDataUri(4100)], 'png');
-assertTrue(!$dsHuge['ok'] && $dsHuge['errorCode'] === 'LOGO_NOT_USABLE', 'a picture over the generator\'s 4096-pixel limit is refused before any place is taken');
+assertTrue(!$dsHuge['ok'] && $dsHuge['errorCode'] === 'LOGO_TOO_LARGE', 'a picture over the generator\'s size limit is refused before any place is taken (decision 0068: LOGO_TOO_LARGE, plain words)');
+$dsOverDefault = dynamicQrStyleCheck(['logo' => 'upload', 'logo_data' => dsPngDataUri(2001)], 'png');
+assertTrue(!$dsOverDefault['ok'] && $dsOverDefault['errorCode'] === 'LOGO_TOO_LARGE' && str_contains((string) $dsOverDefault['message'], '2001 x 2001 pixels'), 'decision 0068: 2001 pixels is over the default limit of 2000, and the message says how big the picture is');
 $dsBadSvg = dynamicQrStyleCheck(['logo' => 'upload', 'logo_data' => 'data:image/svg+xml;base64,' . base64_encode('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')], 'png');
 assertTrue(!$dsBadSvg['ok'] && $dsBadSvg['errorCode'] === 'LOGO_SVG_REJECTED', 'an SVG logo with a script is refused by the generator\'s own check');
 

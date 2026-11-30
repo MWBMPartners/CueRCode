@@ -74,6 +74,115 @@ if (!defined('CUERCODE_LOGO_MAX_HEIGHT')) {
     define('CUERCODE_LOGO_MAX_HEIGHT', 4096);
 }
 
+// 📏 Decision 0068 (#205): the most pixels an uploaded PICTURE logo (PNG,
+//    JPEG, GIF, WebP) may have on its longer side. A Global Admin sets it on
+//    /admin/settings/ ("QR code generator"); the default is 2000. The
+//    website's generator makes a larger picture smaller in the visitor's
+//    browser before sending it; without JavaScript, and through the
+//    programming interface, a larger picture is refused in plain words
+//    (LOGO_TOO_LARGE). Vector (SVG) logos are not limited by it. The
+//    4096 limits above stay as the outer bound (and for SVG canvases).
+if (!defined('CUERCODE_SETTING_LOGO_MAX_SIDE')) {
+    define('CUERCODE_SETTING_LOGO_MAX_SIDE', 'logo_max_side_px');
+}
+if (!defined('CUERCODE_LOGO_MAX_SIDE_DEFAULT')) {
+    define('CUERCODE_LOGO_MAX_SIDE_DEFAULT', 2000);
+}
+if (!defined('CUERCODE_LOGO_MAX_SIDE_MIN')) {
+    define('CUERCODE_LOGO_MAX_SIDE_MIN', 100);
+}
+if (!defined('CUERCODE_LOGO_MAX_SIDE_MAX')) {
+    define('CUERCODE_LOGO_MAX_SIDE_MAX', 4096);
+}
+
+/**
+ * 📏 The most pixels an uploaded picture logo may have on its longer side
+ *    (decision 0068, setting logo_max_side_px). A missing, non-numeric or
+ *    out-of-range value means the default (2000).
+ *
+ * @param callable|null $configGetter fn(string $key, mixed $default): mixed; null uses getConfig()
+ * @return int
+ */
+function qrLogoMaxSide(?callable $configGetter = null): int
+{
+    $raw = '';
+    if ($configGetter !== null) {
+        $raw = $configGetter(CUERCODE_SETTING_LOGO_MAX_SIDE, '');
+    } elseif (function_exists('getConfig')) {
+        $raw = getConfig(CUERCODE_SETTING_LOGO_MAX_SIDE, '');
+    }
+    $raw = trim((string) $raw);
+    if ($raw === '' || !ctype_digit($raw)) {
+        return CUERCODE_LOGO_MAX_SIDE_DEFAULT;
+    }
+    $value = (int) $raw;
+    if ($value < CUERCODE_LOGO_MAX_SIDE_MIN || $value > CUERCODE_LOGO_MAX_SIDE_MAX) {
+        return CUERCODE_LOGO_MAX_SIDE_DEFAULT;
+    }
+
+    return $value;
+}
+
+/**
+ * 🗣️ The plain refusal for a picture logo over the limit (decision 0068).
+ *
+ * @param int $width  The picture's width in pixels
+ * @param int $height Its height
+ * @param int $limit  qrLogoMaxSide()
+ * @return string
+ */
+function qrLogoTooLargeMessage(int $width, int $height, int $limit): string
+{
+    return 'The logo picture is ' . $width . ' x ' . $height . ' pixels. The largest allowed is '
+        . $limit . ' pixels wide or high. Make it smaller and try again (the website does this for you when JavaScript is on), or use an SVG logo.';
+}
+
+/**
+ * 📏 Is an uploaded picture logo (a base64 data address in logo_data or
+ *    logo) wider or taller than the limit? The plain refusal, or null
+ *    (decision 0068). Reads only the picture's header, in memory. SVG logos,
+ *    site logos, emoji and anything that is not a readable picture are left
+ *    to the other checks (null here).
+ *
+ * @param array<string, mixed> $customization
+ * @return string|null
+ */
+function rejectOversizedBase64Logo(array $customization): ?string
+{
+    $candidates = [];
+    foreach (['logo_data', 'logo'] as $field) {
+        if (isset($customization[$field]) && is_string($customization[$field])) {
+            $candidates[] = $customization[$field];
+        }
+    }
+
+    $limit = qrLogoMaxSide();
+    foreach ($candidates as $candidate) {
+        if (preg_match('/^data:image\/[a-zA-Z0-9+.-]+;base64,(.+)$/s', $candidate, $match) !== 1) {
+            continue;
+        }
+        // 📏 Only the header is needed; an over-size file is refused elsewhere.
+        if (strlen($match[1]) > (int) ceil(CUERCODE_LOGO_MAX_DECODED_BYTES * 4 / 3) + 4) {
+            continue;
+        }
+        $bytes = base64_decode($match[1], true);
+        if ($bytes === false) {
+            continue;
+        }
+        $info = @getimagesizefromstring($bytes);
+        if (qrLogoRasterMime($info) === null) {
+            continue;
+        }
+        $width  = (int) $info[0];
+        $height = (int) $info[1];
+        if ($width > $limit || $height > $limit) {
+            return qrLogoTooLargeMessage($width, $height, $limit);
+        }
+    }
+
+    return null;
+}
+
 // ==============================================================================
 // 🖼️ overlayLogoOnRaster() - Overlay logo on raster QR code image
 // ==============================================================================
@@ -1283,7 +1392,9 @@ function resolveEmojiLogoPath(string $codepointSeq): ?string
  * Parses the data URI format, decodes the base64 content, and writes
  * it to a temporary file that can be used as a logo source.
  *
- * @param string $dataUri The base64 data URI (e.g., 'data:image/png;base64,...')
+ * @param string   $dataUri The base64 data URI (e.g., 'data:image/png;base64,...')
+ * @param int|null $maxSide Most pixels on a picture's longer side; null means
+ *                          qrLogoMaxSide() (decision 0068). SVG is not limited by it.
  *
  * @return string|null Path to the temporary file, or null on failure
  *
@@ -1291,8 +1402,15 @@ function resolveEmojiLogoPath(string $codepointSeq): ?string
  * @see https://www.php.net/manual/en/function.tempnam.php
  * @see https://www.php.net/manual/en/function.file-put-contents.php
  */
-function saveBase64LogoToTemp(string $dataUri): ?string
+function saveBase64LogoToTemp(string $dataUri, ?int $maxSide = null): ?string
 {
+    // 📏 Decision 0068: a picture logo's longest side (the admin setting,
+    //    2000 by default). The profile-picture upload passes the older
+    //    4096 limit, which decision 0068 does not change.
+    if ($maxSide === null) {
+        $maxSide = qrLogoMaxSide();
+    }
+
     // 📌 Parse the data URI format: data:{mime};base64,{data}
     // @see https://www.php.net/manual/en/function.preg-match.php
     if (preg_match('/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/s', $dataUri, $matches) !== 1) {
@@ -1474,7 +1592,9 @@ function saveBase64LogoToTemp(string $dataUri): ?string
         $logoWidth  = (int) $dimensions[0];
         $logoHeight = (int) $dimensions[1];
 
-        if ($logoWidth > CUERCODE_LOGO_MAX_WIDTH
+        if ($logoWidth > $maxSide
+            || $logoHeight > $maxSide
+            || $logoWidth > CUERCODE_LOGO_MAX_WIDTH
             || $logoHeight > CUERCODE_LOGO_MAX_HEIGHT
         ) {
             // 🧹 Over-size pixel dimensions — discard the temp file and reject.
@@ -1485,7 +1605,7 @@ function saveBase64LogoToTemp(string $dataUri): ?string
                     'warning',
                     'Base64 logo rejected: pixel dimensions exceed limit (F-005)',
                     'Dimensions: ' . $logoWidth . 'x' . $logoHeight
-                    . ' | Limit: ' . CUERCODE_LOGO_MAX_WIDTH . 'x' . CUERCODE_LOGO_MAX_HEIGHT
+                    . ' | Limit: ' . $maxSide . ' on the longer side (decision 0068)'
                 );
             }
             return null;

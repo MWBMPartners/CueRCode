@@ -742,6 +742,16 @@ function handlePreview(array $requestData): void
         }
     }
 
+    // 📏 Decision 0068: a picture logo over the size limit is refused plainly
+    //    (the same check as /generate, so the preview and the code agree).
+    if (function_exists('rejectOversizedBase64Logo')) {
+        $logoSizeRejection = rejectOversizedBase64Logo($customization);
+        if ($logoSizeRejection !== null) {
+            errorResponse($logoSizeRejection, 422, 'LOGO_TOO_LARGE');
+            return; // @codeCoverageIgnore - errorResponse exits
+        }
+    }
+
     // ==================================================================
     // 📌 Step 4: Validate customization values
     // ==================================================================
@@ -1374,6 +1384,21 @@ function qrPrepareCustomization(array $rawCustomization): array
             $answer['error']     = $logoSvgRejection;
             $answer['status']    = 422;
             $answer['errorCode'] = 'LOGO_SVG_REJECTED';
+
+            return $answer;
+        }
+    }
+
+    // 📏 Decision 0068 (#205): a picture logo wider or taller than the limit
+    //    (2000 pixels by default, a Global Admin setting) is refused in plain
+    //    words. The website's generator shrinks it in the browser first, so
+    //    this is met only without JavaScript and through the API.
+    if (function_exists('rejectOversizedBase64Logo')) {
+        $logoSizeRejection = rejectOversizedBase64Logo($customization);
+        if ($logoSizeRejection !== null) {
+            $answer['error']     = $logoSizeRejection;
+            $answer['status']    = 422;
+            $answer['errorCode'] = 'LOGO_TOO_LARGE';
 
             return $answer;
         }

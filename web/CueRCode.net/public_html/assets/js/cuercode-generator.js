@@ -1159,9 +1159,11 @@
     /**
      * 🖼️ Handle custom logo file upload
      *
-     * Validates the selected file type and size, reads it as a base64
-     * data URI using FileReader, displays a preview, and stores the
-     * base64 data for inclusion in API requests.
+     * Validates the selected file type, then hands it to
+     * CueRCodeLogoShrink.prepare() (decision 0068), which checks the byte
+     * limit and makes a picture over the pixel limit smaller in the
+     * browser, then shows a preview and stores the base64 data for
+     * inclusion in API requests.
      *
      * @param {jQuery.Event} e - The change event from the file input
      *
@@ -1193,40 +1195,43 @@
             return;
         }
 
-        /* 📌 Validate file size */
+        /* 📌 Decision 0068 (#205): the byte and pixel limits. A picture
+           wider or taller than max_logo_side is made smaller here, in the
+           browser, keeping its shape and see-through parts; SVG is never
+           changed (cuercode-logo-shrink.js). */
         var maxSize;
         if (CueRCodeConfig.defaults.max_logo_size) {
             maxSize = CueRCodeConfig.defaults.max_logo_size;
         } else {
             maxSize = 5242880;
         }
-        if (file.size > maxSize) {
-            CueRCode.notify(
-                'File too large. Maximum size is ' + CueRCode.formatFileSize(maxSize) + '.',
-                'danger'
-            );
-            $(fileInput).val('');
-            return;
+        var maxSide;
+        if (CueRCodeConfig.defaults.max_logo_side) {
+            maxSide = CueRCodeConfig.defaults.max_logo_side;
+        } else {
+            maxSide = 2000;
         }
 
-        /* 📌 Read file as data URI using FileReader */
-        /* @see https://developer.mozilla.org/en-US/docs/Web/API/FileReader/readAsDataURL */
-        var reader = new FileReader();
-
-        reader.onload = function (readerEvent) {
-            var dataUrl = readerEvent.target.result;
+        window.CueRCodeLogoShrink.prepare(file, { maxSide: maxSide, maxBytes: maxSize }, function (answer) {
+            if (!answer.ok) {
+                CueRCode.notify(answer.message, 'danger', 9000);
+                $(fileInput).val('');
+                return;
+            }
+            if (answer.message) {
+                CueRCode.notify(answer.message, answer.level, 9000);
+            }
 
             /* 📌 Store the base64 data and MIME type */
-            uploadedLogoBase64 = dataUrl;
-            uploadedLogoMimeType = file.type;
+            uploadedLogoBase64 = answer.dataUrl;
+            uploadedLogoMimeType = answer.mime;
 
             /* 📌 Show the upload preview with descriptive alt text */
-            $('#logo-upload-img').attr('src', dataUrl).attr('alt', 'Preview of uploaded logo: ' + file.name);
+            $('#logo-upload-img').attr('src', answer.dataUrl).attr('alt', 'Preview of uploaded logo: ' + file.name);
             $('#logo-upload-preview').removeClass('d-none');
 
             /* 📌 Deselect any predefined logo */
             $('#predefined-logo-grid .logo-btn').removeClass('active');
-            /* 📌 Re-activate "None" button is not appropriate here - we have an upload */
 
             /* 📌 Deselect any emoji centre-icon too (Issue #67 - shares #opt-logo) */
             $('#emoji-logo-grid .emoji-btn').removeClass('active').attr('aria-pressed', 'false');
@@ -1236,13 +1241,7 @@
 
             /* 📌 Trigger preview update with the new logo */
             triggerPreview();
-        };
-
-        reader.onerror = function () {
-            CueRCode.notify('Failed to read the logo file. Please try again.', 'danger');
-        };
-
-        reader.readAsDataURL(file);
+        });
     }
 
     /**

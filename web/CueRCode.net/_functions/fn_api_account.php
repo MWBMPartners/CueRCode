@@ -425,7 +425,9 @@ function decodeAndValidateAvatarBase64(string $dataUri): array
         return $result;
     }
 
-    $tempPath = saveBase64LogoToTemp($dataUri);
+    // 📏 Decision 0068 limits LOGOS only: a profile picture keeps the older
+    //    4096-pixel limit.
+    $tempPath = saveBase64LogoToTemp($dataUri, max(CUERCODE_LOGO_MAX_WIDTH, CUERCODE_LOGO_MAX_HEIGHT));
 
     if ($tempPath === null) {
         $result['error'] = 'The uploaded image is invalid, too large, or exceeds the maximum pixel dimensions.';

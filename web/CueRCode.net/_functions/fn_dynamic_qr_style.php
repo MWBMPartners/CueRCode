@@ -196,6 +196,11 @@ function dynamicQrStyleCheck(array $raw, string $format): array
     if ($svgProblem !== null) {
         return $refuse(['httpCode' => 422, 'errorCode' => 'LOGO_SVG_REJECTED', 'message' => $svgProblem]);
     }
+    // 📏 Decision 0068: a picture logo over the size limit, refused plainly.
+    $sizeProblem = rejectOversizedBase64Logo($customization);
+    if ($sizeProblem !== null) {
+        return $refuse(['httpCode' => 422, 'errorCode' => 'LOGO_TOO_LARGE', 'message' => $sizeProblem]);
+    }
     $problem = validateCustomization($customization);
     if ($problem !== null) {
         return $refuse(['httpCode' => 400, 'errorCode' => 'INVALID_CUSTOMIZATION', 'message' => $problem]);
