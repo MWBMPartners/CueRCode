@@ -2126,6 +2126,12 @@
             triggerPreview();
         });
 
+        /* 📌 #206 (older finding): the QR version list - choosing a version
+           (or "auto") used to leave the old preview on screen. */
+        $('#opt-version').on('change', function () {
+            triggerPreview();
+        });
+
         /* 📌 Logo size slider */
         $('#opt-logo-size').on('input', handleLogoSizeChange);
 
