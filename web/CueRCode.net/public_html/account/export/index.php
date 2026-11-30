@@ -68,7 +68,7 @@ if ($currentUserData === null) {
 
 $currentUserId = $currentUserData['userID'];
 
-if (!function_exists('accountExportWrite')) {
+if (!function_exists('accountExportBuffered')) {
     // 📌 Defensive fail-safe - should never happen in normal operation since
     // fn_api_account.php was just required above.
     header('HTTP/1.1 503 Service Unavailable');
@@ -82,13 +82,24 @@ if (function_exists('logActivity')) {
 }
 
 // ==============================================================================
-// 📥 Stream the JSON file as a download attachment
+// 📥 Send the JSON file as a download attachment
 // ==============================================================================
 // #197 M2: written a piece at a time (accountExportWrite()), so a member with
 // many dynamic codes and large uploaded logos gets their data instead of an
-// "out of memory" error. No Content-Length: the size is not known until the
-// end.
+// "out of memory" error.
+// #206 L1: the pieces go into a temporary buffer first
+// (accountExportBuffered()). If anything fails part-way the member gets a
+// plain error page, never a cut-off file sent as "200 OK"; when it works the
+// exact length is known and sent.
 // ==============================================================================
+
+$exportBuffer = accountExportBuffered((int) $currentUserId);
+if ($exportBuffer === null) {
+    http_response_code(500);
+    header('Content-Type: text/plain; charset=utf-8');
+    header('Cache-Control: no-store');
+    exit('Your data download could not be made just now. Please try again later. If it keeps happening, contact us.');
+}
 
 if (!headers_sent()) {
     header('Content-Type: application/json; charset=utf-8');
@@ -99,7 +110,5 @@ if (!headers_sent()) {
     header('X-Content-Type-Options: nosniff');
 }
 
-accountExportWrite((int) $currentUserId, static function (string $piece): void {
-    echo $piece;
-});
+accountExportSendBuffer($exportBuffer);
 exit;

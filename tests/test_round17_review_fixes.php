@@ -23,6 +23,13 @@
  *       "wait a little" and status 429. Proved with a stand-in database in a
  *       separate PHP process (so nothing here is affected).
  *
+ *   L1  "Download my data": a part that cannot be written as JSON is no
+ *       longer written as `null` (bad text bytes are replaced; anything
+ *       else stops the download), and the download is made in full before
+ *       anything is sent, so a failure part-way is an error answer, never a
+ *       cut-off file sent as "200 OK". Proved with stand-ins in separate
+ *       PHP processes.
+ *
  *   NO DATABASE IS OPENED.
  *
  * @package     CueRCode
@@ -166,3 +173,103 @@ assertContains("if (!\$noScriptRate['allowed']) {\n            http_response_cod
 assertContains('Please wait a little and try again.', $r17Index, 'M3: ...with a plain message');
 $r17Auth = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_auth.php');
 assertContains("\$result['rateLimits']    = apiCsrfRateLimits();", $r17Auth, 'M3: the API\'s website calls read their limits from the same place');
+
+// ==============================================================================
+// L1. "Download my data" is complete, or an error
+// ==============================================================================
+
+/**
+ * 🧪 Run accountExportBuffered() in a separate PHP whose stand-in database
+ *    answers "nothing" and whose dynamic codes are the given PHP code (a
+ *    generator body). Returns what the child printed, decoded.
+ *
+ * @param string $r17CodesBody PHP statements for the stand-in code list (yield ...)
+ * @return array<string, mixed>|null
+ */
+function r17RunExport(string $r17CodesBody): ?array
+{
+    $r17File = tempnam(sys_get_temp_dir(), 'cuercode_r17_');
+    if (!is_string($r17File)) {
+        return null;
+    }
+    file_put_contents($r17File, '<?php' . PHP_EOL . <<<'PHPCHILD'
+function dbQuery(string $sql, string $types = '', array $params = [])
+{
+    return new class {
+        public function get_result()
+        {
+            return new class {
+                public function fetch_assoc()
+                {
+                    return null;
+                }
+                public function fetch_all($mode = 0)
+                {
+                    return [];
+                }
+            };
+        }
+        public function close()
+        {
+        }
+    };
+}
+$GLOBALS['r17Logged'] = [];
+function logError($level, $message, $detail = '')
+{
+    $GLOBALS['r17Logged'][] = $message;
+}
+function dynamicQrMemberExportCodes($userID, $logos)
+{
+    return [];
+}
+function linkReviewFlagsForExport($userID)
+{
+    return [];
+}
+function dynamicQrMemberExportLogosEach($logos)
+{
+    yield from [];
+}
+PHPCHILD
+        . PHP_EOL . 'function dynamicQrMemberExportCodesEach($userID, $logos) { ' . $r17CodesBody . ' }' . PHP_EOL
+        . 'require ' . var_export(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php', true) . ';' . PHP_EOL
+        . '$buffer = accountExportBuffered(7);' . PHP_EOL
+        . '$text = null;' . PHP_EOL
+        . 'if ($buffer !== null) { $text = stream_get_contents($buffer); fclose($buffer); }' . PHP_EOL
+        . 'echo json_encode(["text" => $text, "logged" => $GLOBALS["r17Logged"]], JSON_INVALID_UTF8_SUBSTITUTE);' . PHP_EOL);
+    $r17Out = (string) shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($r17File) . ' 2>&1');
+    @unlink($r17File);
+    $r17Decoded = json_decode($r17Out, true);
+    if (!is_array($r17Decoded)) {
+        return ['text' => null, 'logged' => ['child said: ' . substr($r17Out, 0, 300)]];
+    }
+    return $r17Decoded;
+}
+
+// ✅ All well: a complete JSON document.
+$r17Good = r17RunExport('yield ["code" => "a"]; yield ["code" => "b"];');
+$r17GoodDoc = json_decode((string) ($r17Good['text'] ?? ''), true);
+assertTrue(is_array($r17GoodDoc) && count($r17GoodDoc['dynamic_qr_codes'] ?? []) === 2, 'L1: a working download is one complete JSON document with every code (' . json_encode($r17Good['logged'] ?? []) . ')');
+
+// 🔤 Text that is not valid UTF-8 is kept (bad bytes replaced), not turned into null.
+$r17BadText = r17RunExport('yield ["code" => "a", "label" => "caf\xE9"];');
+$r17BadTextDoc = json_decode((string) ($r17BadText['text'] ?? ''), true);
+assertEquals("caf\u{FFFD}", $r17BadTextDoc['dynamic_qr_codes'][0]['label'] ?? 'missing', 'L1: a label with a bad byte is kept, with the bad byte shown as a replacement character (it used to make the whole code "null")');
+
+// 🚫 A part that cannot be written at all stops the download: no file.
+$r17Nan = r17RunExport('yield ["code" => "a"]; yield ["code" => "b", "ratio" => NAN];');
+assertTrue(is_array($r17Nan) && array_key_exists('text', $r17Nan) && $r17Nan['text'] === null, 'L1: a code that cannot be written as JSON gives no download at all (it used to be written as "null" in a file that looked complete)');
+assertTrue(in_array('Account export failed part-way; nothing was sent', $r17Nan['logged'] ?? [], true), 'L1: ...and the reason is logged');
+
+// 🚫 A failure part-way (here the third code) gives no file either.
+$r17Midway = r17RunExport('yield ["code" => "a"]; yield ["code" => "b"]; throw new \RuntimeException("database went away");');
+assertTrue(is_array($r17Midway) && array_key_exists('text', $r17Midway) && $r17Midway['text'] === null && $r17Midway['logged'] === ['Account export failed part-way; nothing was sent'], 'L1: a failure part-way gives no download (it used to send a cut-off file with "200 OK")');
+
+// 📄 Both ways in answer with an error when that happens.
+$r17ExportPage = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'account' . DIRECTORY_SEPARATOR . 'export' . DIRECTORY_SEPARATOR . 'index.php');
+assertContains("\$exportBuffer = accountExportBuffered((int) \$currentUserId);\nif (\$exportBuffer === null) {\n    http_response_code(500);", $r17ExportPage, 'L1: the download page answers 500 with a plain message when the download could not be made');
+assertFalse(str_contains($r17ExportPage, 'accountExportWrite((int) $currentUserId'), 'L1: the download page no longer writes straight to the visitor');
+$r17AccountFns = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php');
+assertContains("errorResponse('Your data download could not be made just now. Please try again later.', 500, 'EXPORT_FAILED');", $r17AccountFns, 'L1: GET /api/v1/account/export answers 500 EXPORT_FAILED the same way');
+assertFalse(str_contains($r17AccountFns, "return 'null';"), 'L1: no part is ever written as a silent "null"');

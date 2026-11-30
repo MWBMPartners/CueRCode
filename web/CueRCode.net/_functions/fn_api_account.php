@@ -1774,22 +1774,27 @@ function accountExportParts(int $userID, bool $streamed): array
  * (the same keys in the same order), optionally inside the API's usual
  * envelope ({"success": true, "message": ..., "data": ..., "timestamp": ...}).
  *
+ * 🚫 #206 L1: a part that cannot be written as JSON is no longer written as
+ *    `null` (which left a download that looked complete but was not): text
+ *    that is not valid UTF-8 has the bad bytes replaced (U+FFFD), and any
+ *    other failure STOPS the download with an exception. Callers send the
+ *    download through accountExportBuffered(), so the member then gets an
+ *    error, never a part-finished file.
+ *
  * @param int           $userID   The member (resolved server-side)
  * @param callable      $write    Receives each piece of text, in order
  * @param string|null   $message  The API envelope's message; null writes the bare document
  * @return void
+ * @throws \RuntimeException When a part cannot be written as JSON
  */
 function accountExportWrite(int $userID, callable $write, ?string $message = null): void
 {
-    $flags  = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES;
+    $flags  = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE;
     $encode = static function (mixed $value) use ($flags): string {
         $json = json_encode($value, $flags);
         if ($json === false) {
-            // 📌 Keep the document valid; say what went wrong in the log.
-            if (function_exists('logError')) {
-                logError('error', 'Account export: a part could not be written as JSON', json_last_error_msg());
-            }
-            return 'null';
+            // 🚫 #206 L1: never a silent "null" in the member's data.
+            throw new \RuntimeException('Account export: a part could not be written as JSON: ' . json_last_error_msg());
         }
         return $json;
     };
@@ -1851,6 +1856,76 @@ function accountExportWrite(int $userID, callable $write, ?string $message = nul
     if ($message !== null) {
         $write(',"timestamp":' . $encode(gmdate('Y-m-d\TH:i:s+00:00')) . '}');
     }
+}
+
+// ------------------------------------------------------------------------
+// 📦 accountExportBuffered() - the whole download, or nothing (#206 L1)
+// ------------------------------------------------------------------------
+
+/**
+ * 📦 Write a member's data download into a temporary buffer first, and hand
+ *    it back only when it is complete (#206 L1).
+ *
+ * Before, the download was written straight to the visitor: if anything
+ * failed part-way (a database error, a part that could not be written) the
+ * visitor had already been told "200 OK" and got a cut-off file that looked
+ * like a finished download. Now the pieces go into php://temp (kept in
+ * memory up to 2 MB, then in a temporary file PHP deletes itself), so memory
+ * stays small (#197 M2) and the caller can still answer with an error.
+ *
+ * @param int         $userID  The member (resolved server-side)
+ * @param string|null $message The API envelope's message; null for the bare document
+ * @return resource|null The complete download, positioned at its start (the
+ *                       caller sends it and closes it); null when it failed
+ *                       (the reason is logged, never shown)
+ * @see accountExportWrite()
+ * @see https://www.php.net/manual/en/wrappers.php.php#wrappers.php.memory
+ */
+function accountExportBuffered(int $userID, ?string $message = null)
+{
+    $buffer = fopen('php://temp/maxmemory:' . (2 * 1024 * 1024), 'w+b');
+    if ($buffer === false) {
+        if (function_exists('logError')) {
+            logError('error', 'Account export: no temporary buffer could be opened', '');
+        }
+        return null;
+    }
+
+    try {
+        accountExportWrite($userID, static function (string $piece) use ($buffer): void {
+            if (fwrite($buffer, $piece) !== strlen($piece)) {
+                throw new \RuntimeException('Account export: the temporary buffer could not be written');
+            }
+        }, $message);
+    } catch (\Throwable $e) {
+        fclose($buffer);
+        if (function_exists('logError')) {
+            logError('error', 'Account export failed part-way; nothing was sent', $e->getMessage());
+        }
+        return null;
+    }
+
+    rewind($buffer);
+
+    return $buffer;
+}
+
+/**
+ * 📤 Send a finished download from accountExportBuffered() with its exact
+ *    length, then close it.
+ *
+ * @param resource $buffer The complete download
+ * @return void
+ * @see https://www.php.net/manual/en/function.fpassthru.php
+ */
+function accountExportSendBuffer($buffer): void
+{
+    $stat = fstat($buffer);
+    if (is_array($stat) && isset($stat['size']) && !headers_sent()) {
+        header('Content-Length: ' . (int) $stat['size']);
+    }
+    fpassthru($buffer);
+    fclose($buffer);
 }
 
 // ------------------------------------------------------------------------
@@ -1918,6 +1993,17 @@ function handleAccountDataExport(array $auth): void
         return; // @codeCoverageIgnore - successResponse exits
     }
 
+    // 📦 #206 L1: the whole download is made first; a failure part-way is
+    //    an error answer, never a cut-off file sent as "200 OK".
+    $exportBuffer = accountExportBuffered($currentUserId, 'Your account data export is ready.');
+    if ($exportBuffer === null) {
+        if (!headers_sent()) {
+            header_remove('Content-Disposition');
+        }
+        errorResponse('Your data download could not be made just now. Please try again later.', 500, 'EXPORT_FAILED');
+        return;
+    }
+
     // 📤 #197 M2: JSON is written a piece at a time, with the same headers
     //    and envelope as jsonResponse() (fn_response.php).
     if (!headers_sent()) {
@@ -1930,9 +2016,7 @@ function handleAccountDataExport(array $auth): void
             emitCorsHeaders();
         }
     }
-    accountExportWrite($currentUserId, static function (string $piece): void {
-        echo $piece;
-    }, 'Your account data export is ready.');
+    accountExportSendBuffer($exportBuffer);
     exit;
 }
 
