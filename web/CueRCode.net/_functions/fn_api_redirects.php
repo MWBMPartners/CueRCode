@@ -1335,11 +1335,20 @@ function dynamicQrErasureStateOf(int $redirectId): string
  * 🛡️ Keep what the link-safety check said on the row (best effort: before
  *    upgrade 0008 there is no column, and nothing is lost but the note).
  *
+ *    #203 I3: the verdict is only ever about the code's CURRENT destination.
+ *    $checkedDestination is the destination the code had when the check was
+ *    made: when the code's destination has changed since (the member changed
+ *    it while the check, the queue job or the daily re-check was running),
+ *    nothing is written - an answer about an earlier address must never read
+ *    as the verdict of the newer one ("already checked" short-cut,
+ *    linkCheckReplacementNow()).
+ *
  * @param int    $redirectId
- * @param string $verdict safe, unsafe or unchecked
+ * @param string $verdict            safe, unsafe or unchecked
+ * @param string $checkedDestination The code's destination when it was checked
  * @return void
  */
-function dynamicQrNoteSafety(int $redirectId, string $verdict): void
+function dynamicQrNoteSafety(int $redirectId, string $verdict, string $checkedDestination): void
 {
     if (!in_array($verdict, ['safe', 'unsafe', 'unchecked'], true) || !dynamicQrUpgrade0008Ready()) {
         return;
@@ -1347,9 +1356,9 @@ function dynamicQrNoteSafety(int $redirectId, string $verdict): void
 
     try {
         $stmt = dbQuery(
-            'UPDATE `tblQRRedirects` SET `safetyVerdict` = ?, `safetyCheckedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?',
-            'si',
-            [$verdict, $redirectId]
+            'UPDATE `tblQRRedirects` SET `safetyVerdict` = ?, `safetyCheckedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `destinationURL` = ?',
+            'sis',
+            [$verdict, $redirectId, $checkedDestination]
         );
         $stmt->close();
     } catch (\Throwable $e) {
@@ -1906,7 +1915,8 @@ function dynamicQrCreateOnGo2MyLink(array $row, string $destination, array $safe
     }
 
     // 🛡️ What the link-safety check said, kept on the row (upgrade 0008).
-    dynamicQrNoteSafety((int) $row['redirectID'], $safety['verdict']);
+    //    #203 I3: only while the code still has this destination.
+    dynamicQrNoteSafety((int) $row['redirectID'], $safety['verdict'], $destination);
 
     if (function_exists('logActivity')) {
         logActivity(
@@ -2564,9 +2574,11 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
             return dynamicQrOutcome(false, ['httpCode' => 500, 'errorCode' => 'UPDATE_FAILED', 'message' => 'The dynamic code could not be changed. Please try again.']);
         }
 
-        // 🛡️ What the link-safety check said about the destination now live.
+        // 🛡️ What the link-safety check said about the destination now live
+        //    (every new destination is checked, also one saved while the code
+        //    is switched off). #203 I3: noted for the address it was about.
         if ($safety !== null) {
-            dynamicQrNoteSafety($redirectId, $safety['verdict']);
+            dynamicQrNoteSafety($redirectId, $safety['verdict'], (string) $plan['checkDestination']);
         }
 
         // 🔁 Round-twelve review, Medium 1 (#193): this change is made, so an

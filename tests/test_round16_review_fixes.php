@@ -23,6 +23,10 @@
  *
  *   I1  Older answers are never missed because there are many of them.
  *
+ *   I3  A code's "checked safe" is only ever about its current address: a
+ *       verdict is noted only while the code still has the address checked,
+ *       and the replacement short-cut needs one noted after the last change.
+ *
  *   NO DATABASE IS OPENED.
  *
  * @package     CueRCode
@@ -145,3 +149,16 @@ assertTrue(is_array($r16Upgrade0022) && count($r16Upgrade0022['steps']) === 2 &&
 // ==============================================================================
 assertTrue(str_contains($r16Risk, 'AND `hitID` > ? ORDER BY `hitID` LIMIT ?') && !str_contains($r16Risk, 'WHERE `canonicalHash` IS NULL AND `expiresAt` > UTC_TIMESTAMP() ORDER BY `expiresAt` DESC LIMIT ?'), 'I1: before upgrade 0022, older answers are compared a batch at a time until none is left (it stopped at the newest 500)');
 assertTrue(str_contains($r16Risk, 'if (count($rows) < CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN || $thisBatch === 0) {'), 'I1: from upgrade 0022, older answers are filled in batch after batch until none is left (and it stops if a batch fills nothing)');
+
+// ==============================================================================
+// I3. A code's verdict is about its current address
+// ==============================================================================
+requireFn('fn_api_redirects.php');
+$r16Api      = r16Source('_functions/fn_api_redirects.php');
+$r16Takedown = r16Source('_functions/fn_dynamic_qr_takedown.php');
+assertTrue(str_contains($r16Api, 'function dynamicQrNoteSafety(int $redirectId, string $verdict, string $checkedDestination): void') && str_contains($r16Api, "'UPDATE `tblQRRedirects` SET `safetyVerdict` = ?, `safetyCheckedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `destinationURL` = ?'"), 'I3: a verdict is written only while the code still has the destination that was checked (the address is required)');
+$r16AllNotes = $r16Api . $r16Links . $r16Takedown;
+$r16TwoArgCalls = preg_match_all('/dynamicQrNoteSafety\((?:[^(),]|\([^()]*\))*,(?:[^(),]|\([^()]*\))*\);/', $r16AllNotes);
+$r16ThreeArgCalls = preg_match_all('/dynamicQrNoteSafety\((?:[^(),]|\([^()]*\))*,(?:[^(),]|\([^()]*\))*,(?:[^(),]|\([^()]*\))*\);/', $r16AllNotes);
+assertTrue($r16TwoArgCalls === 0 && $r16ThreeArgCalls === 7, 'I3: every place that notes a verdict (create, change, the queue job, the replacement check, a lift twice, the daily re-check) passes the address it checked (' . $r16ThreeArgCalls . ' with it, ' . $r16TwoArgCalls . ' without)');
+assertTrue(str_contains($r16Links, "if (\$waiting === [] && linkCheckCodeCheckedSafeSinceChange(\$redirectId, \$current)) {") && str_contains($r16Links, '(`destinationUpdatedAt` IS NULL OR `safetyCheckedAt` >= `destinationUpdatedAt`)') && !str_contains($r16Links, 'function linkCheckCodeVerdict('), 'I3: the replacement short-cut needs a "safe" about THIS address, noted no earlier than its last change');

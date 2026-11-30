@@ -2079,7 +2079,8 @@ function linkCheckProcessEntry(array $entry, #[\SensitiveParameter] array $safet
     // ✅ Safe.
     if ($wentLive) {
         linkCheckCloseEntry($queueId, 'safe', 'checked');
-        dynamicQrNoteSafety($redirectId, 'safe');
+        // 🛡️ #203 I3: the code's verdict only while this is still its address.
+        dynamicQrNoteSafety($redirectId, 'safe', $destination);
         return $answer('safe');
     }
 
@@ -2211,9 +2212,11 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
  *    before the code is left working (decision 0056 keeps a SAFE newer
  *    address, not an unknown one). Called while the owner's lock is held.
  *
- *   - It has passed when the code's last check said "safe" and no check of
- *     it is still waiting (it was checked before it went live, or its
- *     waiting check has since passed): nothing is spent.
+ *   - It has passed when the code's last check said "safe" about THIS
+ *     address, after its last change (#203 I3,
+ *     linkCheckCodeCheckedSafeSinceChange()), and no check of it is still
+ *     waiting (it was checked before it went live, or its waiting check has
+ *     since passed): nothing is spent.
  *   - Otherwise it is checked as a waiting check (occasion "queued", so it
  *     may use the room kept for the queue; it is live, so it does not count
  *     against the member's own allowance):
@@ -2244,7 +2247,9 @@ function linkCheckReplacementNow(int $redirectId, string $current, int $ownerId,
         // 📌 Unreadable: it is checked now, the safe direction.
         $waiting = [];
     }
-    if ($waiting === [] && linkCheckCodeVerdict($redirectId) === 'safe') {
+    // 🛡️ #203 I3: "passed" means a safe answer about THIS address, noted
+    //    after its last change - never an older address's answer.
+    if ($waiting === [] && linkCheckCodeCheckedSafeSinceChange($redirectId, $current)) {
         return ['verdict' => 'safe', 'state' => 'has passed its own safety check'];
     }
 
@@ -2266,7 +2271,7 @@ function linkCheckReplacementNow(int $redirectId, string $current, int $ownerId,
         foreach ($waiting as $entry) {
             linkCheckCloseEntry((int) $entry['queueID'], 'safe', 'checked');
         }
-        dynamicQrNoteSafety($redirectId, 'safe');
+        dynamicQrNoteSafety($redirectId, 'safe', $current);
         return ['verdict' => 'safe', 'state' => 'has passed its own safety check (it was checked just now)'];
     }
 
@@ -2282,31 +2287,39 @@ function linkCheckReplacementNow(int $redirectId, string $current, int $ownerId,
 }
 
 /**
- * 🛡️ The code's last link-safety verdict (tblQRRedirects.safetyVerdict,
- *    upgrade 0008), or '' when there is none or it cannot be read.
+ * 🛡️ #203 I3: did the code's CURRENT destination pass its own check? Yes
+ *    only when the code still has $current as its destination, its last
+ *    link-safety verdict (tblQRRedirects.safetyVerdict, upgrade 0008) is
+ *    "safe", and that verdict was noted no earlier than the destination's
+ *    last change (destinationUpdatedAt; never changed = since it was made).
+ *    A "safe" noted before the change was about an EARLIER address and does
+ *    not count (dynamicQrNoteSafety() also never notes an answer about
+ *    another address). Anything unreadable means "no" (it is checked).
  *
- * @param int $redirectId
- * @return string
+ * @param int    $redirectId
+ * @param string $current The code's destination now
+ * @return bool
  */
-function linkCheckCodeVerdict(int $redirectId): string
+function linkCheckCodeCheckedSafeSinceChange(int $redirectId, string $current): bool
 {
     if (!dynamicQrUpgrade0008Ready()) {
-        return '';
+        return false;
     }
 
     try {
-        $stmt = dbQuery('SELECT `safetyVerdict` FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
-        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt = dbQuery(
+            "SELECT COUNT(*) AS `fresh` FROM `tblQRRedirects` WHERE `redirectID` = ? AND `destinationURL` = ? AND `safetyVerdict` = 'safe' "
+            . 'AND `safetyCheckedAt` IS NOT NULL AND (`destinationUpdatedAt` IS NULL OR `safetyCheckedAt` >= `destinationUpdatedAt`)',
+            'is',
+            [$redirectId, $current]
+        );
+        $row = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {
-        return '';
+        return false;
     }
 
-    if (!is_array($row) || $row['safetyVerdict'] === null) {
-        return '';
-    }
-
-    return (string) $row['safetyVerdict'];
+    return (is_array($row) && (int) $row['fresh'] === 1);
 }
 
 // ==============================================================================

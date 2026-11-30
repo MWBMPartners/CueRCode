@@ -898,12 +898,12 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
             //    check waits in the queue (a harmful answer suspends it again).
             $checkWaits = true;
         } elseif ($safety['allowed'] !== true) {
-            dynamicQrNoteSafety($redirectId, $safety['verdict']);
+            dynamicQrNoteSafety($redirectId, $safety['verdict'], $target);
             return ['ok' => false, 'outcome' => 'unsafe', 'message' => $safety['message'] . ' The code stays suspended; nothing was changed.'];
         } else {
             $checkedSafe = true;
         }
-        dynamicQrNoteSafety($redirectId, $safety['verdict']);
+        dynamicQrNoteSafety($redirectId, $safety['verdict'], $target);
     }
 
     // 🌐 3. Go2My.Link FIRST, when it holds the link AND the link is proved
@@ -1492,7 +1492,9 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
             break;
         }
         $summary['checked']++;
-        dynamicQrNoteSafety($redirectId, $safety['verdict']);
+        // 🛡️ #203 I3: noted only while the code still has the destination
+        //    read for this check (the member may have changed it meanwhile).
+        dynamicQrNoteSafety($redirectId, $safety['verdict'], (string) $row['destinationURL']);
 
         if ($safety['verdict'] === 'unsafe') {
             $summary['unsafe']++;

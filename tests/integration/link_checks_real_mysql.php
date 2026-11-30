@@ -65,6 +65,8 @@
  *   Z6 #203 L1, I1, I2: "//login" and a long IPv6 spelling are the same
  *      harmful page (record, replaced?, failed links); the undo limit keeps
  *      its strict form; older answers are never missed
+ *   Z7 #203 I3: a code's "checked safe" is only ever about its current
+ *      address, noted after its last change
  *   U  decision 0059: one undo a code a day; the third undo within 30 days
  *      starts a 7-day cooling-off (switch-off, suspension, lift and deletion
  *      still act; a Global Admin can end it early); a queued undo counts;
@@ -1980,6 +1982,44 @@ lcExec('INSERT INTO `tblLinkSafetyHits` (`urlHash`, `destinationURL`, `provider`
 urlReputationRecordHit('https://z6-fail.example/a/', ['provider' => 'webrisk', 'threatTypes' => ['MALWARE'], 'expiresAt' => time() + 600], 'change', null, $lcZeb);
 urlReputationRecordHit('https://z6-fail.example//a', ['provider' => 'webrisk', 'threatTypes' => ['MALWARE'], 'expiresAt' => time() + 600], 'change', null, $lcZeb);
 lcCheck(linkTrustFailureCount($lcZeb, 30, null) === 1, 'I2: one harmful address recorded before an upgrade (exact fingerprint only, already run out) and twice after it, spelt "/a/" and "//a", is ONE failed link');
+
+// ==============================================================================
+// Z7. Round sixteen, I3 (#203): the "already checked" short-cut for a
+//     replacement address rests only on a safe answer about THAT address,
+//     noted after its last change - never on an earlier address's answer
+// ==============================================================================
+echo PHP_EOL . 'Z7. A code\'s "checked safe" is always about its current address (#203 I3)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcExec('DELETE FROM `tblLinkSafetyHits`');
+$GLOBALS['lcRisk']['listed'] = [];
+$lcIvy = lcUser('ivy');
+adminLinkTrustChange($lcAdminRow, $lcIvy, 'grant', 'Test: #203 I3');
+
+// 🕰️ A "safe" noted BEFORE the address changed is not the newer address's.
+lcSetUsage(10, 0);
+$lcZ7a = (int) createDynamicRedirectForOwner($lcIvy, 'https://z7-bad.example/a', lcOptions())['row']['redirectID'];
+lcSetUsage(10, 0);
+dynamicQrChangeForOwner($lcIvy, (string) lcCode($lcZ7a)['redirectUUID'], ['destination_url' => 'https://z7-later.example/a'], lcOptions());
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `redirectID` = ? AND `destinationURL` = ?', 'is', [$lcZ7a, 'https://z7-later.example/a']);
+lcExec("UPDATE `tblQRRedirects` SET `safetyVerdict` = 'safe', `safetyCheckedAt` = DATE_SUB(`destinationUpdatedAt`, INTERVAL 1 MINUTE) WHERE `redirectID` = ?", 'i', [$lcZ7a]);
+urlReputationRecordHit('https://z7-bad.example/a', ['provider' => 'webrisk', 'threatTypes' => ['MALWARE'], 'expiresAt' => time() + 600], 'queued', null, null);
+$GLOBALS['lcRisk']['listed'] = ['https://z7-later.example/a'];
+$GLOBALS['lcRisk']['requests'] = 0;
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions(['batch' => 1]));
+lcCheck(lcCode($lcZ7a)['suspendedAt'] !== null && $GLOBALS['lcRisk']['requests'] === 1, 'the earlier address is found harmful; the code\'s "safe" was noted BEFORE its newer address was set, so the newer one is checked now (harmful too: suspended) instead of being taken as checked');
+$GLOBALS['lcRisk']['listed'] = [];
+
+// 🎯 A check of an earlier address never becomes the code's verdict.
+lcSetUsage(10, 0);
+$lcZ7b = (int) createDynamicRedirectForOwner($lcIvy, 'https://example.com/z7-v', lcOptions())['row']['redirectID'];
+lcSetUsage(10, 0);
+dynamicQrChangeForOwner($lcIvy, (string) lcCode($lcZ7b)['redirectUUID'], ['destination_url' => 'https://example.com/z7-w'], lcOptions());
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\' AND `redirectID` <> ?', 'i', [$lcZ7b]);
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions(['batch' => 1]));
+$lcZ7bQueue = lcQueue($lcZ7b);
+lcCheck($lcZ7bQueue[0]['status'] === 'safe' && $lcZ7bQueue[1]['status'] === 'waiting' && lcCode($lcZ7b)['safetyVerdict'] === 'unchecked', 'the queue job finds the EARLIER address safe after the member changed the code: the code\'s verdict stays "unchecked" (its address now was not checked)');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up
