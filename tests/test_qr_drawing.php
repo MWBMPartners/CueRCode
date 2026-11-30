@@ -170,6 +170,12 @@ assertContains('35%', CUERCODE_QR_LOGO_ADJUSTED_NOTE, 'the adjustment is explain
 // ==============================================================================
 foreach (['pdf' => 'CueRCodeQRFpdf', 'jpg' => 'CueRCodeQRGdImageJPEG', 'gif' => 'CueRCodeQRGdImageGIF', 'webp' => 'CueRCodeQRGdImageWEBP'] as $qdFormat => $qdWriter) {
     $qdOptions = buildQROptions(['format' => $qdFormat, 'pattern' => 'round', 'marker_border' => 'extra-rounded', 'marker_center' => 'diamond', 'payload' => 'https://QRmy.Link/Ab3dE9x']);
+    // 🐘 #212 L1: some PHP builds have GD without WebP (the php:8.4 Docker
+    //    image used for the 8.4 checks): there only the writer choice is checked.
+    if ($qdFormat === 'webp' && !function_exists('imagewebp')) {
+        assertEquals($qdWriter, $qdOptions->outputInterface, 'webp: CueRCode\'s writer (' . $qdWriter . ') is chosen (this PHP\'s GD cannot write WebP, so it is not drawn here)');
+        continue;
+    }
     $qdDrawnOut = generateQRCode('url', ['url' => 'https://QRmy.Link/Ab3dE9x'], ['format' => $qdFormat, 'pattern' => 'round', 'marker_border' => 'extra-rounded', 'marker_center' => 'diamond', 'save_file' => false]);
     assertTrue($qdOptions->outputInterface === $qdWriter && $qdDrawnOut['success'] === true && strlen((string) $qdDrawnOut['data']) > 200, $qdFormat . ': CueRCode\'s writer (' . $qdWriter . ') draws the solid markers');
 }

@@ -83,32 +83,10 @@ function r15RemoveDir(string $r15Dir): void
  */
 function r15Child(string $r15Code, string $r15Memory, string $r15TmpDir): array
 {
-    $r15Root   = dirname(__DIR__);
-    $r15Script = $r15TmpDir . DIRECTORY_SEPARATOR . 'child_' . bin2hex(random_bytes(4)) . '.php';
-    $r15Boot   = '<?php' . PHP_EOL
-        . 'require ' . var_export($r15Root . DIRECTORY_SEPARATOR . 'tests' . DIRECTORY_SEPARATOR . 'bootstrap.php', true) . ';' . PHP_EOL
-        . 'requireLibraryAutoloader();' . PHP_EOL
-        . "foreach (['fn_validation.php', 'fn_qr_payloads.php', 'fn_qr_options.php', 'fn_qr_accessible_pdf.php', 'fn_qr_logo.php', 'fn_qr_frames.php', 'fn_qr_finder_shapes.php', 'fn_qr_generate.php', 'fn_api_generate.php'] as \$f) { requireFn(\$f); }" . PHP_EOL
-        . 'unlink(__FILE__);' . PHP_EOL;
-    file_put_contents($r15Script, $r15Boot . $r15Code);
-    $r15Env           = getenv();
-    $r15Env['TMPDIR'] = $r15TmpDir;
-    $r15Pipes         = [];
-    $r15Proc          = proc_open([PHP_BINARY, '-d', 'memory_limit=' . $r15Memory, '-d', 'display_errors=stderr', $r15Script], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $r15Pipes, $r15Root, $r15Env);
-    fclose($r15Pipes[0]);
-    $r15Out = (string) stream_get_contents($r15Pipes[1]);
-    $r15Err = (string) stream_get_contents($r15Pipes[2]);
-    fclose($r15Pipes[1]);
-    fclose($r15Pipes[2]);
-    $r15Exit = proc_close($r15Proc);
-    @unlink($r15Script);
-    $r15Result = null;
-    $r15At     = strrpos($r15Out, '@@RESULT@@');
-    if ($r15At !== false) {
-        $r15Result = json_decode(trim(substr($r15Out, $r15At + strlen('@@RESULT@@'))), true);
-    }
+    // ♻️ #212 L1: the helper moved to tests/lib/child_php.php (shared with round 20).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATOR . 'child_php.php';
 
-    return ['exit' => $r15Exit, 'result' => $r15Result, 'out' => trim(substr($r15Out . ' ' . $r15Err, -400))];
+    return testRunPhpChild($r15Code, $r15Memory, $r15TmpDir);
 }
 
 /**

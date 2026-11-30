@@ -62,25 +62,6 @@ function pcGetter(array $pcValues): callable
     };
 }
 
-/**
- * 📏 The width of a picture in a generateQRCode() answer (0 when none).
- *
- * @param array<string, mixed> $pcResult
- * @return int
- */
-function pcWidth(array $pcResult): int
-{
-    $pcData = (string) $pcResult['data'];
-    if (!str_starts_with($pcData, 'data:image/')) {
-        return 0;
-    }
-    $pcInfo = @getimagesizefromstring((string) base64_decode(substr($pcData, (int) strpos($pcData, ',') + 1), true));
-    if (!is_array($pcInfo)) {
-        return 0;
-    }
-    return (int) $pcInfo[0];
-}
-
 // ==============================================================================
 // 1. The setting
 // ==============================================================================
@@ -120,9 +101,35 @@ assertEquals(3500, qrCapPictureSize(['format' => 'png', 'size' => 4000], 3500)['
 
 // 🎯 Where every picture is drawn.
 $pcLongUrl = ['url' => 'https://cuercode.net/' . str_repeat('a', 896)];
-$pcPng = generateQRCode('url', $pcLongUrl, ['format' => 'png', 'size' => 4000, 'save_file' => false]);
-assertTrue($pcPng['success'] && pcWidth($pcPng) <= 3000 && pcWidth($pcPng) > 2500, 'decision 0070: generateQRCode() draws a PNG asked for at 4000 no wider than 3000 (' . pcWidth($pcPng) . ' pixels)');
-assertTrue(in_array(qrPictureCapNote('png', 3000), $pcPng['notes'], true), '...and its answer carries the note (shown by the website, the API, the no-JavaScript form and dynamic codes)');
+// 🧠 #212 L1: the 3,000-pixel PNG is drawn in a fresh PHP with the site's
+//    own memory limit (128M, public_html/.htaccess), as one web request
+//    draws it; in this process it ran the suite out of memory where GD's
+//    picture memory counts against the limit (PHP 8.4 images).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATOR . 'child_php.php';
+$pcTmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuercode_pc_' . bin2hex(random_bytes(6));
+mkdir($pcTmpDir, 0700, true);
+$pcRun = testRunPhpChild(
+    '$png = generateQRCode(\'url\', ' . var_export($pcLongUrl, true) . ', [\'format\' => \'png\', \'size\' => 4000, \'save_file\' => false]);' . PHP_EOL
+    . '$width = 0;' . PHP_EOL
+    . 'if ($png[\'success\'] === true) {' . PHP_EOL
+    . '    $info = getimagesizefromstring((string) base64_decode(substr((string) $png[\'data\'], (int) strpos((string) $png[\'data\'], \',\') + 1)));' . PHP_EOL
+    . '    if (is_array($info)) {' . PHP_EOL
+    . '        $width = (int) $info[0];' . PHP_EOL
+    . '    }' . PHP_EOL
+    . '}' . PHP_EOL
+    . 'echo \'@@RESULT@@\' . json_encode([\'width\' => $width, \'notes\' => $png[\'notes\']]);' . PHP_EOL,
+    '128M',
+    $pcTmpDir
+);
+@rmdir($pcTmpDir);
+$pcPngWidth = 0;
+$pcPngNotes = [];
+if (is_array($pcRun['result'])) {
+    $pcPngWidth = (int) $pcRun['result']['width'];
+    $pcPngNotes = (array) $pcRun['result']['notes'];
+}
+assertTrue($pcRun['exit'] === 0 && $pcPngWidth <= 3000 && $pcPngWidth > 2500, 'decision 0070: generateQRCode() draws a PNG asked for at 4000 no wider than 3000, within the site\'s 128 MB (' . $pcPngWidth . ' pixels; ' . $pcRun['out'] . ')');
+assertTrue(in_array(qrPictureCapNote('png', 3000), $pcPngNotes, true), '...and its answer carries the note (shown by the website, the API, the no-JavaScript form and dynamic codes)');
 $pcSvg = generateQRCode('url', $pcLongUrl, ['format' => 'svg', 'size' => 4000, 'save_file' => false]);
 assertTrue($pcSvg['success'] && $pcSvg['notes'] === [], 'decision 0070: an SVG asked for at 4000 is made with no note');
 foreach (['fn_qr_generate.php' => '$pictureCap    = qrCapPictureSize($customization);', 'fn_api_qrcodes.php' => '$pictureCap    = qrCapPictureSize($customization);', 'fn_dynamic_qr_member.php' => "\$ready .= ' ' . implode(' ', \$drawn['notes']);", 'fn_api_bulk.php' => "\$manifestLines[] = '      note: ' . (string) \$itemNote;"] as $pcFile => $pcNeedle) {

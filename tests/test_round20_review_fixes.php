@@ -65,9 +65,32 @@ assertEquals(4000, qrDrawingCeiling('svg'), 'M2: SVG and PDF up to 4,000');
 $r20Small = generateQRCode('text', ['text' => str_repeat('Lorem ipsum ', 50)], ['format' => 'png', 'size' => 200, 'save_file' => false]);
 $r20Info  = getimagesizefromstring((string) base64_decode(substr((string) $r20Small['data'], (int) strpos((string) $r20Small['data'], ',') + 1)));
 assertTrue(is_array($r20Info) && $r20Info[0] >= 170 && $r20Info[0] <= 230, 'M2: a 600-character text code asked for at 200 pixels is about 200 wide (' . (int) $r20Info[0] . '; 4a08814 drew 101)');
-$r20Big = generateQRCode('text', ['text' => str_repeat('Lorem ipsum ', 50)], ['format' => 'png', 'size' => 3000, 'save_file' => false]);
-$r20BigInfo = getimagesizefromstring((string) base64_decode(substr((string) $r20Big['data'], (int) strpos((string) $r20Big['data'], ',') + 1)));
-assertTrue(is_array($r20BigInfo) && $r20BigInfo[0] <= 3000, 'M2: ...and at 3,000 it is still never wider than 3,000 (' . (int) $r20BigInfo[0] . ')');
+// 🧠 #212 L1: the 3,000-pixel picture is drawn in a fresh PHP with the
+//    site's own memory limit (128M, public_html/.htaccess), as one web
+//    request would draw it. Drawn in this process it ran the whole suite out
+//    of memory on PHP builds whose GD counts picture memory (PHP 8.4 images).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATOR . 'child_php.php';
+$r20TmpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuercode_r20_' . bin2hex(random_bytes(6));
+mkdir($r20TmpDir, 0700, true);
+$r20Big = testRunPhpChild(
+    '$big = generateQRCode(\'text\', [\'text\' => str_repeat(\'Lorem ipsum \', 50)], [\'format\' => \'png\', \'size\' => 3000, \'save_file\' => false]);' . PHP_EOL
+    . '$width = 0;' . PHP_EOL
+    . 'if ($big[\'success\'] === true) {' . PHP_EOL
+    . '    $info = getimagesizefromstring((string) base64_decode(substr((string) $big[\'data\'], (int) strpos((string) $big[\'data\'], \',\') + 1)));' . PHP_EOL
+    . '    if (is_array($info)) {' . PHP_EOL
+    . '        $width = (int) $info[0];' . PHP_EOL
+    . '    }' . PHP_EOL
+    . '}' . PHP_EOL
+    . 'echo \'@@RESULT@@\' . json_encode([\'width\' => $width, \'peakMB\' => (int) round(memory_get_peak_usage(true) / 1048576)]);' . PHP_EOL,
+    '128M',
+    $r20TmpDir
+);
+@rmdir($r20TmpDir);
+$r20BigWidth = 0;
+if (is_array($r20Big['result'])) {
+    $r20BigWidth = (int) $r20Big['result']['width'];
+}
+assertTrue($r20Big['exit'] === 0 && $r20BigWidth > 2500 && $r20BigWidth <= 3000, 'M2: ...and at 3,000 it is still never wider than 3,000, drawn within the site\'s 128 MB (' . $r20BigWidth . ' wide; ' . $r20Big['out'] . ')');
 
 // ==============================================================================
 // ✅ M3 and L1: pictures that do not open, other data addresses
