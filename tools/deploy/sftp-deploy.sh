@@ -40,7 +40,12 @@
 #   * Upload a symlink or any other special file (a symlink in the
 #     repository could publish credentials or reopen a test copy, round 22 M1).
 #   * Write into a copy folder that is a symlink, holds a symlink, or whose
-#     .cuercode-copy names another copy (round 22 M3).
+#     .cuercode-copy names another copy (round 22 M3); write through a
+#     service folder that is a symlink; or treat a copy folder missing from
+#     the server's listing as new unless the server says it does not exist
+#     (round 24 M4).
+#   * Upload a file whose name holds a line break or another control
+#     character (round 24 L2: it would break the line-by-line listings).
 #   * Remove a site-ownership check file a search engine asked for, or
 #     anything whose name starts with keep-on-server (round 22 L8).
 #   * Leave a test copy open: alpha, beta and rc are locked to everyone (deny
@@ -64,7 +69,10 @@
 # Changed files replace the old ones in one step (written under a temporary
 # name, then renamed), so a visitor never meets a missing or half-written file,
 # and a file whose size and last-commit time match the server's is not sent
-# again (round 22 L1).
+# again (round 22 L1). That time is the last commit ON THIS BRANCH that changed
+# the file, merges included (round 24 M1). The temporary name ends in .tmp, so
+# a part-written file left by an interrupted upload is never run as PHP, and
+# the next upload removes it from the code folders (round 24 Info).
 #
 # Exit code 0: done (or the dry run listed what it would do). Anything else:
 # stopped, with one "::error::" line saying why.
@@ -322,6 +330,15 @@ if [[ "${MISSING_COUNT}" -ne 0 ]]; then
     fail "${MISSING_COUNT} file(s) git knows about are missing from this checkout, for example:${MISSING_SOME}. A partial checkout is never uploaded. Nothing was uploaded or removed."
 fi
 
+# 🔤 Round 24 L2: a file name holding a line break (or any other control
+#    character) splits into two lines in the server's listings, which the
+#    checks below read line by line, so once uploaded it could stop every
+#    later upload. Such a name is refused before anything is sent.
+ODD_NAMES="$(git_here ls-files -z -- web | perl -0 -ne 'chomp; if (/[\x00-\x1f\x7f]/) { s/([\x00-\x1f\x7f])/sprintf("\\x%02x", ord($1))/ge; print "$_\n"; }' | head -n 5)"
+if [[ -n "${ODD_NAMES}" ]]; then
+    fail "The checkout holds file names with a line break or another control character, which are never uploaded: ${ODD_NAMES//$'\n'/, }. Rename them. Nothing was uploaded or removed."
+fi
+
 mkdir -p "${WORK}/tree"
 if ! git_here ls-files -z -- web | tar --null -T - -cf - | tar -xf - -C "${WORK}/tree"; then
     fail "Could not copy the checkout's files into the staging folder. Nothing was uploaded or removed."
@@ -359,18 +376,23 @@ done
 #    and the old Apache 2.2 pair "Order allow,deny" and "Deny from all".
 #    Anything else that controls access (Require, Allow, Deny, Order,
 #    Satisfy, Auth..., <Require...>, <Limit...>) stops the upload.
+#    Round 24 L1 and Info: the lines are read the way Apache reads them -
+#    a split line is joined with NOTHING between the parts (so "Requ\" then
+#    "ire all granted" is "Require all granted"), any whitespace Apache
+#    accepts (tab, vertical tab, form feed, carriage return) separates
+#    words, and a byte-order mark at the start of the file is skipped.
 # shellcheck disable=SC2016  # an awk program: its $ signs are awk's, not the shell's
 HTACCESS_CHECK='
-FNR == 1 { held = "" }
+FNR == 1 { held = ""; sub(/^\357\273\277/, "") }
 {
     line = $0
     sub(/\r$/, "", line)
-    if (held != "") { line = held " " line; held = "" }
+    if (held != "") { line = held line; held = "" }
     if (line ~ /\\$/) { held = substr(line, 1, length(line) - 1); next }
-    sub(/^[ \t]+/, "", line)
+    sub(/^[[:space:]]+/, "", line)
     if (line == "" || line ~ /^#/) { next }
     low = tolower(line)
-    gsub(/[ \t]+/, " ", low)
+    gsub(/[[:space:]]+/, " ", low)
     sub(/ $/, "", low)
     if (low ~ /^<?\/?(require|requireall|requireany|requirenone|allow|deny|order|satisfy|auth[a-z]*|limit|limitexcept)( |>|$)/) {
         if (low == "require all denied" || low == "deny from all" || low == "order allow,deny") { next }
@@ -379,7 +401,7 @@ FNR == 1 { held = "" }
 }
 END { if (held != "") { print FILENAME ": a split line runs off the end of the file" } }'
 if [[ "${COPY}" != "live" ]]; then
-    OPENERS="$(find "${STAGE}/CueRCode.net/public_html" -name .htaccess -type f -exec awk "${HTACCESS_CHECK}" {} + | sed "s#^${STAGE}/#web/#" | head -n 10)"
+    OPENERS="$(find "${STAGE}/CueRCode.net/public_html" -name .htaccess -type f -exec env LC_ALL=C awk "${HTACCESS_CHECK}" {} + | sed "s#^${STAGE}/#web/#" | head -n 10)"
     if [[ -n "${OPENERS}" ]]; then
         fail "A .htaccess file under web/CueRCode.net/public_html has an access line that is not a plain refusal, so it could let visitors into the locked ${COPY} test copy: ${OPENERS//$'\n'/ | }. Only 'Require all denied' (or 'Order allow,deny' and 'Deny from all') may appear. Nothing was uploaded."
     fi
@@ -393,8 +415,15 @@ fi
 #    keeps its own time, so it is always sent. If the
 #    history cannot be read, every file keeps its own time and is sent, which
 #    is slower but never wrong.
+#    Round 24 M1: "the last commit that changed it" is counted along this
+#    branch only (--first-parent), with each merge compared with the branch
+#    as it was before the merge (--diff-merges=first-parent). Plain
+#    "git log" lists no files for a merge, so a file changed only by a merge
+#    (a conflict settled in the merge, say) kept its older date and, at the
+#    same size, was never sent: the server silently kept the old code. Now
+#    the merge dates it, so its time differs from the server's and it is sent.
 if git_here diff --name-only HEAD -- web > "${WORK}/changed" 2> /dev/null \
-    && git_here log --no-renames --format='@@when@@%ct' --name-only -- web 2> /dev/null \
+    && git_here log --no-renames --first-parent --diff-merges=first-parent --format='@@when@@%ct' --name-only -- web 2> /dev/null \
         | awk '/^@@when@@/ { when = substr($0, 9); next } NF > 0 && !($0 in seen) { seen[$0] = 1; print when "\t" $0 }' > "${WORK}/times"; then
     perl -e '
         my %changed;
@@ -459,6 +488,12 @@ write_header()
         #    then renamed over the old one, so it is never missing or half
         #    written while visitors use the site.
         echo "set xfer:use-temp-file yes"
+        # 🧹 Round 24 Info: the temporary name ends in .tmp (lftp's own,
+        #    ".in.<name>", kept the file's ending, so a part-written
+        #    ".in.page.php" left by an interrupted upload was a PHP file, and
+        #    lftp's mirror skips ".in." names, so it was never removed).
+        #    The next upload removes any left in the code folders.
+        echo "set xfer:temp-file-name .cuercode-partial.*.tmp"
         echo "set sftp:connect-program \"${SSH_COMMAND}\""
         printf 'open -u "%s,%s" sftp://%s:%s\n' "${LOGIN}" "${LOGIN_PASSWORD}" "${HOST}" "${PORT}"
     } > "$1"
@@ -517,6 +552,21 @@ if ! lftp -f "${WORK}/top.lftp" > "${WORK}/top.log" 2>&1; then
     hide_login < "${WORK}/top.log"
     fail "Could not list the service folder. Nothing was uploaded or removed."
 fi
+# 🔗 Round 24 M4: the service folder itself must be listed as a real folder.
+#    If it is a symlink, lftp lists only the link and nothing inside it, so
+#    the copy folder would go unseen and its checks below would be skipped,
+#    while the upload itself goes through the link (and through any symlink
+#    inside it, such as an alpha folder pointing at live).
+BASE_STATE="$(awk -v p="${BASE}" '
+    $1 ~ /^l/ && index($0, " " p " -> ") > 0 { print "link"; exit }
+    $1 ~ /^d/ && $NF == p "/" { print "folder"; exit }
+' "${WORK}/top.log")"
+case "${BASE_STATE}" in
+    folder) ;;
+    link) fail "The folder named by SFTP_SERVICE_PATH is a symlink on the server. An upload through it could write into another copy. Give the real folder's path. Nothing was uploaded or removed." ;;
+    *) fail "The folder named by SFTP_SERVICE_PATH did not appear as a folder in the server's own listing, so the copy folders cannot be checked. Nothing was uploaded or removed." ;;
+esac
+
 TARGET_STATE="$(awk -v p="${TARGET}" '
     $1 ~ /^l/ && index($0, " " p " -> ") > 0 { print "link"; exit }
     $1 ~ /^d/ && $NF == p "/" { print "folder"; exit }
@@ -526,6 +576,24 @@ case "${TARGET_STATE}" in
     link)  fail "The ${COPY} copy folder on the server is a symlink. An upload through it could write into another copy. Replace it with a real folder. Nothing was uploaded or removed." ;;
     other) fail "The ${COPY} copy's name on the server is taken by something that is not a folder. Nothing was uploaded or removed." ;;
 esac
+
+# 🔍 Round 24 M4: "not in the listing" counts as "not there" only when the
+#    server itself says there is no such file. Anything else (it is there
+#    after all, or the answer was some other error) stops the run, because
+#    an unseen copy folder would skip every check above and below.
+if [[ -z "${TARGET_STATE}" ]]; then
+    write_header "${WORK}/absent.lftp"
+    {
+        echo "cls -ld \"${TARGET}\""
+        echo "bye"
+    } >> "${WORK}/absent.lftp"
+    if LC_ALL=C lftp -f "${WORK}/absent.lftp" > "${WORK}/absent.log" 2>&1; then
+        fail "The ${COPY} copy folder is on the server but did not appear in the listing of the service folder, so it cannot be checked. Nothing was uploaded or removed."
+    elif ! grep -q 'No such file' "${WORK}/absent.log"; then
+        hide_login < "${WORK}/absent.log"
+        fail "Could not tell whether the ${COPY} copy folder is on the server (see the message above). Nothing was uploaded or removed."
+    fi
+fi
 
 if [[ "${TARGET_STATE}" == "folder" ]]; then
     # 🏷️ The folder's marker must name this copy (no marker: a folder the

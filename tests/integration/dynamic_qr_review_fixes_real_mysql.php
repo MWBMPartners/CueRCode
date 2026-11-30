@@ -42,6 +42,14 @@
  *      CueRCode's may still send people on); Info: "Confirm it exists"
  *      checks the destination again, and the every-minute job's dynamic-code
  *      steps take a per-database lock
+ *   G  round twenty-three (#212 M2, L2, L3): refused takedowns back off, are
+ *      capped at priority, alert the admins; the tidy step settles suspended
+ *      pending codes at takedown priority; the busy-lock warning
+ *   H  round twenty-four (#214): a takedown sent again backs off from when it
+ *      started waiting again (M2); a takedown held back by CueRCode's own
+ *      pacing, or still being settled, is not counted as tried and does not
+ *      restart the code's settling clock (L3); the tidy step's takedown
+ *      priority is capped per run and backs off (L4)
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process.
@@ -1217,6 +1225,123 @@ if (function_exists('dynamicQrMinuteLockBusyMessage') && function_exists('dynami
 }
 $fxCronText = (string) file_get_contents(CUERCODE_INCLUDES_DIR . 'cron' . DIRECTORY_SEPARATOR . 'process_email_queue.php');
 fxCheck(str_contains($fxCronText, 'fwrite(STDERR, $dynamicBusyMessage . PHP_EOL);') && str_contains($fxCronText, 'dynamicQrMinuteStepsRan();'), 'G7 (L3): the every-minute job notes each run of the steps and writes the warning to its error output');
+
+// ==============================================================================
+// H. Round twenty-four (#214): takedowns sent again, paced, and settled
+// ==============================================================================
+echo PHP_EOL . 'H. Round twenty-four: the takedown back-off counts from the right moment' . PHP_EOL;
+fxPaceReset();
+fxExec('DELETE FROM `tblGo2MyLinkCallHours`');
+
+// ⏱️ H1 (M2). A takedown confirmed five days ago that must be sent again
+//    (the daily comparison found the link pointing elsewhere) is tried at
+//    once, and after one failed try again a minute or two later - not an
+//    hour later, as a gap measured from the old suspension made it.
+fxFakeModes([]);
+$fxHMade = createDynamicRedirectForOwner(fxUser('r24resend'), 'https://example.com/r24-resend', fxOptions());
+$fxH     = (int) $fxHMade['row']['redirectID'];
+dynamicQrSuspend($fxH, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: sent again days later', fxOptions(['notify' => false, 'applyNow' => false]));
+fxExec('UPDATE `tblQRRedirects` SET `suspendedAt` = UTC_TIMESTAMP() - INTERVAL 5 DAY, `suspensionTriedAt` = UTC_TIMESTAMP() - INTERVAL 5 DAY + INTERVAL 1 MINUTE, '
+    . '`suspensionAppliedAt` = UTC_TIMESTAMP() - INTERVAL 5 DAY + INTERVAL 1 MINUTE WHERE `redirectID` = ?', 'i', [$fxH]);
+dynamicQrMarkSuspensionUnapplied($fxH);
+$fxHFirst = $fxGusStep();
+fxCheck($fxHFirst['looked'] === 1 && $fxHFirst['failed'] === 1, 'H1 (M2): the takedown that must be sent again is tried at once (Go2My.Link refuses it; looked ' . $fxHFirst['looked'] . ')');
+fxExec('UPDATE `tblQRRedirects` SET `suspensionTriedAt` = `suspensionTriedAt` - INTERVAL 2 MINUTE WHERE `redirectID` = ?', 'i', [$fxH]);
+$fxHSecond = $fxGusStep();
+fxCheck($fxHSecond['looked'] === 1, 'H1 (M2): two minutes after that failed try it is tried again, not an hour later (looked ' . $fxHSecond['looked'] . ')');
+$fxHStuck = dynamicQrStuckTakedownAlert(['due' => static function (): bool {
+    return false;
+}]);
+fxCheck($fxHStuck['stuck'] === 0, 'H1 (M2): it is not "stuck" for the admins\' email the moment it starts waiting again (' . $fxHStuck['stuck'] . ' stuck)');
+fxExec('UPDATE `tblQRRedirects` SET `suspensionAppliedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?', 'i', [$fxH]);
+fxPaceReset();
+
+// 🕒 H2 (L3). A takedown held back by CueRCode's own pacing called nobody,
+//    so it is not counted as tried (it would otherwise wait out a back-off).
+fxFakeModes([]);
+$fxPMade = createDynamicRedirectForOwner(fxUser('r24paced'), 'https://example.com/r24-paced', fxOptions());
+$fxP     = (int) $fxPMade['row']['redirectID'];
+dynamicQrSuspend($fxP, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: paced takedown', fxOptions(['notify' => false, 'applyNow' => false]));
+$fxFull = ['perMinute' => 2, 'priorityReserve' => 1, 'memberReserve' => 1];
+fxPaceReset();
+for ($fxI = 0; $fxI < 2; $fxI++) {
+    go2mylinkLookupLink('UseUp' . $fxI, fxPaced('priority', $fxFull));
+}
+fxFakeModes([]);
+$fxPStep = dynamicQrApplyPendingSuspensions(fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxFull]]));
+fxCheck($fxPStep['waiting'] >= 1 && fxFakeSeen() === [], 'H2 (L3): with this minute\'s calls used up the takedown waits and nothing is sent (seen ' . implode(', ', fxFakeSeen()) . ')');
+fxCheck(fxCode($fxP)['suspensionTriedAt'] === null, 'H2 (L3): ...and it is not counted as tried (last try: ' . var_export(fxCode($fxP)['suspensionTriedAt'], true) . ')');
+fxPaceReset();
+fxFakeModes([]);
+$fxPLater = dynamicQrApplyPendingSuspensions(fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxFull]]));
+fxCheck($fxPLater['applied'] >= 1 && fxCode($fxP)['suspensionAppliedAt'] !== null, 'H2 (L3): the next minute it is sent at once and confirmed');
+fxPaceReset();
+
+// 🚦 H3 (L4). The tidy step settles suspended "pending" codes at takedown
+//    priority only for a few a run (the cap), and a code whose settling was
+//    just refused waits out its back-off instead of using the kept calls
+//    again every minute.
+$fxTidyCodes = [];
+for ($fxI = 0; $fxI < 3; $fxI++) {
+    fxFakeModes([]);
+    $fxTMade = createDynamicRedirectForOwner(fxUser('r24tidy' . $fxI), 'https://example.com/r24-tidy-' . $fxI, fxOptions());
+    $fxTidyCodes[] = (int) $fxTMade['row']['redirectID'];
+    dynamicQrSuspend((int) $fxTMade['row']['redirectID'], ['type' => 'admin', 'admin' => $fxAdmin], 'Test: harmful while pending ' . $fxI, fxOptions(['notify' => false, 'applyNow' => false]));
+}
+$fxTidyIn = implode(', ', $fxTidyCodes);
+fxExec("UPDATE `tblQRRedirects` SET `syncState` = 'pending', `updatedAt` = NOW() - INTERVAL 20 MINUTE WHERE `redirectID` IN (" . $fxTidyIn . ')');
+$fxPendingLeft = static function () use ($fxTidyIn): int {
+    return (int) fxRows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `syncState` = 'pending' AND `redirectID` IN (" . $fxTidyIn . ')')[0]['c'];
+};
+$fxTidyRun = static function (array $fxModes, array $fxNext = []) use ($fxNoJobs): array {
+    fxPaceReset();
+    fxFakeModes($fxModes);
+    $GLOBALS['fxFake']['next'] = $fxNext;
+    $fxResult = dynamicQrTidyPendingRows(fxOptions(['priorityCap' => 1, 'go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxNoJobs]]));
+    $GLOBALS['fxFake']['next'] = [];
+    return $fxResult;
+};
+$fxTidyRun(['lookupGivesUrl', 'lookupGivesQrId']);
+fxCheck($fxPendingLeft() === 2, 'H3 (L4): with a cap of 1 and no calls left for the jobs, one suspended pending code is settled at takedown priority in a run, not all of them (' . $fxPendingLeft() . ' still pending)');
+// 🎭 The next run: Go2My.Link refuses the first one's look-up (503).
+$fxTidyRun(['lookupGivesUrl', 'lookupGivesQrId'], [$fx503]);
+$fxRefused = 0;
+foreach ($fxTidyCodes as $fxId) {
+    if (fxCode($fxId)['syncState'] === 'pending' && fxCode($fxId)['suspensionTriedAt'] !== null) {
+        $fxRefused = $fxId;
+    }
+}
+fxCheck($fxRefused > 0, 'H3 (L4): a refused settling is noted as the takedown\'s try');
+// 📅 Its answer this time was the same as last time, so nothing about the
+//    code changed (its change time stays old, as when Go2My.Link keeps
+//    giving the same refusal).
+fxExec("UPDATE `tblQRRedirects` SET `updatedAt` = NOW() - INTERVAL 20 MINUTE WHERE `redirectID` IN (" . $fxTidyIn . ')');
+$fxTidyRun(['lookupGivesUrl', 'lookupGivesQrId']);
+$fxRefusedCode = (string) fxCode($fxRefused > 0 ? $fxRefused : $fxTidyCodes[0])['shortCode'];
+fxCheck(preg_grep('/' . preg_quote($fxRefusedCode, '/') . '/', fxFakeSeen()) === [] && $fxPendingLeft() === 1, 'H3 (L4): the next minute it waits out its back-off (no call for it) while the other suspended code is settled (seen ' . implode(', ', fxFakeSeen()) . '; ' . $fxPendingLeft() . ' pending)');
+fxExec('UPDATE `tblQRRedirects` SET `suspensionTriedAt` = UTC_TIMESTAMP() - INTERVAL 5 MINUTE, `updatedAt` = NOW() - INTERVAL 20 MINUTE WHERE `redirectID` = ?', 'i', [$fxRefused > 0 ? $fxRefused : $fxTidyCodes[0]]);
+$fxTidyRun(['lookupGivesUrl', 'lookupGivesQrId']);
+fxCheck($fxPendingLeft() === 0, 'H3 (L4): once its back-off has passed it is settled at takedown priority too (' . $fxPendingLeft() . ' pending)');
+fxExec('UPDATE `tblQRRedirects` SET `suspensionAppliedAt` = UTC_TIMESTAMP() WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL');
+fxPaceReset();
+
+// 📅 H4. The takedown step meeting a suspended code still "pending" (it calls
+//    nobody) must not restart that code's 10 minutes before the tidy step
+//    settles it, or a code looked at every minute is never settled.
+fxFakeModes([]);
+$fxWMade = createDynamicRedirectForOwner(fxUser('r24waits'), 'https://example.com/r24-waits', fxOptions());
+$fxW     = (int) $fxWMade['row']['redirectID'];
+dynamicQrSuspend($fxW, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: pending and suspended', fxOptions(['notify' => false, 'applyNow' => false]));
+fxExec("UPDATE `tblQRRedirects` SET `syncState` = 'pending', `updatedAt` = NOW() - INTERVAL 20 MINUTE WHERE `redirectID` = ?", 'i', [$fxW]);
+$fxWStep = $fxGusStep();
+$fxWStale = (int) fxRows('SELECT (`updatedAt` <= NOW() - INTERVAL 10 MINUTE) AS `s` FROM `tblQRRedirects` WHERE `redirectID` = ?', 'i', [$fxW])[0]['s'];
+fxCheck($fxWStep['waiting'] === 1 && $fxWStale === 1 && fxCode($fxW)['suspensionTriedAt'] === null, 'H4 (L3): the takedown step waits for the settling, calls nobody, and leaves the code\'s change time and last try as they were');
+fxPaceReset();
+fxFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
+dynamicQrTidyPendingRows(fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxNoJobs]]));
+fxCheck(fxCode($fxW)['syncState'] !== 'pending', 'H4 (L3): ...so the tidy step settles it in the same minute (state ' . fxCode($fxW)['syncState'] . ')');
+fxExec('UPDATE `tblQRRedirects` SET `suspensionAppliedAt` = UTC_TIMESTAMP() WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL');
+fxPaceReset();
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

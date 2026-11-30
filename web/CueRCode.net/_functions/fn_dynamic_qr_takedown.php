@@ -494,18 +494,78 @@ function dynamicQrMarkSuspensionUnapplied(int $redirectId): void
         return;
     }
 
+    // ⏱️ #214 round 24 M2: a takedown that had been confirmed starts waiting
+    //    again NOW, so its back-off and the stuck-takedown email count from
+    //    here, not from a suspension that may be days old (upgrade 0041).
+    //    MySQL and MariaDB assign left to right, so suspensionAppliedAt is
+    //    read before it is emptied; a takedown already waiting keeps its time.
+    $sql = 'UPDATE `tblQRRedirects` SET `suspensionAppliedAt` = NULL WHERE `redirectID` = ? AND `suspendedAt` IS NOT NULL';
+    if (dynamicQrUpgrade0041Ready()) {
+        $sql = 'UPDATE `tblQRRedirects` SET `suspensionWaitingSince` = IF(`suspensionAppliedAt` IS NULL, `suspensionWaitingSince`, UTC_TIMESTAMP()), '
+            . '`suspensionAppliedAt` = NULL WHERE `redirectID` = ? AND `suspendedAt` IS NOT NULL';
+    }
+
     try {
-        $stmt = dbQuery(
-            'UPDATE `tblQRRedirects` SET `suspensionAppliedAt` = NULL WHERE `redirectID` = ? AND `suspendedAt` IS NOT NULL',
-            'i',
-            [$redirectId]
-        );
+        $stmt = dbQuery($sql, 'i', [$redirectId]);
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'A takedown could not be marked to be sent again', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
         }
     }
+}
+
+/**
+ * 🔎 Has upgrade 0041 (#214 M2: when a takedown started waiting again) been
+ *    applied? Remembered once it has.
+ *
+ * @param bool $forget True to ask again (tests, after an upgrade)
+ * @return bool
+ */
+function dynamicQrUpgrade0041Ready(bool $forget = false): bool
+{
+    return dynamicQrUpgradeColumnsReady('0041', ['suspensionWaitingSince'], $forget);
+}
+
+/**
+ * ⏱️ #214 round 24 M2: the SQL for "when this takedown started waiting":
+ *    the later of the suspension and the moment it had to be sent again
+ *    (upgrade 0041). Before 0041, the suspension. Fixed text only.
+ *
+ * @return string
+ */
+function dynamicQrTakedownClockSql(): string
+{
+    if (dynamicQrUpgrade0041Ready()) {
+        return 'GREATEST(`suspendedAt`, COALESCE(`suspensionWaitingSince`, `suspendedAt`))';
+    }
+
+    return '`suspendedAt`';
+}
+
+/**
+ * ⏳ The SQL condition "this takedown may be tried at priority now" (#212
+ *    round 23 M2, measured since #214 from dynamicQrTakedownClockSql()):
+ *    never tried, or as long has passed since its last try as had passed
+ *    between it starting to wait and that try - at least 1 minute, at most
+ *    60. A try made before it started waiting again counts as long ago.
+ *    Before upgrade 0009 (no try time) every takedown is due. Fixed text
+ *    with two bound numbers.
+ *
+ * @return array{sql: string, types: string, params: array<int, int>}
+ */
+function dynamicQrTakedownDueSql(): array
+{
+    if (!dynamicQrUpgrade0009Ready()) {
+        return ['sql' => '1 = 1', 'types' => '', 'params' => []];
+    }
+
+    return [
+        'sql'    => '(`suspensionTriedAt` IS NULL OR `suspensionTriedAt` <= UTC_TIMESTAMP() - INTERVAL '
+            . 'LEAST(?, GREATEST(?, TIMESTAMPDIFF(SECOND, ' . dynamicQrTakedownClockSql() . ', `suspensionTriedAt`))) SECOND)',
+        'types'  => 'ii',
+        'params' => [CUERCODE_TAKEDOWN_BACKOFF_MAX_SECONDS, CUERCODE_TAKEDOWN_BACKOFF_MIN_SECONDS],
+    ];
 }
 
 // ==============================================================================
@@ -1295,14 +1355,19 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
     //    tried every time it is due is tried 1, 2, 4, 8 ... minutes apart, then
     //    once an hour (CUERCODE_TAKEDOWN_BACKOFF_*). A takedown Go2My.Link
     //    keeps refusing can no longer use every minute, all day.
+    //    #214 round 24 M2: the gap is measured from when the takedown last
+    //    STARTED WAITING (dynamicQrTakedownClockSql()), so one that must be
+    //    sent again days after its suspension starts again at 1 minute.
     $orderSql   = '`suspendedAt`, `redirectID`';
+    $triedSql   = '';
     $backOffSql = '';
     $backOffArg = [];
     if (dynamicQrUpgrade0009Ready()) {
+        $due        = dynamicQrTakedownDueSql();
         $orderSql   = '`suspensionTriedAt` IS NOT NULL, `suspensionTriedAt`, `suspendedAt`, `redirectID`';
-        $backOffSql = 'AND (`suspensionTriedAt` IS NULL OR `suspensionTriedAt` <= UTC_TIMESTAMP() - INTERVAL '
-            . 'LEAST(?, GREATEST(?, TIMESTAMPDIFF(SECOND, `suspendedAt`, `suspensionTriedAt`))) SECOND) ';
-        $backOffArg = [CUERCODE_TAKEDOWN_BACKOFF_MAX_SECONDS, CUERCODE_TAKEDOWN_BACKOFF_MIN_SECONDS];
+        $triedSql   = ', `suspensionTriedAt`';
+        $backOffSql = 'AND ' . $due['sql'] . ' ';
+        $backOffArg = $due['params'];
     }
 
     // 🧑‍🔧 Round-nine review, Medium 1: a held code whose link is not proved
@@ -1312,7 +1377,7 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
 
     try {
         $stmt = dbQuery(
-            'SELECT `redirectID` FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL '
+            'SELECT `redirectID`' . $triedSql . ' FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL '
             . "AND NOT (`syncState` = 'unconfirmed' AND COALESCE(`lastSyncError`, '') NOT IN (" . $placeholders . ')) '
             . $backOffSql
             . 'ORDER BY ' . $orderSql . ' LIMIT ?',
@@ -1368,6 +1433,19 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
             $stepOptions['takedownPaceKind'] = 'background';
         }
         $step = dynamicQrApplySuspension((int) $row['redirectID'], $stepOptions);
+        // 🕒 #214 round 24 L3: a step that called nobody - held back by
+        //    CueRCode's own pacing, the owner's lock busy, or the code still
+        //    being settled - was not a try, so its last try time is put back
+        //    and it does not wait out a back-off it never earned. (It is
+        //    noted before the step, so a step that crashes the run still
+        //    counts and cannot hold the front of the queue for ever.)
+        if ($step['reason'] === 'paced' || in_array($step['outcome'], ['waiting', 'busy'], true)) {
+            $previousTry = null;
+            if (array_key_exists('suspensionTriedAt', $row) && $row['suspensionTriedAt'] !== null) {
+                $previousTry = (string) $row['suspensionTriedAt'];
+            }
+            dynamicQrNoteSuspensionTried((int) $row['redirectID'], $previousTry, true);
+        }
         // 🔢 Only a takedown that called Go2My.Link counts towards the cap
         //    (one settled here, waiting, or held for an admin calls nobody).
         if (!in_array($step['outcome'], ['not_needed', 'waiting', 'busy', 'needs_admin'], true)) {
@@ -1393,18 +1471,31 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
 /**
  * 🕒 Note that a takedown was just tried (suspensionTriedAt, upgrade 0009;
  *    #183 Low 6). Best effort; before upgrade 0009 there is nothing to note.
+ *    #214 L3: with $restore, put back the time it had before instead (a step
+ *    that turned out to call nobody).
  *
- * @param int $redirectId
+ * @param int         $redirectId
+ * @param string|null $previous   With $restore: the earlier time (null = never tried)
+ * @param bool        $restore    True to put $previous back
  * @return void
  */
-function dynamicQrNoteSuspensionTried(int $redirectId): void
+function dynamicQrNoteSuspensionTried(int $redirectId, ?string $previous = null, bool $restore = false): void
 {
     if (!dynamicQrUpgrade0009Ready()) {
         return;
     }
 
+    // 📅 #214: `updatedAt` = `updatedAt` keeps the code's own change time as
+    //    it was (a takedown try changes nothing about the code). Without it,
+    //    every try restarted the 10 minutes after which the tidy step
+    //    settles a code still "pending", so a suspended pending code tried
+    //    every minute was never settled.
     try {
-        $stmt = dbQuery('UPDATE `tblQRRedirects` SET `suspensionTriedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?', 'i', [$redirectId]);
+        if ($restore) {
+            $stmt = dbQuery('UPDATE `tblQRRedirects` SET `suspensionTriedAt` = ?, `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'si', [$previous, $redirectId]);
+        } else {
+            $stmt = dbQuery('UPDATE `tblQRRedirects` SET `suspensionTriedAt` = UTC_TIMESTAMP(), `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'i', [$redirectId]);
+        }
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
@@ -1469,9 +1560,13 @@ function dynamicQrStuckTakedownAlert(array $options = []): array
         $due = $options['due'];
     }
 
-    $stmt = dbQuery(
-        'SELECT COUNT(*) AS `stuck`, MIN(`suspendedAt`) AS `oldest` FROM `tblQRRedirects` '
-        . 'WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL AND `suspendedAt` <= UTC_TIMESTAMP() - INTERVAL ? MINUTE',
+    // ⏱️ #214 round 24 M2: counted from when each takedown last started
+    //    waiting (a takedown that must be sent again days after its
+    //    suspension is not "stuck" the moment it starts waiting again).
+    $clock = dynamicQrTakedownClockSql();
+    $stmt  = dbQuery(
+        'SELECT COUNT(*) AS `stuck`, MIN(' . $clock . ') AS `oldest` FROM `tblQRRedirects` '
+        . 'WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL AND ' . $clock . ' <= UTC_TIMESTAMP() - INTERVAL ? MINUTE',
         'i',
         [$minutes]
     );
@@ -1490,7 +1585,7 @@ function dynamicQrStuckTakedownAlert(array $options = []): array
     }
 
     $lines = [
-        number_format($answer['stuck']) . ' suspended dynamic code(s) have waited more than ' . $minutes . ' minutes for Go2My.Link to confirm the takedown (the oldest was suspended at ' . (string) $row['oldest'] . ' UTC).',
+        number_format($answer['stuck']) . ' suspended dynamic code(s) have waited more than ' . $minutes . ' minutes for Go2My.Link to confirm the takedown (the longest has waited since ' . (string) $row['oldest'] . ' UTC).',
         'Until a takedown is confirmed, the printed code may still send people to its destination.',
         'CueRCode keeps trying, with longer gaps each time (1, 2, 4 ... minutes, then once an hour), so Go2My.Link is not flooded.',
         'What to check: /admin/held-codes/ and the suspended codes on /admin/abuse/, the Go2My.Link connection on /admin/settings/ (Dynamic QR codes, "Test the connection"), and the link itself on the Go2My.Link dashboard, where it can be switched off by hand. You are emailed about this at most once every 6 hours.',

@@ -274,6 +274,32 @@ is already set, so the tests behave as before.
   bad-checkout cases; section I proves a symlinked or wrongly marked copy
   folder is never written to.
 
+### The upload after round twenty-four (#214)
+
+- **File dates follow the branch (M1):** `git log --first-parent
+  --diff-merges=first-parent --name-only`. Plain `git log` lists no files for
+  a merge, so a file changed only in a merge kept an older date and, at the
+  same size, was skipped by lftp. If the git on the runner is too old for
+  `--diff-merges`, the command fails and every file keeps its own time (sent
+  every time: slow, never wrong).
+- **The service folder must list itself as a real folder (M4):** a symlinked
+  `SFTP_SERVICE_PATH` lists only the link, so the copy folder went unseen and
+  its checks were skipped. A copy folder missing from the listing is new only
+  when `cls -ld` of it answers "No such file"; any other answer stops the run.
+- **`HTACCESS_CHECK` reads lines as Apache does (L1, Info):** a split line is
+  joined with nothing in between, `[[:space:]]` (tab, vertical tab, form feed,
+  carriage return) separates words, a leading byte-order mark is dropped, and
+  awk runs with `LC_ALL=C`. Measured in the harness: Apache 2.4 lets everyone
+  in for `Requ\` + `ire all granted` and for vertical tabs; for a byte-order
+  mark it answers 500 (it does not skip the mark), which the check refuses
+  anyway.
+- **Control characters in file names are refused (L2):** the server listings
+  are read line by line, so a name with a line break could fake a listing line.
+- **Temporary names (Info):** `xfer:temp-file-name .cuercode-partial.*.tmp`.
+  lftp's own `.in.*` kept the file's ending and is skipped by lftp's mirror
+  (its default `mirror:exclude-regex`), so a part-written file was never
+  removed; the new name is removed from the code folders by the next upload.
+
 ---
 
 ## 📏 Coding Standards & Conventions
@@ -389,6 +415,7 @@ Since Dreamhost shared hosting has no CLI/Composer access:
 - #212 Info: the every-minute job takes `dynamicQrJobLock(CUERCODE_DYNAMIC_MINUTE_LOCK_PREFIX, true)` (never waits) AFTER the takedown step and runs Steps 10-14 only while it holds it. A new dynamic-code step goes inside that lock unless it is a takedown.
 - #212 M1: a 429 is noted as a pause row (`pausedUntil`). Members and jobs wait for all of it; `priority` waits at most `takedownMaxWait` after the LATEST pause row's `calledAt`, then gets at most `priorityReserve` (at least 1) calls a minute. A 429 to a takedown writes a new pause row, which starts that wait again: that is the back-off.
 - #212 M1: the day is counted by the hour in `tblGo2MyLinkCallHours` (upgrade 0027). Every hour that overlaps the last 24 is counted whole (up to 25 hours), so the count is never lower than Go2My.Link's rolling 24-hour count. Members and jobs stop at `perDay - priorityPerDay`; `priority` is never stopped by the day. The admins' email (`dynamicQrGo2MyLinkPauseAlert()`, Step 14 of the every-minute job) uses the `log:go2mylink_long_pause` row of `tblHumanCheckState` for its 6-hour gap.
+- #214 (round 24): a takedown's back-off (`dynamicQrTakedownDueSql()`) counts from `dynamicQrTakedownClockSql()`: the later of `suspendedAt` and `suspensionWaitingSince` (upgrade 0041, set by `dynamicQrMarkSuspensionUnapplied()` when a confirmed takedown must be sent again). The stuck-takedown email uses the same clock. A try that called nobody (paced, owner's lock busy, still pending) has its `suspensionTriedAt` put back (M2, L3). Noting a try sets `updatedAt` = `updatedAt`, so it never restarts the tidy step's 10-minute wait. The tidy step uses `priority` for a suspended pending code only while that code's back-off allows and for at most `priorityReserve` codes a run (option `priorityCap` in tests), due ones first; a settle that went through puts the try time back so the takedown step confirms it next run (L4).
 - A member's "Update scan totals" takes a place in `tblScanTotalRefreshes` (upgrade 0026) BEFORE each call, with one conditional statement (`dynamicQrTakeScanTotalPlace()`), so presses at the same moment cannot pass the hourly number together.
 
 ### Large logo pictures (#205, decision 0068, 2026-11-30)

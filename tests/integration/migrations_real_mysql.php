@@ -597,6 +597,8 @@ function itLaterUpgrades(): array
         '0027_go2mylink_calls_by_hour'        => ['steps' => 1, 'redirectPieces' => [], 'tables' => ['tblGo2MyLinkCallHours']],
         // 🧪 #210 P3: each test copy's own settings, and whose pacing count a call is.
         '0040_site_copy_values'               => ['steps' => 2, 'redirectPieces' => [], 'tables' => ['tblSiteCopyValues'], 'otherPieces' => ['tblGo2MyLinkCalls' => ['paceKey']]],
+        // ⏱️ #214 M2: when a takedown started waiting again (its back-off counts from it).
+        '0041_takedown_waiting_since'         => ['steps' => 1, 'redirectPieces' => ['suspensionWaitingSince'], 'tables' => []],
     ];
 }
 

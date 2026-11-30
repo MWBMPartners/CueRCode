@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-twenty-four check findings (#214, 2026-11-30)
+
+- **M1 - a file changed only by a merge now reaches the server:** the upload dates each file by the last commit on its own branch that changed it, merges included. Before, a file changed only in a merge (a conflict settled in the merge, say) kept its older date and, if the same size, was never sent.
+- **M4 - a service folder that is a symlink is refused:** the server listing showed only the link, so the copy folder's checks were skipped and an alpha upload could write into live through a symlink. A copy folder that does not appear in the listing is now treated as new only when the server itself says it does not exist.
+- **M2 - a takedown that must be sent again starts its gaps afresh:** new upgrade `0041_takedown_waiting_since` (adds one empty column) records when a confirmed takedown started waiting again, and the 1, 2, 4 ... minute gaps and the "takedown not confirmed" email count from then, not from a suspension that may be days old. Until the upgrade is applied, everything works as before.
+- **L1 and Info - the upload's `.htaccess` check reads lines as Apache does:** a word split over two lines, tabs, vertical tabs, form feeds and a byte-order mark can no longer hide an access line in a test copy.
+- **L2 - a file name with a line break is refused** before anything is sent (it could break the server listings the upload reads, and block later uploads).
+- **L3 - a takedown held back by CueRCode's own pacing is not counted as tried** (nor one waiting for the owner's lock or for its settling), and noting a try no longer restarts the 10 minutes after which a code still "pending" is settled.
+- **L4 - the settling step uses the calls kept for takedowns sparingly:** only for a few suspended codes a run (the same number as the takedown step) and only when each code's back-off allows.
+- **Info - part-written files:** the upload's temporary names now end in `.tmp` (never run as PHP) and are removed from the code folders by the next upload; lftp's old `.in.` names were never removed. `docs/INSTALL.md` now says plainly how many takedowns a run use the kept calls.
+- **The upload harness counted some failures as passes:** its `.htaccess` cases were fed through a pipe, so their results were counted in a sub-shell and lost; a failing case printed FAIL but the run still passed. They now count.
+- Tests: section J of `tools/deploy/test-sftp-deploy.sh` (real SFTP server and Apache in Docker, 139 checks; 13 failed on the code before), section H of `tests/integration/dynamic_qr_review_fixes_real_mysql.php` (117 checks on MySQL 8.0.36; 9 failed on the code before) and `tests/test_round24_review_fixes.php` (no database; runs the `.htaccess` check on this machine's awk).
+
 ### Added - Test sites keep their own settings (#210 P3 part 1, decisions 0073 and 0083, 2026-11-30)
 
 - **New table, upgrade `0040_site_copy_values`:** `tblSiteCopyValues` holds the settings a test site (alpha, beta, rc) has set for itself; the live site never reads it. The same upgrade adds `tblGo2MyLinkCalls.paceKey`. Both only add, so a test site may apply it (decision 0074).

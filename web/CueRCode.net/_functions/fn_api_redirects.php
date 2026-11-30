@@ -2980,13 +2980,30 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
     }
     dynamicQrForgetStylesOfFailedCodes();
 
+    // ⏳ #214 round 24 L4: a suspended code's settling is a takedown, so it
+    //    follows the takedown step's rules: it uses the calls kept for
+    //    takedowns only when its back-off allows (the same clock,
+    //    suspensionTriedAt) and only for a few codes a run. The takedown
+    //    file holds those rules.
+    if (!function_exists('dynamicQrTakedownDueSql')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
+    }
+    $due       = dynamicQrTakedownDueSql();
+    $triedSql  = '';
+    if (dynamicQrUpgrade0009Ready()) {
+        $triedSql = ', `suspensionTriedAt`';
+    }
+
     try {
         $stmt = dbQuery(
             // 🚨 #212 round 23 L2: suspended codes first (their settling is a takedown).
-            'SELECT ' . CUERCODE_DYNAMIC_ROW_COLUMNS . " FROM `tblQRRedirects` WHERE `syncState` = 'pending' "
-            . 'AND `updatedAt` <= DATE_SUB(NOW(), INTERVAL ? MINUTE) ORDER BY `suspendedAt` IS NULL, `redirectID` LIMIT ?',
-            'ii',
-            [$staleMinutes, $batch]
+            'SELECT ' . CUERCODE_DYNAMIC_ROW_COLUMNS . $triedSql . ', (`suspendedAt` IS NOT NULL AND ' . $due['sql'] . ') AS `takedownDue`'
+            . " FROM `tblQRRedirects` WHERE `syncState` = 'pending' "
+            // ⏳ #214 L4: and among them, those whose back-off allows a try now
+            //    (so one waiting out its back-off never holds the others back).
+            . 'AND `updatedAt` <= DATE_SUB(NOW(), INTERVAL ? MINUTE) ORDER BY `suspendedAt` IS NULL, `takedownDue` DESC, `redirectID` LIMIT ?',
+            $due['types'] . 'ii',
+            array_merge($due['params'], [$staleMinutes, $batch])
         );
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
@@ -3027,6 +3044,16 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
         return $summary;
     }
 
+    // 🚦 #214 round 24 L4: at most this many suspended codes a run use the
+    //    calls kept for takedowns (the same number as the takedown step's
+    //    cap, "Of those, calls a minute kept for takedowns"; at least 1).
+    $priorityCap = (int) go2mylinkPaceSettings()['priorityReserve'];
+    if (isset($options['priorityCap']) && is_int($options['priorityCap'])) {
+        $priorityCap = $options['priorityCap'];
+    }
+    $priorityCap  = max(1, $priorityCap);
+    $priorityUsed = 0;
+
     $tidyGo2Options = $go2Options;
     foreach ($rows as $row) {
         $summary['looked']++;
@@ -3037,13 +3064,31 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
         //    the neutral page - it is a takedown, so its calls use the share
         //    of each minute kept for takedowns ("priority"), as the takedown
         //    step's do. Every other code uses the scheduled jobs' share.
-        $go2Options = $tidyGo2Options;
-        if ($row['suspendedAt'] !== null) {
+        //    #214 round 24 L4: only while its back-off allows and within the
+        //    run's cap; otherwise it uses the jobs' share like any code. A
+        //    priority try is noted as the takedown's try (and put back if
+        //    CueRCode's own pacing held it back before any call).
+        //    A settling that went through is not a refused try either, so its
+        //    try time is put back too: the takedown step then confirms it on
+        //    its next run instead of waiting out a back-off.
+        $go2Options  = $tidyGo2Options;
+        $priorityTry = false;
+        $previousTry = null;
+        if ($row['suspendedAt'] !== null && (int) $row['takedownDue'] === 1 && $priorityUsed < $priorityCap) {
             $go2Options['paceKind'] = 'priority';
+            $priorityTry            = true;
+            $priorityUsed++;
+            if (array_key_exists('suspensionTriedAt', $row) && $row['suspensionTriedAt'] !== null) {
+                $previousTry = (string) $row['suspensionTriedAt'];
+            }
+            dynamicQrNoteSuspensionTried($redirectId);
         }
 
         $lookup = go2mylinkLookupLink($shortCode, $go2Options);
         $action = dynamicQrTidyActionFor($lookup);
+        if ($priorityTry && $lookup['reason'] === 'paced') {
+            dynamicQrNoteSuspensionTried($redirectId, $previousTry, true);
+        }
 
         if ($action === 'wait') {
             // ⏳ #209: held back by the pacing: nothing was asked, the last
@@ -3103,6 +3148,9 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
         }
 
         dynamicQrSaveCreateState($redirectId, $state, $reason, $shortCode);
+        if ($priorityTry) {
+            dynamicQrNoteSuspensionTried($redirectId, $previousTry, true);
+        }
         if ($offAfter && $state === CUERCODE_DYNAMIC_QR_STATE_ACTIVE) {
             dynamicQrTidyMarkOff($redirectId);
         }

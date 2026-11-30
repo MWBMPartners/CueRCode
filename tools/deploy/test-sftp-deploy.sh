@@ -28,7 +28,12 @@
 # copy is never written to (M3); a partial checkout, or a folder that is not a
 # git checkout, is refused and untracked files are never sent (L7); unchanged
 # files are not sent again and changed ones are replaced, never removed first
-# (L1, L2); server-only check files in public_html survive (L8).
+# (L1, L2); server-only check files in public_html survive (L8). Round 24
+# (#214): a file changed only by a merge is sent (M1); a service folder that
+# is a symlink is never written through (M4); split words, unusual whitespace
+# and a byte-order mark cannot hide an access line, and real Apache reads
+# those lines the same way (L1, Info); a file name with a line break is
+# refused (L2); part-written files left in the code folders are removed (Info).
 #
 # Run from anywhere:  bash tools/deploy/test-sftp-deploy.sh
 # Exit code 0 = every check passed.
@@ -369,7 +374,10 @@ check "...and it was not uploaded" missing "${L}/CueRCode.net/public_html/creds.
 echo ""
 echo "== F3. Any .htaccess access line but a plain refusal stops a test copy (M2) =="
 # 🚪 htaccess_case "what" < the text: commits it as public_html/admin/.htaccess
-#    in a throwaway repository and tries to upload alpha from it.
+#    in a throwaway repository and tries to upload alpha from it. The text
+#    comes in by "< <(printf ...)", never by a pipe: a function on the right
+#    of a pipe runs in a sub-shell, whose PASS/FAIL counts were lost, so a
+#    failing case here never failed the run (found in round 24, #214).
 htaccess_case()
 {
     docker exec -i "${CLIENT}" bash -c 'cat > /tmp/htaccess-case'
@@ -377,14 +385,14 @@ htaccess_case()
     run_deploy refs/heads/alpha push "" "REPO=/tmp/repo-open"
     check "a sub-folder .htaccess with $1: stopped" out_has "could let visitors into the locked alpha test copy"
 }
-printf 'Require all granted\n' | htaccess_case "Require all granted"
-printf 'require   method GET POST\n' | htaccess_case "Require method (any case, extra spaces)"
-printf 'Require all \\\ngranted\n' | htaccess_case "a line split with a backslash"
-printf '<RequireAny>\n  Require all denied\n  Require ip 192.0.2.1\n</RequireAny>\n' | htaccess_case "a <RequireAny> block"
-printf 'Satisfy Any\n' | htaccess_case "Satisfy any"
-printf 'AuthType Basic\nAuthName test\n' | htaccess_case "an AuthType line"
-printf '<Limit GET>\nRequire all denied\n</Limit>\n' | htaccess_case "a <Limit> block"
-printf 'Order deny,allow\n' | htaccess_case "Order deny,allow"
+htaccess_case "Require all granted" < <(printf 'Require all granted\n')
+htaccess_case "Require method (any case, extra spaces)" < <(printf 'require   method GET POST\n')
+htaccess_case "a line split with a backslash" < <(printf 'Require all \\\ngranted\n')
+htaccess_case "a <RequireAny> block" < <(printf '<RequireAny>\n  Require all denied\n  Require ip 192.0.2.1\n</RequireAny>\n')
+htaccess_case "Satisfy any" < <(printf 'Satisfy Any\n')
+htaccess_case "an AuthType line" < <(printf 'AuthType Basic\nAuthName test\n')
+htaccess_case "a <Limit> block" < <(printf '<Limit GET>\nRequire all denied\n</Limit>\n')
+htaccess_case "Order deny,allow" < <(printf 'Order deny,allow\n')
 make_repo repo-shut "mkdir -p web/CueRCode.net/public_html/closed && printf 'Require   all   denied\n# Require all granted, only a comment\n' > web/CueRCode.net/public_html/closed/.htaccess"
 run_deploy refs/heads/alpha push "" "REPO=/tmp/repo-shut"
 check "a sub-folder that only refuses (plus a comment): allowed (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
@@ -433,6 +441,80 @@ check "...and nothing in live's _includes was rewritten" [ "$(on_server "find '$
 on_server "rm -f '${A}/CueRCode.net/_includes'"
 run_deploy refs/heads/alpha push ""
 check "with the symlink gone, alpha uploads again (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
+
+echo ""
+echo "== J. Round 24 (#214) =="
+# 🔀 M1: a file changed ONLY by a merge (same size) must reach the server.
+make_repo repo-merge "printf 'version-AAAA\n' > web/CueRCode.net/public_html/merge-check.txt"
+run_deploy refs/heads/main push "" "REPO=/tmp/repo-merge"
+check "M1 the starting point is uploaded (exit ${LAST_EXIT})" content_is "${L}/CueRCode.net/public_html/merge-check.txt" "version-AAAA"
+docker exec "${CLIENT}" bash -c '
+    set -e
+    cd /tmp/repo-merge
+    T="$(git log -1 --format=%ct)"
+    git checkout -q -b side
+    printf "side\n" > web/CueRCode.net/public_html/side-only.txt
+    git add -A && GIT_COMMITTER_DATE="@$((T + 50))" GIT_AUTHOR_DATE="@$((T + 50))" git commit -q -m side
+    git checkout -q trunk
+    git merge -q --no-ff --no-commit side
+    printf "version-BBBB\n" > web/CueRCode.net/public_html/merge-check.txt
+    git add -A && GIT_COMMITTER_DATE="@$((T + 100))" GIT_AUTHOR_DATE="@$((T + 100))" git commit -q -m "merge side, settling merge-check.txt"
+'
+run_deploy refs/heads/main push "" "REPO=/tmp/repo-merge"
+check "M1 a merge-only change of the same size: finished (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
+check "M1 ...and the server has the merged content" content_is "${L}/CueRCode.net/public_html/merge-check.txt" "version-BBBB"
+
+# 🔗 M4: a service folder that is a symlink, with beta inside pointing at live.
+on_server "ln -s svc /home/deployer/svc-link && ln -s live '${SVC}/beta' && chown -h deployer:deployer /home/deployer/svc-link '${SVC}/beta'"
+run_deploy refs/heads/beta push "" "SFTP_SERVICE_PATH=/home/deployer/svc-link"
+check "M4 a service folder that is a symlink: stopped (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -ne 0 ]
+check "M4 ...and says the service folder is a symlink" out_has "SFTP_SERVICE_PATH is a symlink"
+check "M4 ...live is still marked live" content_is "${L}/.cuercode-copy" "live"
+check "M4 ...and live did not get the test copy lock" on_server "! grep -q 'TEST COPY LOCK' '${L}/CueRCode.net/public_html/.htaccess'"
+on_server "rm -f /home/deployer/svc-link '${SVC}/beta'"
+
+# 🚪 L1 and Info: what Apache joins or skips must not hide an access line.
+htaccess_case "a word split across lines (L1)" < <(printf 'Requ\\\nire all granted\n')
+htaccess_case "vertical tabs between the words (L1)" < <(printf 'Require\vall\vgranted\n')
+htaccess_case "a form feed between the words (L1)" < <(printf 'Require\fall granted\n')
+htaccess_case "a byte-order mark before the line (Info)" < <(printf '\357\273\277Require all granted\n')
+# 🌐 ...and real Apache does read those lines as "let everyone in", so the
+#    check guards against something real. Placed straight on the server,
+#    under a parent folder that refuses everyone.
+on_server "mkdir -p '${SVC}/probe/split' '${SVC}/probe/vtab' '${SVC}/probe/bom'"
+on_server "printf 'Require all denied\n' > '${SVC}/probe/.htaccess'"
+on_server "printf 'Requ\\\\\nire all granted\n' > '${SVC}/probe/split/.htaccess'"
+on_server "printf 'Require\\vall\\vgranted\n' > '${SVC}/probe/vtab/.htaccess'"
+on_server "printf '\\357\\273\\277Require all granted\n' > '${SVC}/probe/bom/.htaccess'"
+on_server "for n in split vtab bom; do printf 'ok\n' > '${SVC}/probe/'\"\${n}\"/x.txt; done; printf 'ok\n' > '${SVC}/probe/x.txt'; chmod -R a+rX '${SVC}/probe'"
+check "Apache: the refusing parent refuses (403, got $(web_status probe/x.txt))" [ "$(web_status probe/x.txt)" == "403" ]
+for n in split vtab; do
+    status="$(web_status "probe/${n}/x.txt")"
+    check "Apache reads the ${n} line as letting everyone in (200, got ${status})" [ "${status}" == "200" ]
+done
+# 📝 Apache 2.4 does not skip a byte-order mark: it cannot read the line and
+#    answers with an error, so that folder never opens. The upload refuses
+#    it anyway (it reads the line as Apache would if it skipped the mark).
+status="$(web_status "probe/bom/x.txt")"
+check "Apache never opens a folder whose .htaccess starts with a byte-order mark (got ${status})" [ "${status}" != "200" ]
+on_server "rm -rf '${SVC}/probe'"
+
+# 🔤 L2: a file name with a line break is refused before anything is sent.
+make_repo repo-newline "printf 'odd\n' > 'web/CueRCode.net/public_html/odd'\$'\\n''name.txt'"
+run_deploy refs/heads/main push "" "REPO=/tmp/repo-newline"
+check "L2 a file name with a line break: stopped (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -ne 0 ]
+check "L2 ...and says why" out_has "line break or another control character"
+check "L2 ...and it was not uploaded" [ "$(on_server "find '${L}/CueRCode.net/public_html' -maxdepth 1 -name 'odd*' | wc -l")" == "0" ]
+
+# 🧹 Info: a part-written file left by an interrupted upload is removed from
+#    the code folders by the next one. (lftp's own temporary name ".in.<name>"
+#    is skipped by lftp's mirror on purpose, so such a file was never removed;
+#    the upload now names them .cuercode-partial.<name>.tmp.)
+on_server "printf 'half\n' > '${L}/CueRCode.net/_functions/.cuercode-partial.fn_core.php.tmp' && printf 'half\n' > '${L}/CueRCode.net/public_html/.cuercode-partial.terms.php.tmp' && chown deployer:deployer '${L}/CueRCode.net/_functions/.cuercode-partial.fn_core.php.tmp' '${L}/CueRCode.net/public_html/.cuercode-partial.terms.php.tmp'"
+run_deploy refs/heads/main push ""
+check "Info the next upload: finished (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
+check "Info ...and no part-written file is left anywhere in the live copy" [ "$(on_server "find '${L}' -name '.cuercode-partial.*' | wc -l")" == "0" ]
+check "Info ...and the upload names its temporary files that way" grep -q 'set xfer:temp-file-name .cuercode-partial.\*.tmp' "${ROOT}/tools/deploy/sftp-deploy.sh"
 
 echo ""
 echo "== Result: ${PASSED} passed, ${FAILED} failed =="
