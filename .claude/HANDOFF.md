@@ -15,15 +15,15 @@ Owner (2026-11-27): work autonomously until the **first version** can be launche
 - Owner decisions 0023-0039 recorded 2026-11-27. First-launch plan: `.claude/plans/first-launch-plan.md`; dynamic QR issues #164-#172; later second link checker #173.
 - **Not verified anywhere:** real browser pass; DreamHost; real Microsoft mail; real human-check providers; HTTPS/HSTS; MySQL 8.4 for the newest scenarios.
 
-### In flight (watched, this session) — 2026-11-29 late
-GitHub `work-in-progress` is at `abe6244`. Local, built, NOT yet on GitHub: `c0c9904..7816053` (round fourteen: M1 PDF regression, fixed later) and `b38f0f9..3559d6a` (#195). No GitHub test run happens on this branch.
-1. **Opus check in flight** (round fifteen) of `7816053..3559d6a`; must confirm the PDF failure is gone before anything is sent to GitHub.
-2. **Opus builder in flight** in this folder: round-fourteen findings (#196) and decisions 0061, 0063. Do not edit its files while it runs.
+### In flight (watched, this session) — 2026-11-30
+**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064) is open at `3559d6a`. Do not mark it ready or merge it; the owner does. First GitHub run: tests, lint, polish, secret scan and Semgrep passed; **CodeQL failed with four high alerts** in three JavaScript files; database-test jobs still running when this was written (monitor armed).
+1. **Opus check in flight** (round sixteen) of `3559d6a..504ca21` (#196) on an exported copy.
+2. **Opus builder in flight** in this folder: CodeQL alerts, #197, #198, developer note for decision 0065. Do not edit its files while it runs.
 
 ### Next (order)
-1. If round fifteen is clean on alpha safety: send up to `3559d6a` to GitHub. Then check the builder's new commits.
-2. WP4j whole-feature review (#172) → Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → **ask the owner**, then the one pull request into `alpha` (#162, decision 0026).
-- Tell the owner: disk free space fell from 229 GB to 33 GB on 2026-11-29 (mostly not from this project's temporary files); containers `g2ml-local-web` and `g2ml-local-mysql` stopped when the disk filled earlier and were not restarted.
+1. If round sixteen is clean on alpha safety: send up to `504ca21`. Then check the builder's commits, send them, and confirm #202 is all green.
+2. WP4j whole-feature review (#172) → Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → tell the owner #202 is ready for their merge.
+- Disk space fell very low on 2026-11-29 (another project's temporary files); check `df` before heavy runs. Containers `g2ml-local-web` and `g2ml-local-mysql` stopped then and were not restarted.
 - Move finished review reports in `.claude/plans/` to `history/` with an outcome line.
 - Each server copy's cron lines must declare `CUERCODE_SITE_COPY` (docs/INSTALL.md).
 - Owner to add to Go2My.Link key scopes: `account:read`. Alpha database must never be a copy of live. Go2My.Link must return the short address and QR id from its look-up (its issue 276).
