@@ -82,3 +82,7 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0070](0070-picture-formats-are-capped-at-3000-dots.md) | 2026-11-30 | Owner: PNG-type pictures are capped at 3,000 dots (admin can raise it); SVG and PDF stay at 4,000 | Current; built in 90f365b |
 | [0071](0071-alpha-and-beta-get-full-separate-program-copies.md) | 2026-11-30 | Owner: alpha and beta each get a full separate copy of the program | Current; not yet built |
 | [0072](0072-test-copies-share-the-live-database.md) | 2026-11-30 | Owner: test copies share the live database, with per-copy values where they differ | Current; to be designed |
+| [0073](0073-test-sites-keep-own-values-as-go2my-link-does.md) | 2026-11-30 | Owner: test sites follow Go2My.Link: own settings, plans and limits (following live), stricter limit applies, named people only | Current; not yet built |
+| [0074](0074-test-sites-may-apply-additive-database-upgrades.md) | 2026-11-30 | Owner: a test site may apply database upgrades that only add things | Current; not yet built |
+| [0075](0075-test-sites-email-only-testers.md) | 2026-11-30 | Owner: test sites email only listed testers | Current; not yet built |
+| [0076](0076-only-test-accounts-can-be-deleted-from-a-test-site.md) | 2026-11-30 | Owner: only marked test accounts can be deleted from a test site | Current; not yet built |
