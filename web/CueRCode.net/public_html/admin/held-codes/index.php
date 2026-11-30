@@ -86,7 +86,10 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
             if (!isset($_POST['understood']) || $_POST['understood'] !== '1') {
                 $heldMessages[] = ['type' => 'danger', 'text' => 'Tick the box to say you have read what "mark as not made" does. Nothing was done.'];
             } else {
-                $heldDone = dynamicQrHeldMarkNotMade($heldRedirect, $adminUser, $heldReason);
+                // 🚫 #212 L6: a suspended code's link not proved CueRCode's is
+                //    marked only once the admin says they took it down by hand.
+                $heldByHand = (isset($_POST['taken_down_by_hand']) && $_POST['taken_down_by_hand'] === '1');
+                $heldDone   = dynamicQrHeldMarkNotMade($heldRedirect, $adminUser, $heldReason, ['takenDownByHand' => $heldByHand]);
             }
         } else {
             $heldMessages[] = ['type' => 'danger', 'text' => 'That request was not understood, so nothing was done.'];
@@ -277,6 +280,15 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                                     I understand: the code stops counting against its member and is never printed. If Go2My.Link holds a link for it that is not proved CueRCode's, nothing is sent to it, and I will check it on the Go2My.Link dashboard myself.
                                                 </label>
                                             </div>
+                                            <?php if ($heldRow['suspendedAt'] !== null) { ?>
+                                            <?php /* 🚫 #212 L6: a suspended code's takedown must be done first. */ ?>
+                                            <div class="form-check mb-2">
+                                                <input class="form-check-input" type="checkbox" id="held-byhand-<?php echo $heldId; ?>" name="taken_down_by_hand" value="1">
+                                                <label class="form-check-label small" for="held-byhand-<?php echo $heldId; ?>">
+                                                    This code is suspended. If its link on Go2My.Link is not proved CueRCode's, CueRCode cannot take it down: tick this only once you have switched that link off, or deleted it, on the Go2My.Link dashboard yourself (QR id <?php echo adminEscape((string) $heldRow['redirectUUID']); ?>).
+                                                </label>
+                                            </div>
+                                            <?php } ?>
                                             <button type="submit" class="btn btn-outline-danger btn-sm">
                                                 <i class="fa-solid fa-circle-xmark me-1" aria-hidden="true"></i> Mark as not made
                                             </button>

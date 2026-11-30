@@ -545,6 +545,37 @@ function dynamicQrHeldConfirm(int $redirectId, array $admin, string $reason, #[\
 }
 
 /**
+ * 🚫 #212 L6: is a suspended held code's takedown really done, from what
+ *    "mark as not made" just found? PURE.
+ *      - neutral_page:  CueRCode pointed its link at the neutral page just now;
+ *      - no_link:       Go2My.Link has no link under its short code - unless
+ *                       the code was held because Go2My.Link made its link
+ *                       under ANOTHER short code (code_not_kept), when "none
+ *                       here" proves nothing;
+ *      - switched_off:  the link under its short code is switched off there;
+ *      - not_done:      anything else (it may still send people on).
+ *
+ * @param array<string, mixed> $row         The held row
+ * @param array<string, mixed> $found       dynamicQrHeldLookUp()'s answer
+ * @param bool                 $switchedOff Pointed at the neutral page just now
+ * @return string
+ */
+function dynamicQrHeldTakedownState(array $row, array $found, bool $switchedOff): string
+{
+    if ($switchedOff) {
+        return 'neutral_page';
+    }
+    if ($found['result'] === 'not_found' && (string) $row['lastSyncError'] !== 'code_not_kept') {
+        return 'no_link';
+    }
+    if ($found['lookup'] !== [] && $found['lookup']['ok'] === true && isset($found['lookup']['data']['isActive']) && $found['lookup']['data']['isActive'] === false) {
+        return 'switched_off';
+    }
+
+    return 'not_done';
+}
+
+/**
  * 🗑️ "Mark as not made": the code becomes "failed" - it never worked, it
  *    stops counting against its member's limit, it is never printed and no
  *    step tries it again. Safe if the link exists after all:
@@ -563,8 +594,10 @@ function dynamicQrHeldConfirm(int $redirectId, array $admin, string $reason, #[\
  * @param int                  $redirectId
  * @param array<string, mixed> $admin   From requireGlobalAdminPage()
  * @param string               $reason  Why (kept in the admin change log)
- * @param array<string, mixed> $options 'go2mylink' (tests)
+ * @param array<string, mixed> $options 'takenDownByHand' (#212 L6: the admin ticked that they switched a
+ *                                      suspended code's link off on Go2My.Link themselves) and 'go2mylink' (tests)
  * @return array{ok: bool, outcome: string, message: string}
+ *         outcome: not_made | takedown_not_done (#212 L6) | refused | not_held | busy | failed
  */
 function dynamicQrHeldMarkNotMade(int $redirectId, array $admin, string $reason, #[\SensitiveParameter] array $options = []): array
 {
@@ -604,6 +637,24 @@ function dynamicQrHeldMarkNotMade(int $redirectId, array $admin, string $reason,
             $handNote = dynamicQrHeldLinkNote($row);
         }
 
+        // 🚫 #212 L6: a SUSPENDED code's takedown must be really done before
+        //    the code is marked (marking it "not made" also records its
+        //    takedown as done): pointed at the neutral page just now, no
+        //    link under its short code at all (unless Go2My.Link made it
+        //    under another code), its link switched off there - or the admin
+        //    ticks that they switched it off or deleted it by hand.
+        $takedown = null;
+        if ($suspended) {
+            $takedown = dynamicQrHeldTakedownState($row, $found, $switchedOff);
+            if ($takedown === 'not_done') {
+                $byHand = (isset($options['takenDownByHand']) && $options['takenDownByHand'] === true);
+                if (!$byHand) {
+                    return ['ok' => false, 'outcome' => 'takedown_not_done', 'message' => 'Not marked: this code is suspended, and the link under its short code on Go2My.Link is not proved CueRCode\'s, so CueRCode cannot take it down there, and it may still send people to the harmful destination. Switch that link off (or delete it) on the Go2My.Link dashboard (QR id ' . (string) $row['redirectUUID'] . '), then mark the code as not made again and tick that you have done so. Nothing was changed.'];
+                }
+                $takedown = 'by_hand';
+            }
+        }
+
         // 💾 Here, with its audit row, in one transaction.
         getDB()->begin_transaction();
         try {
@@ -621,6 +672,8 @@ function dynamicQrHeldMarkNotMade(int $redirectId, array $admin, string $reason,
                     'lastSyncError'       => ['old' => $row['lastSyncError'], 'new' => CUERCODE_HELD_MARKED_NOT_MADE],
                     'pointedAtNeutralPage' => ['old' => null, 'new' => $switchedOff],
                     'lookUp'              => ['old' => null, 'new' => $found['result']],
+                    // 🚫 #212 L6: how a suspended code's takedown was done (null when not suspended).
+                    'takedown'            => ['old' => null, 'new' => $takedown],
                 ], trim($reason)));
             }
             if (!$changed || !$audited) {
@@ -641,6 +694,9 @@ function dynamicQrHeldMarkNotMade(int $redirectId, array $admin, string $reason,
         linkCheckCancelWaiting('code', $redirectId, 'not_made');
 
         $message = 'Marked as not made: it no longer counts against its member\'s limit and is never printed.';
+        if ($takedown === 'by_hand') {
+            $message .= ' Its takedown is recorded as done by you on the Go2My.Link dashboard.';
+        }
         if ($switchedOff) {
             $message .= ' Its link on Go2My.Link was CueRCode\'s, and now points at the neutral page.';
         } elseif ($handNote !== '') {

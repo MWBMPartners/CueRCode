@@ -37,7 +37,9 @@
  *      H1 (takedowns have calls of each minute nobody else may use, and a
  *      member's scan totals are limited per hour), M1 (a day-long "wait"
  *      holds a takedown at most 5 minutes, the day's number, the admins'
- *      email) and L5 (a held-back scan refresh says "busy")
+ *      email), L5 (a held-back scan refresh says "busy") and L6 ("mark as
+ *      not made" never records a takedown as done while a link not proved
+ *      CueRCode's may still send people on)
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process.
@@ -1033,6 +1035,41 @@ fxFakeModes([]);
 $fxHeld = dynamicQrMemberAction($fxKim, ['action' => 'scans'], fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'member', 'paceSettings' => $fxM1]]));
 fxCheck($fxHeld['success'] === false && $fxHeld['errorCode'] === 'LINK_SERVICE_BUSY' && str_contains($fxHeld['text'], 'busy just now') && str_contains($fxHeld['text'], 'about 5 minutes') && !str_contains($fxHeld['text'], 'could not be reached') && fxFakeSeen() === [], 'F8 (L5): held back, the member is told the link service is busy and how long to wait (' . $fxHeld['text'] . ')');
 fxCheck((int) fxRows('SELECT COALESCE(SUM(`totalsAsked`), 0) AS `asked` FROM `tblScanTotalRefreshes` WHERE `userID` = ?', 'i', [$fxKim])[0]['asked'] === 0, 'F8 (L5): the call that was never sent does not use up a place in the member\'s hour');
+fxPaceReset();
+
+// 🚫 F9 (L6). "Mark as not made" on a SUSPENDED code whose link is not proved CueRCode's.
+fxPaceReset();
+fxFakeModes([], true);
+$fxMo     = fxUser('mo');
+$fxMoHeld = fxHeldCode($fxMo, 'https://example.com/mo-harmful');
+dynamicQrSuspend($fxMoHeld, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: harmful, held, not proved', fxOptions(['notify' => false]));
+fxCheck(fxCode($fxMoHeld)['suspendedAt'] !== null && fxCode($fxMoHeld)['suspensionAppliedAt'] === null, 'F9 (L6) set-up: a held code not proved CueRCode\'s is suspended; its takedown cannot be sent');
+fxFakeModes([]);
+$fxNotMade = dynamicQrHeldMarkNotMade($fxMoHeld, $fxAdmin, 'Never printed', fxOptions());
+fxCheck($fxNotMade['ok'] === false && $fxNotMade['outcome'] === 'takedown_not_done' && fxCode($fxMoHeld)['syncState'] === 'unconfirmed' && str_contains($fxNotMade['message'], 'Switch that link off'), 'F9 (L6): while its link there is still switched on, it is NOT marked, and the admin is told what to do first');
+dynamicQrApplyPendingSuspensions(fxOptions());
+fxCheck(fxCode($fxMoHeld)['suspensionAppliedAt'] === null, 'F9 (L6): ...so its takedown is never recorded as done while the link may still send people on');
+$fxMoShort = strtolower((string) fxCode($fxMoHeld)['shortCode']);
+$GLOBALS['fxFake']['links'][$fxMoShort]['active'] = false;
+fxFakeModes([]);
+$fxNotMade = dynamicQrHeldMarkNotMade($fxMoHeld, $fxAdmin, 'Switched off there by hand', fxOptions());
+$fxMoAudit = fxRows("SELECT `changesJSON` FROM `tblAdminAuditLog` WHERE `entityKey` = ? AND `action` = 'dynamic_code.held_not_made'", 's', [(string) fxCode($fxMoHeld)['redirectUUID']]);
+fxCheck($fxNotMade['ok'] === true && fxCode($fxMoHeld)['syncState'] === 'failed' && count($fxMoAudit) === 1 && str_contains((string) $fxMoAudit[0]['changesJSON'], 'switched_off'), 'F9 (L6): once the link is switched off on Go2My.Link, it is marked, and the change log says how the takedown was done');
+$fxNo     = fxUser('noor');
+fxFakeModes([], true);
+$fxNoHeld = fxHeldCode($fxNo, 'https://example.com/noor-harmful');
+dynamicQrSuspend($fxNoHeld, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: harmful, held', fxOptions(['notify' => false]));
+fxFakeModes([]);
+$fxNotMade = dynamicQrHeldMarkNotMade($fxNoHeld, $fxAdmin, 'Deleted on Go2My.Link by hand', fxOptions(['takenDownByHand' => true]));
+$fxNoAudit = fxRows("SELECT `changesJSON` FROM `tblAdminAuditLog` WHERE `entityKey` = ? AND `action` = 'dynamic_code.held_not_made'", 's', [(string) fxCode($fxNoHeld)['redirectUUID']]);
+fxCheck($fxNotMade['ok'] === true && str_contains($fxNotMade['message'], 'done by you') && count($fxNoAudit) === 1 && str_contains((string) $fxNoAudit[0]['changesJSON'], 'by_hand'), 'F9 (L6): with the admin\'s tick that they took it down by hand, it is marked, and recorded as done by hand');
+$fxToken = fxSession($fxAdminID);
+$fxLo    = fxUser('lou');
+fxFakeModes([], true);
+$fxLoHeld = fxHeldCode($fxLo, 'https://example.com/lou-harmful');
+dynamicQrSuspend($fxLoHeld, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: harmful, held', fxOptions(['notify' => false]));
+$fxPage = fxRender($fxDbName, ['page' => 'admin/held-codes/index.php', 'userID' => $fxAdminID, 'token' => $fxToken, 'reauth' => true]);
+fxCheck($fxPage['exit'] === 0 && str_contains($fxPage['html'], 'name="taken_down_by_hand"') && str_contains($fxPage['html'], 'CueRCode cannot take it down'), 'F9 (L6): /admin/held-codes/ offers the "taken down by hand" tick for a suspended held code');
 fxPaceReset();
 
 // ==============================================================================
