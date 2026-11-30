@@ -210,7 +210,7 @@ function dynamicQrStyleCheck(array $raw, string $format): array
     //    now (when drawing, a logo that fails is silently left out).
     if ($logoKind === 'upload') {
         if (!isset($customization['logo']) || !is_string($customization['logo']) || !dynamicQrStyleUploadedLogoUsable($customization['logo'])) {
-            return $refuse(['httpCode' => 422, 'errorCode' => 'LOGO_NOT_USABLE', 'message' => 'The uploaded logo could not be used: it must be a PNG, JPEG, GIF, WebP or safe SVG picture of at most 2 MB and 4096 pixels each way.']);
+            return $refuse(['httpCode' => 422, 'errorCode' => 'LOGO_NOT_USABLE', 'message' => 'The uploaded logo could not be used: it must be a PNG, JPEG, GIF, WebP or safe SVG picture of at most 2 MB, and a picture (not SVG) at most ' . qrLogoMaxSide() . ' pixels wide or high.']);
         }
     }
 
