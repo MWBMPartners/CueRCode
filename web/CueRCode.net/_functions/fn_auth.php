@@ -2739,7 +2739,11 @@ function resolveAvatarUrl(?string $avatarPath, string $email, int $size = 128): 
             . '&d=404';
     }
 
-    // 🎯 Tier 4: local default placeholder (no usable email at all).
+    // 🎯 Tier 4: local default placeholder (no usable email at all), with
+    //    its version fingerprint when the asset helper is loaded (#206 M1).
+    if (function_exists('cuercodeAssetUrl')) {
+        return cuercodeAssetUrl('/assets/img/branding/avatar-default.svg');
+    }
     return '/assets/img/branding/avatar-default.svg';
 }
 

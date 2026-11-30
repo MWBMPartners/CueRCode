@@ -64,9 +64,13 @@
  * marks pages that run scripts and the stylesheet shows the no-JavaScript
  * generator controls), so the older cached copies must not be served
  * beside the new pages.
+ * v8: #206 M1 - pages now name every local script and stylesheet with a
+ * version (?v=...), the install step fetches fresh copies (cache: 'reload')
+ * instead of whatever the browser had kept, and only the offline page is
+ * precached. Every older cache (unversioned copies) is deleted.
  * @type {string}
  */
-var CACHE_VERSION = 'cuercode-v7';
+var CACHE_VERSION = 'cuercode-v8';
 
 /**
  * 📌 Static assets cache name.
@@ -98,24 +102,17 @@ var ACTIVE_CACHES = [STATIC_CACHE, PAGES_CACHE, CDN_CACHE];
 
 /**
  * 📌 Assets to precache on service worker install.
- * These are the critical static files needed for the app shell.
+ *
+ * #206 M1: only the offline page (it has its styles built in). Pages name
+ * their scripts, stylesheets and icons with a version (?v=..., worked out
+ * on the server from each file's content), and the worker cannot know those
+ * addresses, so a precached unversioned copy would never be used - and the
+ * site's pages are sent "no-store", so no page is ever served offline that
+ * could use one. Versioned files are kept the first time a page uses them
+ * (the static-asset rule below).
  * @type {string[]}
  */
 var PRECACHE_ASSETS = [
-    '/assets/css/cuercode.css',
-    '/assets/js/cuercode-head.js',
-    '/assets/js/cuercode-fallback-jquery.js',
-    '/assets/js/cuercode-fallback-bootstrap.js',
-    '/assets/js/cuercode-common.js',
-    '/assets/js/cuercode-page.js',
-    '/assets/js/cuercode-error.js',
-    '/assets/js/cuercode-generator.js',
-    '/assets/img/branding/favicon.ico',
-    '/assets/img/branding/favicon-32.png',
-    '/assets/img/branding/favicon-16.png',
-    '/assets/img/branding/favicon.svg',
-    '/assets/img/branding/logo-mark.svg',
-    '/assets/img/branding/logo.svg',
     '/offline.html'
 ];
 
@@ -181,9 +178,12 @@ self.addEventListener('install', function (event) {
                kept ONLY if mayKeepCopy() allows it (third Codex review):
                cache.addAll() stores whatever comes back, even a response
                marked "no-store" or "private". One asset that cannot be
-               fetched does not stop the others being kept. */
+               fetched does not stop the others being kept.
+               🔄 #206 M1: cache: 'reload' asks the server, never the
+               browser's own cache, so a new worker never keeps the copy the
+               browser held from before the deploy. */
             return Promise.all(PRECACHE_ASSETS.map(function (assetUrl) {
-                return fetch(assetUrl).then(function (networkResponse) {
+                return fetch(assetUrl, { cache: 'reload' }).then(function (networkResponse) {
                     if (mayKeepCopy(networkResponse)) {
                         return cache.put(assetUrl, networkResponse);
                     }
@@ -417,6 +417,8 @@ self.addEventListener('fetch', function (event) {
                         var responseClone = networkResponse.clone();
                         caches.open(STATIC_CACHE).then(function (cache) {
                             cache.put(request, responseClone);
+                            /* 🧹 #206 M1: a new version replaces the old one */
+                            forgetOtherVersions(cache, url);
                         });
                     }
                     return networkResponse;
@@ -593,6 +595,36 @@ function mayKeepCopy(response) {
     }
 
     return true;
+}
+
+/**
+ * 🧹 Forget the other versions of a versioned file (#206 M1)
+ *
+ * Pages name the site's own files with a version (?v=...). When a new
+ * version is kept, the copies kept for the same file under other versions
+ * are deleted, so the cache does not grow with every deploy. Addresses
+ * without a version are left alone.
+ *
+ * @param {Cache} cache - The static cache the new copy was put in
+ * @param {URL} url - The address of the new copy
+ *
+ * @see https://developer.mozilla.org/en-US/docs/Web/API/Cache/keys
+ * @see https://developer.mozilla.org/en-US/docs/Web/API/Cache/delete
+ */
+function forgetOtherVersions(cache, url) {
+    if (url.searchParams.get('v') === null) {
+        return;
+    }
+    cache.keys().then(function (keptRequests) {
+        keptRequests.forEach(function (keptRequest) {
+            var keptUrl = new URL(keptRequest.url);
+            if (keptUrl.origin === url.origin && keptUrl.pathname === url.pathname && keptUrl.search !== url.search) {
+                cache.delete(keptRequest);
+            }
+        });
+    }).catch(function () {
+        /* 📌 Nothing lost: the old copies are deleted at the next version */
+    });
 }
 
 /**

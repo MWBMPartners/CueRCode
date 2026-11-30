@@ -795,7 +795,10 @@ assertContains('NO: Apache\'s OWN error page for a file under /admin/', $aaHtacc
 assertContains('Header always set Cache-Control "no-store"', $aaHtaccess, 'admin .htaccess: Cache-Control no-store');
 assertContains('Header always set X-Robots-Tag "noindex, nofollow"', $aaHtaccess, 'admin .htaccess: X-Robots-Tag noindex, nofollow');
 assertContains("frame-ancestors 'none'", $aaHtaccess, "admin .htaccess: CSP frame-ancestors 'none'");
-assertContains("script-src 'self' https://cdn.jsdelivr.net/npm/jquery@3.7.1/ https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/;", $aaHtaccess, 'admin .htaccess: no new script sources, no inline scripts (#154), and from jsDelivr only the pinned jQuery and Bootstrap folders (fourth-round review, Low 2)');
+// 🏷️ #206 M1: the one inline script allowed is the "scripts run" mark, by its fingerprint.
+requireFn('fn_assets.php');
+$aaAdminScripts = "script-src 'self' " . cuercodeScriptMarkCspSource() . " https://cdn.jsdelivr.net/npm/jquery@3.7.1/ https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/;";
+assertContains($aaAdminScripts, $aaHtaccess, 'admin .htaccess: no new script sources, no inline scripts but the "scripts run" mark by its fingerprint (#154, #206 M1), and from jsDelivr only the pinned jQuery and Bootstrap folders (fourth-round review, Low 2)');
 $aaSiteHtaccess = (string) file_get_contents($aaSiteRoot . 'public_html' . DIRECTORY_SEPARATOR . '.htaccess');
 preg_match('/Header set Content-Security-Policy "([^"]+)"/', $aaSiteHtaccess, $aaSiteCsp);
 preg_match('/Header always set Content-Security-Policy "([^"]+)"/', $aaHtaccess, $aaAdminCsp);
@@ -816,11 +819,11 @@ assertFalse(str_contains((string) $aaAdminCsp[1], 'hcaptcha') || str_contains((s
 assertEquals(
     str_replace(
         ["frame-ancestors 'self'", "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net;"],
-        ["frame-ancestors 'none'", "script-src 'self' https://cdn.jsdelivr.net/npm/jquery@3.7.1/ https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/;"],
+        ["frame-ancestors 'none'", $aaAdminScripts],
         $aaSiteCspForAdmin
     ),
     (string) $aaAdminCsp[1],
-    "admin CSP = the site CSP with frame-ancestors 'none', no inline scripts (#154), scripts from jsDelivr's pinned jQuery and Bootstrap folders only (Low 2) and without the human-check providers (the two stay in step)"
+    "admin CSP = the site CSP with frame-ancestors 'none', no inline scripts but the mark (#154, #206 M1), scripts from jsDelivr's pinned jQuery and Bootstrap folders only (Low 2) and without the human-check providers (the two stay in step)"
 );
 assertFalse(str_contains((string) file_get_contents($aaSiteRoot . 'public_html' . DIRECTORY_SEPARATOR . 'robots.txt'), 'admin'), 'robots.txt does not advertise /admin/');
 

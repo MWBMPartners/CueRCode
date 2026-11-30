@@ -90,7 +90,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                              white tile so the dark squares stay visible in dark mode too. */ ?>
                     <div class="mb-4">
                         <span class="d-inline-block bg-white rounded-4 p-2 shadow-sm">
-                            <img src="/assets/img/branding/logo-mark.svg" alt="" width="96" height="96">
+                            <img src="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/img/branding/logo-mark.svg'), ENT_QUOTES, 'UTF-8'); ?>" alt="" width="96" height="96">
                         </span>
                     </div>
                     <p class="display-4 fw-bold text-body-secondary mb-2" aria-hidden="true">403</p>

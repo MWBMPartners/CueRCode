@@ -13,6 +13,11 @@
  * Must stay a plain (blocking) script: document.write() only works while the
  * page is still being read.
  *
+ * 🏷️ #206 M1: the local copy's address carries the library's version
+ * (?v=...), so a browser never mixes an old cached copy with a newer page.
+ * It must match the version in the CDN address in _includes/footer.php
+ * (tests/test_asset_versions.php checks it).
+ *
  * @package     CueRCode
  * @subpackage  JavaScript
  * @copyright   2025-2026 MWBM Partners Ltd
@@ -20,5 +25,5 @@
  * @since       2026-11-28 (#154)
  */
 if (typeof window.jQuery === 'undefined') {
-    document.write('<script src="/assets/vendor/jquery/jquery.min.js"><\/script>');
+    document.write('<script src="/assets/vendor/jquery/jquery.min.js?v=3.7.1"><\/script>');
 }

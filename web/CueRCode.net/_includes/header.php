@@ -41,6 +41,15 @@ if (basename($scriptFilename) === basename(__FILE__)) {
 }
 
 // ==============================================================================
+// 🏷️ #206 M1: versioned addresses for the site's own files (cuercodeAssetUrl())
+//    and the inline "scripts run" mark. The start-up code loads this file;
+//    this covers a page or test that includes the header without it.
+// ==============================================================================
+if (!function_exists('cuercodeAssetUrl')) {
+    require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . '_functions' . DIRECTORY_SEPARATOR . 'fn_assets.php';
+}
+
+// ==============================================================================
 // ⚙️ Page Variables (with defaults)
 // ==============================================================================
 if (function_exists('getConfig')) {
@@ -212,12 +221,12 @@ if ($headerCurrentUser !== null) {
     if (function_exists('resolveAvatarUrl')) {
         $headerAvatarUrl = resolveAvatarUrl($headerCurrentUser['avatarPath'] ?? null, $headerUserEmail, 40);
     } else {
-        $headerAvatarUrl = '/assets/img/branding/avatar-default.svg';
+        $headerAvatarUrl = cuercodeAssetUrl('/assets/img/branding/avatar-default.svg');
     }
 } else {
     $headerUserEmail       = '';
     $headerUserDisplayName = '';
-    $headerAvatarUrl       = '/assets/img/branding/avatar-default.svg';
+    $headerAvatarUrl       = cuercodeAssetUrl('/assets/img/branding/avatar-default.svg');
 }
 
 // ==============================================================================
@@ -294,11 +303,11 @@ if ($headerCurrentUser !== null && isset($headerCurrentUser['roleID']) && $heade
          🖼️ Favicon and Icons
          @see https://developer.mozilla.org/en-US/docs/Web/HTML/Attributes/rel#icon
          ==================================================================== */ ?>
-    <link rel="icon" href="/assets/img/branding/favicon.ico" sizes="any">
-    <link rel="icon" href="/assets/img/branding/favicon.svg" type="image/svg+xml">
-    <link rel="icon" href="/assets/img/branding/favicon-32.png" type="image/png" sizes="32x32">
-    <link rel="icon" href="/assets/img/branding/favicon-16.png" type="image/png" sizes="16x16">
-    <link rel="apple-touch-icon" href="/assets/img/branding/apple-touch-icon.png">
+    <link rel="icon" href="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/img/branding/favicon.ico'), ENT_QUOTES, 'UTF-8'); ?>" sizes="any">
+    <link rel="icon" href="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/img/branding/favicon.svg'), ENT_QUOTES, 'UTF-8'); ?>" type="image/svg+xml">
+    <link rel="icon" href="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/img/branding/favicon-32.png'), ENT_QUOTES, 'UTF-8'); ?>" type="image/png" sizes="32x32">
+    <link rel="icon" href="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/img/branding/favicon-16.png'), ENT_QUOTES, 'UTF-8'); ?>" type="image/png" sizes="16x16">
+    <link rel="apple-touch-icon" href="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/img/branding/apple-touch-icon.png'), ENT_QUOTES, 'UTF-8'); ?>">
     <link rel="manifest" href="/manifest.json">
 
     <?php /* ====================================================================
@@ -332,21 +341,30 @@ if ($headerCurrentUser !== null && isset($headerCurrentUser['roleID']) && $heade
     <?php /* ====================================================================
          🎨 CSS: Custom CueRCode Styles
          ==================================================================== */ ?>
-    <link href="/assets/css/cuercode.css" rel="stylesheet">
+    <link href="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/css/cuercode.css'), ENT_QUOTES, 'UTF-8'); ?>" rel="stylesheet">
 
     <?php /* 🎨 Additional page-specific CSS */ ?>
     <?php foreach ($pageCSS as $cssFile) { ?>
-    <link href="<?php echo htmlspecialchars($cssFile, ENT_QUOTES, 'UTF-8'); ?>" rel="stylesheet">
+    <link href="<?php echo htmlspecialchars(cuercodeAssetUrl((string) $cssFile), ENT_QUOTES, 'UTF-8'); ?>" rel="stylesheet">
     <?php } ?>
 
     <?php /* ====================================================================
+         ✅ #198 / #206 M1: mark the page "scripts run", so cuercode.css shows
+         the no-JavaScript versions of controls only when scripts do NOT run.
+         The ONE inline script in the shared parts: inline so an old cached
+         copy of a file can never leave the mark off a new page. The admin
+         area's policy allows exactly this text by its fingerprint
+         (cuercodeScriptMarkCspSource()); nothing may be added inside it.
+         ==================================================================== */ ?>
+    <script><?php echo CUERCODE_SCRIPT_MARK_JS; ?></script>
+    <?php /* ====================================================================
          🎨 Early page setup: CDN style fallbacks, light/dark mode and the
          colourblind palette (FG-023), applied before first paint. It must stay
-         here as a blocking file script. No inline scripts in this file: the
-         admin area refuses them (#154).
+         here as a blocking file script. No other inline scripts in this file:
+         the admin area refuses them (#154).
          @see https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-color-scheme
          ==================================================================== */ ?>
-    <script src="/assets/js/cuercode-head.js"></script>
+    <script src="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/js/cuercode-head.js'), ENT_QUOTES, 'UTF-8'); ?>"></script>
 </head>
 <body class="<?php echo htmlspecialchars($bodyClass, ENT_QUOTES, 'UTF-8'); ?>">
     <a href="#main-content" class="visually-hidden-focusable">Skip to main content</a>
@@ -362,7 +380,7 @@ if ($headerCurrentUser !== null && isset($headerCurrentUser['roleID']) && $heade
                 <?php /* 🏷️ Real logo mark (#137) - decorative (alt=""), because the
                          site name follows as text. Sits on a white tile so the
                          navy/cyan mark stays readable on the teal navbar. */ ?>
-                <img src="/assets/img/branding/logo-mark.svg" alt=""
+                <img src="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/img/branding/logo-mark.svg'), ENT_QUOTES, 'UTF-8'); ?>" alt=""
                      width="28" height="28" class="navbar-logo-mark me-2">
                 <?php echo htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8'); ?>
             </a>

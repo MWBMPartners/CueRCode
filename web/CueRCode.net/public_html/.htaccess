@@ -241,7 +241,15 @@ AddDefaultCharset UTF-8
     ExpiresByType text/html "access plus 0 seconds"
 
     # 🎨 CSS and JavaScript - cache for 1 week
+    #    #206 M1: Apache 2.4's own list of file types (mime.types) now calls
+    #    a .js file "text/javascript", so the application/javascript line
+    #    alone never applied and browsers guessed how long to keep scripts.
+    #    Both names are listed, so the rule applies on old and new Apache.
+    #    Pages name every local script and stylesheet with a version
+    #    (?v=..., _functions/fn_assets.php), so a new deploy is never served
+    #    from a week-old copy.
     ExpiresByType text/css "access plus 1 week"
+    ExpiresByType text/javascript "access plus 1 week"
     ExpiresByType application/javascript "access plus 1 week"
 
     # 🖼️ Images - cache for 1 month
@@ -257,6 +265,24 @@ AddDefaultCharset UTF-8
     ExpiresByType font/woff "access plus 1 year"
     ExpiresByType application/font-sfnt "access plus 1 year"
 </IfModule>
+
+# ==============================================================================
+# 🔧 Offline worker: always checked for a new copy (#206 M1)
+# ==============================================================================
+# sw.js is a JavaScript file, so the one-week rule above would otherwise
+# apply to it. Browsers already look past their cache for the worker itself,
+# but "no-cache" makes sure every route to it asks the server first, so a new
+# deploy's worker is picked up on the next visit.
+# @see https://developer.mozilla.org/en-US/docs/Web/API/ServiceWorkerRegistration/updateViaCache
+# ==============================================================================
+<Files "sw.js">
+    <IfModule mod_expires.c>
+        ExpiresActive Off
+    </IfModule>
+    <IfModule mod_headers.c>
+        Header set Cache-Control "no-cache"
+    </IfModule>
+</Files>
 
 # ==============================================================================
 # 🔧 Custom Error Pages

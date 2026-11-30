@@ -57,10 +57,12 @@
     }
 }());
 
-/* 📱 Register the service worker for offline support and caching */
+/* 📱 Register the service worker for offline support and caching.
+   #206 M1: updateViaCache 'none' - the browser always asks the server for
+   a new worker, never a kept copy, so a deploy's worker is found at once. */
 if ('serviceWorker' in navigator) {
     window.addEventListener('load', function () {
-        navigator.serviceWorker.register('/sw.js').catch(function () {
+        navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(function () {
             /* ⚠️ Registration failed - not critical */
         });
     });

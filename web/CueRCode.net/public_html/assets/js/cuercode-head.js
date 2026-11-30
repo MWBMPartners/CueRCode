@@ -15,8 +15,14 @@
  *   3. Apply the saved colourblind palette (FG-023).
  *   4. Show the default avatar if a profile picture cannot be loaded (this
  *      replaces an onerror="" attribute, which the admin policy refuses).
- *   5. Mark the page "cuercode-js" (#198), so the stylesheet can show the
- *      no-JavaScript versions of controls only when scripts do not run.
+ *
+ * The "cuercode-js" mark (#198) is no longer set here: it is a one-line
+ * inline script in _includes/header.php (#206 M1), so an old cached copy of
+ * this file can never leave it off a new page.
+ *
+ * 🏷️ #206 M1: the local Bootstrap and Font Awesome copies are named with
+ * their library version (?v=...), matching the CDN addresses in
+ * _includes/header.php (tests/test_asset_versions.php checks it).
  *
  * Must stay a plain (blocking) script: no "defer" or "async".
  *
@@ -27,11 +33,6 @@
  * @since       2026-11-28 (#154)
  * @see         https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Security-Policy/script-src
  */
-
-/* ✅ #198: scripts run, so the page can tell "with JavaScript" from
-   "without". cuercode.css shows the no-JavaScript versions of controls
-   (html:not(.cuercode-js) ...) only when this class is missing. */
-document.documentElement.classList.add('cuercode-js');
 
 /* 🔄 Bootstrap CSS CDN fallback to local copy */
 (function () {
@@ -54,7 +55,7 @@ document.documentElement.classList.add('cuercode-js');
         if (!style || style.position !== 'absolute') {
             var link = document.createElement('link');
             link.rel = 'stylesheet';
-            link.href = '/assets/vendor/bootstrap/css/bootstrap.min.css';
+            link.href = '/assets/vendor/bootstrap/css/bootstrap.min.css?v=5.3.3';
             document.head.appendChild(link);
         }
         if (testEl.parentNode) {
@@ -89,7 +90,7 @@ document.documentElement.classList.add('cuercode-js');
         if (!iconStyle || String(iconStyle.fontFamily).indexOf('Font Awesome') === -1) {
             var faLink = document.createElement('link');
             faLink.rel = 'stylesheet';
-            faLink.href = '/assets/vendor/fontawesome/css/all.min.css';
+            faLink.href = '/assets/vendor/fontawesome/css/all.min.css?v=6.5.1';
             document.head.appendChild(faLink);
         }
         if (testIcon.parentNode) {

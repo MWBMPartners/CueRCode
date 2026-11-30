@@ -35,6 +35,11 @@ if (basename($scriptFilename) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 🏷️ #206 M1: versioned addresses for the site's own scripts (cuercodeAssetUrl()).
+if (!function_exists('cuercodeAssetUrl')) {
+    require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . '_functions' . DIRECTORY_SEPARATOR . 'fn_assets.php';
+}
+
 // ==============================================================================
 // ⚙️ Footer Variables
 // ==============================================================================
@@ -161,7 +166,7 @@ if (function_exists('isDebugMode')) {
             integrity="sha384-1H217gwSVyLSIfaLxHbE7dRb3v4mYCKbpQvzx0cegeju1MVsGrX5xXxAvs/HgeFs"
             crossorigin="anonymous"></script>
     <?php /* 🔄 jQuery CDN fallback to the local copy (a file, not inline: #154) */ ?>
-    <script src="/assets/js/cuercode-fallback-jquery.js"></script>
+    <script src="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/js/cuercode-fallback-jquery.js'), ENT_QUOTES, 'UTF-8'); ?>"></script>
 
     <?php /* ====================================================================
          📦 JavaScript: Bootstrap 5.3 Bundle (CDN with local fallback)
@@ -173,22 +178,22 @@ if (function_exists('isDebugMode')) {
             integrity="sha384-YvpcrYf0tY3lHB60NNkmXc5s9fDVZLESaAA55NDzOxhy9GkcIdslK1eN7N6jIeHz"
             crossorigin="anonymous"></script>
     <?php /* 🔄 Bootstrap JS CDN fallback to the local copy */ ?>
-    <script src="/assets/js/cuercode-fallback-bootstrap.js"></script>
+    <script src="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/js/cuercode-fallback-bootstrap.js'), ENT_QUOTES, 'UTF-8'); ?>"></script>
 
     <?php /* ====================================================================
          📦 JavaScript: CueRCode Common Utilities
          ==================================================================== */ ?>
-    <script src="/assets/js/cuercode-common.js"></script>
+    <script src="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/js/cuercode-common.js'), ENT_QUOTES, 'UTF-8'); ?>"></script>
 
     <?php /* 📦 Additional page-specific JavaScript */ ?>
     <?php foreach ($pageJS as $jsFile) { ?>
-    <script src="<?php echo htmlspecialchars($jsFile, ENT_QUOTES, 'UTF-8'); ?>"></script>
+    <script src="<?php echo htmlspecialchars(cuercodeAssetUrl((string) $jsFile), ENT_QUOTES, 'UTF-8'); ?>"></script>
     <?php } ?>
 
     <?php /* ====================================================================
          🌙 Dark/light button and 📱 service worker registration
          ==================================================================== */ ?>
-    <script src="/assets/js/cuercode-page.js"></script>
+    <script src="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/js/cuercode-page.js'), ENT_QUOTES, 'UTF-8'); ?>"></script>
 
     <?php if ($isDebug) { ?>
     <?php /* ====================================================================

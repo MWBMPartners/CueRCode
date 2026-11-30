@@ -99,7 +99,12 @@ assertFalse(str_contains($nsPage, 'id="frame-label-group" style="display: none;"
 // ==============================================================================
 // 3. The head script marks pages with scripts; the stylesheet does the rest
 // ==============================================================================
-assertContains("document.documentElement.classList.add('cuercode-js');", $nsHead, '#198: the head script marks the page "cuercode-js"');
+// 🏷️ #206 M1: the mark moved from the head script into the header itself
+//    (an old cached head script could leave it off a new page).
+requireFn('fn_assets.php');
+assertEquals("document.documentElement.classList.add('cuercode-js');", CUERCODE_SCRIPT_MARK_JS, '#198: the "scripts run" script marks the page "cuercode-js"');
+assertContains('<script><?php echo CUERCODE_SCRIPT_MARK_JS; ?></script>', (string) file_get_contents(dirname(__DIR__) . '/web/CueRCode.net/_includes/header.php'), '#206 M1: the header writes the mark inline, before the head script');
+assertFalse(str_contains($nsHead, "classList.add('cuercode-js')"), '#206 M1: the head script no longer sets the mark (so a cached copy cannot be relied on)');
 assertContains('html:not(.cuercode-js) .cuercode-needs-js', $nsCss, '#198: without the mark, script-only controls are hidden');
 assertContains('html:not(.cuercode-js) #customize-tab-content > .tab-pane', $nsCss, '#198: ...and every tab\'s options are shown');
 assertContains('html.cuercode-js .cuercode-js-starts-hidden', $nsCss, '#198: the frame label and colour start hidden only when the script runs');

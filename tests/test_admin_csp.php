@@ -31,13 +31,18 @@ $acWeb  = $acSite . 'public_html' . DIRECTORY_SEPARATOR;
 $acHtaccess = (string) file_get_contents($acWeb . 'admin' . DIRECTORY_SEPARATOR . '.htaccess');
 preg_match('/Header always set Content-Security-Policy "([^"]+)"/', $acHtaccess, $acPolicy);
 preg_match("/script-src ([^;]+);/", $acPolicy[1] ?? '', $acScripts);
-$acAllowedScripts = "'self' https://cdn.jsdelivr.net/npm/jquery@3.7.1/ https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/";
-assertEquals($acAllowedScripts, $acScripts[1] ?? '', '#154 and fourth-round review Low 2: admin scripts come only from this site and the pinned jQuery and Bootstrap folders on jsDelivr (no inline, no eval, not any jsDelivr file)');
+// 🏷️ #206 M1: one inline script is allowed, the "scripts run" mark, named by
+//    its fingerprint (never 'unsafe-inline').
+requireFn('fn_assets.php');
+$acMarkSource     = cuercodeScriptMarkCspSource();
+$acAllowedScripts = "'self' " . $acMarkSource . " https://cdn.jsdelivr.net/npm/jquery@3.7.1/ https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/";
+assertEquals($acAllowedScripts, $acScripts[1] ?? '', '#154, #206 M1 and fourth-round review Low 2: admin scripts come only from this site, the "scripts run" mark by its fingerprint and the pinned jQuery and Bootstrap folders on jsDelivr (no other inline, no eval, not any jsDelivr file)');
 assertContains(
-    "header(\"Content-Security-Policy: frame-ancestors 'none'; script-src " . $acAllowedScripts . "\");",
+    "header(\"Content-Security-Policy: frame-ancestors 'none'; script-src 'self' \" . cuercodeScriptMarkCspSource() . \" https://cdn.jsdelivr.net/npm/jquery@3.7.1/ https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/\");",
     (string) file_get_contents($acSite . '_functions' . DIRECTORY_SEPARATOR . 'fn_admin.php'),
     '#154 and Low 2: the PHP admin headers send the same script rule, in case a host ignores .htaccess'
 );
+assertFalse(str_contains($acScripts[1] ?? '', "'unsafe-inline'"), "#206 M1: the admin policy still has no 'unsafe-inline'");
 
 // 🔐 Low 2: every outside script the shared parts load is inside an allowed
 //    folder (or the admin pages would break) and has an integrity hash (so a
@@ -72,6 +77,9 @@ $acFaults = static function (string $source): array {
         }
     }
     $found = [];
+    // 🏷️ #206 M1: the "scripts run" mark, exactly as the header writes it,
+    //    is the one inline script the admin policy allows (by fingerprint).
+    $code = str_replace('<script><?php echo CUERCODE_SCRIPT_MARK_JS; ?></script>', '', $code);
     if (preg_match_all('/<script\b(?![^>]*\bsrc\s*=)(?![^>]*type\s*=\s*["\']application\/(?:ld\+)?json)[^>]*>/i', $code, $m) > 0) {
         $found[] = count($m[0]) . ' inline <script>';
     }
@@ -117,7 +125,14 @@ foreach ($acFiles as $acFile) {
     assertEquals([], $acFaults((string) file_get_contents($acFile)), '#154: no inline script in ' . str_replace($acSite, '', $acFile));
 }
 
-// 📦 The moved scripts exist, are loaded, and are kept for offline use.
+// 🏷️ #206 M1: the header writes the mark exactly once, and only that text.
+$acHeaderSource = (string) file_get_contents($acSite . '_includes' . DIRECTORY_SEPARATOR . 'header.php');
+assertEquals(1, substr_count($acHeaderSource, '<script><?php echo CUERCODE_SCRIPT_MARK_JS; ?></script>'), '#206 M1: the header writes the "scripts run" mark once, from the constant whose fingerprint the policy names');
+assertEquals(['1 inline <script>'], $acFaults('<script><?php echo CUERCODE_SCRIPT_MARK_JS . "x"; ?></script>'), '#206 M1: anything added to the mark is an inline script again');
+
+// 📦 The moved scripts exist and are loaded (each by its versioned address:
+//    cuercodeAssetUrl(), #206 M1). They are no longer precached by the
+//    offline worker: pages name them with a version the worker cannot know.
 $acShared = (string) file_get_contents($acSite . '_includes' . DIRECTORY_SEPARATOR . 'header.php')
     . (string) file_get_contents($acSite . '_includes' . DIRECTORY_SEPARATOR . 'footer.php');
 $acWorker = (string) file_get_contents($acWeb . 'sw.js');
@@ -128,5 +143,5 @@ foreach (['cuercode-head.js', 'cuercode-fallback-jquery.js', 'cuercode-fallback-
         $acWhere = (string) file_get_contents($acWeb . 'error' . DIRECTORY_SEPARATOR . '404.php');
     }
     assertContains('/assets/js/' . $acScript, $acWhere, '#154: ' . $acScript . ' is loaded by the page that needs it');
-    assertContains("'/assets/js/" . $acScript . "'", $acWorker, '#154: ' . $acScript . ' is precached by the service worker');
+    assertFalse(str_contains($acWorker, "'/assets/js/" . $acScript . "'"), '#206 M1: ' . $acScript . ' is not precached unversioned by the offline worker');
 }

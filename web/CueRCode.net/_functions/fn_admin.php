@@ -1833,7 +1833,12 @@ function adminSendSecurityHeaders(): void
     //    jsDelivr serves ANY public package or GitHub file, so allowing the
     //    whole host would let an injected <script src> run anyone's code. A
     //    path ending in "/" allows only files inside that folder.
-    header("Content-Security-Policy: frame-ancestors 'none'; script-src 'self' https://cdn.jsdelivr.net/npm/jquery@3.7.1/ https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/");
+    //    #206 M1: plus the one inline "scripts run" mark the shared header
+    //    writes, by its fingerprint (the same one admin/.htaccess names).
+    if (!function_exists('cuercodeScriptMarkCspSource')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_assets.php';
+    }
+    header("Content-Security-Policy: frame-ancestors 'none'; script-src 'self' " . cuercodeScriptMarkCspSource() . " https://cdn.jsdelivr.net/npm/jquery@3.7.1/ https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/");
 }
 
 /**

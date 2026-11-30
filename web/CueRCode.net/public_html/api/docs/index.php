@@ -155,7 +155,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
           href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.33.0/swagger-ui.css"
           integrity="sha384-Ov4/wv3j2bmct8cDc5X4ngJZohVPzEmc6uDPH8WeljUxO5vtoykvMEfbu9Vh6RaW"
           crossorigin="anonymous"
-          onerror="this.onerror=null;this.removeAttribute('integrity');this.href='/assets/vendor/swagger-ui/swagger-ui.css';">
+          onerror="this.onerror=null;this.removeAttribute('integrity');this.href='<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/vendor/swagger-ui/swagger-ui.css'), ENT_QUOTES, 'UTF-8'); ?>';">
 
     <?php /* 🎨 Custom overrides for Swagger UI to match CueRCode theme */ ?>
     <style>
@@ -266,7 +266,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
     <script>
         <?php /* 🔄 Swagger UI bundle CDN fallback to local vendored copy */ ?>
         if (typeof SwaggerUIBundle === 'undefined') {
-            document.write('<script src="/assets/vendor/swagger-ui/swagger-ui-bundle.js"><\/script>');
+            document.write('<script src="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/vendor/swagger-ui/swagger-ui-bundle.js'), ENT_QUOTES, 'UTF-8'); ?>"><\/script>');
         }
     </script>
     <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.33.0/swagger-ui-standalone-preset.js"
@@ -275,7 +275,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
     <script>
         <?php /* 🔄 Swagger UI standalone preset CDN fallback to local vendored copy */ ?>
         if (typeof SwaggerUIStandalonePreset === 'undefined') {
-            document.write('<script src="/assets/vendor/swagger-ui/swagger-ui-standalone-preset.js"><\/script>');
+            document.write('<script src="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/vendor/swagger-ui/swagger-ui-standalone-preset.js'), ENT_QUOTES, 'UTF-8'); ?>"><\/script>');
         }
     </script>
 

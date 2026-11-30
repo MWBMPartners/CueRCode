@@ -198,6 +198,9 @@ $functionFiles = [
     // 🔀 #151: cuercodeClampInt() and other version helpers. No dependencies, so it
     //    loads early; the files that use it also require_once it themselves.
     'fn_compat.php',
+    // 🏷️ #206 M1: cuercodeAssetUrl() (versioned addresses for the site's own
+    //    scripts and styles) and the inline "scripts run" mark. No dependencies.
+    'fn_assets.php',
     // 📧 Fourth-round review, Medium 1: emailExactMatchSql(), the one rule for
     //    finding an email address in the database exactly. No dependencies;
     //    the files that use it also require_once it themselves.
