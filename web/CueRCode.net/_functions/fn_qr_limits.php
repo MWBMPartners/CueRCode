@@ -115,8 +115,11 @@ function qrPictureCapNote(string $format, int $cap): string
         $name = 'JPEG';
     }
 
-    return $name . ' pictures are made at most ' . number_format($cap) . ' pixels wide, so this one is ' . number_format($cap)
-        . ' pixels. For a bigger print, choose SVG or PDF: they can be up to ' . number_format(CUERCODE_PICTURE_MAX_SIZE_MAX)
+    // 🗣️ Round twenty, Info (#208): never "this one is 3,000 pixels" - a
+    //    frame and its label are added around the code (3,048 x 3,088 with a
+    //    bottom label), and a short code may be drawn smaller than the cap.
+    return $name . ' pictures are made at most ' . number_format($cap) . ' pixels wide, so the code in this one was drawn no larger than that'
+        . ' (a frame and its label are added around it). For a bigger print, choose SVG or PDF: they can be up to ' . number_format(CUERCODE_PICTURE_MAX_SIZE_MAX)
         . ' pixels and stay sharp at any size.';
 }
 

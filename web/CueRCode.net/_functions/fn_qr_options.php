@@ -287,9 +287,15 @@ function buildQROptions(array $customization): QROptions
     //    from the code's REAL number of modules, so the picture is never
     //    larger than the size asked for (it may be a little smaller, as the
     //    modules must be whole pixels). The estimate stays as the fallback.
+    //    Round twenty, M2 (#208): rounding DOWN drew small codes up to 49%
+    //    smaller than asked (a 362-character vCard asked for at 200 pixels
+    //    came out 105), and some no longer read. The scale is now the NEAREST
+    //    whole number (qrScaleForSize()), and rounded down only where the
+    //    nearest would pass the most this format may be drawn at (decision
+    //    0070's cap), so the memory promise of #207 still holds.
     $realModulesPerSide = qrRealModulesPerSide($payload, $eccLevel, $qrVersion, $addQuietzone);
     if ($realModulesPerSide > 0) {
-        $scale = cuercodeClampInt(intdiv($targetSize, $realModulesPerSide), 1, 50);
+        $scale = qrScaleForSize($targetSize, $realModulesPerSide, qrDrawingCeiling($format));
     }
 
     // ==================================================================
@@ -670,6 +676,54 @@ function rgbToHex(int $r, int $g, int $b): string
 // ==============================================================================
 // 📐 qrRealModulesPerSide() - the code's real width in modules (#207)
 // ==============================================================================
+
+/**
+ * 📐 Pixels per module for a code of $modules modules a side asked for at
+ *    $targetSize pixels (round twenty, M2, #208): the NEAREST whole number,
+ *    so the picture is as close to the size asked for as whole pixels allow
+ *    (at most half a module bigger or smaller); rounded down only when the
+ *    nearest would make the picture larger than $ceiling (the most this
+ *    format may be drawn at, decision 0070). At least 1, at most 50. PURE.
+ *
+ * @param int $targetSize Pixels asked for (already within the cap)
+ * @param int $modules    Modules a side, quiet zone included (> 0)
+ * @param int $ceiling    The largest side allowed for this format
+ * @return int
+ */
+function qrScaleForSize(int $targetSize, int $modules, int $ceiling): int
+{
+    if ($modules <= 0) {
+        return 1;
+    }
+
+    $scale = (int) round($targetSize / $modules);
+    if ($scale * $modules > $ceiling) {
+        $scale = intdiv($ceiling, $modules);
+    }
+
+    return cuercodeClampInt($scale, 1, 50);
+}
+
+/**
+ * 📏 The largest side a code may be drawn at in this format (decision 0070):
+ *    the picture-format cap (qrPictureMaxSize(), 3,000 by default) for PNG,
+ *    JPEG, GIF and WebP, and 4,000 for SVG and PDF. PURE apart from reading
+ *    the cap setting.
+ *
+ * @param string $format
+ * @return int
+ */
+function qrDrawingCeiling(string $format): int
+{
+    if (!function_exists('qrFormatIsPicture')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_limits.php';
+    }
+    if (qrFormatIsPicture($format)) {
+        return qrPictureMaxSize();
+    }
+
+    return CUERCODE_PICTURE_MAX_SIZE_MAX;
+}
 
 /**
  * 📐 How many modules wide the code for this payload really is, quiet zone

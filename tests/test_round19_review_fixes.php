@@ -73,14 +73,25 @@ assertContains('room for one logo or picture of up to 2 MB', apiRequestTooLargeM
 
 // 🔀 The router uses it for exactly the routes that take a picture.
 $r19Router = (string) file_get_contents($r19Public . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'index.php');
+// 🧾 Round twenty, M1: the route table itself is LOADED (a text search
+//    found 'carriesPicture' where the router never reads it, inside the
+//    PATCH route's requiredScope list). Only the route-level key counts.
+$r19RoutesStart = (int) strpos($r19Router, '$routes = [');
+$r19RoutesText  = substr($r19Router, $r19RoutesStart + strlen('$routes = '), (int) strpos($r19Router, "\n];", $r19RoutesStart) - $r19RoutesStart - strlen('$routes = ') + 2);
+$r19Routes = eval('return ' . $r19RoutesText . ';');
 $r19PictureRoutes = [];
-if (preg_match_all("/'pattern'\\s*=>\\s*'([^']+)',(?:(?!'pattern').)*?'carriesPicture'\\s*=>\\s*true/s", $r19Router, $r19Found) > 0) {
-    $r19PictureRoutes = $r19Found[1];
+foreach ((array) $r19Routes as $r19Route) {
+    if (isset($r19Route['carriesPicture']) && $r19Route['carriesPicture'] === true) {
+        $r19PictureRoutes[] = (string) $r19Route['pattern'];
+    }
+    if (isset($r19Route['requiredScope']) && is_array($r19Route['requiredScope'])) {
+        assertFalse(array_key_exists('carriesPicture', $r19Route['requiredScope']), 'round twenty M1: "carriesPicture" is never inside a requiredScope list (' . (string) $r19Route['pattern'] . ')');
+    }
 }
 sort($r19PictureRoutes);
 assertEquals(['account/profile', 'bulk-generate', 'generate', 'preview', 'qrcodes/{uuid}'], $r19PictureRoutes, 'M1: the routes that take a logo or profile picture are marked (and only those)');
 assertContains('$maxBodyBytes        = apiRequestBodyLimit($configuredBodyBytes, $routeCarriesPicture);', $r19Router, 'M1: the router works its limit out from the logo limit');
-assertTrue(strpos($r19Router, "(int) \$_SERVER['CONTENT_LENGTH'] > \$maxBodyBytes") < strpos($r19Router, "\$rawInput = file_get_contents('php://input');"), 'M1: a body the sender says is too large is refused before it is read into memory');
+assertTrue(strpos($r19Router, "(int) \$_SERVER['CONTENT_LENGTH'] > \$maxBodyBytes") < strpos($r19Router, "\$rawInput = file_get_contents('php://input', false, null, 0, \$maxBodyBytes + 1);"), 'M1: a body the sender says is too large is refused before it is read into memory (and, round twenty L5, at most one byte past the limit is ever read)');
 assertContains('apiRequestBodyHasTooManyParts($rawInput, $ordinaryBodyBytes)', $r19Router, 'M1: a large body of tiny pieces is refused');
 assertContains("unset(\$rawInput);", $r19Router, 'M1: the text is let go once decoded');
 assertContains('handleBulkGenerate($auth, $requestBody);', $r19Router, 'M1: bulk generation is given the decoded body (not read and decoded a second time)');

@@ -318,7 +318,12 @@ function rejectOversizedBase64Logo(array $customization): ?string
         //    request has room for slightly more than the limit, and such a
         //    logo used to be left out of the code without a word.)
         //    Checked on the text's length first, so nothing is decoded.
-        $decodedLength = intdiv(strlen($match[1]) * 3, 4) - substr_count(substr($match[1], -2), '=');
+        //    Round twenty, Info: base64 wrapped onto lines (spaces and line
+        //    breaks, which the decoder skips) is counted WITHOUT them, so a
+        //    picture just under the limit is no longer refused early.
+        $base64Text    = rtrim($match[1]);
+        $spacing       = strlen($base64Text) - strlen((string) preg_replace('/[\s]+/', '', $base64Text));
+        $decodedLength = intdiv((strlen($base64Text) - $spacing) * 3, 4) - substr_count(substr($base64Text, -2), '=');
         if ($decodedLength > CUERCODE_LOGO_MAX_DECODED_BYTES) {
             return qrLogoTooManyBytesMessage($decodedLength);
         }
@@ -492,6 +497,13 @@ function rejectUnreadableBase64Logo(array $customization): ?string
             continue;
         }
         if (preg_match('/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/s', $customization[$field], $match) !== 1) {
+            // 🗣️ Round twenty, L1 (#208): any OTHER data address (another
+            //    kind of file, extra parts such as ";charset=", or not in
+            //    base64) used to be dropped without a word, giving a code
+            //    with no logo. Only "data:image/...;base64,..." can be drawn.
+            if (stripos(ltrim($customization[$field]), 'data:') === 0) {
+                return 'The logo was not sent as a picture file the site can use. Send it as "data:image/<kind>;base64,<the picture>", with nothing else in between (the website does this for you).';
+            }
             continue;
         }
         $bytes = base64_decode($match[2], true);
@@ -504,12 +516,74 @@ function rejectUnreadableBase64Logo(array $customization): ?string
         if ($kind === 'image/svg+xml' && strtolower($match[1]) !== 'svg+xml') {
             $kind = null;
         }
+        // 🖼️ Round twenty, M3 (#208): a good header is not enough - a
+        //    damaged picture behind it drew a code with an empty square and
+        //    no word. A picture is now really opened, as the drawing will
+        //    open it, when that fits in memory (the pixel limit keeps it
+        //    within about 16 MB; a larger kept logo is left to the drawing's
+        //    own memory-aware path, #208 L2).
+        if ($kind !== null && $kind !== 'image/svg+xml' && is_string($bytes) && !qrLogoOpensAsPicture($bytes)) {
+            $kind = null;
+        }
         if ($kind === null) {
             return 'The logo could not be read as a PNG, JPEG, GIF, WebP or SVG picture. It may be damaged, or another kind of file with a picture\'s name. Open it in a picture program, save it again, and try again.';
         }
     }
 
     return null;
+}
+
+/**
+ * 🖼️ Does this picture (PNG, JPEG, GIF or WebP) really open, as the drawing
+ *    will open it (round twenty, M3, #208)? True also when it is too large
+ *    to try within the memory left (then the drawing's own checks decide).
+ *    The opened copy is released at once.
+ *
+ * @param string $bytes The picture file's bytes
+ * @return bool
+ */
+function qrLogoOpensAsPicture(string $bytes): bool
+{
+    // ♻️ Round twenty, L4: bulk generation sends one shared logo with every
+    //    item; it is opened once a request, not once an item.
+    static $answers = [];
+    $fingerprint = hash('sha256', $bytes);
+    if (isset($answers[$fingerprint])) {
+        return $answers[$fingerprint];
+    }
+    $answers[$fingerprint] = qrLogoOpensAsPictureNow($bytes);
+
+    return $answers[$fingerprint];
+}
+
+/**
+ * 🖼️ qrLogoOpensAsPicture()'s work, without the memory of earlier answers.
+ *
+ * @param string $bytes
+ * @return bool
+ */
+function qrLogoOpensAsPictureNow(string $bytes): bool
+{
+    $info = @getimagesizefromstring($bytes);
+    if (!is_array($info) || (int) $info[0] <= 0 || (int) $info[1] <= 0) {
+        return false;
+    }
+    $side = qrLogoMaxSide();
+    if ((int) $info[0] > $side || (int) $info[1] > $side || !qrMemoryRoomFor((int) $info[0] * (int) $info[1] * 5 + 8388608)) {
+        return true;
+    }
+
+    try {
+        $opened = @imagecreatefromstring($bytes);
+    } catch (\Throwable $e) {
+        return false;
+    }
+    if (!($opened instanceof \GdImage)) {
+        return false;
+    }
+    unset($opened);
+
+    return true;
 }
 
 /**

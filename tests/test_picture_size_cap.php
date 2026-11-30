@@ -107,7 +107,7 @@ if (is_array($pcField)) {
 // ==============================================================================
 $pcCapped = qrCapPictureSize(['format' => 'png', 'size' => 4000], 3000);
 assertEquals(3000, $pcCapped['customization']['size'], 'decision 0070: a 4000-pixel PNG is drawn at 3000');
-assertEquals('PNG pictures are made at most 3,000 pixels wide, so this one is 3,000 pixels. For a bigger print, choose SVG or PDF: they can be up to 4,000 pixels and stay sharp at any size.', $pcCapped['note'], 'decision 0070: ...with a plain note suggesting SVG or PDF');
+assertEquals('PNG pictures are made at most 3,000 pixels wide, so the code in this one was drawn no larger than that (a frame and its label are added around it). For a bigger print, choose SVG or PDF: they can be up to 4,000 pixels and stay sharp at any size.', $pcCapped['note'], 'decision 0070: ...with a plain note suggesting SVG or PDF (round twenty Info: true with a frame too)');
 assertContains('JPEG pictures are made at most', (string) qrCapPictureSize(['format' => 'jpg', 'size' => 3500], 3000)['note'], '...naming the format (JPG said as JPEG)');
 foreach (['gif', 'webp', 'jpeg'] as $pcFormat) {
     assertEquals(3000, qrCapPictureSize(['format' => $pcFormat, 'size' => 4000], 3000)['customization']['size'], 'decision 0070: ' . strtoupper($pcFormat) . ' is capped too');

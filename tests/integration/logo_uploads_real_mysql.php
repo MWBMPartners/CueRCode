@@ -37,6 +37,10 @@
  *      4,000 pixels (with the largest logo and a frame, on 128 MB) answers
  *      200 with a picture no wider than 3,000 and the plain note suggesting
  *      SVG or PDF; an SVG at 4,000 has no note.
+ *   G. Round twenty (#208): M1 PATCH /api/v1/qrcodes/{uuid} with a 1.5 MB
+ *      logo answers 200 (was 413); M3 a PNG with a good header and a damaged
+ *      picture is refused 422 LOGO_NOT_USABLE (was an empty square); L1 other
+ *      data addresses are refused in plain words (were dropped silently).
  *
  * It is NOT run by tests/run.php. tools/ci/run-integration-tests.sh runs it
  * (CI and deploy). By hand (Docker example):
@@ -288,6 +292,30 @@ function luPhotoJpeg(int $luWidth, int $luHeight, int $luTargetBytes, int $luMax
         if (strlen($luBytes) <= $luMaxBytes) {
             $luBest = $luBytes;
             break;
+        }
+    }
+
+    // 📏 Round twenty, L2 (#208): how many bytes GD's JPEG writer makes
+    //    differs between builds (PHP 8.4's image made a smaller file, so the
+    //    set-up check failed there). The file is padded to exactly
+    //    $luTargetBytes with JPEG comment blocks (FF FE, at most 65,533 bytes
+    //    each) just after its start mark: every reader skips them, and the
+    //    size no longer depends on the build.
+    if ($luBest !== '' && strlen($luBest) < $luTargetBytes && $luTargetBytes <= $luMaxBytes) {
+        $luNeed = $luTargetBytes - strlen($luBest);
+        // 🧮 n blocks of 4 bytes each plus their text; under 4 bytes short is left as it is.
+        if ($luNeed >= 4) {
+            $luBlocks  = (int) ceil($luNeed / 65537);
+            $luText    = $luNeed - 4 * $luBlocks;
+            $luPadding = '';
+            for ($luBlock = 0; $luBlock < $luBlocks; $luBlock++) {
+                $luData = intdiv($luText, $luBlocks);
+                if ($luBlock < $luText % $luBlocks) {
+                    $luData++;
+                }
+                $luPadding .= "\xFF\xFE" . pack('n', $luData + 2) . str_repeat('#', $luData);
+            }
+            $luBest = substr($luBest, 0, 2) . $luPadding . substr($luBest, 2);
         }
     }
 
@@ -558,6 +586,36 @@ if (is_array($luCap['json']) && isset($luCap['json']['data']['notes']) && is_arr
 luCheck('F', $luCap['status'] === 200 && $luCapWidth > 2500 && $luCapWidth <= 3100 && str_contains($luCapNotes, 'PNG pictures are made at most 3,000 pixels wide') && str_contains($luCapNotes, 'choose SVG or PDF'), 'a PNG asked for at 4000 with a 2 MB logo and a frame: 200, drawn at the cap (' . $luCapWidth . ' pixels with its frame) with the plain note - status ' . $luCap['status'] . ' ' . substr($luCap['body'], 0, 120));
 $luSvgCap = luHttp('POST', $luBase . '/api/v1/generate', $luJar, [], (string) json_encode(['type' => 'url', 'input' => ['url' => 'https://cuercode.net/svg'], 'customization' => ['format' => 'svg', 'size' => 4000]]), $luApiHeaders);
 luCheck('F', $luSvgCap['status'] === 200 && !isset($luSvgCap['json']['data']['notes']), 'an SVG asked for at 4000 is made with no note - status ' . $luSvgCap['status']);
+
+// ==============================================================================
+// G. Round twenty (#208): PATCH with a large logo, damaged pictures, other data addresses
+// ==============================================================================
+echo PHP_EOL . 'G. Round twenty: a saved code redrawn with a large logo; pictures that do not open; other data addresses' . PHP_EOL;
+// 💾 M1: Logo member saves a code, then redraws it with a 1.5 MB logo.
+$luSaved = luHttp('POST', $luBase . '/api/v1/generate', $luMemberJar, [], luRequest(null), ['X-CSRF-Token: ' . $luMemberToken]);
+$luSavedUuid = '';
+if (is_array($luSaved['json']) && isset($luSaved['json']['data']['uuid'])) {
+    $luSavedUuid = (string) $luSaved['json']['data']['uuid'];
+}
+$luClaim = luHttp('POST', $luBase . '/api/v1/save', $luMemberJar, [], (string) json_encode(['uuid' => $luSavedUuid]), ['X-CSRF-Token: ' . $luMemberToken]);
+$luLogo15 = luPhotoJpeg(1600, 1600, 1500000, 1600000);
+$luPatchBody = (string) json_encode(['customization' => ['format' => 'png', 'size' => 600, 'logo' => 'upload', 'logo_data' => 'data:image/jpeg;base64,' . base64_encode($luLogo15), 'logo_mime' => 'image/jpeg']]);
+$luPatch = luHttp('PATCH', $luBase . '/api/v1/qrcodes/' . $luSavedUuid, $luMemberJar, [], $luPatchBody, ['X-CSRF-Token: ' . $luMemberToken]);
+luCheck('G', $luSavedUuid !== '' && strlen($luPatchBody) > 1900000 && $luPatch['status'] === 200, 'M1: PATCH /api/v1/qrcodes/{uuid} with a ' . number_format(strlen($luLogo15)) . '-byte logo (a ' . number_format(strlen($luPatchBody)) . '-byte request): 200 (was 413) - status ' . $luPatch['status'] . ' ' . substr($luPatch['body'], 0, 160));
+
+// 🖼️ M3: a PNG with a good header and a damaged body is refused, not drawn as an empty square.
+$luGoodPng = luNoisePng(20000);
+$luBroken = substr($luGoodPng, 0, 64) . str_repeat("\x00", strlen($luGoodPng) - 64);
+$luBrokenAnswer = luHttp('POST', $luBase . '/api/v1/preview', $luJar, [], luRequest('data:image/png;base64,' . base64_encode($luBroken)), $luApiHeaders);
+luCheck('G', $luBrokenAnswer['status'] === 422 && ($luBrokenAnswer['json']['error_code'] ?? '') === 'LOGO_NOT_USABLE', 'M3: a PNG whose header is fine but whose picture is damaged: 422 LOGO_NOT_USABLE (was 200 with an empty square) - status ' . $luBrokenAnswer['status']);
+$luGoodAnswer = luHttp('POST', $luBase . '/api/v1/preview', $luJar, [], luRequest('data:image/png;base64,' . base64_encode($luGoodPng)), $luApiHeaders);
+luCheck('G', $luGoodAnswer['status'] === 200, 'M3: the same picture undamaged is drawn - status ' . $luGoodAnswer['status']);
+
+// 🗣️ L1: another kind of data address is refused in plain words, not dropped.
+foreach (['data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22/%3E', 'data:image/png;charset=utf-8;base64,' . base64_encode($luGoodPng), 'data:text/plain;base64,SGVsbG8='] as $luOther) {
+    $luOtherAnswer = luHttp('POST', $luBase . '/api/v1/preview', $luJar, [], luRequest($luOther), $luApiHeaders);
+    luCheck('G', $luOtherAnswer['status'] === 422 && ($luOtherAnswer['json']['error_code'] ?? '') === 'LOGO_NOT_USABLE' && str_contains((string) ($luOtherAnswer['json']['message'] ?? ''), 'data:image/<kind>;base64'), 'L1: ' . substr($luOther, 0, 36) . '...: 422 in plain words (was a code with no logo) - status ' . $luOtherAnswer['status']);
+}
 
 // ==============================================================================
 // 🧹 Clean up and report

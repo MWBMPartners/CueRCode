@@ -506,10 +506,13 @@ $routes = [
             'GET'    => 'qrcodes:read',
             'PATCH'  => 'qrcodes:write',
             'DELETE' => 'qrcodes:write',
-            // 🖼️ #208 M1: takes an uploaded logo or picture, so its request
+        ],
+        // 🖼️ #208 M1: takes an uploaded logo or picture, so its request
         //    limit has room for the largest one (apiRequestBodyLimit()).
+        //    Round twenty, M1: this used to sit INSIDE requiredScope above,
+        //    where the router never read it, so a PATCH with a large logo
+        //    still answered 413.
         'carriesPicture'  => true,
-    ],
     ],
 
     // ==========================================================================
@@ -1041,7 +1044,11 @@ if (in_array($httpMethod, $bodyMethods, true)) {
         errorResponse(apiRequestTooLargeMessage($maxBodyBytes, $routeCarriesPicture), 413, 'PAYLOAD_TOO_LARGE');
     }
 
-    $rawInput = file_get_contents('php://input');
+    // 🔐 Round twenty, L5 (#208): with no size declared (or a wrong one)
+    //    the body used to be read in full before its length was checked. At
+    //    most one byte more than the limit is read now: enough to know it is
+    //    too large, never the whole of a huge body.
+    $rawInput = file_get_contents('php://input', false, null, 0, $maxBodyBytes + 1);
 
     if ($rawInput === false) {
         $rawInput = '';

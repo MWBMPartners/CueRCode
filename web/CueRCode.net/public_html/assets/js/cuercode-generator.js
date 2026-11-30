@@ -1188,6 +1188,13 @@
             file = null;
         }
 
+        /* 🎫 #208 L1, round twenty L3: EVERY change of the file box is a new
+           choice - also a cancelled dialog (no file) or a file of the wrong
+           kind - so an earlier picture still being made smaller is dropped
+           when it finishes, instead of appearing after the visitor moved on. */
+        logoChoiceNumber += 1;
+        var thisChoice = logoChoiceNumber;
+
         /* 📌 No file selected - do nothing */
         if (!file) {
             return;
@@ -1220,10 +1227,6 @@
         } else {
             maxSide = 2000;
         }
-
-        /* 🎫 #208 L1: this upload's place in the order of logo choices. */
-        logoChoiceNumber += 1;
-        var thisChoice = logoChoiceNumber;
 
         window.CueRCodeLogoShrink.prepare(file, { maxSide: maxSide, maxBytes: maxSize }, function (answer) {
             /* 🎫 #208 L1: another logo was chosen while this one was being

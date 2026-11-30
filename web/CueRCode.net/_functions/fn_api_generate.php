@@ -1550,6 +1550,12 @@ function buildCustomizationFromRequest(array $raw): array
         ) {
             $logoData = $logoDataCandidate;
             $customization['logo_data'] = $logoDataCandidate;
+        } elseif (stripos($logoDataCandidate, 'data:') === 0) {
+            // 🗣️ Round twenty, L1 (#208): any other data address is kept
+            //    (never drawn: it is not made the logo) only so that
+            //    qrUploadedLogoRefusal() refuses it in plain words - it used
+            //    to be dropped here, giving a code with no logo and no word.
+            $customization['logo_data'] = $logoDataCandidate;
         }
     }
 
