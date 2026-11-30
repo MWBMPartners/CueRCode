@@ -1773,6 +1773,11 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     //    A code that was not made at all needs no check, and (decision 0067)
     //    gives back the place it was counted against; one the link service
     //    made, or may have made, stays counted.
+    //    #203 round-eighteen check, Low 2 (c): given back ONLY when its
+    //    waiting check was really closed. If closing it failed (a database
+    //    problem), or the queue job had already checked it, that check is
+    //    still made, or was made, from the shared checks - so the place
+    //    stays counted, as it pays for exactly that check.
     $checkNote = '';
     if ($liveFirst) {
         $place = [];
@@ -1780,8 +1785,9 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
             $place = $reserved['liveFirstPlace'];
         }
         if ($state === 'failed') {
-            dynamicQrCancelLiveFirstCheck((int) $row['redirectID']);
-            linkTrustGiveBackLiveFirstPlace($ownerUserId, $place);
+            if (dynamicQrCancelLiveFirstCheck((int) $row['redirectID'])) {
+                linkTrustGiveBackLiveFirstPlace($ownerUserId, $place);
+            }
         } else {
             $checkNote = linkTrustLiveFirstNote($place, linkCheckSettings());
         }
@@ -1947,8 +1953,9 @@ function dynamicQrCreateOnGo2MyLink(array $row, string $destination, array $safe
  *    request reads already includes it.
  *
  *    Decision 0067 (#203): a code that goes live first is counted against
- *    its owner's daily numbers (linkTrustTakeLiveFirstPlace()); the count is
- *    given back when the row is not saved.
+ *    its owner's daily numbers (linkTrustTakeLiveFirstPlace()), in the same
+ *    transaction as the row and its place in the queue, so a row that is not
+ *    saved is never counted (#203 round-eighteen check, Low 2 b).
  *
  * @param int         $ownerUserId
  * @param string      $destination    Already checked and normalised
@@ -2001,98 +2008,105 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, ?string $def
     // 🚦 #193 L2: wait, or (a trusted member within their "live and
     //    waiting" limit) go live first. Decision 0061: also when it is only
     //    their OWN daily allowance that is used up. Decision 0067 (#203):
-    //    each one that goes live first is COUNTED here, under the lock and
+    //    each one that goes live first is COUNTED below, under the lock and
     //    only once the code is allowed (so a refusal above counts nothing) -
     //    against their own daily checks while they last, then against the
     //    extra go-live-first links a day; past both it waits.
+    //    #203 round-eighteen check, Low 2 (b): the count is made INSIDE the
+    //    transaction that saves the row and its place in the queue, so the
+    //    three are kept together or not at all. A database problem that stops
+    //    the row being saved undoes the count with it (before, it needed a
+    //    separate "give back" that the same problem usually stopped too, so
+    //    the place was lost). Once they are saved the place stays counted,
+    //    even when the row cannot be read back: its live check is queued and
+    //    will be made from the shared checks, which is what the count pays for.
     $waitForCheck = false;
     $liveFirst    = false;
     $place        = null;
-    if ($deferredReason !== null) {
-        $place        = linkTrustTakeLiveFirstPlace($ownerUserId);
-        $liveFirst    = ($place['ok'] === true);
-        $waitForCheck = !$liveFirst;
-    }
+    $queued       = ($deferredReason !== null);
 
-    // ↩️ Decision 0067: a counted place whose code is not saved (a database
-    //    problem, or it could not be read back) is given back.
     $outcome = dynamicQrOutcome(false, ['httpCode' => 500, 'errorCode' => 'CREATE_FAILED', 'message' => 'The dynamic code could not be made. Please try again.']);
-    try {
-        // 💾 The row, "pending", with a short code CueRCode chose (L1). A clash
-        //    with another row's code or UUID (vanishingly rare) draws again.
-        //    (#185: "unlinked" and queued, in one transaction, when it waits.)
-        //    Decision 0054: the chosen style is saved with it (upgrade 0015; before
-        //    it, later pictures use the plain style).
-        if ($styleText !== null) {
-            if (!function_exists('dynamicQrUpgrade0015Ready')) {
-                require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_style.php';
-            }
-            if (!dynamicQrUpgrade0015Ready()) {
-                $styleText = null;
-            }
+
+    // 💾 The row, "pending", with a short code CueRCode chose (L1). A clash
+    //    with another row's code or UUID (vanishingly rare) draws again.
+    //    (#185: "unlinked" and queued, in one transaction, when it waits.)
+    //    Decision 0054: the chosen style is saved with it (upgrade 0015; before
+    //    it, later pictures use the plain style).
+    if ($styleText !== null) {
+        if (!function_exists('dynamicQrUpgrade0015Ready')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_style.php';
         }
-        for ($attempt = 0; $attempt < 3; $attempt++) {
-            $uuid      = dynamicQrNewUuid();
-            $shortCode = go2mylinkGenerateShortCode();
+        if (!dynamicQrUpgrade0015Ready()) {
+            $styleText = null;
+        }
+    }
+    for ($attempt = 0; $attempt < 3; $attempt++) {
+        $uuid      = dynamicQrNewUuid();
+        $shortCode = go2mylinkGenerateShortCode();
+
+        try {
+            if ($queued) {
+                getDB()->begin_transaction();
+                // 🎟️ Decision 0067: counted in this transaction (see above).
+                $place        = linkTrustTakeLiveFirstPlace($ownerUserId);
+                $liveFirst    = ($place['ok'] === true);
+                $waitForCheck = !$liveFirst;
+            }
 
             // 📌 The state word is one of this fixed pair (never from outside).
             $state = 'pending';
             if ($waitForCheck) {
                 $state = 'unlinked';
             }
-            $queued = ($waitForCheck || $liveFirst);
 
-            try {
-                if ($queued) {
-                    getDB()->begin_transaction();
-                }
-                if ($styleText !== null) {
-                    $insert = dbQuery(
-                        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) "
-                        . "VALUES (?, ?, '" . $state . "', ?, ?, 1, ?)",
-                        'ssiss',
-                        [$uuid, $shortCode, $ownerUserId, $destination, $styleText]
-                    );
-                } else {
-                    $insert = dbQuery(
-                        "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
-                        . "VALUES (?, ?, '" . $state . "', ?, ?, 1)",
-                        'ssis',
-                        [$uuid, $shortCode, $ownerUserId, $destination]
-                    );
-                }
-                $newId = (int) $insert->insert_id;
-                $insert->close();
-                if ($queued) {
-                    // ⏳ Waiting (not live), or #193 L2: a trusted member's code
-                    //    that goes live first, counted at once as live and waiting.
-                    linkCheckEnqueue($newId, $destination, 'create', null, $liveFirst, $ownerUserId);
-                    getDB()->commit();
-                }
-            } catch (\Throwable $e) {
-                if ($queued) {
-                    try {
-                        getDB()->rollback();
-                    } catch (\Throwable $rollbackError) {
-                        // 📌 Nothing was committed; the connection ends the transaction anyway.
-                    }
-                }
-                if (dynamicQrIsDuplicateKey($e)) {
-                    continue;
-                }
-                throw $e;
+            if ($styleText !== null) {
+                $insert = dbQuery(
+                    "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) "
+                    . "VALUES (?, ?, '" . $state . "', ?, ?, 1, ?)",
+                    'ssiss',
+                    [$uuid, $shortCode, $ownerUserId, $destination, $styleText]
+                );
+            } else {
+                $insert = dbQuery(
+                    "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
+                    . "VALUES (?, ?, '" . $state . "', ?, ?, 1)",
+                    'ssis',
+                    [$uuid, $shortCode, $ownerUserId, $destination]
+                );
             }
+            $newId = (int) $insert->insert_id;
+            $insert->close();
+            if ($queued) {
+                // ⏳ Waiting (not live), or #193 L2: a trusted member's code
+                //    that goes live first, counted at once as live and waiting.
+                linkCheckEnqueue($newId, $destination, 'create', null, $liveFirst, $ownerUserId);
+                getDB()->commit();
+            }
+        } catch (\Throwable $e) {
+            if ($queued) {
+                try {
+                    getDB()->rollback();
+                } catch (\Throwable $rollbackError) {
+                    // 📌 Nothing was committed; the connection ends the transaction anyway.
+                }
+                // ↩️ Low 2 (b): the go-live-first count was undone with the
+                //    row, so nothing counted is reported (a clash counts again
+                //    on the next try).
+                $place        = null;
+                $liveFirst    = false;
+                $waitForCheck = false;
+            }
+            if (dynamicQrIsDuplicateKey($e)) {
+                continue;
+            }
+            throw $e;
+        }
 
-            $row = fetchRedirectRowById($newId);
-            if ($row !== null) {
-                $outcome = dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => ''], [], 0, $row);
-            }
-            break;
+        $row = fetchRedirectRowById($newId);
+        if ($row !== null) {
+            $outcome = dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => ''], [], 0, $row);
         }
-    } finally {
-        if ($outcome['ok'] !== true && $place !== null) {
-            linkTrustGiveBackLiveFirstPlace($ownerUserId, $place);
-        }
+        break;
     }
 
     // 📌 For the caller (never sent to anybody): the counted place, and why
@@ -2226,10 +2240,15 @@ function dynamicQrOwnerOf(array $row): ?int
  *    made at all on Go2My.Link, so its waiting check is closed (nothing
  *    went live). Never throws.
  *
+ *    #203 round-eighteen check, Low 2 (c): says whether a waiting check was
+ *    really closed, so the go-live-first place counted for it is given back
+ *    only then (one still waiting, or already made, is paid for by it).
+ *
  * @param int $redirectId
- * @return void
+ * @return bool True when a waiting check was closed; false when none was
+ *              waiting (already checked) or it could not be closed
  */
-function dynamicQrCancelLiveFirstCheck(int $redirectId): void
+function dynamicQrCancelLiveFirstCheck(int $redirectId): bool
 {
     try {
         $stmt = dbQuery(
@@ -2237,12 +2256,16 @@ function dynamicQrCancelLiveFirstCheck(int $redirectId): void
             'i',
             [$redirectId]
         );
+        $closed = ((int) $stmt->affected_rows > 0);
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
-            logError('warning', 'The waiting check of a code that was not made could not be closed (it is checked anyway)', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+            logError('warning', 'The waiting check of a code that was not made could not be closed (it is checked anyway, and its go-live-first place stays counted)', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
         }
+        return false;
     }
+
+    return $closed;
 }
 
 /**

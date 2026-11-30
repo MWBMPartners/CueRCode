@@ -1873,6 +1873,32 @@ $lcRefuseCreate = lcOptions(['go2mylink' => ['transport' => static function (arr
 $lcOut = createDynamicRedirectForOwner($lcPia, 'https://example.com/z5-create-refused', $lcRefuseCreate);
 lcCheck(!$lcOut['ok'] && $lcPiaUsage() === ['checks' => 1, 'extra' => 1], 'a new code the link service refuses (never made) gives its extra place back');
 
+// 🧯 #203 round-eighteen check, Low 2 (c): the same refused code, but the
+//    database refuses to close its waiting check (a forced failure). The
+//    check is still made from the shared checks, so the place stays counted
+//    (it used to be given back while the check still waited).
+getDB()->query("CREATE TRIGGER `lcForcedFailure` BEFORE UPDATE ON `tblLinkCheckQueue` FOR EACH ROW BEGIN IF NEW.`lastReason` = 'not_made' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'forced failure for the integration test'; END IF; END");
+$lcOut = createDynamicRedirectForOwner($lcPia, 'https://example.com/z5-check-not-closed', $lcRefuseCreate);
+getDB()->query('DROP TRIGGER IF EXISTS `lcForcedFailure`');
+$lcStillWaiting = lcRows("SELECT `queueID` FROM `tblLinkCheckQueue` WHERE `destinationURL` = ? AND `status` = 'waiting' AND `wentLive` = 1", 's', ['https://example.com/z5-check-not-closed']);
+lcCheck(!$lcOut['ok'] && count($lcStillWaiting) === 1 && $lcPiaUsage() === ['checks' => 1, 'extra' => 2], 'Low 2 (c): a refused new code whose waiting check could not be closed keeps its extra place counted - the check still waits and will be made (' . json_encode($lcPiaUsage()) . ')');
+foreach ($lcStillWaiting as $lcLeft) {
+    lcExec("UPDATE `tblLinkCheckQueue` SET `status` = 'cancelled', `lastReason` = 'test' WHERE `queueID` = ?", 'i', [(int) $lcLeft['queueID']]);
+}
+lcExec('UPDATE `tblLinkCheckMemberUsage` SET `extraLiveFirst` = 1 WHERE `userID` = ? AND `usageDate` = UTC_DATE()', 'i', [$lcPia]);
+
+// 🧯 Low 2 (b): the new code cannot be saved (its place in the queue is
+//    refused: a forced failure), and the same faulty database would refuse
+//    a separate "give back" too. The count was made in the same transaction
+//    as the code, so it is undone with it (it used to stay counted: lost).
+getDB()->query("CREATE TRIGGER `lcForcedFailure` BEFORE INSERT ON `tblLinkCheckQueue` FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'forced failure for the integration test'");
+getDB()->query("CREATE TRIGGER `lcForcedGiveBack` BEFORE UPDATE ON `tblLinkCheckMemberUsage` FOR EACH ROW BEGIN IF NEW.`extraLiveFirst` < OLD.`extraLiveFirst` OR NEW.`checks` < OLD.`checks` THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'forced failure for the integration test'; END IF; END");
+$lcOut = createDynamicRedirectForOwner($lcPia, 'https://example.com/z5-not-saved', lcOptions());
+getDB()->query('DROP TRIGGER IF EXISTS `lcForcedFailure`');
+getDB()->query('DROP TRIGGER IF EXISTS `lcForcedGiveBack`');
+$lcNotSaved = (int) lcRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `destinationURL` = ?', 's', ['https://example.com/z5-not-saved'])[0]['c'];
+lcCheck(!$lcOut['ok'] && (string) $lcOut['errorCode'] === 'CREATE_FAILED' && $lcNotSaved === 0 && $lcPiaUsage() === ['checks' => 1, 'extra' => 1], 'Low 2 (b): a new code that could not be saved is not counted, even when the database could not have given a place back (' . (string) $lcOut['errorCode'] . ', ' . json_encode($lcPiaUsage()) . ')');
+
 // 📅 Day rollover: a place is given back on the day it was counted.
 if (function_exists('linkTrustTakeLiveFirstPlace')) {
     $lcPlace = linkTrustTakeLiveFirstPlace($lcPia);

@@ -829,9 +829,10 @@ function linkTrustMayGoLiveFirst(int $userId, ?array $settings = null): bool
 /**
  * 🎟️ Decision 0067 (#203): may this trusted member's link, which cannot be
  *    checked now, go live first - and if so, COUNT it. Called ONLY while the
- *    member's per-person lock is held, for a new code or a change that would
- *    put an unchecked address live; never by the queue job (so its retries
- *    never count anything).
+ *    member's per-person lock is held, for a new code (inside the transaction
+ *    that saves it, so a code that is not saved is never counted: #203
+ *    round-eighteen check, Low 2 b) or a change that would put an unchecked
+ *    address live; never by the queue job (so its retries never count anything).
  *
  *    Every link that goes live before its check is a check the shared daily
  *    share pays for later (the queue checks live links first, from the room
@@ -902,14 +903,7 @@ function linkTrustTakeLiveFirstPlace(int $userId, ?array $settings = null): arra
             $extraCounted = ($extra->affected_rows === 1);
             $extra->close();
             if ($extraCounted) {
-                $usedStmt = dbQuery('SELECT `extraLiveFirst` FROM `tblLinkCheckMemberUsage` WHERE `userID` = ? AND `usageDate` = ? LIMIT 1', 'is', [$userId, $today]);
-                $usedRow  = $usedStmt->get_result()->fetch_assoc();
-                $usedStmt->close();
-                $used = (int) $settings['extraLivePerDay'];
-                if (is_array($usedRow)) {
-                    $used = (int) $usedRow['extraLiveFirst'];
-                }
-                return ['ok' => true, 'kind' => 'extra', 'day' => $today, 'reason' => '', 'extraUsed' => $used];
+                return ['ok' => true, 'kind' => 'extra', 'day' => $today, 'reason' => '', 'extraUsed' => linkTrustExtraLiveUsed($userId, $today, $settings)];
             }
         }
     } catch (\Throwable $e) {
@@ -923,6 +917,42 @@ function linkTrustTakeLiveFirstPlace(int $userId, ?array $settings = null): arra
     $place['reason'] = CUERCODE_LINK_TRUST_EXTRA_LIVE_USED;
 
     return $place;
+}
+
+/**
+ * 🔢 #203 round-eighteen check, Low 2 (a): how many of today's extra
+ *    go-live-first links this member has used, read AFTER one has been
+ *    counted - only for the sentence they are told. Never throws: the place
+ *    is already counted, so a read that fails must not turn it into "wait"
+ *    (the place would then be used up with nothing going live, and never
+ *    given back). Unreadable means "all used" (the member is then told none
+ *    are left, never more than there are).
+ *
+ * @param int                  $userId
+ * @param string               $day      The UTC day the place was counted on
+ * @param array<string, mixed> $settings linkCheckSettings()
+ * @return int
+ */
+function linkTrustExtraLiveUsed(int $userId, string $day, array $settings): int
+{
+    $used = (int) $settings['extraLivePerDay'];
+
+    try {
+        $stmt = dbQuery('SELECT `extraLiveFirst` FROM `tblLinkCheckMemberUsage` WHERE `userID` = ? AND `usageDate` = ? LIMIT 1', 'is', [$userId, $day]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'A trusted member\'s extra go-live-first links used today could not be read (the link still goes live; it is counted)', 'userID: ' . $userId . ' | ' . get_class($e));
+        }
+        return $used;
+    }
+
+    if (is_array($row)) {
+        $used = (int) $row['extraLiveFirst'];
+    }
+
+    return $used;
 }
 
 /**

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-eighteen check findings: a trusted member's go-live-first count after a database fault (#203, 2026-11-30)
+
+- **Low 2:** a database problem part-way could lose one of a trusted member's counted go-live-first places (decision 0067), or give one back while its check was still going to be made from everybody's shared checks. (a) Once one of today's extra links is counted, a failure to read back how many are used (only needed for the message) no longer makes the link wait with the place used up; the member is then told none are left. (b) A new code's place is now counted inside the same database transaction as the code and its place in the check queue, so a code that cannot be saved is never counted (before, a separate "give back" was needed, which the same fault usually stopped too); once saved it stays counted, since its check is queued. (c) A new code the link service refuses gives its place back only when its waiting check was really closed; if closing it failed, or the check had already been made, the place stays counted. No database upgrade. Tests: two forced-failure checks in section Z5 of `tests/integration/link_checks_real_mysql.php` (both fail on c557d0d) and new `tests/test_round18_review_fixes.php` (8 checks fail on c557d0d).
+
 ### Added - Large logo pictures are made smaller in the browser (#205, decision 0068, 2026-11-30)
 
 - A PNG, JPEG, GIF or WebP logo wider or taller than the limit is made smaller in the visitor's browser before it is sent, keeping its shape and see-through parts (new `assets/js/cuercode-logo-shrink.js`); the visitor is told what happened. A JPEG stays a JPEG; anything else becomes a PNG (or a WebP copy if a shrunk PNG is still over 2 MB). An animated picture keeps only its first frame, as in every QR code, and the visitor is told. SVG logos are never changed.
