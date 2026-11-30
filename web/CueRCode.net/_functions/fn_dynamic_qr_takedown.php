@@ -1160,6 +1160,14 @@ function dynamicQrApplySuspensionLocked(int $redirectId, #[\SensitiveParameter] 
         return ['outcome' => 'failed', 'reason' => (string) $settings['problem']];
     }
 
+    // 🚨 #212 H1: a takedown's calls (the change and any look-up) are
+    //    "priority": they may use the calls of each minute kept for
+    //    takedowns, which members and the scheduled jobs can never use
+    //    (go2mylinkPaceTake()). Every suspension - by an admin, by abuse
+    //    reports, by the link-safety check or its daily re-check - is sent
+    //    from here, by a web request or by the every-minute job.
+    $go2Options['paceKind'] = 'priority';
+
     $result    = go2mylinkUpdateDestination($shortCode, $target, $go2Options);
     $confirmed = ($result['ok'] === true && $result['data']['destinationUrl'] === $target);
 

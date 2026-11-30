@@ -231,12 +231,31 @@ if (!defined('CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE')) {
     define('CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE', 20);
 }
 
-/** @var string tblSettings keys of the two pacing settings (no seeded rows: the defaults apply until saved). */
+/**
+ * @var int #212 H1: of the calls a minute, how many are kept for takedowns
+ *          and safety switch-offs ONLY, by default ("go2mylink_priority_reserve_per_minute").
+ *          Members, admins and the scheduled jobs may only call while at
+ *          least this many calls of the minute are still free, so a takedown
+ *          always finds room, however busy the minute is.
+ */
+if (!defined('CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_RESERVE')) {
+    define('CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_RESERVE', 5);
+}
+
+/** @var string tblSettings keys of the pacing settings (no seeded rows: the defaults apply until saved). */
 if (!defined('CUERCODE_SETTING_GO2MYLINK_PER_MINUTE')) {
     define('CUERCODE_SETTING_GO2MYLINK_PER_MINUTE', 'go2mylink_calls_per_minute');
 }
 if (!defined('CUERCODE_SETTING_GO2MYLINK_MEMBER_RESERVE')) {
     define('CUERCODE_SETTING_GO2MYLINK_MEMBER_RESERVE', 'go2mylink_member_reserve_per_minute');
+}
+if (!defined('CUERCODE_SETTING_GO2MYLINK_PRIORITY_RESERVE')) {
+    define('CUERCODE_SETTING_GO2MYLINK_PRIORITY_RESERVE', 'go2mylink_priority_reserve_per_minute');
+}
+
+/** @var array<int, string> The three kinds of call the pacing tells apart (#212 H1). */
+if (!defined('CUERCODE_GO2MYLINK_PACE_KINDS')) {
+    define('CUERCODE_GO2MYLINK_PACE_KINDS', ['priority', 'member', 'background']);
 }
 
 /** @var int Seconds to wait when Go2My.Link answers 429 without a usable Retry-After, and the longest wait honoured (one day). */
@@ -1108,20 +1127,74 @@ function go2mylinkSend(#[\SensitiveParameter] array $settings, string $method, s
 //   - in any 60 seconds at most "go2mylink_calls_per_minute" calls (50 by
 //     default), whoever makes them (every cron job and every web request,
 //     on every copy of the site that shares the database);
-//   - the scheduled jobs (command line) only while fewer than (that number
-//     minus "go2mylink_member_reserve_per_minute", 20 by default) were made,
-//     so a member or admin always finds room;
+//   - #212 H1: the last "go2mylink_priority_reserve_per_minute" of them (5
+//     by default) are kept for takedowns and safety switch-offs ONLY
+//     (kind "priority", dynamicQrApplySuspensionLocked()): members, admins
+//     and the jobs can never use them, so a takedown always gets through;
+//   - the scheduled jobs (command line) only while a further
+//     "go2mylink_member_reserve_per_minute" (20 by default) are free, so a
+//     member or admin always finds room;
 //   - after a 429 from Go2My.Link nobody calls until its Retry-After is over.
 // A call held back sends nothing and fails with the reason "paced".
 // ==============================================================================
 
 /**
- * ⚙️ The two pacing numbers, read from the settings and kept within bounds.
- *    PURE apart from reading the settings. The member reserve is always
- *    smaller than the minute's number, so the scheduled jobs keep at least one.
+ * 🧮 The numbers of the minute for each kind of call, from the three
+ *    settings, kept within bounds (#212 H1). PURE.
+ *      - priority (takedowns) may use the whole minute;
+ *      - members and admins all of it except the priority reserve;
+ *      - the scheduled jobs all of that except the member reserve.
+ *    Each reserve is clamped so the kind below it keeps at least one call
+ *    a minute (when the minute has room for that).
+ *
+ * @param int $perMinute       Calls a minute, everyone together (1 or more)
+ * @param int $priorityReserve Calls a minute kept for takedowns only
+ * @param int $memberReserve   Calls a minute the jobs leave for members
+ * @return array{perMinute: int, priorityReserve: int, memberReserve: int, member: int, background: int}
+ */
+function go2mylinkPaceLimits(int $perMinute, int $priorityReserve, int $memberReserve): array
+{
+    $perMinute       = max(1, $perMinute);
+    $priorityReserve = min(max(0, $priorityReserve), max(0, $perMinute - 1));
+    $member          = $perMinute - $priorityReserve;
+    $memberReserve   = min(max(0, $memberReserve), max(0, $member - 1));
+
+    return [
+        'perMinute'       => $perMinute,
+        'priorityReserve' => $priorityReserve,
+        'memberReserve'   => $memberReserve,
+        'member'          => $member,
+        'background'      => $member - $memberReserve,
+    ];
+}
+
+/**
+ * 🔢 One whole-number pacing setting, or its default when it is missing or
+ *    not a usable number. PURE apart from reading the setting.
+ *
+ * @param callable $configGetter
+ * @param string   $key
+ * @param int      $default
+ * @param int      $min
+ * @param int      $max
+ * @return int
+ */
+function go2mylinkPaceNumber(callable $configGetter, string $key, int $default, int $min, int $max): int
+{
+    $raw = trim(humanCheckText($configGetter($key, (string) $default)));
+    if (preg_match('/^[0-9]{1,9}$/D', $raw) === 1 && (int) $raw >= $min && (int) $raw <= $max) {
+        return (int) $raw;
+    }
+
+    return $default;
+}
+
+/**
+ * ⚙️ The pacing numbers, read from the settings and kept within bounds
+ *    (go2mylinkPaceLimits()). PURE apart from reading the settings.
  *
  * @param callable|null $configGetter Stand-in for getConfig() (tests); null = the site's
- * @return array{perMinute: int, memberReserve: int, background: int}
+ * @return array{perMinute: int, priorityReserve: int, memberReserve: int, member: int, background: int}
  */
 function go2mylinkPaceSettings(?callable $configGetter = null): array
 {
@@ -1129,21 +1202,11 @@ function go2mylinkPaceSettings(?callable $configGetter = null): array
         $configGetter = 'humanCheckSiteConfig';
     }
 
-    $perMinute = CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_MINUTE;
-    $raw = trim(humanCheckText($configGetter(CUERCODE_SETTING_GO2MYLINK_PER_MINUTE, (string) CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_MINUTE)));
-    if (preg_match('/^[0-9]{1,4}$/D', $raw) === 1 && (int) $raw >= 1 && (int) $raw <= CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE) {
-        $perMinute = (int) $raw;
-    }
-
-    $reserve = CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE;
-    $raw = trim(humanCheckText($configGetter(CUERCODE_SETTING_GO2MYLINK_MEMBER_RESERVE, (string) CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE)));
-    if (preg_match('/^[0-9]{1,4}$/D', $raw) === 1 && (int) $raw <= CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE) {
-        $reserve = (int) $raw;
-    }
-    // 🧮 The jobs always keep at least one call a minute (when there are two).
-    $reserve = min($reserve, max(0, $perMinute - 1));
-
-    return ['perMinute' => $perMinute, 'memberReserve' => $reserve, 'background' => $perMinute - $reserve];
+    return go2mylinkPaceLimits(
+        go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_PER_MINUTE, CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_MINUTE, 1, CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE),
+        go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_PRIORITY_RESERVE, CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_RESERVE, 0, CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE),
+        go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_MEMBER_RESERVE, CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE, 0, CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE)
+    );
 }
 
 /**
@@ -1165,14 +1228,16 @@ function go2mylinkPaceApplies(#[\SensitiveParameter] array $options): bool
 
 /**
  * 🧭 Whose call it is: 'background' for a scheduled job (the command line),
- *    'member' for a web request (a member, or an admin). A test may say. PURE.
+ *    'member' for a web request (a member, or an admin). A takedown says
+ *    'priority' itself (#212 H1, dynamicQrApplySuspensionLocked()), and a
+ *    test may say any of the three. PURE.
  *
- * @param array<string, mixed> $options 'paceKind' (tests)
+ * @param array<string, mixed> $options 'paceKind' (a takedown, or a test)
  * @return string
  */
 function go2mylinkPaceKind(#[\SensitiveParameter] array $options): string
 {
-    if (isset($options['paceKind']) && in_array($options['paceKind'], ['member', 'background'], true)) {
+    if (isset($options['paceKind']) && in_array($options['paceKind'], CUERCODE_GO2MYLINK_PACE_KINDS, true)) {
         return $options['paceKind'];
     }
     if (PHP_SAPI === 'cli') {
@@ -1187,8 +1252,9 @@ function go2mylinkPaceKind(#[\SensitiveParameter] array $options): string
  *    there is no database or upgrade 0024 is not applied yet: Go2My.Link's
  *    own 429 still protects it then. Never throws.
  *
- * @param string               $kind    'member' or 'background'
- * @param array<string, mixed> $options 'paceSettings' (tests: go2mylinkPaceSettings()'s shape)
+ * @param string               $kind    'priority', 'member' or 'background'
+ * @param array<string, mixed> $options 'paceSettings' (tests: any of perMinute, priorityReserve,
+ *                                      memberReserve; the rest is worked out by go2mylinkPaceLimits())
  * @return array{ok: bool, waitSeconds: int, reason: string} reason: '' | paused | full | busy
  */
 function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options = []): array
@@ -1199,11 +1265,16 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
 
     $limits = go2mylinkPaceSettings();
     if (isset($options['paceSettings']) && is_array($options['paceSettings'])) {
-        $limits = array_merge($limits, $options['paceSettings']);
+        $given  = array_merge($limits, $options['paceSettings']);
+        $limits = go2mylinkPaceLimits((int) $given['perMinute'], (int) $given['priorityReserve'], (int) $given['memberReserve']);
     }
-    $allowed = (int) $limits['perMinute'];
-    if ($kind !== 'member') {
-        $allowed = (int) $limits['background'];
+    // 🚦 #212 H1: a takedown may use the whole minute; a member all but the
+    //    takedowns' reserve; a scheduled job all but both reserves.
+    $allowed = (int) $limits['background'];
+    if ($kind === 'priority') {
+        $allowed = (int) $limits['perMinute'];
+    } elseif ($kind === 'member') {
+        $allowed = (int) $limits['member'];
     }
 
     try {

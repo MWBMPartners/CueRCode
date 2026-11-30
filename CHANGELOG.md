@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-twenty-one check findings: takedowns first, long pauses, and smaller faults (#212, 2026-11-30)
+
+- **H1 - takedowns always get through:** a takedown (a suspended code pointed at the "not available" page, whoever suspended it) now uses calls of each minute that nobody else may use: **Of those, calls a minute kept for takedowns** (new Global Admin setting, 5 of the 50 by default; members may use 45, the scheduled jobs 25). Before, members could use the whole minute and a takedown waited. The every-minute email job sends waiting takedowns **first**, before settling codes and every other step. **Scan totals a member may update an hour** (new setting, 50 by default) limits "Update scan totals", which used to make up to 25 calls a press with no limit per member; past it the member is told in plain words (`SCAN_TOTALS_HOUR_USED`). New upgrade `0026_scan_total_refreshes_per_member` keeps each member's count per hour (rows go after two days, and with the account).
+- Tests: new `tests/test_round21_review_fixes.php` and section F of `tests/integration/dynamic_qr_review_fixes_real_mysql.php` (fail on e2715c4).
+
 ### Fixed - Round-twenty check findings: picture sizes, a saved code's logo, damaged and odd logos (#208, #207, 2026-11-30)
 
 - **M1 - `PATCH /api/v1/qrcodes/{uuid}` really takes a logo now:** its "takes a picture" mark sat inside its list of permissions, where the router never read it, so a 1.5 MB logo still answered 413. It is a route key now; the test LOADS the route table instead of searching its text, and a real PATCH with a 1.5 MB logo answers 200 (section G of `logo_uploads_real_mysql.php`; 413 on 4a08814).

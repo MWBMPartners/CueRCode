@@ -104,6 +104,20 @@ if (!defined('CUERCODE_DYNAMIC_SCAN_REFRESH_BATCH')) {
     define('CUERCODE_DYNAMIC_SCAN_REFRESH_BATCH', 25);
 }
 
+/**
+ * @var int #212 H1: most scan totals one member may ask Go2My.Link for in an
+ *          hour (UTC), until a Global Admin saves another number. Each is
+ *          one call to Go2My.Link, from the calls every member shares.
+ */
+if (!defined('CUERCODE_DYNAMIC_SCAN_TOTALS_PER_HOUR')) {
+    define('CUERCODE_DYNAMIC_SCAN_TOTALS_PER_HOUR', 50);
+}
+
+/** @var string tblSettings key - that limit, set by a Global Admin (#212; no seeded row). */
+if (!defined('CUERCODE_SETTING_SCAN_TOTALS_PER_HOUR')) {
+    define('CUERCODE_SETTING_SCAN_TOTALS_PER_HOUR', 'dynamic_scan_totals_per_hour');
+}
+
 /** @var int Most new pictures of their dynamic codes one member may have drawn in an hour, until a Global Admin saves another (#190 Low 5). */
 if (!defined('CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT')) {
     define('CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT', 30);
@@ -613,19 +627,84 @@ function dynamicQrNoteScanTotal(int $redirectId, int $total, string $since = '')
 }
 
 /**
+ * 🚦 Most scan totals one member may ask for in an hour: the Global Admin
+ *    setting (/admin/settings/, dynamic QR codes), 1 to 10000, or
+ *    CUERCODE_DYNAMIC_SCAN_TOTALS_PER_HOUR until one is saved (#212 H1).
+ *
+ * @return int
+ */
+function dynamicQrScanTotalsHourlyLimit(): int
+{
+    $raw = '';
+    if (function_exists('getConfig')) {
+        $raw = trim((string) getConfig(CUERCODE_SETTING_SCAN_TOTALS_PER_HOUR, ''));
+    }
+    if (preg_match('/^[0-9]{1,5}$/D', $raw) === 1 && (int) $raw >= 1 && (int) $raw <= 10000) {
+        return (int) $raw;
+    }
+
+    return CUERCODE_DYNAMIC_SCAN_TOTALS_PER_HOUR;
+}
+
+/**
+ * 🎫 Take one place in the member's scan totals for this hour (#212 H1):
+ *    ONE statement raises their count only while it is under the limit, so
+ *    two presses at the same moment cannot both pass it. Rows older than two
+ *    days are removed (a few at a time).
+ *
+ * @param int $userId
+ * @param int $limit  dynamicQrScanTotalsHourlyLimit()
+ * @return string 'taken' | 'full' | 'not_counted' (upgrade 0026 not applied) | 'unreadable'
+ */
+function dynamicQrTakeScanTotalPlace(int $userId, int $limit): string
+{
+    try {
+        // 📌 mysqli reports 1 for a new row, 2 for a raised count and 0 when
+        //    the row was left as it was (the hour's limit is reached).
+        $stmt = dbQuery(
+            'INSERT INTO `tblScanTotalRefreshes` (`userID`, `refreshHour`, `totalsAsked`) VALUES (?, DATE_FORMAT(UTC_TIMESTAMP(), \'%Y-%m-%d %H:00:00\'), 1) '
+            . 'ON DUPLICATE KEY UPDATE `totalsAsked` = IF(`totalsAsked` < ?, `totalsAsked` + 1, `totalsAsked`)',
+            'ii',
+            [$userId, $limit]
+        );
+        $changed = (int) $stmt->affected_rows;
+        $stmt->close();
+
+        $purge = dbQuery('DELETE FROM `tblScanTotalRefreshes` WHERE `refreshHour` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 DAY) LIMIT 50', '', []);
+        $purge->close();
+    } catch (\Throwable $e) {
+        if ($e instanceof \mysqli_sql_exception && (int) $e->getCode() === 1146) {
+            return 'not_counted';
+        }
+        if (function_exists('logError')) {
+            logError('warning', 'A member\'s scan totals for the hour could not be counted', 'userID: ' . $userId . ' | ' . get_class($e));
+        }
+        return 'unreadable';
+    }
+
+    if ($changed > 0) {
+        return 'taken';
+    }
+
+    return 'full';
+}
+
+/**
  * 📊 Ask Go2My.Link for the total scans of this member's codes that it holds
  *    ("active", switched on or off) and were not counted in the last few
  *    minutes - at most 25, the longest-ago first. It stops at the first code
- *    Go2My.Link cannot answer about (no point waiting for every time-out).
+ *    Go2My.Link cannot answer about (no point waiting for every time-out),
+ *    and when the member's scan totals for the hour are used up (#212 H1).
  *
  * @param int                  $userId
  * @param array<string, mixed> $options 'go2mylink' (tests)
- * @return array{ok: bool, problem: string, counted: int, notCounted: int}
+ * @return array{ok: bool, problem: string, counted: int, notCounted: int, limit: int}
  *         problem: '' | upgrade_waiting | off | not_set_up | unreachable | slow (#190 Info 3) | unreadable
+ *         | hour_used (#212 H1: limit = the hourly number)
  */
 function dynamicQrRefreshScanTotals(int $userId, #[\SensitiveParameter] array $options = []): array
 {
-    $summary = ['ok' => false, 'problem' => '', 'counted' => 0, 'notCounted' => 0];
+    $summary = ['ok' => false, 'problem' => '', 'counted' => 0, 'notCounted' => 0, 'limit' => 0];
 
     if (!dynamicQrUpgrade0010Ready()) {
         $summary['problem'] = 'upgrade_waiting';
@@ -658,6 +737,7 @@ function dynamicQrRefreshScanTotals(int $userId, #[\SensitiveParameter] array $o
     }
 
     $summary['ok'] = true;
+    $summary['limit'] = dynamicQrScanTotalsHourlyLimit();
     // ⏱️ Round-eleven review, Info 3 (#190): a slow (but answering) link
     //    service cannot keep the member waiting for 25 answers: after
     //    CUERCODE_DYNAMIC_MEMBER_TIME_BUDGET seconds the rest wait for the next press.
@@ -665,6 +745,18 @@ function dynamicQrRefreshScanTotals(int $userId, #[\SensitiveParameter] array $o
     foreach ($rows as $index => $row) {
         if ($index > 0 && microtime(true) > $deadline) {
             $summary['problem']    = 'slow';
+            $summary['notCounted'] = count($rows) - $index;
+            break;
+        }
+        // 🚦 #212 H1: each total is one call from the minute every member
+        //    shares, so a member may ask for only so many an hour. The place
+        //    is taken BEFORE the call (counted even if Go2My.Link fails).
+        $place = dynamicQrTakeScanTotalPlace($userId, $summary['limit']);
+        if ($place === 'full' || $place === 'unreadable') {
+            $summary['problem']    = 'hour_used';
+            if ($place === 'unreadable') {
+                $summary['problem'] = 'unreadable';
+            }
             $summary['notCounted'] = count($rows) - $index;
             break;
         }
@@ -967,6 +1059,13 @@ function dynamicQrMemberAction(int $userId, array $post, #[\SensitiveParameter] 
         }
         if ($scans['problem'] === 'slow') {
             return $answer(true, 'The link service was slow, so ' . (int) $scans['notCounted'] . ' code(s) were not counted this time. Press "Update scan totals" again to count the rest.');
+        }
+        // 🚦 #212 H1: the member's scan totals for this hour are used up.
+        if ($scans['problem'] === 'hour_used') {
+            return $answer($scans['counted'] > 0, 'You can update up to ' . (int) $scans['limit'] . ' scan totals an hour, and this hour\'s are used up, so ' . (int) $scans['notCounted'] . ' code(s) were not counted. The number starts again at the beginning of each hour (UTC).', '', 'SCAN_TOTALS_HOUR_USED');
+        }
+        if ($scans['problem'] === 'unreadable') {
+            return $answer(false, 'The scans could not be counted just now. Please try again later.', '', 'SERVICE_UNAVAILABLE');
         }
         if ($scans['counted'] === 0) {
             return $answer(true, 'The scan totals are up to date.');

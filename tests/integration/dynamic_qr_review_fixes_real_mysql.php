@@ -33,6 +33,9 @@
  *      lifted the same day is still in the daily email), M2 (a windowed
  *      total is kept and shown "since"), L6 (a link switched off on
  *      Go2My.Link is "Not working just now", and clears when back on)
+ *   F  round twenty-one (#212, .claude/plans/launch-round21-review-report.md):
+ *      H1 (takedowns have calls of each minute nobody else may use, and a
+ *      member's scan totals are limited per hour)
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process.
@@ -706,8 +709,8 @@ echo PHP_EOL . 'D. Pacing the calls to Go2My.Link' . PHP_EOL;
 /**
  * ⚙️ Options for a direct call to fn_go2mylink.php, paced like the site's.
  *
- * @param string               $fxKind  'member' or 'background'
- * @param array<string, mixed> $fxLimit perMinute, memberReserve, background
+ * @param string               $fxKind  'priority', 'member' or 'background'
+ * @param array<string, mixed> $fxLimit perMinute, priorityReserve, memberReserve (#212)
  * @return array<string, mixed>
  */
 function fxPaced(string $fxKind, array $fxLimit): array
@@ -729,7 +732,8 @@ function fxPaceReset(): void
     fxExec('DELETE FROM `tblGo2MyLinkCalls`');
 }
 
-$fxSmall = ['perMinute' => 5, 'memberReserve' => 2, 'background' => 3];
+// 📌 #212: no takedown reserve here, so these checks see the #209 shares (section F checks the reserve).
+$fxSmall = ['perMinute' => 5, 'priorityReserve' => 0, 'memberReserve' => 2];
 fxCheck(dynamicQrUpgrade0024Ready(true) === true, 'D0: upgrade 0024 made the call count and the comparison columns');
 fxPaceReset();
 fxFakeModes([]);
@@ -887,6 +891,63 @@ $GLOBALS['fxFake']['links'][strtolower($fxIvyShort)]['active'] = true;
 fxExec('UPDATE `tblQRRedirects` SET `monitorComparedAt` = NULL WHERE `redirectID` = ?', 'i', [$fxIvyCode]);
 dynamicQrCompareWithGo2MyLink(fxOptions(['cap' => 500]));
 fxCheck(fxCode($fxIvyCode)['monitorDifference'] === null, 'L6: switched back on there: the next comparison clears it');
+fxPaceReset();
+
+// ==============================================================================
+// F. Round twenty-one (#212): takedowns get through, members are limited
+// ==============================================================================
+echo PHP_EOL . 'F. Round twenty-one: takedowns first, a member\'s scan totals limited' . PHP_EOL;
+
+// 🚨 F1 (H1). 5 a minute, 2 kept for takedowns: members get 3, takedowns all 5.
+$fxRes = ['perMinute' => 5, 'priorityReserve' => 2, 'memberReserve' => 1];
+fxPaceReset();
+fxFakeModes([]);
+$fxSeen = [];
+for ($fxI = 0; $fxI < 4; $fxI++) {
+    $fxSeen[] = go2mylinkLookupLink('NoSuchF' . $fxI, fxPaced('member', $fxRes))['reason'];
+}
+fxCheck($fxSeen === ['not_found', 'not_found', 'not_found', 'paced'], 'F1 (H1): members get 3 of 5 calls a minute; the 4th is held back (2 are kept for takedowns)');
+$fxPriority = [];
+for ($fxI = 0; $fxI < 3; $fxI++) {
+    $fxPriority[] = go2mylinkLookupLink('NoSuchP' . $fxI, fxPaced('priority', $fxRes))['reason'];
+}
+fxCheck($fxPriority === ['not_found', 'not_found', 'paced'] && count(fxFakeSeen()) === 5, 'F1 (H1): a takedown\'s calls still get the 2 kept for them; past the whole minute even a takedown waits (' . implode(', ', $fxPriority) . ')');
+
+// 🚫 F2 (H1). Members try to use the whole minute (5 calls; before #212 they
+//    could); an admin's suspension still reaches Go2My.Link at once.
+fxPaceReset();
+fxFakeModes([]);
+$fxJo     = fxUser('jo');
+$fxJoMade = createDynamicRedirectForOwner($fxJo, 'https://example.com/jo-harmful', fxOptions());
+$fxJoCode = (int) $fxJoMade['row']['redirectID'];
+fxPaceReset();
+for ($fxI = 0; $fxI < 5; $fxI++) {
+    go2mylinkLookupLink('NoSuchM' . $fxI, fxPaced('member', $fxRes));
+}
+fxFakeModes([]);
+$fxDown = dynamicQrSuspend($fxJoCode, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: harmful while the minute is busy', fxOptions(['notify' => false, 'go2mylink' => ['pace' => true, 'paceKind' => 'member', 'paceSettings' => $fxRes]]));
+$fxJoRow = fxCode($fxJoCode);
+fxCheck($fxDown['ok'] === true && $fxDown['applied'] === 'applied' && $fxJoRow['suspensionAppliedAt'] !== null && str_contains((string) $GLOBALS['fxFake']['links'][strtolower((string) $fxJoRow['shortCode'])]['destination'], '/unavailable/'), 'F2 (H1): after members tried to use the whole minute, the takedown is still sent and confirmed straight away (' . $fxDown['applied'] . ')');
+
+// 📊 F3 (H1). A member's scan totals are limited per hour (a Global Admin setting).
+fxPaceReset();
+fxCheck(adminTableExists('tblScanTotalRefreshes', true) === true, 'F3 (H1): upgrade 0026 made the hourly count of each member\'s scan totals');
+$fxKim = fxUser('kim');
+fxFakeModes([]);
+for ($fxI = 0; $fxI < 3; $fxI++) {
+    createDynamicRedirectForOwner($fxKim, 'https://example.com/kim-' . $fxI, fxOptions());
+}
+fxSetting('dynamic_scan_totals_per_hour', '2');
+fxExec('UPDATE `tblQRRedirects` SET `scanTotalAt` = NULL WHERE `ownerUserID` = ?', 'i', [$fxKim]);
+fxFakeModes([]);
+$fxCount = dynamicQrRefreshScanTotals($fxKim, fxOptions());
+fxCheck($fxCount['counted'] === 2 && $fxCount['notCounted'] === 1 && $fxCount['problem'] === 'hour_used' && count(fxFakeSeen()) === 2, 'F3 (H1): with 2 an hour, a press counts 2 of 3 codes and asks Go2My.Link only twice');
+fxExec('UPDATE `tblQRRedirects` SET `scanTotalAt` = NULL WHERE `ownerUserID` = ?', 'i', [$fxKim]);
+fxFakeModes([]);
+$fxPress = dynamicQrMemberAction($fxKim, ['action' => 'scans'], fxOptions());
+fxCheck($fxPress['success'] === false && $fxPress['errorCode'] === 'SCAN_TOTALS_HOUR_USED' && str_contains($fxPress['text'], 'up to 2 scan totals an hour') && fxFakeSeen() === [], 'F3 (H1): pressed again in the same hour: nothing is asked, and the member is told in plain words (' . $fxPress['text'] . ')');
+fxCheck((int) fxRows('SELECT `totalsAsked` FROM `tblScanTotalRefreshes` WHERE `userID` = ?', 'i', [$fxKim])[0]['totalsAsked'] === 2, 'F3 (H1): the hour\'s count is kept per member');
+fxSetting('dynamic_scan_totals_per_hour', '50');
 fxPaceReset();
 
 // ==============================================================================

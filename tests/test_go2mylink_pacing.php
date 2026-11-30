@@ -6,8 +6,9 @@
  *
  * Path: tests/test_go2mylink_pacing.php
  *
- *   1. The two pacing numbers: defaults (50 a minute, 20 kept for members),
- *      bounds, and the jobs always keeping at least one call a minute.
+ *   1. The pacing numbers: defaults (50 a minute, 5 kept for takedowns since
+ *      #212, 20 more kept for members), bounds, and the jobs always keeping
+ *      at least one call a minute.
  *   2. Which calls are paced (the site's real ones always; a test's stand-in
  *      only when it asks) and whose they are (command line = a scheduled job).
  *   3. A held-back call: nothing sent, reason "paced", a wait, nothing done;
@@ -41,9 +42,9 @@ $gpGetter = static function (array $gpValues): callable {
         return $gpDefault;
     };
 };
-assertEquals(['perMinute' => 50, 'memberReserve' => 20, 'background' => 30], go2mylinkPaceSettings($gpGetter([])), 'defaults: 50 a minute (under Go2My.Link\'s 60), 20 kept for members, 30 for the jobs');
-assertEquals(['perMinute' => 40, 'memberReserve' => 10, 'background' => 30], go2mylinkPaceSettings($gpGetter(['go2mylink_calls_per_minute' => '40', 'go2mylink_member_reserve_per_minute' => '10'])), 'admin numbers are used');
-assertEquals(['perMinute' => 5, 'memberReserve' => 4, 'background' => 1], go2mylinkPaceSettings($gpGetter(['go2mylink_calls_per_minute' => '5', 'go2mylink_member_reserve_per_minute' => '9'])), 'a reserve as large as the minute still leaves the jobs one call');
+assertEquals(['perMinute' => 50, 'priorityReserve' => 5, 'memberReserve' => 20, 'member' => 45, 'background' => 25], go2mylinkPaceSettings($gpGetter([])), 'defaults: 50 a minute (under Go2My.Link\'s 60), 5 kept for takedowns (#212 H1), 20 more kept for members, 25 for the jobs');
+assertEquals(['perMinute' => 40, 'priorityReserve' => 0, 'memberReserve' => 10, 'member' => 40, 'background' => 30], go2mylinkPaceSettings($gpGetter(['go2mylink_calls_per_minute' => '40', 'go2mylink_member_reserve_per_minute' => '10', 'go2mylink_priority_reserve_per_minute' => '0'])), 'admin numbers are used');
+assertEquals(['perMinute' => 5, 'priorityReserve' => 0, 'memberReserve' => 4, 'member' => 5, 'background' => 1], go2mylinkPaceSettings($gpGetter(['go2mylink_calls_per_minute' => '5', 'go2mylink_member_reserve_per_minute' => '9', 'go2mylink_priority_reserve_per_minute' => '0'])), 'a reserve as large as the minute still leaves the jobs one call');
 assertEquals(50, go2mylinkPaceSettings($gpGetter(['go2mylink_calls_per_minute' => '0']))['perMinute'], '0 a minute is not usable: the default applies');
 assertEquals(50, go2mylinkPaceSettings($gpGetter(['go2mylink_calls_per_minute' => 'lots']))['perMinute'], 'a word is not usable: the default applies');
 

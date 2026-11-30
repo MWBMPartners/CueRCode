@@ -191,6 +191,13 @@ Since Dreamhost shared hosting has no CLI/Composer access:
 - The "scripts run" mark is the one inline script in the shared header (`CUERCODE_SCRIPT_MARK_JS`). The admin policy names its SHA-256 fingerprint in TWO places, `public_html/admin/.htaccess` (written out) and `adminSendSecurityHeaders()` (computed); change the text and update the .htaccess line. Never add a fingerprint to the SITE policy: browsers then ignore its 'unsafe-inline'.
 - The offline worker precaches only `offline.html`; versioned files are kept on first use and a new version replaces the old copy.
 
+### Calls to Go2My.Link: who may use the minute (#209, #212, 2026-11-30)
+
+- Every call goes through `go2mylinkSend()`, which takes a place first (`go2mylinkPaceTake()`). There are three kinds (`CUERCODE_GO2MYLINK_PACE_KINDS`): `priority` may use the whole minute, `member` (a web request) all but the takedowns' reserve, `background` (the command line) all but both reserves. `go2mylinkPaceLimits()` works the numbers out and clamps each reserve so the kind below keeps one call.
+- Only a takedown is `priority`: `dynamicQrApplySuspensionLocked()` sets `paceKind` itself, so every suspension (admin, reports, link-safety check, daily re-check, a failed lift) is covered from one place. Never pass `priority` for anything else, or members lose the guarantee.
+- The every-minute job runs the takedown step FIRST. A suspended code that is still "pending" is pointed at the neutral page by the tidy step and confirmed by the takedown step on the next run.
+- A member's "Update scan totals" takes a place in `tblScanTotalRefreshes` (upgrade 0026) BEFORE each call, with one conditional statement (`dynamicQrTakeScanTotalPlace()`), so presses at the same moment cannot pass the hourly number together.
+
 ### Large logo pictures (#205, decision 0068, 2026-11-30)
 
 - The browser shrinker (`assets/js/cuercode-logo-shrink.js`) must not use `blob:` addresses: the site policy's `img-src` allows only 'self', `data:` and https, and Chrome refused the pictures (found in headless Chrome). It uses `createImageBitmap()`, else a data address.

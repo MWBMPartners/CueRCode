@@ -57,15 +57,16 @@
  * line hides every email address ("[address]"); it still includes the
  * subject, which is fixed text for sign-up and password-reset emails.
  *
- * It also runs the dynamic-code tidy step (WP4c, #166, Step 9 below). On a
- * site whose copies share these files, start the cron line with the copy's
- * name so that step may call Go2My.Link (#181), for example:
+ * It also sends again every takedown (suspended dynamic code) that Go2My.Link
+ * has not confirmed yet (WP4e, #168, Step 9 below) - FIRST, before any other
+ * dynamic-code step (#212 H1). On a site whose copies share these files,
+ * start the cron line with the copy's name so that step may call Go2My.Link
+ * (#181), for example:
  *
  *     CUERCODE_SITE_COPY=live /usr/local/php84/bin/php /home/<user>/<path>/CueRCode.net/_includes/cron/process_email_queue.php --quiet
  *
- * It also sends again every takedown (suspended dynamic code) that Go2My.Link
- * has not confirmed yet (WP4e, #168, Step 10 below), under the same
- * CUERCODE_SITE_COPY rule.
+ * It also runs the dynamic-code tidy step (WP4c, #166, Step 10 below), under
+ * the same CUERCODE_SITE_COPY rule.
  *
  * It also switches off the dynamic codes of deleted accounts when their time
  * comes (decision 0050, #184, Step 11 below), under the same rule.
@@ -237,53 +238,21 @@ try {
 }
 
 // ==============================================================================
-// 🔗 Step 9 (WP4c, #166): the dynamic-code tidy step
-// ==============================================================================
-// Codes whose create answer from Go2My.Link was lost stay "pending" (they
-// count towards the owner's limit and are never printed). After 10 minutes
-// this step looks each one up and settles it - working, held for an admin,
-// or not made (dynamicQrTidyPendingRows(), fn_api_redirects.php). Not on
-// --check (which changes nothing). It only calls Go2My.Link when this run
-// declares which copy of the site it is (CUERCODE_SITE_COPY in front of the
-// cron command, #181) and Go2My.Link is set up. A problem here can turn a
-// clean exit into 3 (database problem); it never hides an email problem.
-// ==============================================================================
-if ($parsedArguments['check'] !== true) {
-    try {
-        require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
-        $dynamicTidy = dynamicQrTidyPendingRows();
-        foreach (dynamicQrTidyLines($dynamicTidy) as $dynamicTidyLine) {
-            if ($dynamicTidy['ok'] !== true) {
-                fwrite(STDERR, $dynamicTidyLine . PHP_EOL);
-            } elseif ($parsedArguments['quiet'] !== true) {
-                fwrite(STDOUT, $dynamicTidyLine . PHP_EOL);
-            }
-        }
-        if ($dynamicTidy['ok'] !== true && $exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
-            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
-        }
-    } catch (\Throwable $exception) {
-        fwrite(STDERR, 'CueRCode dynamic codes: the tidy step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
-        if (function_exists('logError')) {
-            logError('error', 'Dynamic code tidy step crashed', get_class($exception));
-        }
-        if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
-            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
-        }
-    }
-}
-
-// ==============================================================================
-// 🚫 Step 10 (WP4e, #168): takedowns Go2My.Link has not confirmed yet
+// 🚫 Step 9 (WP4e, #168): takedowns Go2My.Link has not confirmed yet - FIRST
 // ==============================================================================
 // A suspended code is marked here first and then Go2My.Link is told to point
 // its short address at the neutral /unavailable/ page. If Go2My.Link could
 // not be reached, the owner's lock was busy, or an owner's change landed
 // after the takedown, the takedown waits here and is sent again
 // (dynamicQrApplyPendingSuspensions(), fn_dynamic_qr_takedown.php; at most 25
-// a run). Not on --check. Like Step 9 it only calls Go2My.Link when this run
-// declares its copy (CUERCODE_SITE_COPY). A database problem can turn a clean
-// exit into 3; it never hides an email problem.
+// a run). #212 H1: this step runs BEFORE every other dynamic-code step, and
+// its calls use the share of each minute kept for takedowns (members and
+// the other jobs can never use it), so nothing earlier in the run can use
+// up the minute first. A suspended code still "pending" is settled by the
+// tidy step below (pointing at the neutral page) and confirmed here next
+// run. Not on --check. It only calls Go2My.Link when this run declares its
+// copy (CUERCODE_SITE_COPY, #181). A database problem can turn a clean exit
+// into 3; it never hides an email problem.
 // ==============================================================================
 if ($parsedArguments['check'] !== true) {
     try {
@@ -303,6 +272,44 @@ if ($parsedArguments['check'] !== true) {
         fwrite(STDERR, 'CueRCode takedowns: the step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
         if (function_exists('logError')) {
             logError('error', 'Takedown step crashed', get_class($exception));
+        }
+        if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    }
+}
+
+// ==============================================================================
+// 🔗 Step 10 (WP4c, #166): the dynamic-code tidy step
+// ==============================================================================
+// Codes whose create answer from Go2My.Link was lost stay "pending" (they
+// count towards the owner's limit and are never printed). After 10 minutes
+// this step looks each one up and settles it - working, held for an admin,
+// or not made (dynamicQrTidyPendingRows(), fn_api_redirects.php). Not on
+// --check (which changes nothing). Like Step 9 it only calls Go2My.Link when
+// this run declares which copy of the site it is (CUERCODE_SITE_COPY in
+// front of the cron command, #181) and Go2My.Link is set up. A problem here
+// can turn a clean exit into 3 (database problem); it never hides an email
+// problem.
+// ==============================================================================
+if ($parsedArguments['check'] !== true) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
+        $dynamicTidy = dynamicQrTidyPendingRows();
+        foreach (dynamicQrTidyLines($dynamicTidy) as $dynamicTidyLine) {
+            if ($dynamicTidy['ok'] !== true) {
+                fwrite(STDERR, $dynamicTidyLine . PHP_EOL);
+            } elseif ($parsedArguments['quiet'] !== true) {
+                fwrite(STDOUT, $dynamicTidyLine . PHP_EOL);
+            }
+        }
+        if ($dynamicTidy['ok'] !== true && $exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    } catch (\Throwable $exception) {
+        fwrite(STDERR, 'CueRCode dynamic codes: the tidy step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
+        if (function_exists('logError')) {
+            logError('error', 'Dynamic code tidy step crashed', get_class($exception));
         }
         if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
             $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;

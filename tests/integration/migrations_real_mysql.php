@@ -591,6 +591,8 @@ function itLaterUpgrades(): array
         '0024_go2mylink_pacing_and_comparison' => ['steps' => 3, 'redirectPieces' => ['monitorDifference', 'monitorRemoteURL'], 'tables' => ['tblGo2MyLinkCalls']],
         // 📊 #209 M2: the first day a windowed scan total counts from.
         '0025_scan_total_window'              => ['steps' => 1, 'redirectPieces' => ['scanTotalSince'], 'tables' => []],
+        // 📊 #212 H1: each member's scan totals asked for each hour.
+        '0026_scan_total_refreshes_per_member' => ['steps' => 1, 'redirectPieces' => [], 'tables' => ['tblScanTotalRefreshes']],
     ];
 }
 

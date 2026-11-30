@@ -728,9 +728,17 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_GO2MYLINK_MEMBER_RESERVE, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
         'label' => 'Of those, calls a minute kept for members and admins',
-        'help' => 'Whole number, 0 to ' . CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE . '. The default is ' . CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE . '. The scheduled jobs (settling codes, takedowns, switch-offs, waiting link checks and the comparison) only call while at least this many calls of the minute are still free, so a member making or changing a code is never starved by them. It is always at least one fewer than the number above.',
+        'help' => 'Whole number, 0 to ' . CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE . '. The default is ' . CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE . '. The scheduled jobs (settling codes, switch-offs of deleted accounts\' codes, waiting link checks and the comparison) only call while at least this many calls of the minute are still free besides the ones kept for takedowns (below), so a member making or changing a code is never starved by them. It is always at least one fewer than what the takedowns leave.',
         'min' => 0, 'max' => CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE,
         'description' => 'Go2My.Link: calls a minute the scheduled jobs leave for members and admins (#209)',
+    ]);
+    // 🚨 #212 H1: the calls of each minute only takedowns may use.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_GO2MYLINK_PRIORITY_RESERVE, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Of those, calls a minute kept for takedowns',
+        'help' => 'Whole number, 0 to ' . CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE . '. The default is ' . CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_RESERVE . '. Only a takedown (a suspended code pointed at the "not available" page, whoever or whatever suspended it) may use these calls of the minute: members, admins and the scheduled jobs stop while only this many are left, so a takedown always gets through however busy the minute is. It is always at least one fewer than "Most calls to Go2My.Link a minute"; the members\' share above comes out of what is left.',
+        'min' => 0, 'max' => CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_RESERVE,
+        'description' => 'Go2My.Link: calls a minute only takedowns may use (#212)',
     ]);
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_COMPARE_PER_DAY, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
@@ -852,6 +860,14 @@ function adminSettingsRegistry(): array
         'help' => 'Whole number, 1 to 1000. The default is ' . CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT . '. Counted over the last hour, for "Make a new picture" on My dynamic codes (each picture is drawn and stored on the server). The first picture of a new code does not count. Past it the member is told to try later; their codes keep working and pictures already made can still be downloaded.',
         'min' => 1, 'max' => 1000, 'rowOptional' => true, 'default' => CUERCODE_DYNAMIC_PICTURE_HOURLY_LIMIT,
         'description' => 'New pictures of their dynamic codes a member may make an hour (#195)',
+    ]);
+    // 📊 #212 H1: scan totals one member may ask Go2My.Link for an hour.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_SCAN_TOTALS_PER_HOUR, 'section' => 'dynamic', 'subgroup' => 'Limits on one member (decisions 0057, 0059)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'Scan totals a member may update an hour',
+        'help' => 'Whole number, 1 to 10000. The default is ' . CUERCODE_DYNAMIC_SCAN_TOTALS_PER_HOUR . '. Each code counted by "Update scan totals" on My dynamic codes is one call to Go2My.Link, from the calls every member shares; a press counts at most 25 codes. Counted per member per hour (UTC). Past it the member is told how many were not counted and that the number starts again at the beginning of the next hour; the daily comparison still keeps every total up to date.',
+        'min' => 1, 'max' => 10000, 'rowOptional' => true, 'default' => CUERCODE_DYNAMIC_SCAN_TOTALS_PER_HOUR,
+        'description' => 'Scan totals one member may ask Go2My.Link for in an hour (#212)',
     ]);
     // ↩️ Decision 0059: changing a code back and forth, and the cooling-off.
     $changeLimitHelp = [
