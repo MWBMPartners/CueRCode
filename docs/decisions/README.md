@@ -80,3 +80,5 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0068](0068-large-logos-are-shrunk-in-the-browser.md) | 2026-11-30 | Owner: logos over 2,000 dots are made smaller in the browser; vector logos are left alone | Current; built in 9186d07 |
 | [0069](0069-links-that-go-live-during-an-outage-count.md) | 2026-11-30 | Owner: links that go live during an outage count against the member's daily checks | Current; built in d3a3dc4 |
 | [0070](0070-picture-formats-are-capped-at-3000-dots.md) | 2026-11-30 | Owner: PNG-type pictures are capped at 3,000 dots (admin can raise it); SVG and PDF stay at 4,000 | Current; built in 90f365b |
+| [0071](0071-alpha-and-beta-get-full-separate-program-copies.md) | 2026-11-30 | Owner: alpha and beta each get a full separate copy of the program | Current; not yet built |
+| [0072](0072-test-copies-share-the-live-database.md) | 2026-11-30 | Owner: test copies share the live database, with per-copy values where they differ | Current; to be designed |
