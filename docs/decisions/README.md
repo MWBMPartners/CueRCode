@@ -86,3 +86,7 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0074](0074-test-sites-may-apply-additive-database-upgrades.md) | 2026-11-30 | Owner: a test site may apply database upgrades that only add things | Current; not yet built |
 | [0075](0075-test-sites-email-only-testers.md) | 2026-11-30 | Owner: test sites email only listed testers | Current; not yet built |
 | [0076](0076-only-test-accounts-can-be-deleted-from-a-test-site.md) | 2026-11-30 | Owner: only marked test accounts can be deleted from a test site | Current; not yet built |
+| [0077](0077-testers-are-ticked-on-their-account.md) | 2026-11-30 | Owner: testers are let into test sites by a tick on their account | Current; not yet built |
+| [0078](0078-real-member-actions-on-test-sites-only-for-test-accounts.md) | 2026-11-30 | Owner: on a test site, actions on members work only for test accounts | Current; not yet built |
+| [0079](0079-test-site-addresses.md) | 2026-11-30 | Owner: alpha.cuercode.net and beta.cuercode.net, beta short links on beta.QRmy.Link | Current; not yet built |
+| [0080](0080-one-shared-folder-for-uploaded-pictures.md) | 2026-11-30 | Owner: one shared folder for uploaded pictures | Current; not yet built |
