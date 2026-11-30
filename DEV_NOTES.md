@@ -194,6 +194,19 @@ committed: `.gitignore`). `tests/bootstrap.php` and
 `tools/ci/run-integration-tests.sh` set `CUERCODE_DEV_SITE_COPY=live` unless it
 is already set, so the tests behave as before.
 
+### Unset own settings are off on a test copy (#210 part 2)
+
+- `siteCopySettingDefaultIsOff($key)`: on a test copy, an 'own' setting is
+  never the caller's default. `getConfig()` returns `configOffValue(type)`
+  (`castSettingValue('', type)`: '', 0, false, []) when it is unset, when the
+  read fails and when its value cannot be decrypted; `getConfigGroup()` and
+  `getAllConfig()` list it with that value. A code default is live's, so this
+  is what stops a test copy reaching production through a default.
+- `siteCopyLiveFallback($liveAddress)`: for code that falls back to a live
+  address when a setting is empty (account links, sign-in callbacks, the
+  printed short address): the address on live and unknown copies, '' on a
+  test copy. Use it for any new fallback to a live address.
+
 ### Round twenty-five fixes to the per-copy layer (#210)
 
 - **Email (M1):** `emailCopyRefusal()` (fn_email.php) refuses on every copy but

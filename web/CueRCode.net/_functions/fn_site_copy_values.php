@@ -328,6 +328,50 @@ function siteCopyAuditKey(string $key, ?string $copy = null): string
     return $key;
 }
 
+/**
+ * 🔌 #210 part 2: does this copy use "off" for this setting instead of the
+ *    caller's default? True on a test copy for an 'own' setting. A code
+ *    default is live's (the production Go2My.Link address, the live short
+ *    domain, the live website address, CORS "*" ...), and an 'own' setting is
+ *    never borrowed from live, so on a test copy an own setting it has not
+ *    set (or cannot read) is off: empty text, 0, false or an empty list.
+ *
+ * @param string      $key  Setting key
+ * @param string|null $copy null = this copy
+ * @return bool
+ */
+function siteCopySettingDefaultIsOff(string $key, ?string $copy = null): bool
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+
+    return siteCopyIsTest($copy) && siteCopySettingGroup($key) === 'own';
+}
+
+/**
+ * 🔌 #210 part 2: a live address the code falls back to when a setting is
+ *    empty: the address itself on live (and on a copy that cannot tell which
+ *    copy it is, which shows live's values), '' on a test copy - so no code
+ *    default ever points a test copy at the production site or service.
+ *
+ * @param string      $liveDefault The address live falls back to
+ * @param string|null $copy        null = this copy
+ * @return string
+ */
+function siteCopyLiveFallback(string $liveDefault, ?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+
+    if (siteCopyIsTest($copy)) {
+        return '';
+    }
+
+    return $liveDefault;
+}
+
 // ==============================================================================
 // 🏷️ Which copy this layer acts for
 // ==============================================================================

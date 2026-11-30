@@ -2764,9 +2764,14 @@ function buildPayload_dynamic_url(array $inputData): string
     }
 
     // 🌐 3. The short-link address (owner-editable, decision 0030).
-    $baseUrl = 'https://QRmy.Link';
+    // 🔌 #210 part 2: a test copy never falls back to live's short-link
+    //    address; without its own the picture is refused below ("not set up").
+    if (!function_exists('siteCopyLiveFallback')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+    }
+    $baseUrl = siteCopyLiveFallback('https://QRmy.Link');
     if (function_exists('getConfig')) {
-        $configuredBaseUrl = getConfig('dynamic_redirect_base_url', 'https://QRmy.Link');
+        $configuredBaseUrl = getConfig('dynamic_redirect_base_url', $baseUrl);
         if (is_string($configuredBaseUrl) && trim($configuredBaseUrl) !== '') {
             $baseUrl = trim($configuredBaseUrl);
         }

@@ -1627,6 +1627,10 @@ function emailQueueSiteAddressWarning($stored, ?callable $validator = null): ?st
     $text = is_scalar($stored) ? trim((string) $stored) : '';
 
     if ($text === '') {
+        // 🔌 #210 part 2: a test copy never falls back to the live address.
+        if (siteCopyLiveFallback('https://cuercode.net') === '') {
+            return 'The website address is not set on this test site, so links in pages and emails have no website address in front, and nothing ever points at the live site. Set this test site\'s own in the admin settings (Website address).';
+        }
         return 'The website address is empty, so emailed links and sign-in callback addresses fall back to https://cuercode.net. Set it in the admin settings (Website address).';
     }
 

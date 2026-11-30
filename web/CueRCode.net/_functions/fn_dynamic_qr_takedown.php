@@ -345,9 +345,15 @@ function dynamicQrTakedownPromise(): string
  */
 function dynamicQrPrintedAddress(array $row): string
 {
-    $base = trim(humanCheckText(humanCheckSiteConfig('dynamic_redirect_base_url', 'https://QRmy.Link')));
+    // 🔌 #210 part 2: a test copy never falls back to live's short-link
+    //    address; without its own, the notice names the bare short code.
+    $fallback = siteCopyLiveFallback('https://QRmy.Link');
+    $base     = trim(humanCheckText(humanCheckSiteConfig('dynamic_redirect_base_url', $fallback)));
     if ($base === '') {
-        $base = 'https://QRmy.Link';
+        $base = $fallback;
+    }
+    if ($base === '') {
+        return (string) $row['shortCode'];
     }
 
     return rtrim($base, '/') . '/' . (string) $row['shortCode'];

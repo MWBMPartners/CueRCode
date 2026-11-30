@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - On a test site an unset setting of its own is off, never live's default (#210 part 2, 2026-11-30)
+
+- **No code default points a test site at the live site or a live service:** on a test site, a setting it must have its own value for (decision 0083: addresses, keys, switches, allowed API origins, trusted forwarding servers, debug, saved tokens) that is not set is now **off** - empty text, 0, false or an empty list - instead of the default written in the code, which is live's. Before, a test site with only a Go2My.Link key entered would have used the production Go2My.Link address, and the API's allowed origins defaulted to "*" in one place. Whole setting groups list such a setting as empty too, and a read that fails gives "off".
+- **The places that fell back to live addresses** no longer do on a test site: emailed account links and sign-in callback addresses (a link on the test site's own pages instead), the printed short address in the API, in a dynamic code's picture (refused as "not set up") and in suspension notices (the bare code). The admin warning about an empty website address says what is true on a test site.
+- **Live is unchanged:** it still gets its rows, or the caller's default when it has none.
+- Tests: `tests/test_site_copy_off_defaults.php` and section N of `tests/integration/site_copy_values_real_mysql.php` (fail on the code before).
+
 ### Fixed - Round-twenty-five check findings (#210, 2026-11-30)
 
 - **M1 - a test site no longer sends email through live:** every copy shares one email queue and only live's job sends it, with live's mailbox, so a test site's email went out as live's. Until the list of testers a test site may email is built (decision 0075), a test site - and a copy that cannot tell which copy it is - queues and sends no email at all, whatever its email switch says (`emailCopyRefusal()` in `queueEmail()` and `sendEmailNow()`). The admin home page and the test site's email switch say so. Tests: `tests/test_round25_review_fixes.php` and section K of `tests/integration/site_copy_values_real_mysql.php` (both fail on the code before).

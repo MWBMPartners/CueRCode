@@ -131,15 +131,33 @@ function getConfig(string $key, mixed $default = null): mixed
         if (function_exists('logError')) {
             logError('error', 'Config fetch failed', 'Key: ' . $key . ' | ' . $e->getMessage());
         }
+        // 🔌 #210 part 2: never a code default for a test copy's own setting.
+        if (siteCopySettingDefaultIsOff($key)) {
+            return configOffValue('string');
+        }
         return $default;
+    }
+
+    // 🔌 #210 part 2: the type live gives this setting (for an "off" value).
+    $liveType = 'string';
+    if (is_array($row) && isset($row['settingType'])) {
+        $liveType = (string) $row['settingType'];
     }
 
     // 🧪 #210 P3: the value THIS copy uses (live: the row as read).
     $row = siteCopySettingEffective($key, $row)['row'];
 
-    // ❌ Setting not found in database (or, on a test copy, an 'own' setting
-    //    it has not set: never borrowed from live) - return the default
+    // ❌ Setting not found in database - return the default. On a test copy,
+    //    an 'own' setting it has not set is never borrowed from live and
+    //    never the code default either (a code default is live's: the
+    //    production address of an outside service, or "*"): it is OFF
+    //    (#210 part 2, configOffValue()).
     if ($row === null) {
+        if (siteCopySettingDefaultIsOff($key)) {
+            $off = configOffValue($liveType);
+            configCacheStore('set', $key, $off);
+            return $off;
+        }
         return $default;
     }
 
@@ -166,6 +184,9 @@ function getConfig(string $key, mixed $default = null): mixed
                         'Key: ' . $key . ' | ' . $e->getMessage()
                     );
                 }
+                if (siteCopySettingDefaultIsOff($key)) {
+                    return configOffValue($settingType);
+                }
                 return $default;
             }
         } else {
@@ -176,6 +197,9 @@ function getConfig(string $key, mixed $default = null): mixed
                     'Cannot decrypt config value',
                     'Key: ' . $key . ' - fn_encryption.php not loaded'
                 );
+            }
+            if (siteCopySettingDefaultIsOff($key)) {
+                return configOffValue($settingType);
             }
             return $default;
         }
@@ -189,6 +213,24 @@ function getConfig(string $key, mixed $default = null): mixed
     configCacheStore('set', $key, $typedValue);
 
     return $typedValue;
+}
+
+// ==============================================================================
+// 🔌 configOffValue() - what an unset own setting is on a test copy (#210 part 2)
+// ==============================================================================
+
+/**
+ * 🔌 "Off" for a setting of this type: '' for text, addresses and keys, 0,
+ *    0.0, false, or an empty list for JSON. Used on a test copy for an 'own'
+ *    setting it has not set (siteCopySettingDefaultIsOff()), in place of the
+ *    caller's default.
+ *
+ * @param string $type The setting's type (settingType)
+ * @return mixed
+ */
+function configOffValue(string $type): mixed
+{
+    return castSettingValue('', $type);
 }
 
 // ==============================================================================
@@ -689,10 +731,14 @@ function getConfigGroup(string $group): array
         while ($row = $result->fetch_assoc()) {
             $key = $row['settingKey'];
 
-            // 🧪 #210 P3: the value THIS copy uses; an 'own' setting a test
-            //    copy has not set is left out (never borrowed from live).
-            $row = siteCopySettingEffective((string) $key, $row)['row'];
+            // 🧪 #210 P3: the value THIS copy uses. An 'own' setting a test
+            //    copy has not set is never borrowed from live: #210 part 2,
+            //    it is listed as OFF (configOffValue()), so a caller's own
+            //    fallback for a missing key is never used for it either.
+            $liveType = (string) $row['settingType'];
+            $row      = siteCopySettingEffective((string) $key, $row)['row'];
             if ($row === null) {
+                $settings[$key] = configOffValue($liveType);
                 continue;
             }
 
@@ -792,10 +838,14 @@ function getAllConfig(): array
         while ($row = $result->fetch_assoc()) {
             $key = $row['settingKey'];
 
-            // 🧪 #210 P3: the value THIS copy uses; an 'own' setting a test
-            //    copy has not set is left out (never borrowed from live).
-            $row = siteCopySettingEffective((string) $key, $row)['row'];
+            // 🧪 #210 P3: the value THIS copy uses. An 'own' setting a test
+            //    copy has not set is never borrowed from live: #210 part 2,
+            //    it is listed as OFF (configOffValue()), so a caller's own
+            //    fallback for a missing key is never used for it either.
+            $liveType = (string) $row['settingType'];
+            $row      = siteCopySettingEffective((string) $key, $row)['row'];
             if ($row === null) {
+                $settings[$key] = configOffValue($liveType);
                 continue;
             }
 

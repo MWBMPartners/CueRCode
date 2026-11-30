@@ -507,7 +507,12 @@ function ssoMasterEnabled(): bool
  */
 function ssoRedirectUri(string $provider): string
 {
-    $baseUrl = 'https://cuercode.net';
+    // 🔌 #210 part 2: on a test copy there is no live fallback (siteCopyLiveFallback()).
+    if (!function_exists('siteCopyLiveFallback')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+    }
+    //    (Sign-in with a provider is off there anyway: its keys are unset.)
+    $baseUrl = siteCopyLiveFallback('https://cuercode.net');
 
     if (function_exists('getConfig')) {
         $configuredUrl = getConfig('site_url', $baseUrl);

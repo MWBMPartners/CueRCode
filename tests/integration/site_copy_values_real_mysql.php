@@ -381,7 +381,7 @@ svCheck('A', $svOlder['status'] === 'ok' && svCount($svServer, "SELECT COUNT(*) 
 $svLiveSiteUrl = (string) svLive($svServer, 'site_url')['settingValue'];
 svCheck('A', svAs('live', 'site_url') === $svLiveSiteUrl && svAs('live', 'email_from_name') === (string) svLive($svServer, 'email_from_name')['settingValue'], 'live reads its values as before');
 svCheck('A', adminSaveSetting(['key' => 'email_from_name'], 'Live Sender', $svAdmin)['outcome'] === 'saved' && svAs('live', 'email_from_name') === 'Live Sender', 'live saves as before');
-svCheck('A', svAs('alpha', 'site_url', 'DEFAULT') === 'DEFAULT', 'alpha: the website address (own) is not borrowed from live: the caller\'s default');
+svCheck('A', svAs('alpha', 'site_url', 'DEFAULT') === '', 'alpha: the website address (own) is not borrowed from live, nor the caller\'s default: it is off (#210 part 2)');
 svCheck('A', svAs('alpha', 'email_from_name') === 'Live Sender', 'alpha: a following setting shows live\'s value');
 svCheck('A', svAs('alpha', 'paypal_mode') === 'sandbox', 'alpha: the payment mode is practice money');
 siteCopyValuesPretend('alpha');
@@ -457,7 +457,7 @@ svCheck('D', siteCopyValuesProblem() === '' && siteCopyValuesBanner() === '', 'a
 $svSaved = adminSaveSetting(['key' => 'site_url'], 'https://alpha.cuercode.net', $svAdmin);
 svCheck('D', $svSaved['outcome'] === 'saved' && svAs('alpha', 'site_url') === 'https://alpha.cuercode.net', 'alpha saves its own website address and reads it back');
 svCheck('D', svAs('live', 'site_url') === $svLiveSiteUrl && (string) svLive($svServer, 'site_url')['settingValue'] === $svLiveSiteUrl, 'live\'s address is unchanged (row and getConfig())');
-svCheck('D', svAs('beta', 'site_url', 'DEFAULT') === 'DEFAULT', 'beta does not see alpha\'s address (and never live\'s)');
+svCheck('D', svAs('beta', 'site_url', 'DEFAULT') === '', 'beta does not see alpha\'s address, never live\'s, and never the code default (#210 part 2: unset = off)');
 siteCopyValuesPretend('alpha');
 siteCopyValuesLoad(true);
 $svSaved = adminSaveSetting(['key' => 'go2mylink_api_key'], $svAlphaKey, $svAdmin);
@@ -596,7 +596,7 @@ $svServer->query('RENAME TABLE `tblSiteCopyValues` TO `tblSiteCopyValuesAway`');
 siteCopyValuesPretend('live');
 siteCopyValuesLoad(true);
 svCheck('I', svAs('live', 'site_url') === $svLiveSiteUrl && adminSaveSetting(['key' => 'email_from_name'], 'Live Sender Three', $svAdmin)['outcome'] === 'saved', 'live reads and saves as usual');
-svCheck('I', svAs('alpha', 'site_url', 'DEFAULT') === 'DEFAULT' && svAs('alpha', 'email_from_name') === 'Live Sender Three' && svAs('alpha', 'go2mylink_api_key', '') === '', 'alpha shows live\'s values but keeps its own addresses and keys unset (never live\'s)');
+svCheck('I', svAs('alpha', 'site_url', 'DEFAULT') === '' && svAs('alpha', 'email_from_name') === 'Live Sender Three' && svAs('alpha', 'go2mylink_api_key', '') === '', 'alpha shows live\'s values but keeps its own addresses and keys unset (never live\'s)');
 siteCopyValuesPretend('alpha');
 siteCopyValuesLoad(true);
 svCheck('I', siteCopyValuesBanner() !== '' && adminSaveSetting(['key' => 'email_from_name'], 'X', $svAdmin)['outcome'] === 'refused' && adminSettingsLoadRows(['email_from_name'], true) === null, 'alpha shows the banner and refuses every save');
@@ -709,6 +709,45 @@ svCheck('M', $svLivePace['apiKey'] === $svLiveKey && $svLivePace['apiBaseUrl'] !
 svCheck('M', go2mylinkPaceTag(['apiBaseUrl' => $svLivePace['apiBaseUrl'], 'apiKey' => $svLiveKey], 'alpha') === '', 'alpha using live\'s address and key is counted with live (so live\'s wait holds it too)');
 svCheck('M', strlen(go2mylinkPaceTag(['apiBaseUrl' => $svLivePace['apiBaseUrl'], 'apiKey' => $svAlphaKey], 'alpha')) === 16, 'alpha with its own key keeps its own count');
 siteCopyValuesPretend('live');
+
+// ==============================================================================
+// N. #210 part 2: on a test copy an unset own setting is OFF, never a code default
+// ==============================================================================
+echo PHP_EOL . 'N. Unset own settings are off on a test copy' . PHP_EOL;
+siteCopyValuesPretend('beta');
+siteCopyValuesLoad(true);
+svCheck('N', svAs('beta', 'go2mylink_api_base_url', CUERCODE_GO2MYLINK_DEFAULT_API_URL) === '', 'beta, nothing set: the Go2My.Link address is empty, never the production default');
+svCheck('N', svAs('beta', 'dynamic_redirect_base_url', CUERCODE_GO2MYLINK_DEFAULT_SHORT_LINK_BASE) === '', 'beta: the short-link address is empty, never live\'s QRmy.Link');
+svCheck('N', svAs('beta', 'api_cors_allowed_origins', '*') === '', 'beta: the API\'s allowed origins are none, never "*"');
+svCheck('N', svAs('beta', 'site_url', 'https://cuercode.net') === '', 'beta: the website address is empty, never the live one');
+svCheck('N', svAs('beta', 'email_enabled', true) === false && svAs('beta', 'debug_mode', true) === false && svAs('beta', 'dynamic_qr_enabled', true) === false, 'beta: email, debug output and dynamic codes are off whatever default a caller gives');
+siteCopyValuesPretend('beta');
+siteCopyValuesLoad(true);
+clearConfigCache();
+svCheck('N', adminSaveSetting(['key' => 'go2mylink_api_key'], $svAlphaKey, $svAdmin)['outcome'] === 'saved', 'beta enters only its own Go2My.Link key');
+siteCopyValuesPretend('beta');
+siteCopyValuesLoad(true);
+clearConfigCache();
+$svBetaGo2 = go2mylinkReadSettings(null, null, 'beta');
+svCheck('N', $svBetaGo2['apiBaseUrl'] === '' && $svBetaGo2['problem'] === 'not_configured', 'beta with a key but no address of its own is "not set up": it never calls production Go2My.Link (' . $svBetaGo2['problem'] . ')');
+siteCopyValuesPretend('beta');
+clearConfigCache();
+$svBetaGroup = getConfigGroup('redirects');
+svCheck('N', array_key_exists('go2mylink_api_base_url', $svBetaGroup) && $svBetaGroup['go2mylink_api_base_url'] === '', 'beta: a whole group lists the unset own setting as empty (so no caller fallback is used)');
+clearConfigCache();
+svCheck('N', buildAccountActionUrl('verify-email', 'tok') === '/verify-email?token=tok', 'beta: an emailed link never points at the live site');
+// 🟢 Live: exactly as before (its row, or the caller's default when it has none).
+siteCopyValuesPretend('live');
+clearConfigCache();
+$svLiveCors = svLive($svServer, 'api_cors_allowed_origins');
+$svLiveCorsExpected = '*';
+if ($svLiveCors !== null) {
+    $svLiveCorsExpected = (string) $svLiveCors['settingValue'];
+}
+$svLiveG2 = svLive($svServer, 'go2mylink_api_base_url');
+svCheck('N', svAs('live', 'api_cors_allowed_origins', '*') === $svLiveCorsExpected && $svLiveG2 !== null && svAs('live', 'go2mylink_api_base_url', 'X') === (string) $svLiveG2['settingValue'], 'live reads its rows exactly as before');
+svCheck('N', svAs('live', 'no_such_setting_' . bin2hex(random_bytes(3)), 'DEFAULT') === 'DEFAULT', 'live still gets the caller\'s default for a setting it has no row for');
+svCheck('N', str_starts_with(buildAccountActionUrl('verify-email', 'tok'), rtrim((string) svLive($svServer, 'site_url')['settingValue'], '/') . '/verify-email'), 'live\'s emailed links as before');
 
 // ==============================================================================
 // 🏁 Clean up and report

@@ -340,7 +340,13 @@ function accountLinkTokenForForm(string $tokenFromAddress, string $tokenFromForm
  */
 function buildAccountActionUrl(string $action, string $rawToken): string
 {
-    $baseUrl = 'https://cuercode.net';
+    // 🔌 #210 part 2: on a test copy there is no live fallback (siteCopyLiveFallback()).
+    if (!function_exists('siteCopyLiveFallback')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+    }
+    //    A test copy without its own website address gives a link on its
+    //    own pages ("/verify-email?..."), never one to the live site.
+    $baseUrl = siteCopyLiveFallback('https://cuercode.net');
 
     if (function_exists('getConfig')) {
         $configuredUrl = getConfig('site_url', $baseUrl);

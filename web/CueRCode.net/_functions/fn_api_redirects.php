@@ -1574,14 +1574,21 @@ function dynamicQrPublicView(array $row, ?array $waiting = null, ?string $locked
     $shortUrl  = null;
     if ($syncState === CUERCODE_DYNAMIC_QR_STATE_ACTIVE && isset($row['shortCode']) && is_string($row['shortCode'])) {
         $shortCode = $row['shortCode'];
-        $base = 'https://QRmy.Link';
+        // 🔌 #210 part 2: a test copy without its own short-link address
+        //    shows no printed address (never live's QRmy.Link one).
+        if (!function_exists('siteCopyLiveFallback')) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+        }
+        $base = siteCopyLiveFallback(CUERCODE_GO2MYLINK_DEFAULT_SHORT_LINK_BASE);
         if (function_exists('getConfig')) {
-            $configured = getConfig('dynamic_redirect_base_url', 'https://QRmy.Link');
+            $configured = getConfig('dynamic_redirect_base_url', $base);
             if (is_string($configured) && trim($configured) !== '') {
                 $base = trim($configured);
             }
         }
-        $shortUrl = rtrim($base, '/') . '/' . $shortCode;
+        if ($base !== '') {
+            $shortUrl = rtrim($base, '/') . '/' . $shortCode;
+        }
     }
 
     return [
