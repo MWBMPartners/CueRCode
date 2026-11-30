@@ -247,6 +247,16 @@ if (defined('CUERCODE_LOGO_MAX_DECODED_BYTES') && $defaultMaxLogoSize > CUERCODE
     $defaultMaxLogoSize = CUERCODE_LOGO_MAX_DECODED_BYTES;
 }
 
+// 📐 Decision 0070 (#207): the largest PNG, JPEG, GIF or WebP code (a Global
+//    Admin setting, 3000 by default); SVG and PDF keep max_size. The script
+//    moves the slider's top when the format changes; the server draws a
+//    larger picture at the cap and says so (fn_qr_limits.php).
+if (function_exists('qrPictureMaxSize')) {
+    $defaultMaxPictureSize = min($defaultMaxSize, qrPictureMaxSize());
+} else {
+    $defaultMaxPictureSize = $defaultMaxSize;
+}
+
 // 📏 Decision 0068: the most pixels a logo picture may have on its longer
 //    side (a Global Admin setting, 2000 by default). The page's script makes
 //    a larger picture smaller before sending; without JavaScript it is refused.
@@ -269,6 +279,7 @@ $defaults = [
     'frame_style'    => $defaultFrameStyle,
     'logo_size'      => $defaultLogoSize,
     'max_size'       => $defaultMaxSize,
+    'max_picture_size' => $defaultMaxPictureSize,
     'max_logo_size'  => $defaultMaxLogoSize,
     'max_logo_side'  => $defaultMaxLogoSide,
 ];
@@ -1235,7 +1246,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         </label>
                                         <input type="range" class="form-range cuercode-needs-js" id="opt-size"
                                                name="output_size" form="qr-form" min="200" max="<?php echo $defaults['max_size']; ?>"
-                                               step="100" value="<?php echo $defaults['size']; ?>">
+                                               data-max-all="<?php echo (int) $defaults['max_size']; ?>" data-max-picture="<?php echo (int) $defaults['max_picture_size']; ?>"
+                                               step="100" value="<?php echo $defaults['size']; ?>" aria-describedby="size-limit-help">
                                         <noscript>
                                             <div class="input-group">
                                                 <input type="number" class="form-control" id="opt-size-number" name="output_size" form="qr-form"
@@ -1246,8 +1258,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         </noscript>
                                         <div class="d-flex justify-content-between">
                                             <small class="text-body-secondary">200px</small>
-                                            <small class="text-body-secondary"><?php echo number_format($defaults['max_size']); ?>px</small>
+                                            <small class="text-body-secondary" id="size-max-label"><?php echo number_format($defaults['max_size']); ?>px</small>
                                         </div>
+                                        <?php /* 📐 Decision 0070 (#207): said plainly, with and without JavaScript. */ ?>
+                                        <p class="form-text small mb-0" id="size-limit-help">PNG, JPEG, GIF and WebP go up to <?php echo number_format((int) $defaults['max_picture_size']); ?> pixels. For a bigger print choose SVG or PDF (up to <?php echo number_format((int) $defaults['max_size']); ?>), which stay sharp at any size.</p>
                                     </div>
 
                                     <?php /* Error Correction Level */ ?>

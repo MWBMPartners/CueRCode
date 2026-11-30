@@ -1604,6 +1604,15 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             $patchNotes[] = $patchLayout['note'];
         }
 
+        // 📐 Decision 0070 (#207): a picture format is redrawn at most
+        //    qrPictureMaxSize() pixels, as generateQRCode() does; the record
+        //    keeps the size drawn and the answer says so.
+        $pictureCap    = qrCapPictureSize($customization);
+        $customization = $pictureCap['customization'];
+        if ($pictureCap['note'] !== null) {
+            $patchNotes[] = $pictureCap['note'];
+        }
+
         $renderResult = regenerateQrOutputForPatch((string) $row['qrPayload'], $customization);
 
         if (!$renderResult['success']) {

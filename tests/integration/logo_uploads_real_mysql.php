@@ -33,6 +33,10 @@
  *      complete-looking partial file, when one part (here the API keys
  *      table) cannot be read; and works again once it can. A table whose
  *      upgrade is not applied yet is not a failure (checked too).
+ *   F. #207, decision 0070 - POST /api/v1/generate with a PNG asked for at
+ *      4,000 pixels (with the largest logo and a frame, on 128 MB) answers
+ *      200 with a picture no wider than 3,000 and the plain note suggesting
+ *      SVG or PDF; an SVG at 4,000 has no note.
  *
  * It is NOT run by tests/run.php. tools/ci/run-integration-tests.sh runs it
  * (CI and deploy). By hand (Docker example):
@@ -532,6 +536,28 @@ $luServer->query('DROP VIEW `tblAPIKeys`');
 $luServer->query('RENAME TABLE `tblAPIKeys_gone_by_test` TO `tblAPIKeys`');
 $luAgain = luHttp('GET', $luBase . '/api/v1/account/export', $luMemberJar, [], null, ['X-CSRF-Token: ' . $luMemberToken]);
 luCheck('E', $luAgain['status'] === 200, 'once the table is back, the download works again - status ' . $luAgain['status']);
+
+// ==============================================================================
+// F. Picture formats are capped at 3,000 pixels
+// ==============================================================================
+echo PHP_EOL . 'F. #207, decision 0070: the picture-format cap over real HTTP' . PHP_EOL;
+$luCapBody = (string) json_encode(['type' => 'url', 'input' => ['url' => 'https://cuercode.net/' . str_repeat('a', 497)], 'customization' => ['format' => 'png', 'size' => 4000, 'frame_style' => 'banner-bottom', 'frame_label' => 'SCAN ME', 'logo' => 'upload', 'logo_data' => $luPhotoUri, 'logo_mime' => 'image/jpeg']]);
+$luCap = luHttp('POST', $luBase . '/api/v1/generate', $luJar, [], $luCapBody, $luApiHeaders);
+$luCapWidth = 0;
+if (is_array($luCap['json']) && isset($luCap['json']['data']['image'])) {
+    $luCapImage = (string) $luCap['json']['data']['image'];
+    $luCapInfo = @getimagesizefromstring((string) base64_decode(substr($luCapImage, (int) strpos($luCapImage, ',') + 1), true));
+    if (is_array($luCapInfo)) {
+        $luCapWidth = (int) $luCapInfo[0];
+    }
+}
+$luCapNotes = '';
+if (is_array($luCap['json']) && isset($luCap['json']['data']['notes']) && is_array($luCap['json']['data']['notes'])) {
+    $luCapNotes = implode(' ', $luCap['json']['data']['notes']);
+}
+luCheck('F', $luCap['status'] === 200 && $luCapWidth > 2500 && $luCapWidth <= 3100 && str_contains($luCapNotes, 'PNG pictures are made at most 3,000 pixels wide') && str_contains($luCapNotes, 'choose SVG or PDF'), 'a PNG asked for at 4000 with a 2 MB logo and a frame: 200, drawn at the cap (' . $luCapWidth . ' pixels with its frame) with the plain note - status ' . $luCap['status'] . ' ' . substr($luCap['body'], 0, 120));
+$luSvgCap = luHttp('POST', $luBase . '/api/v1/generate', $luJar, [], (string) json_encode(['type' => 'url', 'input' => ['url' => 'https://cuercode.net/svg'], 'customization' => ['format' => 'svg', 'size' => 4000]]), $luApiHeaders);
+luCheck('F', $luSvgCap['status'] === 200 && !isset($luSvgCap['json']['data']['notes']), 'an SVG asked for at 4000 is made with no note - status ' . $luSvgCap['status']);
 
 // ==============================================================================
 // 🧹 Clean up and report

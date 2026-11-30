@@ -58,6 +58,8 @@ use chillerlan\QRCode\QROptions;
 use chillerlan\QRCode\Common\EccLevel;
 use chillerlan\QRCode\Common\Version as QRCodeVersion;
 use chillerlan\QRCode\Data\QRMatrix;
+use chillerlan\QRCode\Data\QRData;
+use chillerlan\QRCode\Common\Mode as QRCodeMode;
 use chillerlan\QRCode\Output\QROutputInterface;
 use chillerlan\QRCode\Output\QRGdImagePNG;
 use chillerlan\QRCode\Output\QRGdImageJPG;
@@ -278,6 +280,18 @@ function buildQROptions(array $customization): QROptions
     // ==================================================================
     $scale = calculateScale($targetSize, $eccLevel, strlen($payload));
 
+    // 📐 #207 (decision 0070): the estimate above can be a version or two
+    //    low, so a code asked for at 3,000 pixels was drawn up to 3,485 (and
+    //    4,000 up to 4,640) - 35% more memory than the size asked for, enough
+    //    to run out of 128 MB with a frame and a logo. The scale now comes
+    //    from the code's REAL number of modules, so the picture is never
+    //    larger than the size asked for (it may be a little smaller, as the
+    //    modules must be whole pixels). The estimate stays as the fallback.
+    $realModulesPerSide = qrRealModulesPerSide($payload, $eccLevel, $qrVersion, $addQuietzone);
+    if ($realModulesPerSide > 0) {
+        $scale = cuercodeClampInt(intdiv($targetSize, $realModulesPerSide), 1, 50);
+    }
+
     // ==================================================================
     // 🎨 Build the QROptions configuration array
     // @see https://php-qrcode.readthedocs.io/en/main/Usage/Configuration.html
@@ -367,7 +381,10 @@ function buildQROptions(array $customization): QROptions
         //    larger canvas is used only while it stays within
         //    CUERCODE_QR_UPSCALE_MAX_SIDE; otherwise the circles are drawn
         //    at their own size (a little less smooth, same code).
-        if ($qrVersion === QRCodeVersion::AUTO) {
+        if ($realModulesPerSide > 0) {
+            // 📐 #207: the real count when it is known.
+            $upscaleModules = $realModulesPerSide;
+        } elseif ($qrVersion === QRCodeVersion::AUTO) {
             $upscaleModules = estimateModuleCount($eccLevel, strlen($payload)) + 8;
         } else {
             $upscaleModules = 17 + (4 * $qrVersion) + 8;
@@ -648,6 +665,52 @@ function rgbToHex(int $r, int $g, int $b): string
     // %02x pads each value to 2 hex digits with leading zero if needed
     // @see https://www.php.net/manual/en/function.sprintf.php
     return sprintf('#%02x%02x%02x', $r, $g, $b);
+}
+
+// ==============================================================================
+// 📐 qrRealModulesPerSide() - the code's real width in modules (#207)
+// ==============================================================================
+
+/**
+ * 📐 How many modules wide the code for this payload really is, quiet zone
+ *    included (#207): the version the QR library will choose (the same data
+ *    mode as QRCode::render(), the same error correction, a pinned version
+ *    kept), without drawing anything. 0 when it cannot be worked out (an
+ *    empty payload, or data too long for the version - drawing then reports
+ *    that itself), and the caller falls back to the estimate.
+ *
+ * @param string $payload      The text the code holds
+ * @param int    $eccLevel     EccLevel constant
+ * @param int    $qrVersion    1-40, or Version::AUTO
+ * @param bool   $addQuietzone Whether the 4-module margin is drawn
+ * @return int
+ * @see \chillerlan\QRCode\QRCode::render() - the same choice of data mode
+ * @see \chillerlan\QRCode\Data\QRData::getMinimumVersion()
+ */
+function qrRealModulesPerSide(string $payload, int $eccLevel, int $qrVersion, bool $addQuietzone): int
+{
+    if ($payload === '') {
+        return 0;
+    }
+
+    try {
+        $options = new QROptions(['eccLevel' => $eccLevel, 'version' => $qrVersion]);
+        foreach (QRCodeMode::INTERFACES as $dataInterface) {
+            if ($dataInterface::validateString($payload)) {
+                $data = new QRData($options, [new $dataInterface($payload)]);
+                $side = $data->getMinimumVersion()->getDimension();
+                if ($addQuietzone) {
+                    $side += 2 * 4;
+                }
+
+                return $side;
+            }
+        }
+    } catch (\Throwable $e) {
+        return 0;
+    }
+
+    return 0;
 }
 
 // ==============================================================================

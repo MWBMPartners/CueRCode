@@ -1653,7 +1653,37 @@
             $('#pdf-layout-panel').addClass('d-none');
         }
 
+        applySizeLimitForFormat(format);
+
         triggerPreview();
+    }
+
+    /**
+     * 📐 Decision 0070 (#207): the size slider goes up to the picture cap
+     * for PNG, JPEG, GIF and WebP, and to the full limit for SVG and PDF. A
+     * size above the new top is brought down to it (the server does the
+     * same, and says so, for anyone who sends more).
+     *
+     * @param {string} format The chosen output format
+     */
+    function applySizeLimitForFormat(format) {
+        var $size = $('#opt-size');
+        var fullMax = parseInt($size.attr('data-max-all'), 10);
+        var pictureMax = parseInt($size.attr('data-max-picture'), 10);
+        if (!fullMax || !pictureMax) {
+            return;
+        }
+        var top = fullMax;
+        if (format === 'png' || format === 'jpg' || format === 'jpeg' || format === 'gif' || format === 'webp') {
+            top = pictureMax;
+        }
+        $size.attr('max', top);
+        $('#size-max-label').text(top.toLocaleString('en-GB') + 'px');
+        if (parseInt($size.val(), 10) > top) {
+            $size.val(top);
+            $('#size-value').text(top);
+            $('#download-size-label').text(top + 'px');
+        }
     }
 
     // ==========================================================================
@@ -2257,6 +2287,9 @@
             initFormatDisplay = 'PNG';
         }
         $('#download-format-label').text(initFormatDisplay);
+
+        /* 📐 Decision 0070: the size slider's top for the starting format. */
+        applySizeLimitForFormat($('#opt-format').val());
 
         /* ♿ PDF print layout panel (E5 / #49): initial visibility mirrors
            handleFormatChange()'s toggle, without triggering a redundant

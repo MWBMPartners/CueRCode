@@ -690,6 +690,10 @@ function dynamicQrDrawPictureForOwner(int $callerUserId, string $uuid, string $f
     if ($styled['problem'] !== '') {
         $ready = 'The picture is ready, in the plain style: ' . $styled['problem'] . ' Download it below.';
     }
+    // 📐 Decision 0070 (#207): for example a kept size over the picture cap.
+    if (isset($drawn['notes']) && is_array($drawn['notes']) && $drawn['notes'] !== []) {
+        $ready .= ' ' . implode(' ', $drawn['notes']);
+    }
 
     return dynamicQrOutcome(true, ['httpCode' => 200, 'errorCode' => '', 'message' => $ready], ['picture_uuid' => (string) $drawn['uuid'], 'styled' => $styled['styled']], 0, $row);
 }

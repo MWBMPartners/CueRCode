@@ -802,6 +802,11 @@ function overlayLogoOnRaster(string $qrImageData, string $logoPath, array $confi
         $logoOrigHeight      // Source height (original)
     );
 
+    // 🧠 #207 (decision 0070): the full-size logo (up to 2000 x 2000, 16 MB)
+    //    is released before the picture is written out, which (for PNG)
+    //    needs a full extra copy of the code's picture.
+    unset($logoImage);
+
     // ==================================================================
     // 📦 Render the final image to a binary string
     // ==================================================================

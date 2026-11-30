@@ -146,6 +146,10 @@ if (!defined('CUERCODE_SETTING_LOGO_MAX_SIDE')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_logo.php';
 }
 
+// 📐 Decision 0070 (#207): the picture-size cap's name, default and bounds
+//    live with the code that applies them. Pure on loading.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_limits.php';
+
 // 🔢 #185: the daily link-check cap and the trust settings' names and
 //    defaults. Pure on loading.
 if (!defined('CUERCODE_SETTING_LINK_CHECK_DAILY_CAP')) {
@@ -368,7 +372,7 @@ function adminSettingsSections(): array
             'saveLabel' => 'Save generator settings',
             'title' => 'QR code generator',
             'icon'  => 'fa-solid fa-qrcode',
-            'intro' => 'Limits on what visitors may put into a QR code (decision 0068).',
+            'intro' => 'Limits on what visitors may put into a QR code and get out of it (decisions 0068 and 0070).',
         ],
         'admin-security' => [
             'saveLabel' => 'Save admin security settings',
@@ -445,6 +449,13 @@ function adminSettingsRegistry(): array
         'help' => 'Whole number, ' . CUERCODE_LOGO_MAX_SIDE_MIN . ' to ' . CUERCODE_LOGO_MAX_SIDE_MAX . '. The default is ' . CUERCODE_LOGO_MAX_SIDE_DEFAULT . '. A PNG, JPEG, GIF or WebP logo wider or taller than this is made smaller in the visitor\'s browser before it is sent (keeping its shape and see-through parts); without JavaScript, and through the API, it is refused with a plain message. SVG logos are not limited by it. Above 2000 a large code with a large logo may need more memory than shared hosting gives one request (#205).',
         'min' => CUERCODE_LOGO_MAX_SIDE_MIN, 'max' => CUERCODE_LOGO_MAX_SIDE_MAX, 'rowOptional' => true, 'default' => CUERCODE_LOGO_MAX_SIDE_DEFAULT,
         'description' => 'Largest uploaded logo picture, in pixels on its longer side (decision 0068)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_PICTURE_MAX_SIZE, 'section' => 'generator', 'kind' => 'int', 'group' => 'qr_defaults', 'type' => 'integer',
+        'label' => 'Largest PNG, JPEG, GIF or WebP code (pixels)',
+        'help' => 'Whole number, ' . CUERCODE_PICTURE_MAX_SIZE_MIN . ' to ' . CUERCODE_PICTURE_MAX_SIZE_MAX . '. The default is ' . number_format(CUERCODE_PICTURE_MAX_SIZE_DEFAULT) . ' (decision 0070). A code asked for larger in one of these picture formats is made at this size, with a note suggesting SVG or PDF, which can always be up to ' . number_format(CUERCODE_PICTURE_MAX_SIZE_MAX) . ' pixels. A picture is held in memory dot by dot while it is made: on shared hosting with 128 MB a 4,000-pixel PNG does not fit (#207), so raise this only if your web host gives more memory.',
+        'min' => CUERCODE_PICTURE_MAX_SIZE_MIN, 'max' => CUERCODE_PICTURE_MAX_SIZE_MAX, 'rowOptional' => true, 'default' => CUERCODE_PICTURE_MAX_SIZE_DEFAULT,
+        'description' => 'Largest PNG, JPEG, GIF or WebP code, in pixels (decision 0070)',
     ]);
 
     // ---------------------------------------------------------------- 1. Email

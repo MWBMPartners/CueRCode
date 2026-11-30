@@ -353,6 +353,14 @@ function addFrameToRaster(string $qrImageData, array $frameConfig, string $outpu
         $qrHeight
     );
 
+    // 🧠 #207 (decision 0070): the code's own picture is no longer needed
+    //    once it is on the canvas. Released NOW, not when the function ends:
+    //    GD's PNG writer holds a full extra copy of the canvas while it
+    //    writes it (measured on PHP 8.4.27 with GD built in: 36 MB for a
+    //    3,000-pixel code), and with the code's picture still held a framed
+    //    3,000-pixel PNG with a logo came within a few MB of 128 MB.
+    unset($qrImage);
+
     // ==================================================================
     // ✏️ Render the label text (if applicable)
     // Uses imagettftext() for TrueType fonts, or imagestring() as fallback.

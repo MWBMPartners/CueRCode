@@ -49,6 +49,9 @@ if (basename($scriptFilenameValue) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 📐 Decision 0070 (#207): the largest picture-format code (qrCapPictureSize()).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_limits.php';
+
 // ==============================================================================
 // 📦 Import QR code library class
 // ==============================================================================
@@ -206,6 +209,20 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         $genFormatValue = 'png';
     }
     $format = strtolower(trim($genFormatValue));
+
+    // 📐 Decision 0070 (#207): a picture format (PNG, JPEG, GIF, WebP) is
+    //    drawn at most qrPictureMaxSize() pixels (3,000 by default, a Global
+    //    Admin setting): a 4,000-pixel PNG does not fit in the memory a
+    //    shared host gives one request. Done HERE, where every picture is
+    //    drawn, so it holds on every way in (website, no-JavaScript form,
+    //    API, bulk, dynamic codes and their kept styles). A larger size is
+    //    drawn at the cap - never refused - and the answer says so, pointing
+    //    to SVG or PDF (both up to 4,000). The kept record says the size drawn.
+    $pictureCap    = qrCapPictureSize($customization);
+    $customization = $pictureCap['customization'];
+    if ($pictureCap['note'] !== null) {
+        $result['notes'][] = $pictureCap['note'];
+    }
 
     // 📄 #195 M3: a PDF in a print layout (accessible caption, tactile,
     //    label sheet) draws the code in plain squares, dark on white: the

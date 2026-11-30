@@ -1167,6 +1167,14 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
             $type,
             $entryName
         );
+        // 🗣️ Decision 0070 (#207) and #195 M3: what the picture could not
+        //    hold as asked (for example drawn at the picture-size cap), in
+        //    plain words under its line.
+        if (isset($result['notes']) && is_array($result['notes'])) {
+            foreach ($result['notes'] as $itemNote) {
+                $manifestLines[] = '      note: ' . (string) $itemNote;
+            }
+        }
 
         // ♿ FG-033/#57: when this item went through the accessible preset,
         //    append an ADDITIONAL indented detail line reporting the contrast
