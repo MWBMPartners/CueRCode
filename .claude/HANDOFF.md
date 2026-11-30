@@ -17,7 +17,7 @@ Owner (2026-11-27): work autonomously until the **first version** can be launche
 
 ### In flight (watched, this session) — 2026-11-30 evening
 **Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): `a8f97dc` sent (round twenty-one: safe for alpha with dynamic codes off). Do not mark it ready or merge it; the owner does. **Not ready to merge** until package P0 of #210 is in; never create `SFTP_ENABLED`.
-1. **Opus builder in flight** in this folder: round-twenty-one findings (#211). Do not edit its files while it runs.
+1. **Opus builder in flight** in this folder: round-twenty-one findings (#212). Do not edit its files while it runs.
 2. **Opus builder in flight** in its own worktree: #210 packages P0-P2 (upload guard, copy identity, upload script). To be brought into `work-in-progress` by the lead, then checked.
 
 ### Next (order)
