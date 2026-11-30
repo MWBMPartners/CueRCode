@@ -15,17 +15,16 @@ Owner (2026-11-27): work autonomously until the **first version** can be launche
 - Owner decisions 0023-0039 recorded 2026-11-27. First-launch plan: `.claude/plans/first-launch-plan.md`; dynamic QR issues #164-#172; later second link checker #173.
 - **Not verified anywhere:** real browser pass; DreamHost; real Microsoft mail; real human-check providers; HTTPS/HSTS; MySQL 8.4 for the newest scenarios.
 
-### In flight (watched, this session) — 2026-11-30 afternoon
-**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): GitHub at `17244db`. Do not mark it ready or merge it; the owner does. **Not ready to merge:** the upload job would not put the app on alpha and would change live code folders (#210); keep `SFTP_ENABLED` off.
-1. **Opus check in flight** (round twenty) of `17244db..4a08814` (#207, #208).
-2. **Opus builder in flight** in this folder: whole-feature review faults (#209). Do not edit its files while it runs.
-3. **Opus planner in flight** (read only): separate alpha/beta copies sharing the live database (#210, decisions 0071, 0072).
+### In flight (watched, this session) — 2026-11-30 evening
+**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): `a8f97dc` sent (round twenty-one: safe for alpha with dynamic codes off). Do not mark it ready or merge it; the owner does. **Not ready to merge** until package P0 of #210 is in; never create `SFTP_ENABLED`.
+1. **Opus builder in flight** in this folder: round-twenty-one findings (#211). Do not edit its files while it runs.
+2. **Opus builder in flight** in its own worktree: #210 packages P0-P2 (upload guard, copy identity, upload script). To be brought into `work-in-progress` by the lead, then checked.
 
 ### Next (order)
-1. Send checked commits → check the #209 build → ask the owner the planner's questions → build #210 → check.
+1. Check both builds (Opus) → send → #210 packages P3-P9 (decisions 0071-0083, `.claude/plans/test-copies-plan.md`) → check → send.
 2. Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → tell the owner #202 is ready for their merge.
-- Go2My.Link needs: its issues #358-#363 (opened with the owner's approval).
-- The disk filled completely on 2026-11-30 at 12:22; about 94 GB free at 15:30. Stopped containers not restarted by us: `g2ml-local-web`, `g2ml-local-mysql`, `g2ml-m337-db`; three empty reviewer containers `r18rv-*` remain.
+- Go2My.Link needs: its issues #358-#363.
+- The disk filled completely on 2026-11-30 at 12:22; about 55 GB free in the evening. Stopped containers not restarted by us: `g2ml-local-web`, `g2ml-local-mysql`, `g2ml-m337-db`; three empty reviewer containers `r18rv-*` remain.
 - Move finished review reports in `.claude/plans/` to `history/` with an outcome line.
 - Each server copy's cron lines must declare `CUERCODE_SITE_COPY` (docs/INSTALL.md).
 - Owner to add to Go2My.Link key scopes: `account:read`. Alpha database must never be a copy of live. Go2My.Link must return the short address and QR id from its look-up (its issue 276).

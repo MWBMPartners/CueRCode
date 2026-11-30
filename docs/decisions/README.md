@@ -90,3 +90,6 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0078](0078-real-member-actions-on-test-sites-only-for-test-accounts.md) | 2026-11-30 | Owner: on a test site, actions on members work only for test accounts | Current; not yet built |
 | [0079](0079-test-site-addresses.md) | 2026-11-30 | Owner: alpha.cuercode.net and beta.cuercode.net, beta short links on beta.QRmy.Link | Current; not yet built |
 | [0080](0080-one-shared-folder-for-uploaded-pictures.md) | 2026-11-30 | Owner: one shared folder for uploaded pictures | Current; not yet built |
+| [0081](0081-release-candidate-gets-its-own-test-site.md) | 2026-11-30 | Owner: release-candidate gets its own test site, uploaded by hand | Current; not yet built |
+| [0082](0082-shared-database-is-first-set-up-from-alpha.md) | 2026-11-30 | Owner: the shared database is first set up from alpha, once, while empty | Current; not yet built |
+| [0083](0083-settings-groups-for-test-sites.md) | 2026-11-30 | Owner: which settings are per test site, always shared, or follow live | Current; not yet built |
