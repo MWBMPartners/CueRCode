@@ -95,6 +95,14 @@ if (!defined('CUERCODE_TAKEDOWN_REAPPLY_BATCH')) {
     define('CUERCODE_TAKEDOWN_REAPPLY_BATCH', 25);
 }
 
+/** ⏳ #212 round 23 M2: the shortest and longest wait between two tries of one takedown (seconds). */
+if (!defined('CUERCODE_TAKEDOWN_BACKOFF_MIN_SECONDS')) {
+    define('CUERCODE_TAKEDOWN_BACKOFF_MIN_SECONDS', 60);
+}
+if (!defined('CUERCODE_TAKEDOWN_BACKOFF_MAX_SECONDS')) {
+    define('CUERCODE_TAKEDOWN_BACKOFF_MAX_SECONDS', 3600);
+}
+
 /** @var string Fixed first part of the daily job's lock name; the rest is the database's (#183 Low 3). */
 if (!defined('CUERCODE_DYNAMIC_DAILY_LOCK_PREFIX')) {
     define('CUERCODE_DYNAMIC_DAILY_LOCK_PREFIX', 'cuercode_dynamic_daily:');
@@ -1098,7 +1106,11 @@ function dynamicQrApplySuspension(int $redirectId, #[\SensitiveParameter] array 
     }
 
     try {
-        $result = dynamicQrApplySuspensionLocked($redirectId, dynamicQrGo2Options($options));
+        $go2Options = dynamicQrGo2Options($options);
+        if (isset($options['takedownPaceKind']) && $options['takedownPaceKind'] === 'background') {
+            $go2Options['takedownPaceKind'] = 'background';
+        }
+        $result = dynamicQrApplySuspensionLocked($redirectId, $go2Options);
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'A takedown could not be sent to Go2My.Link', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
@@ -1173,7 +1185,15 @@ function dynamicQrApplySuspensionLocked(int $redirectId, #[\SensitiveParameter] 
     //    (go2mylinkPaceTake()). Every suspension - by an admin, by abuse
     //    reports, by the link-safety check or its daily re-check - is sent
     //    from here, by a web request or by the every-minute job.
-    $go2Options['paceKind'] = 'priority';
+    //    #212 round 23 M2: the every-minute job sends at most a few
+    //    takedowns a run this way (dynamicQrApplyPendingSuspensions()); the
+    //    rest of its batch use the scheduled jobs' share ("background").
+    $paceKind = 'priority';
+    if (isset($go2Options['takedownPaceKind']) && $go2Options['takedownPaceKind'] === 'background') {
+        $paceKind = 'background';
+    }
+    unset($go2Options['takedownPaceKind']);
+    $go2Options['paceKind'] = $paceKind;
 
     $result    = go2mylinkUpdateDestination($shortCode, $target, $go2Options);
     $confirmed = ($result['ok'] === true && $result['data']['destinationUrl'] === $target);
@@ -1187,8 +1207,13 @@ function dynamicQrApplySuspensionLocked(int $redirectId, #[\SensitiveParameter] 
         return ['outcome' => 'not_found', 'reason' => 'not_found'];
     }
 
-    if (!$confirmed && ($result['ok'] === true || $result['outcomeUnknown'] === true)) {
-        // 🤷 The answer was lost or odd: look the link up.
+    // 🤷 The answer was lost or odd: look the link up. #212 round 23 M2: NOT
+    //    after an error answer (a status such as 500 or 503). Pointing a link
+    //    at the neutral page can safely be sent again, so the next try (after
+    //    its back-off) settles it; a look-up straight after an error only
+    //    doubled the calls of a takedown Go2My.Link keeps refusing.
+    $errorAnswer = ($result['ok'] !== true && (int) $result['httpStatus'] > 0);
+    if (!$confirmed && !$errorAnswer && ($result['ok'] === true || $result['outcomeUnknown'] === true)) {
         $lookup = go2mylinkLookupLink($shortCode, $go2Options);
         if ($lookup['ok'] === true && $lookup['data']['destinationUrl'] === $target) {
             $confirmed = true;
@@ -1264,9 +1289,20 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
     // 🔁 #183 Low 6: the one waiting longest since it was last TRIED goes
     //    first (never tried before all others), so a few that keep failing
     //    cannot block every newer takedown (upgrade 0009's suspensionTriedAt).
-    $orderSql = '`suspendedAt`, `redirectID`';
+    //    #212 round 23 M2: and each code BACKS OFF. It is tried again only
+    //    once as long has passed since its last try as had passed between its
+    //    suspension and that try - at least 1 minute, at most 60 - so a code
+    //    tried every time it is due is tried 1, 2, 4, 8 ... minutes apart, then
+    //    once an hour (CUERCODE_TAKEDOWN_BACKOFF_*). A takedown Go2My.Link
+    //    keeps refusing can no longer use every minute, all day.
+    $orderSql   = '`suspendedAt`, `redirectID`';
+    $backOffSql = '';
+    $backOffArg = [];
     if (dynamicQrUpgrade0009Ready()) {
-        $orderSql = '`suspensionTriedAt` IS NOT NULL, `suspensionTriedAt`, `suspendedAt`, `redirectID`';
+        $orderSql   = '`suspensionTriedAt` IS NOT NULL, `suspensionTriedAt`, `suspendedAt`, `redirectID`';
+        $backOffSql = 'AND (`suspensionTriedAt` IS NULL OR `suspensionTriedAt` <= UTC_TIMESTAMP() - INTERVAL '
+            . 'LEAST(?, GREATEST(?, TIMESTAMPDIFF(SECOND, `suspendedAt`, `suspensionTriedAt`))) SECOND) ';
+        $backOffArg = [CUERCODE_TAKEDOWN_BACKOFF_MAX_SECONDS, CUERCODE_TAKEDOWN_BACKOFF_MIN_SECONDS];
     }
 
     // 🧑‍🔧 Round-nine review, Medium 1: a held code whose link is not proved
@@ -1278,9 +1314,10 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
         $stmt = dbQuery(
             'SELECT `redirectID` FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL '
             . "AND NOT (`syncState` = 'unconfirmed' AND COALESCE(`lastSyncError`, '') NOT IN (" . $placeholders . ')) '
+            . $backOffSql
             . 'ORDER BY ' . $orderSql . ' LIMIT ?',
-            str_repeat('s', count($proved)) . 'i',
-            array_merge($proved, [$batch])
+            str_repeat('s', count($proved)) . str_repeat('i', count($backOffArg)) . 'i',
+            array_merge($proved, $backOffArg, [$batch])
         );
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
@@ -1310,10 +1347,32 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
         return $summary;
     }
 
+    // 🚦 #212 round 23 M2: at most this many takedowns a run use the calls
+    //    of each minute kept for takedowns (that number, "Of those, calls a
+    //    minute kept for takedowns"; at least 1). The rest of the batch use
+    //    the scheduled jobs' share, so members keep theirs. A takedown sent
+    //    from a web request (an admin suspending, reports, the link check)
+    //    still uses the kept calls.
+    $priorityCap = (int) go2mylinkPaceSettings()['priorityReserve'];
+    if (isset($options['priorityCap']) && is_int($options['priorityCap'])) {
+        $priorityCap = $options['priorityCap'];
+    }
+    $priorityCap  = max(1, $priorityCap);
+    $priorityUsed = 0;
+
     foreach ($rows as $row) {
         $summary['looked']++;
         dynamicQrNoteSuspensionTried((int) $row['redirectID']);
-        $step = dynamicQrApplySuspension((int) $row['redirectID'], $options);
+        $stepOptions = $options;
+        if ($priorityUsed >= $priorityCap) {
+            $stepOptions['takedownPaceKind'] = 'background';
+        }
+        $step = dynamicQrApplySuspension((int) $row['redirectID'], $stepOptions);
+        // 🔢 Only a takedown that called Go2My.Link counts towards the cap
+        //    (one settled here, waiting, or held for an admin calls nobody).
+        if (!in_array($step['outcome'], ['not_needed', 'waiting', 'busy', 'needs_admin'], true)) {
+            $priorityUsed++;
+        }
         if (in_array($step['outcome'], ['applied', 'not_needed', 'not_found'], true)) {
             $summary['applied']++;
         } elseif (in_array($step['outcome'], ['waiting', 'busy'], true)) {
@@ -1378,6 +1437,71 @@ function dynamicQrApplyPendingLines(array $summary): array
     }
 
     return [];
+}
+
+/**
+ * 🚨 #212 round 23 M2: email every Global Admin when a takedown is still not
+ *    confirmed "takedown_stuck_alert_minutes" (60 by default) after the code
+ *    was suspended - at most once every 6 hours (humanCheckStateLogDue()).
+ *    Until a takedown is confirmed the printed code may still send people to
+ *    the harmful address, and a takedown Go2My.Link keeps refusing is only
+ *    tried with longer and longer gaps. Run by the every-minute job after
+ *    the takedowns. Only reads the count and queues an email; calls nobody.
+ *
+ * @param array<string, mixed> $options 'minutes' and 'due' (a stand-in for humanCheckStateLogDue()) (tests)
+ * @return array{stuck: int, sent: int}
+ */
+function dynamicQrStuckTakedownAlert(array $options = []): array
+{
+    $answer = ['stuck' => 0, 'sent' => 0];
+    if (!function_exists('dbQuery') || !dynamicQrUpgrade0008Ready()) {
+        return $answer;
+    }
+    // 📮 Who is emailed: dynamicQrGlobalAdminEmails() lives with the daily email.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_monitor.php';
+
+    $minutes = go2mylinkPaceNumber('humanCheckSiteConfig', CUERCODE_SETTING_TAKEDOWN_STUCK_ALERT, CUERCODE_TAKEDOWN_STUCK_ALERT_DEFAULT, 5, 1440);
+    if (isset($options['minutes']) && is_int($options['minutes'])) {
+        $minutes = $options['minutes'];
+    }
+    $due = 'humanCheckStateLogDue';
+    if (isset($options['due']) && is_callable($options['due'])) {
+        $due = $options['due'];
+    }
+
+    $stmt = dbQuery(
+        'SELECT COUNT(*) AS `stuck`, MIN(`suspendedAt`) AS `oldest` FROM `tblQRRedirects` '
+        . 'WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL AND `suspendedAt` <= UTC_TIMESTAMP() - INTERVAL ? MINUTE',
+        'i',
+        [$minutes]
+    );
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!is_array($row)) {
+        return $answer;
+    }
+    $answer['stuck'] = (int) $row['stuck'];
+    if ($answer['stuck'] === 0) {
+        return $answer;
+    }
+
+    if ($due('log:takedown_stuck', CUERCODE_TAKEDOWN_STUCK_ALERT_GAP_SECONDS) !== true) {
+        return $answer;
+    }
+
+    $lines = [
+        number_format($answer['stuck']) . ' suspended dynamic code(s) have waited more than ' . $minutes . ' minutes for Go2My.Link to confirm the takedown (the oldest was suspended at ' . (string) $row['oldest'] . ' UTC).',
+        'Until a takedown is confirmed, the printed code may still send people to its destination.',
+        'CueRCode keeps trying, with longer gaps each time (1, 2, 4 ... minutes, then once an hour), so Go2My.Link is not flooded.',
+        'What to check: /admin/held-codes/ and the suspended codes on /admin/abuse/, the Go2My.Link connection on /admin/settings/ (Dynamic QR codes, "Test the connection"), and the link itself on the Go2My.Link dashboard, where it can be switched off by hand. You are emailed about this at most once every 6 hours.',
+    ];
+    foreach (dynamicQrGlobalAdminEmails() as $recipient) {
+        if (dynamicQrQueueNotice($recipient, 'CueRCode: a takedown is not confirmed yet', $lines, [], dynamicQrSitePage('/admin/held-codes/'), 'Open held codes')) {
+            $answer['sent']++;
+        }
+    }
+
+    return $answer;
 }
 
 /**

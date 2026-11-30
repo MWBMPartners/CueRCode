@@ -1100,6 +1100,80 @@ $fxOther->close();
 fxCheck($fxMinuteLock === true && (int) $fxOtherGot['got'] === 0 && (int) $fxOtherAfter['got'] === 1, 'F11 (Info): while one run holds the dynamic-code steps\' lock another cannot take it, and can once it is let go');
 
 // ==============================================================================
+// G. Round twenty-three (#212 M2): a takedown Go2My.Link keeps refusing
+// ==============================================================================
+echo PHP_EOL . 'G. Round twenty-three: takedowns Go2My.Link keeps refusing back off' . PHP_EOL;
+
+// 🧱 Four suspended codes whose takedowns are not sent yet.
+fxPaceReset();
+fxExec('DELETE FROM `tblGo2MyLinkCallHours`');
+$fxGusCodes = [];
+for ($fxI = 0; $fxI < 4; $fxI++) {
+    // 👤 One owner each (a member may have three dynamic codes, decision 0031).
+    fxFakeModes([]);
+    $fxGusMade = createDynamicRedirectForOwner(fxUser('r23takedown' . $fxI), 'https://example.com/gus-harmful-' . $fxI, fxOptions());
+    $fxGusCodes[] = (int) $fxGusMade['row']['redirectID'];
+    dynamicQrSuspend((int) $fxGusMade['row']['redirectID'], ['type' => 'admin', 'admin' => $fxAdmin], 'Test: refused takedown ' . $fxI, fxOptions(['notify' => false, 'applyNow' => false]));
+}
+$fxGusIn = implode(', ', $fxGusCodes);
+// 🎭 Go2My.Link answers every call with a 503 (not its own "API switched off").
+$fx503 = ['ok' => true, 'status' => 503, 'body' => '{"status":"error"}', 'retryAfter' => 0, 'errno' => 0, 'tooLarge' => false, 'sent' => true];
+$fxG2  = ['perMinute' => 50, 'priorityReserve' => 2, 'memberReserve' => 1];
+$fxGusStep = static function () use ($fx503, $fxG2): array {
+    fxFakeModes([]);
+    $GLOBALS['fxFake']['next'] = array_fill(0, 20, $fx503);
+    $fxResult = dynamicQrApplyPendingSuspensions(fxOptions(['priorityCap' => 2, 'go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxG2]]));
+    $GLOBALS['fxFake']['next'] = [];
+    return $fxResult;
+};
+$fxPriorityCalls = static function (): int {
+    return (int) fxRows('SELECT COALESCE(SUM(`priorityCalls`), 0) AS `p` FROM `tblGo2MyLinkCallHours`')[0]['p'];
+};
+
+$fxFirst = $fxGusStep();
+$fxSeenG = fxFakeSeen();
+fxCheck($fxFirst['failed'] === 4 && count($fxSeenG) === 4 && preg_grep('/^GET /', $fxSeenG) === [], 'G1 (M2): four refused takedowns cost four calls - no look-up straight after an error answer (' . implode(', ', $fxSeenG) . ')');
+fxCheck($fxPriorityCalls() === 2, 'G1 (M2): only 2 of them used the calls kept for takedowns (the per-run cap), the rest the jobs\' share (' . $fxPriorityCalls() . ' priority calls)');
+
+$fxAgain = $fxGusStep();
+fxCheck($fxAgain['looked'] === 0 && fxFakeSeen() === [], 'G2 (M2): the next minute nothing is sent again: each code waits before its next try (looked ' . $fxAgain['looked'] . ')');
+
+// ⏩ The gap doubles: suspended 10 minutes ago, last tried 2 minutes ago
+//    (8 minutes after the suspension) waits 8 minutes; tried 9 minutes ago
+//    (1 minute after) is due again.
+fxExec('UPDATE `tblQRRedirects` SET `suspendedAt` = UTC_TIMESTAMP() - INTERVAL 10 MINUTE, `suspensionTriedAt` = UTC_TIMESTAMP() - INTERVAL 2 MINUTE WHERE `redirectID` IN (' . $fxGusIn . ')');
+fxExec('UPDATE `tblQRRedirects` SET `suspensionTriedAt` = UTC_TIMESTAMP() - INTERVAL 9 MINUTE WHERE `redirectID` = ?', 'i', [$fxGusCodes[1]]);
+$fxThird = $fxGusStep();
+fxCheck($fxThird['looked'] === 1 && count(fxFakeSeen()) === 1, 'G3 (M2): only the code whose gap has passed is tried (1, 2, 4 ... minutes apart; looked ' . $fxThird['looked'] . ')');
+
+// ⏩ Never more than an hour apart, however long ago the suspension was.
+fxExec('UPDATE `tblQRRedirects` SET `suspendedAt` = UTC_TIMESTAMP() - INTERVAL 5 DAY, `suspensionTriedAt` = UTC_TIMESTAMP() - INTERVAL 59 MINUTE WHERE `redirectID` IN (' . $fxGusIn . ')');
+fxExec('UPDATE `tblQRRedirects` SET `suspensionTriedAt` = UTC_TIMESTAMP() - INTERVAL 61 MINUTE WHERE `redirectID` = ?', 'i', [$fxGusCodes[2]]);
+$fxFourth = $fxGusStep();
+fxCheck($fxFourth['looked'] === 1, 'G4 (M2): a takedown refused for days is still tried once an hour (looked ' . $fxFourth['looked'] . ')');
+
+// 🚨 The Global Admins are told, at most once every 6 hours.
+if (function_exists('dynamicQrStuckTakedownAlert')) {
+    $fxMailFrom = fxLastMail();
+    $fxAlert    = dynamicQrStuckTakedownAlert(['due' => static function (): bool {
+        return true;
+    }]);
+    $fxAlertMail = fxMails('fx-admin@fx.cuercode.invalid', $fxMailFrom);
+    fxCheck($fxAlert['stuck'] >= 4 && $fxAlert['sent'] >= 1 && count($fxAlertMail) === 1, 'G5 (M2): takedowns unconfirmed for more than 60 minutes email the Global Admins (' . $fxAlert['stuck'] . ' stuck, ' . $fxAlert['sent'] . ' emailed)');
+    $fxQuiet = dynamicQrStuckTakedownAlert(['due' => static function (): bool {
+        return false;
+    }]);
+    fxCheck($fxQuiet['sent'] === 0, 'G5 (M2): ...but not again inside the 6-hour gap');
+    fxExec('UPDATE `tblQRRedirects` SET `suspensionAppliedAt` = UTC_TIMESTAMP() WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL');
+    fxCheck(dynamicQrStuckTakedownAlert(['due' => static function (): bool {
+        return true;
+    }])['stuck'] === 0, 'G5 (M2): with every takedown confirmed there is nothing to say');
+} else {
+    fxCheck(false, 'G5 (M2): dynamicQrStuckTakedownAlert() exists');
+}
+fxPaceReset();
+
+// ==============================================================================
 // 🔐 No secret anywhere, then clean up
 // ==============================================================================
 $fxLogText = (string) file_get_contents($fxErrorLog) . implode("\n", $GLOBALS['fxLogged']);

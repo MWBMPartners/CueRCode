@@ -314,6 +314,23 @@ if (!defined('CUERCODE_GO2MYLINK_PAUSE_ALERT_GAP_SECONDS')) {
     define('CUERCODE_GO2MYLINK_PAUSE_ALERT_GAP_SECONDS', 21600);
 }
 
+/**
+ * 🚨 #212 round 23 M2: a takedown Go2My.Link has not confirmed this many
+ *    minutes after the code was suspended emails every Global Admin
+ *    ("takedown_stuck_alert_minutes", 5 to 1440, 60 by default; at most once
+ *    every CUERCODE_TAKEDOWN_STUCK_ALERT_GAP_SECONDS), because until it is
+ *    confirmed the printed code may still send people to the harmful address.
+ */
+if (!defined('CUERCODE_TAKEDOWN_STUCK_ALERT_DEFAULT')) {
+    define('CUERCODE_TAKEDOWN_STUCK_ALERT_DEFAULT', 60);
+}
+if (!defined('CUERCODE_SETTING_TAKEDOWN_STUCK_ALERT')) {
+    define('CUERCODE_SETTING_TAKEDOWN_STUCK_ALERT', 'takedown_stuck_alert_minutes');
+}
+if (!defined('CUERCODE_TAKEDOWN_STUCK_ALERT_GAP_SECONDS')) {
+    define('CUERCODE_TAKEDOWN_STUCK_ALERT_GAP_SECONDS', 21600);
+}
+
 /** @var array<int, string> The three kinds of call the pacing tells apart (#212 H1). */
 if (!defined('CUERCODE_GO2MYLINK_PACE_KINDS')) {
     define('CUERCODE_GO2MYLINK_PACE_KINDS', ['priority', 'member', 'background']);

@@ -773,6 +773,13 @@ function adminSettingsRegistry(): array
         'description' => 'Go2My.Link: the wait, in minutes, that emails every Global Admin (#212)',
     ]);
     $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_TAKEDOWN_STUCK_ALERT, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Email the Global Admins when a takedown is still not confirmed after (minutes)',
+        'help' => 'Whole minutes, 5 to 1440. The default is ' . CUERCODE_TAKEDOWN_STUCK_ALERT_DEFAULT . '. A suspended code keeps sending people to its destination until Go2My.Link confirms the takedown. A takedown Go2My.Link keeps refusing is tried again after 1, 2, 4 and more minutes, up to once an hour; when any has waited this long, every Global Admin is emailed (at most once every 6 hours) to sort it out on Go2My.Link.',
+        'min' => 5, 'max' => 1440, 'rowOptional' => true, 'default' => CUERCODE_TAKEDOWN_STUCK_ALERT_DEFAULT,
+        'description' => 'Takedowns: minutes unconfirmed before every Global Admin is emailed (#212 round 23)',
+    ]);
+    $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_COMPARE_PER_DAY, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
         'label' => 'Codes compared with Go2My.Link a day',
         'help' => 'Whole number, 0 to 100000. The default is ' . CUERCODE_MONITOR_COMPARE_CAP . '. Each working or suspended code is looked up on Go2My.Link at most once in 20 hours, the ones compared longest ago first, to catch a difference (a link pointing somewhere else, switched off or missing) and to count its scans; the daily email reports what was found. 0 stops the comparison. Each look-up uses one call to Go2My.Link (and one of its daily number for the CueRCode organisation).',

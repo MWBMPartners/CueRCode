@@ -66,7 +66,8 @@ assertEquals('background', go2mylinkPaceKind(['paceKind' => 'anything']), 'H1: a
 
 $r21Takedown = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_takedown.php');
 $r21Locked   = substr($r21Takedown, (int) strpos($r21Takedown, 'function dynamicQrApplySuspensionLocked('), 4000);
-assertTrue(strpos($r21Locked, "\$go2Options['paceKind'] = 'priority';") !== false && strpos($r21Locked, "\$go2Options['paceKind'] = 'priority';") < strpos($r21Locked, 'go2mylinkUpdateDestination('), 'H1: every takedown is sent as "priority", before its first call');
+// 🔁 Round 23 M2: "priority" unless the every-minute job has used its per-run cap (then "background").
+assertTrue(strpos($r21Locked, "\$paceKind = 'priority';") !== false && strpos($r21Locked, "\$go2Options['paceKind'] = \$paceKind;") !== false && strpos($r21Locked, "\$go2Options['paceKind'] = \$paceKind;") < strpos($r21Locked, 'go2mylinkUpdateDestination('), 'H1: every takedown is sent as "priority" (round 23: unless the every-minute job\'s cap a run is used), before its first call');
 
 $r21Minute = (string) file_get_contents(CUERCODE_INCLUDES_DIR . 'cron' . DIRECTORY_SEPARATOR . 'process_email_queue.php');
 $r21At = static function (string $r21Needle) use ($r21Minute): int {

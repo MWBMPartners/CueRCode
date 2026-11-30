@@ -283,6 +283,14 @@ if ($parsedArguments['check'] !== true) {
         if ($takedownStep['ok'] !== true && $exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
             $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
         }
+        // 🚨 #212 round 23 M2: a takedown still not confirmed long after the
+        //    suspension ("takedown_stuck_alert_minutes", 60 by default) emails
+        //    every Global Admin, at most once every 6 hours, and is said here
+        //    on the error output (so the cron email shows it too).
+        $stuckAlert = dynamicQrStuckTakedownAlert();
+        if ($stuckAlert['sent'] > 0) {
+            fwrite(STDERR, 'CueRCode takedowns: ' . (int) $stuckAlert['stuck'] . ' takedown(s) are still not confirmed by Go2My.Link after the alert time; ' . (int) $stuckAlert['sent'] . ' Global Admin(s) emailed.' . PHP_EOL);
+        }
     } catch (\Throwable $exception) {
         fwrite(STDERR, 'CueRCode takedowns: the step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
         if (function_exists('logError')) {
