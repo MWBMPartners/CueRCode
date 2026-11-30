@@ -21,6 +21,8 @@
  *   L4  An SVG logo on a picture, where this server cannot draw SVG: the code
  *       is made without it (no empty square) and the answer and the preview
  *       say so; a logo that could not be drawn after all is said too.
+ *   L5  A held-back scan refresh says "busy" and how long, not "unreachable"
+ *       (the database part is check F8 of the real-database script).
  *
  * The database parts are proved by section F of
  * tests/integration/dynamic_qr_review_fixes_real_mysql.php.
@@ -239,3 +241,12 @@ assertContains("showPreviewImage(response.data.image, response.data.notes);", (s
 assertContains('id="qr-preview-note"', (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'index.php'), 'L4: ...in a place of their own on the generator page');
 $r21Generate = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_qr_generate.php');
 assertEquals(3, substr_count($r21Generate, '$result[\'notes\'][] = CUERCODE_QR_LOGO_NOT_DRAWN_NOTE;'), 'L4: a logo that could not be drawn after all is said, never left as a silent empty square (the code\'s two ways and the preview\'s)');
+
+// ==============================================================================
+// ✅ L5: a held-back scan refresh is "busy", with the wait in plain words
+// ==============================================================================
+assertEquals('a minute', dynamicQrWaitWords(40), 'L5: a short wait is "a minute"');
+assertEquals('about 5 minutes', dynamicQrWaitWords(280), 'L5: ...minutes are rounded up');
+assertEquals('about 24 hours', dynamicQrWaitWords(86400), 'L5: ...and a day-long wait is said in hours');
+$r21Scans = substr($r21Member, (int) strpos($r21Member, "if (\$action === 'scans') {"), 3000);
+assertTrue(strpos($r21Scans, "'busy'") !== false && strpos($r21Scans, "'busy'") < strpos($r21Scans, "'unreachable'"), 'L5: a held-back refresh is answered as busy before the "could not be reached" answer');

@@ -690,6 +690,46 @@ function dynamicQrTakeScanTotalPlace(int $userId, int $limit): string
 }
 
 /**
+ * 🕐 #212 L5: a wait in plain words ("a minute", "about 5 minutes",
+ *    "about 3 hours"), rounded up. PURE.
+ *
+ * @param int $seconds
+ * @return string
+ */
+function dynamicQrWaitWords(int $seconds): string
+{
+    if ($seconds <= 90) {
+        return 'a minute';
+    }
+    if ($seconds <= 5400) {
+        return 'about ' . (int) ceil($seconds / 60) . ' minutes';
+    }
+
+    return 'about ' . (int) ceil($seconds / 3600) . ' hours';
+}
+
+/**
+ * ↩️ #212 L5: give back one place in the member's scan totals for this hour
+ *    (a call held back before it was sent). Best effort.
+ *
+ * @param int $userId
+ * @return void
+ */
+function dynamicQrGiveBackScanTotalPlace(int $userId): void
+{
+    try {
+        $stmt = dbQuery(
+            'UPDATE `tblScanTotalRefreshes` SET `totalsAsked` = `totalsAsked` - 1 WHERE `userID` = ? AND `refreshHour` = DATE_FORMAT(UTC_TIMESTAMP(), \'%Y-%m-%d %H:00:00\') AND `totalsAsked` > 0',
+            'i',
+            [$userId]
+        );
+        $stmt->close();
+    } catch (\Throwable $e) {
+        // 🤷 Before upgrade 0026 nothing was counted; otherwise one place stays used (the safe direction).
+    }
+}
+
+/**
  * 📊 Ask Go2My.Link for the total scans of this member's codes that it holds
  *    ("active", switched on or off) and were not counted in the last few
  *    minutes - at most 25, the longest-ago first. It stops at the first code
@@ -701,10 +741,11 @@ function dynamicQrTakeScanTotalPlace(int $userId, int $limit): string
  * @return array{ok: bool, problem: string, counted: int, notCounted: int, limit: int}
  *         problem: '' | upgrade_waiting | off | not_set_up | unreachable | slow (#190 Info 3) | unreadable
  *         | hour_used (#212 H1: limit = the hourly number)
+ *         | busy (#212 L5: held back or "too many"; retryAfter = seconds to wait)
  */
 function dynamicQrRefreshScanTotals(int $userId, #[\SensitiveParameter] array $options = []): array
 {
-    $summary = ['ok' => false, 'problem' => '', 'counted' => 0, 'notCounted' => 0, 'limit' => 0];
+    $summary = ['ok' => false, 'problem' => '', 'counted' => 0, 'notCounted' => 0, 'limit' => 0, 'retryAfter' => 0];
 
     if (!dynamicQrUpgrade0010Ready()) {
         $summary['problem'] = 'upgrade_waiting';
@@ -765,6 +806,17 @@ function dynamicQrRefreshScanTotals(int $userId, #[\SensitiveParameter] array $o
             // 🛑 Go2My.Link cannot answer: the rest are left for later.
             $summary['problem']    = 'unreachable';
             $summary['notCounted'] = count($rows) - $index;
+            // ⏳ #212 L5: held back by CueRCode's own pacing (or Go2My.Link
+            //    said "too many"): nothing is wrong with the connection, so
+            //    the member is told to wait, not that it is unreachable. A
+            //    call that was never sent gives its place in the hour back.
+            if ($total['reason'] === 'paced' || $total['reason'] === 'rate_limited') {
+                $summary['problem']    = 'busy';
+                $summary['retryAfter'] = max(1, (int) $total['retryAfter']);
+                if ($total['reason'] === 'paced') {
+                    dynamicQrGiveBackScanTotalPlace($userId);
+                }
+            }
             break;
         }
         dynamicQrNoteScanTotal((int) $row['redirectID'], (int) $total['data']['total'], (string) $total['data']['since']);
@@ -1053,6 +1105,10 @@ function dynamicQrMemberAction(int $userId, array $post, #[\SensitiveParameter] 
                 return $answer(false, 'Dynamic codes are not available just now, so the scans could not be counted.', '', 'DYNAMIC_QR_UNAVAILABLE');
             }
             return $answer(false, 'The scans could not be counted just now. Please try again later.', '', 'SERVICE_UNAVAILABLE');
+        }
+        // ⏳ #212 L5: held back - the link service is busy, not unreachable.
+        if ($scans['problem'] === 'busy') {
+            return $answer($scans['counted'] > 0, 'The link service is busy just now, so ' . (int) $scans['notCounted'] . ' code(s) were not counted. Please press "Update scan totals" again in ' . dynamicQrWaitWords((int) $scans['retryAfter']) . '.', '', 'LINK_SERVICE_BUSY');
         }
         if ($scans['problem'] === 'unreachable') {
             return $answer(false, 'The link service could not be reached, so ' . (int) $scans['notCounted'] . ' code(s) were not counted. Please try again in a few minutes.', '', 'LINK_SERVICE_UNREACHABLE');

@@ -35,7 +35,9 @@
  *      Go2My.Link is "Not working just now", and clears when back on)
  *   F  round twenty-one (#212, .claude/plans/launch-round21-review-report.md):
  *      H1 (takedowns have calls of each minute nobody else may use, and a
- *      member's scan totals are limited per hour)
+ *      member's scan totals are limited per hour), M1 (a day-long "wait"
+ *      holds a takedown at most 5 minutes, the day's number, the admins'
+ *      email) and L5 (a held-back scan refresh says "busy")
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process.
@@ -1020,6 +1022,17 @@ fxExec('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`, `pausedUntil`)
 fxCheck(dynamicQrGo2MyLinkPauseAlert(['due' => static function (string $fxKey, int $fxGap): bool {
     return true;
 }])['why'] === '', 'F7 (M1): an ordinary one-minute wait says nothing');
+fxPaceReset();
+
+// ⏳ F8 (L5). "Update scan totals" held back by the pacing says "busy", not "could not be reached".
+fxPaceReset();
+fxExec('DELETE FROM `tblScanTotalRefreshes` WHERE `userID` = ?', 'i', [$fxKim]);
+fxExec('UPDATE `tblQRRedirects` SET `scanTotalAt` = NULL WHERE `ownerUserID` = ?', 'i', [$fxKim]);
+fxExec('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`, `pausedUntil`) VALUES (UTC_TIMESTAMP(), 0, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 280 SECOND))');
+fxFakeModes([]);
+$fxHeld = dynamicQrMemberAction($fxKim, ['action' => 'scans'], fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'member', 'paceSettings' => $fxM1]]));
+fxCheck($fxHeld['success'] === false && $fxHeld['errorCode'] === 'LINK_SERVICE_BUSY' && str_contains($fxHeld['text'], 'busy just now') && str_contains($fxHeld['text'], 'about 5 minutes') && !str_contains($fxHeld['text'], 'could not be reached') && fxFakeSeen() === [], 'F8 (L5): held back, the member is told the link service is busy and how long to wait (' . $fxHeld['text'] . ')');
+fxCheck((int) fxRows('SELECT COALESCE(SUM(`totalsAsked`), 0) AS `asked` FROM `tblScanTotalRefreshes` WHERE `userID` = ?', 'i', [$fxKim])[0]['asked'] === 0, 'F8 (L5): the call that was never sent does not use up a place in the member\'s hour');
 fxPaceReset();
 
 // ==============================================================================
