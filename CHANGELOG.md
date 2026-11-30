@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **M2:** "Download my data" ran out of memory at about 30 dynamic codes with large uploaded logos. It is now written a piece at a time, and each uploaded logo is written once (`uploaded_logos`; a style names its logo with `logo_data_ref`). Tested with the largest plan's 1,000 codes and 40 logos of 2.7 MB: 19 MB of memory, valid JSON, both from the API and from `/account/export/`.
 - **L1:** `GET /formats` and `openapi.json` said a PDF cannot have a logo, a frame or a see-through background; they now say it can (since #195), and how big the picture inside is drawn.
 - **L2:** the generator page without JavaScript skipped the colour and option checks. It now maps every option on the form to the API's fields and runs the same checks as `POST /generate`.
+- **L3 (decision 0065):** see-through (8-digit) colours stay refused, as a safety exception to the v1 "no tightened validation" promise; `DEV_NOTES.md` says why, which code does it and how to revert it.
 - **PATCH `/qrcodes/{uuid}`** redrew a PDF in the Standard layout but kept recording another layout. It now records Standard and says so in a new `data.notes` list.
 - Tests: new `tests/test_round15_review_fixes.php` and section "#197 M2" of `tests/integration/round_thirteen_fixes_real_mysql.php` (each failed on the code before the fix); two source checks moved with the code (`test_qr_logo.php`, `test_round13_review_fixes.php`, `test_account_data.php`, `test_dynamic_qr_style.php`).
 
