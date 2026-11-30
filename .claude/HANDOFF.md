@@ -15,18 +15,19 @@ Owner (2026-11-27): work autonomously until the **first version** can be launche
 - Owner decisions 0023-0039 recorded 2026-11-27. First-launch plan: `.claude/plans/first-launch-plan.md`; dynamic QR issues #164-#172; later second link checker #173.
 - **Not verified anywhere:** real browser pass; DreamHost; real Microsoft mail; real human-check providers; HTTPS/HSTS; MySQL 8.4 for the newest scenarios.
 
-### In flight (watched, this session) — 2026-11-30 night
-**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): GitHub at `0d3e173`; 14 checks pass, 2 test jobs fail on one over-tight memory test, fixed locally in `f10318f`. Do not mark it ready or merge it; the owner does. Never create `SFTP_ENABLED`; `CUERCODE_DEPLOY_ENABLED` stays off until #210 is finished and #214 M1, M4 are fixed.
-Local, not yet sent: `6e5ea15`, `f10318f`, `8316379` (#210 package B part 1).
-1. **Opus check in flight** (round twenty-five) of `0d3e173..8316379`.
-2. **Opus builder in flight** in this folder: #214, no production defaults on test copies, rest of #210 package B (plans, prices, limits). Do not edit its files while it runs.
+### In flight (watched, this session) — 2026-11-30 near midnight
+**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): GitHub at `0d3e173`; 14 checks pass, 2 test jobs fail on one over-tight memory test, fixed locally. Do not mark it ready or merge it; the owner does. Never create `SFTP_ENABLED`; `CUERCODE_DEPLOY_ENABLED` stays off until #210 is finished and checked.
+Local, not yet sent: `6e5ea15`..`3efc262` (round twenty-five passed up to `8316379`; the secret scan needs `3ef268b`, so send the range in one go after round twenty-six).
+1. **Opus check in flight** (round twenty-six) of `8316379..3efc262`.
+2. **Opus builder in flight** in this folder: decision 0085, rest of #210 package B (plans, prices, limits), then C and D. Do not edit its files while it runs.
 
 ### Next (order)
-1. Send `8316379` if round twenty-five passes → check the builder's commits → send.
-2. #210 packages C-G (jobs by copy, email to testers, upgrade rules, tester access, documents) → check → send.
+1. Send `3efc262` if round twenty-six passes → check the builder's commits → send.
+2. Remaining #210 packages (upgrade rules, installer, tester access, documents) → check → send.
 3. Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → tell the owner #202 is ready for their merge.
 - Go2My.Link needs: its issues #358-#363.
-- Disk free space swung between 13 GB and 55 GB on 2026-11-30 (other work on the machine). Stopped containers not restarted by us: `g2ml-local-web`, `g2ml-local-mysql`, `g2ml-m337-db`; three empty reviewer containers `r18rv-*` remain.
+- Secret scanner: a global exception without `targetRules` skips whole files (gitleaks 8.30.1); fixed in `3ef268b` (#180).
+- Stopped containers not restarted by us: `g2ml-local-web`, `g2ml-local-mysql`, `g2ml-m337-db`; three empty reviewer containers `r18rv-*` remain.
 - Move finished review reports in `.claude/plans/` to `history/` with an outcome line.
 - Each server copy's cron lines must declare `CUERCODE_SITE_COPY` (docs/INSTALL.md).
 - Owner to add to Go2My.Link key scopes: `account:read`. Alpha database must never be a copy of live. Go2My.Link must return the short address and QR id from its look-up (its issue 276).
