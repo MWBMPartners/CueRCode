@@ -1996,7 +1996,10 @@ $dqByUuidG = [];
 foreach ($dqExportG['dynamic_qr_codes'] as $dqExported) {
     $dqByUuidG[(string) $dqExported['uuid']] = $dqExported;
 }
-dqCheck($dqByUuidG[(string) fetchRedirectRowById($dqG1)['redirectUUID']]['style']['logo'] === 'emoji:1f600' && $dqByUuidG[(string) fetchRedirectRowById($dqG2)['redirectUUID']]['style']['logo_data'] === $dqLogoUri, 'S7: "Download my data" includes each code\'s style, an uploaded logo included');
+// 🖼️ #197 M2: an uploaded logo is written once, in uploaded_logos, and the style names it.
+$dqStyleG2 = $dqByUuidG[(string) fetchRedirectRowById($dqG2)['redirectUUID']]['style'];
+$dqRefG2   = (string) ($dqStyleG2['logo_data_ref'] ?? '');
+dqCheck($dqByUuidG[(string) fetchRedirectRowById($dqG1)['redirectUUID']]['style']['logo'] === 'emoji:1f600' && !isset($dqStyleG2['logo_data']) && $dqRefG2 !== '' && ($dqExportG['uploaded_logos'][$dqRefG2] ?? null) === $dqLogoUri, 'S7: "Download my data" includes each code\'s style, an uploaded logo included (once, in uploaded_logos)');
 eraseUserAccount($dqGil, 'Dq-pass-gil', true, 'keep_forever', dqOptions(['commandLine' => false]));
 dqCheck((int) dqRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `styleJSON` IS NOT NULL', 'i', [$dqGil])[0]['c'] === 0 && dqLiveCodes($dqGil) >= 2, 'S7: deleting the account removes every kept style (the kept codes still work)');
 
