@@ -250,6 +250,18 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         $drawFormat = 'png';
     }
 
+    // 🖼️ #212 L4: an SVG logo this server cannot draw into a picture is left
+    //    out (no empty square in the middle), and the answer says so. Before
+    //    the options are built, so no space is kept for it, and the kept
+    //    record says what was drawn.
+    if ($drawFormat !== 'svg' && function_exists('qrLeaveOutUndrawableLogo')) {
+        $leftOut       = qrLeaveOutUndrawableLogo($customization, $drawFormat);
+        $customization = $leftOut['customization'];
+        if ($leftOut['note'] !== null) {
+            $result['notes'][] = $leftOut['note'];
+        }
+    }
+
     // 🧠 #197 M1: that picture is drawn at most CUERCODE_QR_PDF_PICTURE_MAX_PX
     //    wide and enlarged on the PDF page; $drawOverrides changes only the
     //    DRAWING, never the customisation that is answered or kept.
@@ -434,9 +446,20 @@ function generateQRCode(string $typeName, array $inputData, array $customization
                 } elseif ($drawFormat !== 'pdf') {
                     // 📌 Raster logo overlay (PNG, JPG, GIF, WEBP)
                     if (function_exists('overlayLogoOnRaster')) {
-                        $qrOutput = overlayLogoOnRaster($qrOutput, $logoPath, $logoConfig);
+                        $beforeLogo = $qrOutput;
+                        $qrOutput   = overlayLogoOnRaster($qrOutput, $logoPath, $logoConfig);
+                        // 🗣️ #212 L4: never a silent empty square - the logo
+                        //    could not be drawn after all (it was loaded as
+                        //    nothing), so say so.
+                        if ($qrOutput === $beforeLogo) {
+                            $result['notes'][] = CUERCODE_QR_LOGO_NOT_DRAWN_NOTE;
+                        }
+                        unset($beforeLogo);
                     }
                 }
+            } else {
+                // 🗣️ #212 L4: the logo could not even be found or saved.
+                $result['notes'][] = CUERCODE_QR_LOGO_NOT_DRAWN_NOTE;
             }
         } catch (\Throwable $e) {
             // ⚠️ Logo overlay failed - continue without logo
@@ -653,6 +676,8 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
         'filePath' => null,
         'payload'  => '',
         'error'    => null,
+        // 🗣️ #212 L4: what the preview could not hold, in plain words.
+        'notes'    => [],
     ];
 
     // ==================================================================
@@ -661,6 +686,16 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
     $customization['format']    = 'png';
     $customization['size']      = 300;
     $customization['save_file'] = false;
+
+    // 🖼️ #212 L4: an SVG logo this server cannot draw into a picture is left
+    //    out of the (PNG) preview, with no empty square, and the preview says so.
+    if (function_exists('qrLeaveOutUndrawableLogo')) {
+        $leftOut       = qrLeaveOutUndrawableLogo($customization, 'png');
+        $customization = $leftOut['customization'];
+        if ($leftOut['note'] !== null) {
+            $result['notes'][] = $leftOut['note'];
+        }
+    }
 
     // ==================================================================
     // 📌 Build the payload
@@ -740,7 +775,13 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
                     'padding_shape' => $prevLogoPadShapeVal,
                     'output_format' => 'png',
                 ];
-                $qrOutput = overlayLogoOnRaster($qrOutput, $logoPath, $logoConfig);
+                $beforeLogo = $qrOutput;
+                $qrOutput   = overlayLogoOnRaster($qrOutput, $logoPath, $logoConfig);
+                // 🗣️ #212 L4: never a silent empty square.
+                if ($qrOutput === $beforeLogo) {
+                    $result['notes'][] = CUERCODE_QR_LOGO_NOT_DRAWN_NOTE;
+                }
+                unset($beforeLogo);
             }
         } catch (\Throwable $e) {
             // ⚠️ Logo overlay failed in preview - continue without logo

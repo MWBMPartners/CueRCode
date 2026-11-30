@@ -293,7 +293,7 @@ assertTrue($r13Stripped['leftOut'] === true && $r13Stripped['customization'] ===
 assertContains('left out', CUERCODE_QR_PRINT_LAYOUT_NOTE, 'M3: the note says plainly what is left out');
 // 🗣️ The API and the page say it too.
 $r13Generate = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_generate.php');
-assertEquals(2, substr_count($r13Generate, "\$responseData['notes'] = \$result['notes'];"), 'M3: POST /generate (ordinary and dynamic codes) answers the notes');
+assertEquals(3, substr_count($r13Generate, "\$responseData['notes'] = \$result['notes'];"), 'M3: POST /generate (ordinary and dynamic codes) answers the notes, and since #212 L4 so does POST /preview');
 $r13Index = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'index.php');
 assertContains("echo htmlspecialchars(CUERCODE_QR_PRINT_LAYOUT_NOTE, ENT_QUOTES, 'UTF-8');", $r13Index, 'M3: the generator page says it next to the PDF print layout choice');
 $r13Js = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'js' . DIRECTORY_SEPARATOR . 'cuercode-generator.js');

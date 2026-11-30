@@ -4639,7 +4639,7 @@
                     },
                     "logo_data": {
                         "type": "string",
-                        "description": "Base64-encoded custom logo as a data URI (e.g. `data:image/png;base64,...`). Used only when `logo` is `upload`. At most 2 MB once decoded. A picture logo (PNG, JPEG, GIF, WebP) may be at most 2000 pixels wide or high by default (a Global Admin can change the limit); a larger one is refused with `422 LOGO_TOO_LARGE` - make it smaller before sending (the website's generator does this in the browser). SVG logos are not limited by pixels (decision 0068). A file over 2 MB is refused with `422 LOGO_TOO_LARGE` too, and one that is not a readable PNG, JPEG, GIF, WebP or SVG picture (for example a damaged file, or another kind of file with a picture's name) with `422 LOGO_NOT_USABLE` - a code is never made without the logo it was asked for (#208). An animated GIF or WebP is drawn from its first frame.",
+                        "description": "Base64-encoded custom logo as a data URI (e.g. `data:image/png;base64,...`). Used only when `logo` is `upload`. At most 2 MB once decoded. A picture logo (PNG, JPEG, GIF, WebP) may be at most 2000 pixels wide or high by default (a Global Admin can change the limit); a larger one is refused with `422 LOGO_TOO_LARGE` - make it smaller before sending (the website's generator does this in the browser). SVG logos are not limited by pixels (decision 0068). A file over 2 MB is refused with `422 LOGO_TOO_LARGE` too, and one that is not a readable PNG, JPEG, GIF, WebP or SVG picture (for example a damaged file, or another kind of file with a picture's name) with `422 LOGO_NOT_USABLE` - a code is never made without the logo it was asked for (#208), with one exception said in `notes`: an SVG logo on a PNG, JPEG, GIF, WebP or PDF code when this server cannot draw SVG drawings into pictures (choose `svg` to keep it, #212). An animated GIF or WebP is drawn from its first frame.",
                         "example": "data:image/png;base64,iVBORw0KGgo..."
                     },
                     "logo_mime": {
@@ -4874,7 +4874,7 @@
                                 "items": {
                                     "type": "string"
                                 },
-                                "description": "Only present when something you chose could not go into this picture, in plain words. Today: a PDF print layout other than `standard` (accessible caption, tactile, Avery label sheets) prints the code in plain squares, dark on white, so a logo, frame, round or dotted modules, shaped corner markers, a background colour or a see-through background is left out.",
+                                "description": "Only present when something you chose could not go into this picture, in plain words. Today: a PDF print layout other than `standard` (accessible caption, tactile, Avery label sheets) prints the code in plain squares, dark on white, so a logo, frame, round or dotted modules, shaped corner markers, a background colour or a see-through background is left out. Also (#212): an SVG logo, when this server cannot draw SVG drawings into pictures, is left out of a PNG, JPEG, GIF, WebP or PDF code, with no empty space kept for it (choose `svg` to keep it); and if a logo cannot be drawn after all, a note says the space kept for it is empty.",
                                 "example": [
                                     "The accessible, tactile and label-sheet PDF layouts print the code in plain squares, in its dark colour on white, so a logo, a frame, round or dotted modules, shaped corner markers, a background colour and a see-through background are left out. Choose the Standard layout to keep them."
                                 ]
@@ -4925,6 +4925,13 @@
                             },
                             "metadata": {
                                 "$ref": "#/components/schemas/AccessibleMetadata"
+                            },
+                            "notes": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                },
+                                "description": "Only present when something you chose could not go into this preview, in plain words (#212). For example: an SVG logo, when this server cannot draw SVG drawings into pictures, is left out of the (PNG) preview with no empty space kept; choose `svg` as the format for the code itself to keep it."
                             }
                         }
                     },

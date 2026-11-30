@@ -1426,6 +1426,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <img id="qr-preview-image" src="" alt="QR Code Preview"
                                      class="img-fluid d-none" style="max-width: 300px;">
 
+                                <?php /* 🗣️ #212 L4: what the preview could not hold, in plain words */ ?>
+                                <p id="qr-preview-note" class="small text-body-secondary mt-2 mb-0 d-none"></p>
+
                                 <?php /* Error Message */ ?>
                                 <div id="qr-preview-error" class="d-none">
                                     <i class="fa-solid fa-triangle-exclamation fa-3x text-warning" aria-hidden="true"></i>

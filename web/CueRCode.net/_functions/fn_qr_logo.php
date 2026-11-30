@@ -674,6 +674,79 @@ function qrLogoWebpFirstFrame(string $bytes): ?string
     return $png;
 }
 
+/** @var string #212 L4: said when an SVG logo cannot be drawn into a picture on this server. */
+if (!defined('CUERCODE_QR_SVG_LOGO_PICTURE_NOTE')) {
+    define('CUERCODE_QR_SVG_LOGO_PICTURE_NOTE', 'Your logo is an SVG drawing, and this server cannot draw SVG logos into PNG, JPEG, GIF, WebP or PDF files, so this code was made without it (with no empty space in the middle). Choose SVG as the format to include your logo, or upload the logo as a PNG, JPEG, GIF or WebP picture.');
+}
+
+/** @var string #212 L4: said when any logo could not be drawn after all (its space stays empty). */
+if (!defined('CUERCODE_QR_LOGO_NOT_DRAWN_NOTE')) {
+    define('CUERCODE_QR_LOGO_NOT_DRAWN_NOTE', 'Your logo could not be drawn on this picture, so the space kept for it in the middle is empty. The code still reads. Try SVG as the format, or upload the logo again as a PNG or JPEG picture.');
+}
+
+/**
+ * 🖼️ #212 L4: is this logo an SVG drawing that this server cannot draw into
+ *    a picture (PNG, JPEG, GIF, WebP, or the picture inside a PDF)? GD has no
+ *    SVG reader; loadLogoImage() uses a PNG twin (every site logo and emoji
+ *    has one) or the Imagick extension. Without either, the code used to be
+ *    drawn with the logo's space kept and nothing in it, and no word.
+ *    Reads only the logo's first bytes or its file name; writes nothing.
+ *
+ * @param mixed $logoInput The customisation's logo (a site logo's number, emoji:..., a data address or a path)
+ * @return bool
+ */
+function qrLogoSvgCannotBePictured(mixed $logoInput): bool
+{
+    // 🧰 Imagick can draw SVG (loadLogoImage() step 2); if that still fails,
+    //    the drawing says so (CUERCODE_QR_LOGO_NOT_DRAWN_NOTE).
+    if (extension_loaded('imagick')) {
+        return false;
+    }
+    if (!is_string($logoInput) && !is_int($logoInput)) {
+        return false;
+    }
+
+    // 📦 An uploaded logo (a data address): is it an SVG?
+    if (is_string($logoInput) && stripos(ltrim($logoInput), 'data:') === 0) {
+        if (preg_match('/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/s', trim($logoInput), $match) !== 1) {
+            return false;
+        }
+        $bytes = base64_decode($match[2], true);
+        if (!is_string($bytes)) {
+            return false;
+        }
+        return detectEmbeddableLogoMime($bytes) === 'image/svg+xml';
+    }
+
+    // 📁 A site logo, an emoji or a kept file: an .svg with no PNG twin.
+    $path = getLogoPath($logoInput);
+    if ($path === null || strtolower((string) pathinfo($path, PATHINFO_EXTENSION)) !== 'svg') {
+        return false;
+    }
+    $twin = pathinfo($path, PATHINFO_DIRNAME) . DIRECTORY_SEPARATOR . pathinfo($path, PATHINFO_FILENAME) . '.png';
+
+    return !is_file($twin);
+}
+
+/**
+ * 🖼️ #212 L4: leave a logo out of a PICTURE when this server cannot draw it
+ *    (qrLogoSvgCannotBePictured()), so the code has no empty square, and say
+ *    so. SVG output always keeps it (the logo is put in as it is).
+ *
+ * @param array<string, mixed> $customization
+ * @param string               $drawFormat    The format actually drawn (a PDF with a logo is drawn as PNG)
+ * @return array{customization: array<string, mixed>, note: string|null}
+ */
+function qrLeaveOutUndrawableLogo(array $customization, string $drawFormat): array
+{
+    if ($drawFormat === 'svg' || empty($customization['logo']) || !qrLogoSvgCannotBePictured($customization['logo'])) {
+        return ['customization' => $customization, 'note' => null];
+    }
+    unset($customization['logo'], $customization['logo_data'], $customization['logo_mime']);
+
+    return ['customization' => $customization, 'note' => CUERCODE_QR_SVG_LOGO_PICTURE_NOTE];
+}
+
 /**
  * 🖼️ qrLogoOpensAsPicture()'s work, without the memory of earlier answers.
  *

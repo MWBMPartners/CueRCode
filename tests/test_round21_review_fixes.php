@@ -18,6 +18,9 @@
  *       as damaged although the documents say "first frame").
  *   L3  Round and dotted codes read at 4 pixels a module (drawn without the
  *       larger canvas) and at 2; every other size looks exactly as before.
+ *   L4  An SVG logo on a picture, where this server cannot draw SVG: the code
+ *       is made without it (no empty square) and the answer and the preview
+ *       say so; a logo that could not be drawn after all is said too.
  *
  * The database parts are proved by section F of
  * tests/integration/dynamic_qr_review_fixes_real_mysql.php.
@@ -186,3 +189,53 @@ $r21Round  = $r21Ink('round');
 $r21Square = $r21Ink('square');
 assertTrue($r21Round['scale'] === 4 && $r21Round['canvas'] === false, 'L3 set-up: a ' . strlen($r21DotUrl) . '-character code at 4 pixels a module is drawn without the larger canvas');
 assertTrue($r21Round['dark'] / max(1, $r21Square['dark']) > 0.6, 'L3: its round dots are solid enough to read (' . round($r21Round['dark'] / max(1, $r21Square['dark']), 2) . ' of the square code\'s dark pixels; e2715c4 drew "+" shapes: 0.33)');
+
+// ==============================================================================
+// ✅ L4: an SVG logo on a picture, without Imagick: said, never an empty square
+// ==============================================================================
+$r21SvgLogo = 'data:image/svg+xml;base64,' . base64_encode('<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><rect width="40" height="40" fill="#c81e1e"/></svg>');
+$r21Centre = static function (array $r21Result): float {
+    $r21Image = @imagecreatefromstring((string) base64_decode(substr((string) $r21Result['data'], (int) strpos((string) $r21Result['data'], ',') + 1)));
+    if (!($r21Image instanceof \GdImage)) {
+        return -1.0;
+    }
+    $r21Side  = imagesx($r21Image);
+    $r21From  = (int) round($r21Side * 0.42);
+    $r21To    = (int) round($r21Side * 0.58);
+    $r21Dark  = 0;
+    $r21All   = 0;
+    for ($r21X = $r21From; $r21X < $r21To; $r21X++) {
+        for ($r21Y = $r21From; $r21Y < $r21To; $r21Y++) {
+            $r21All++;
+            if ((imagecolorat($r21Image, $r21X, $r21Y) & 0xFF) < 128) {
+                $r21Dark++;
+            }
+        }
+    }
+    return $r21Dark / max(1, $r21All);
+};
+if (extension_loaded('imagick')) {
+    assertFalse(qrLogoSvgCannotBePictured($r21SvgLogo), 'L4: with Imagick an SVG logo can be drawn into a picture (the checks below need a PHP without it)');
+} else {
+    assertTrue(qrLogoSvgCannotBePictured($r21SvgLogo), 'L4: an uploaded SVG logo cannot be drawn into a picture on a PHP without Imagick');
+    assertFalse(qrLogoSvgCannotBePictured('data:image/webp;base64,' . $r21Webps['lossy, no see-through parts']), 'L4: a picture logo can');
+    assertFalse(qrLogoSvgCannotBePictured('emoji:1f600'), 'L4: a site emoji (an SVG with its PNG twin) can');
+    $r21Asked = buildCustomizationFromRequest(['format' => 'png', 'size' => 300, 'logo' => 'upload', 'logo_data' => $r21SvgLogo]);
+    $r21Asked['save_file'] = false;
+    $r21Png = generateQRCode('url', ['url' => 'https://cuercode.net/l4'], $r21Asked);
+    assertTrue($r21Png['success'] === true && in_array(CUERCODE_QR_SVG_LOGO_PICTURE_NOTE, $r21Png['notes'], true), 'L4: a PNG with an SVG logo is made, and its answer says plainly that the logo was left out and why');
+    assertTrue($r21Centre($r21Png) > 0.2, 'L4: ...with modules in the middle, not an empty square (' . round($r21Centre($r21Png), 2) . ' of the middle is dark; e2715c4 left it white)');
+    $r21SvgAsked = buildCustomizationFromRequest(['format' => 'svg', 'size' => 300, 'logo' => 'upload', 'logo_data' => $r21SvgLogo]);
+    $r21SvgAsked['save_file'] = false;
+    $r21Svg = generateQRCode('url', ['url' => 'https://cuercode.net/l4'], $r21SvgAsked);
+    assertTrue($r21Svg['success'] === true && $r21Svg['notes'] === [] && str_contains((string) $r21Svg['data'], 'data:image/svg+xml;base64,'), 'L4: an SVG code keeps the SVG logo, with no note');
+    $r21Preview = generatePreview('url', ['url' => 'https://cuercode.net/l4'], buildCustomizationFromRequest(['format' => 'svg', 'logo' => 'upload', 'logo_data' => $r21SvgLogo]));
+    assertTrue($r21Preview['success'] === true && in_array(CUERCODE_QR_SVG_LOGO_PICTURE_NOTE, $r21Preview['notes'], true) && $r21Centre($r21Preview) > 0.2, 'L4: the (PNG) preview says so too, with no empty square');
+}
+$r21Gen = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_generate.php');
+$r21PreviewHandler = substr($r21Gen, (int) strpos($r21Gen, 'function handlePreview('), 9000);
+assertContains("\$responseData['notes'] = \$result['notes'];", $r21PreviewHandler, 'L4: the preview\'s API answer carries its notes');
+assertContains("showPreviewImage(response.data.image, response.data.notes);", (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'js' . DIRECTORY_SEPARATOR . 'cuercode-generator.js'), 'L4: the website shows them under the preview');
+assertContains('id="qr-preview-note"', (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'index.php'), 'L4: ...in a place of their own on the generator page');
+$r21Generate = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_qr_generate.php');
+assertEquals(3, substr_count($r21Generate, '$result[\'notes\'][] = CUERCODE_QR_LOGO_NOT_DRAWN_NOTE;'), 'L4: a logo that could not be drawn after all is said, never left as a silent empty square (the code\'s two ways and the preview\'s)');

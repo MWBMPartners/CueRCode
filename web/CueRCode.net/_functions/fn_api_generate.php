@@ -791,6 +791,11 @@ function handlePreview(array $requestData): void
         'image'     => $result['data'],
         'mime_type' => $result['mimeType'],
     ];
+    // 🗣️ #212 L4: what the preview could not hold (for example an SVG logo
+    //    this server cannot draw into a picture), in plain words.
+    if (isset($result['notes']) && is_array($result['notes']) && $result['notes'] !== []) {
+        $responseData['notes'] = $result['notes'];
+    }
 
     // ♿ Accessible-preset metadata (E5 / #48) - identical shape to
     // handleGenerate() so the live preview and the final download agree.

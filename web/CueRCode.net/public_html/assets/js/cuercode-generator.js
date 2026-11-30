@@ -677,7 +677,7 @@
                        previously rendered a broken "[object Object]" <img
                        src>. See handleGenerate()'s identical `data.image`
                        shape in fn_api_generate.php. */
-                    showPreviewImage(response.data.image);
+                    showPreviewImage(response.data.image, response.data.notes);
                     previewReady = true;
 
                     /* 📌 Enable the download + save-to-account buttons */
@@ -756,6 +756,7 @@
      */
     function showPreviewPlaceholder() {
         $('#qr-preview-placeholder').removeClass('d-none');
+        $('#qr-preview-note').addClass('d-none').text('');
         $('#qr-preview-loading').addClass('d-none');
         $('#qr-preview-image').addClass('d-none');
         $('#qr-preview-error').addClass('d-none');
@@ -773,6 +774,7 @@
      */
     function showPreviewLoading() {
         $('#qr-preview-placeholder').addClass('d-none');
+        $('#qr-preview-note').addClass('d-none').text('');
         $('#qr-preview-loading').removeClass('d-none');
         $('#qr-preview-image').addClass('d-none');
         $('#qr-preview-error').addClass('d-none');
@@ -786,8 +788,9 @@
      * the generated QR code image using the provided data URI or URL.
      *
      * @param {string} imageSrc - The image source (data URI or URL)
+ * @param {Array<string>} [notes] - Plain-words notes from the server (#212 L4)
      */
-    function showPreviewImage(imageSrc) {
+    function showPreviewImage(imageSrc, notes) {
         $('#qr-preview-placeholder').addClass('d-none');
         $('#qr-preview-loading').addClass('d-none');
         $('#qr-preview-error').addClass('d-none');
@@ -795,6 +798,14 @@
             .attr('src', imageSrc)
             .attr('alt', 'Generated QR code preview')
             .removeClass('d-none');
+
+        /* 🗣️ #212 L4: what the preview could not hold (for example an SVG
+           logo this server cannot draw into a picture), said under it. */
+        if (Array.isArray(notes) && notes.length > 0) {
+            $('#qr-preview-note').text(notes.join(' ')).removeClass('d-none');
+        } else {
+            $('#qr-preview-note').addClass('d-none').text('');
+        }
     }
 
     /**
@@ -807,6 +818,7 @@
      */
     function showPreviewError(message) {
         $('#qr-preview-placeholder').addClass('d-none');
+        $('#qr-preview-note').addClass('d-none').text('');
         $('#qr-preview-loading').addClass('d-none');
         $('#qr-preview-image').addClass('d-none');
         $('#qr-preview-error').removeClass('d-none').attr('role', 'alert');
