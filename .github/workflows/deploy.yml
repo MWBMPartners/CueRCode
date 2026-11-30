@@ -15,6 +15,13 @@
 #     beta  → public_html_dev_beta/
 #     main  → public_html/
 #
+#   ⚠️ Shared by every copy (round-nineteen check, #208): only the public
+#   folder differs per branch. The private folders (_functions, _includes,
+#   _libraries...) are ONE set on the server, used by the live, beta and
+#   alpha sites alike, so an alpha deploy also changes the code the live
+#   site runs. While that is so, deploy alpha only with code that is fit for
+#   live, or give each copy its own private folders first (an owner choice).
+#
 # 🔐 Authentication:
 #   Primary:  SSH key (SFTP_KEY secret)
 #   Fallback: Password (SFTP_PASSWORD secret)
@@ -40,7 +47,7 @@
 #   SFTP_ENABLED = 'true'
 #
 # @see https://github.com/MWBMPartners/phpWhoIs/blob/main/.github/workflows/deploy.yml
-# @copyright 2025 MWBM Partners Ltd. All rights reserved.
+# @copyright 2025-2026 MWBM Partners Ltd. All rights reserved.
 # =============================================================================
 
 name: Deploy via SFTP

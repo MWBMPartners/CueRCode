@@ -129,6 +129,10 @@ if (basename($scriptFilename) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 🧾 #208 M3: readers here note a failed database read (fn_read_failures.php),
+//    so "Download my data" can tell a complete download from a partial one.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
+
 // ==============================================================================
 // 🔧 Constants
 // ==============================================================================
@@ -634,6 +638,7 @@ function listUserSessions(int $userID, ?string $currentSessionId): array
         }
         $stmt->close();
     } catch (\Throwable $e) {
+        readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         if (function_exists('logError')) {
             logError('error', 'List user sessions failed', 'userID: ' . $userID . ' | ' . $e->getMessage());
         }
@@ -1542,6 +1547,7 @@ function accountExportParts(int $userID, bool $streamed): array
             ];
         }
     } catch (\Throwable $e) {
+        readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         if (function_exists('logError')) {
             logError('error', 'Account export: profile lookup failed', 'userID: ' . $userID . ' | ' . $e->getMessage());
         }
@@ -1602,6 +1608,7 @@ function accountExportParts(int $userID, bool $streamed): array
         }
         $stmt->close();
     } catch (\Throwable $e) {
+        readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         if (function_exists('logError')) {
             logError('error', 'Account export: saved QR codes lookup failed', 'userID: ' . $userID . ' | ' . $e->getMessage());
         }
@@ -1676,6 +1683,7 @@ function accountExportParts(int $userID, bool $streamed): array
                 }
                 $payStmt->close();
             } catch (\Throwable $e) {
+                readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
                 if (function_exists('logError')) {
                     logError('error', 'Account export: payments lookup failed', 'subscriptionID: ' . $subscriptionId . ' | ' . $e->getMessage());
                 }
@@ -1695,6 +1703,7 @@ function accountExportParts(int $userID, bool $streamed): array
             ];
         }
     } catch (\Throwable $e) {
+        readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         if (function_exists('logError')) {
             logError('error', 'Account export: subscriptions lookup failed', 'userID: ' . $userID . ' | ' . $e->getMessage());
         }
@@ -1704,7 +1713,12 @@ function accountExportParts(int $userID, bool $streamed): array
     // 🔗 Linked SSO providers - reuses listLinkedOAuthProvidersForUser()
     // (fn_oauth.php), which already masks the subject identifier and never
     // returns tokensEncrypted.
+    // 🧾 #208 M3: the two readers below are loaded here, not assumed. The
+    //    /account/export/ page never loaded fn_api_keys.php, so its download
+    //    always had an empty "api_keys" list while looking complete.
     // ------------------------------------------------------------------
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_oauth.php';
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_keys.php';
     if (function_exists('listLinkedOAuthProvidersForUser')) {
         foreach (listLinkedOAuthProvidersForUser($userID) as $linkedProvider) {
             $export['linked_sso_providers'][] = [
@@ -1801,6 +1815,11 @@ function accountExportWrite(int $userID, callable $write, ?string $message = nul
         return $json;
     };
 
+    // 🧾 #208 M3: any part that cannot be read makes the whole download an
+    //    error (the readers it uses note failures in fn_read_failures.php;
+    //    each used to answer "nothing", which looked like a complete file).
+    $failuresBefore = readFailureCount();
+
     $export = accountExportParts($userID, true);
 
     if ($message !== null) {
@@ -1852,6 +1871,12 @@ function accountExportWrite(int $userID, callable $write, ?string $message = nul
         } else {
             $write($encode($value));
         }
+    }
+
+    // 🧾 #208 M3: checked after every part (the dynamic codes and logos are
+    //    read while they are written), before the document is finished.
+    if (readFailureCount() !== $failuresBefore) {
+        throw new \RuntimeException('Account export: a part could not be read from the database');
     }
 
     $write(PHP_EOL . '}');
@@ -1998,8 +2023,21 @@ function handleAccountDataExport(array $auth): void
     }
 
     // 📄 XML answers are still built in one piece (successResponse()).
+    //    🧾 #208 M3: complete, or the same error as the JSON download.
     if ($exportAsXml) {
-        successResponse(collectAccountExportData($currentUserId), 'Your account data export is ready.');
+        $failuresBefore = readFailureCount();
+        $exportData     = collectAccountExportData($currentUserId);
+        if (readFailureCount() !== $failuresBefore) {
+            if (function_exists('logError')) {
+                logError('error', 'Account export failed part-way; nothing was sent', 'A part could not be read from the database (XML)');
+            }
+            if (!headers_sent()) {
+                header_remove('Content-Disposition');
+            }
+            errorResponse('Your data download could not be made just now. Please try again later.', 500, 'EXPORT_FAILED');
+            return; // @codeCoverageIgnore - errorResponse exits
+        }
+        successResponse($exportData, 'Your account data export is ready.');
         return; // @codeCoverageIgnore - successResponse exits
     }
 

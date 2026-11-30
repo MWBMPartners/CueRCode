@@ -82,6 +82,10 @@ if (basename($linkChecksScriptFilename) === basename(__FILE__)) {
     }
     exit('Access denied.');
 }
+
+// 🧾 #208 M3: readers here note a failed database read (fn_read_failures.php),
+//    so "Download my data" can tell a complete download from a partial one.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
 unset($linkChecksScriptFilename);
 
 // ==============================================================================
@@ -344,6 +348,7 @@ function linkCheckUpgrade0013Ready(bool $forget = false): bool
         $row = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {
+        readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         return false;
     }
 
@@ -1645,6 +1650,7 @@ function linkCheckWaitingFor(array $redirectIds): array
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
     } catch (\Throwable $e) {
+        readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         return [];
     }
 
@@ -2383,6 +2389,7 @@ function linkCheckUpgrade0018Ready(bool $forget = false): bool
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {
+        readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         return false;
     }
 
@@ -2542,6 +2549,7 @@ function linkReviewFlagsForExport(int $userId): array
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
     } catch (\Throwable $e) {
+        readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         return [];
     }
 

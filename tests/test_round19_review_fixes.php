@@ -160,3 +160,296 @@ JS;
         assertEquals([true, 'image/jpeg', ['image/jpeg 0.92', 'image/jpeg 0.85']], [$r19Out['jpegQuality']['ok'], $r19Out['jpegQuality']['mime'], $r19Out['jpegQuality']['tried']], 'M1: a JPEG photo whose first copy is over 2 MB is sent at a lower quality that fits (it used to be refused)');
     }
 }
+
+// ==============================================================================
+// M3. "Download my data" answers an error when any part cannot be read
+// ==============================================================================
+
+/**
+ * 🧪 Make a member's data download in a separate PHP, with the REAL readers
+ *    (fn_api_account.php, fn_api_keys.php, fn_oauth.php,
+ *    fn_dynamic_qr_member.php, fn_link_checks.php...) and a stand-in
+ *    database that holds one subscription and one dynamic code (so every
+ *    part is read) and refuses every read that names $r19FailTable.
+ *
+ * @param string $r19FailTable A table name ('' for none)
+ * @param string $r19Format    'json' (the buffered download) or 'xml' (the XML answer's collection)
+ * @return array{complete: bool, said: string}
+ */
+function r19RunExport(string $r19FailTable, string $r19Format = 'json'): array
+{
+    $r19Child = testTempPath('cuercode_r19_export_', '.php');
+    file_put_contents($r19Child, '<?php' . PHP_EOL
+        . 'require ' . var_export(CUERCODE_TEST_REPO_ROOT . 'tests' . DIRECTORY_SEPARATOR . 'bootstrap.php', true) . ';' . PHP_EOL
+        . '$GLOBALS["r19Fail"] = ' . var_export($r19FailTable, true) . ';' . PHP_EOL
+        . <<<'PHPCHILD'
+function dbQuery(string $sql, string $types = '', array $params = [])
+{
+    if ($GLOBALS['r19Fail'] !== '' && str_contains($sql, '`' . $GLOBALS['r19Fail'] . '`')) {
+        throw new \RuntimeException('stand-in: ' . $GLOBALS['r19Fail'] . ' cannot be read');
+    }
+    $rows = [];
+    if (str_contains($sql, 'INFORMATION_SCHEMA`.`COLUMNS')) {
+        $rows = [['found' => count($params) - 1]];
+    } elseif (str_contains($sql, 'INFORMATION_SCHEMA`.`TABLES')) {
+        $rows = [['found' => count($params)]];
+    } elseif (str_contains($sql, 'FROM `tblSubscriptions`')) {
+        $rows = [['subscriptionID' => 3, 'planKey' => 'free', 'planName' => 'Free', 'status' => 'active', 'currentPeriodStart' => null, 'currentPeriodEnd' => null, 'provider' => null, 'providerSubscriptionRef' => null, 'createdAt' => '2026-11-01 00:00:00', 'updatedAt' => '2026-11-01 00:00:00']];
+    } elseif (str_contains($sql, 'FROM `tblQRRedirects` WHERE `ownerUserID`')) {
+        $rows = [['redirectID' => 9, 'redirectUUID' => '11111111-2222-4333-8444-555555555555', 'shortCode' => 'abc', 'syncState' => 'synced', 'lastSyncError' => null, 'qrID' => null, 'ownerUserID' => 7, 'ownerOrgID' => null, 'destinationURL' => 'https://example.com/', 'previousDestinationURL' => null, 'destinationUpdatedAt' => null, 'updatedByUserID' => 7, 'isActive' => 1, 'disabledReason' => null, 'suspendedAt' => null, 'suspendedByUserID' => null, 'scheduledStartAt' => null, 'expiresAt' => null, 'isDualFunction' => 0, 'hitCount' => 0, 'createdAt' => '2026-11-01 00:00:00', 'updatedAt' => '2026-11-01 00:00:00', 'scanTotal' => 4, 'scanTotalAt' => null, 'erasureChoice' => null, 'erasureSwitchOffDueAt' => null, 'styled' => 1]];
+    } elseif (str_contains($sql, 'SELECT `styleJSON`')) {
+        $rows = [['styleJSON' => '{"fg_color":"#111111"}']];
+    }
+    return new class ($rows) {
+        public int $affected_rows = 0;
+        public function __construct(private array $rows)
+        {
+        }
+        public function get_result()
+        {
+            return new class ($this->rows) {
+                public function __construct(private array $rows)
+                {
+                }
+                public function fetch_assoc()
+                {
+                    return array_shift($this->rows);
+                }
+                public function fetch_all($mode = 0)
+                {
+                    return $this->rows;
+                }
+            };
+        }
+        public function close()
+        {
+        }
+    };
+}
+function logError($level, $message, $detail = '')
+{
+}
+foreach (['fn_api_account.php', 'fn_api_keys.php', 'fn_oauth.php', 'fn_dynamic_qr_member.php', 'fn_link_checks.php'] as $r19File) {
+    requireFn($r19File);
+}
+if ($argv[1] === 'xml') {
+    $r19Before = function_exists('readFailureCount') ? readFailureCount() : 0;
+    $r19Data = collectAccountExportData(7);
+    $r19After = function_exists('readFailureCount') ? readFailureCount() : 0;
+    echo json_encode(['complete' => $r19After === $r19Before, 'said' => substr(json_encode($r19Data), 0, 200)]);
+} else {
+    $r19Buffer = accountExportBuffered(7);
+    $r19Text = '';
+    if ($r19Buffer !== null) {
+        $r19Text = (string) stream_get_contents($r19Buffer);
+    }
+    echo json_encode(['complete' => $r19Buffer !== null, 'said' => substr($r19Text, 0, 200)]);
+}
+PHPCHILD
+    );
+    $r19Out = (string) shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($r19Child) . ' ' . escapeshellarg($r19Format) . ' 2>&1');
+    @unlink($r19Child);
+    $r19Decoded = json_decode($r19Out, true);
+    if (!is_array($r19Decoded)) {
+        return ['complete' => true, 'said' => 'child said: ' . substr($r19Out, 0, 300)];
+    }
+    return $r19Decoded;
+}
+
+$r19Whole = r19RunExport('');
+assertTrue($r19Whole['complete'] && str_contains((string) $r19Whole['said'], '"profile"'), 'M3: with every part readable the download is made (' . $r19Whole['said'] . ')');
+foreach ([
+    'tblUsers' => 'the profile',
+    'tblQRCodes' => 'the saved codes',
+    'tblUserSessions' => 'the sessions',
+    'tblSubscriptions' => 'the subscriptions',
+    'tblPayments' => 'a subscription\'s payments',
+    'tblUserOAuth' => 'the linked sign-in accounts',
+    'tblAPIKeys' => 'the API keys',
+    'tblQRRedirects' => 'the dynamic codes (and their kept styles and logos)',
+    'tblLinkCheckQueue' => 'a dynamic code\'s waiting link check',
+    'tblDynamicCodeCoolingOff' => 'a dynamic code\'s cooling-off',
+    'tblLinkReviewFlags' => 'the review flags',
+    'INFORMATION_SCHEMA' => 'whether the database upgrades are there',
+] as $r19Table => $r19Part) {
+    $r19Partial = r19RunExport($r19Table);
+    assertFalse($r19Partial['complete'], 'M3: when ' . $r19Part . ' cannot be read (' . $r19Table . '), there is no download (it used to be a complete-looking file without them): ' . $r19Partial['said']);
+}
+$r19Xml = r19RunExport('tblAPIKeys', 'xml');
+assertFalse($r19Xml['complete'], 'M3: the XML answer notices it too');
+$r19AccountFns = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php');
+assertContains("if (readFailureCount() !== \$failuresBefore) {\n            if (function_exists('logError')) {\n                logError('error', 'Account export failed part-way; nothing was sent', 'A part could not be read from the database (XML)');", $r19AccountFns, 'M3: ...and GET /account/export answers it with 500 EXPORT_FAILED, as the JSON download does');
+
+// ==============================================================================
+// M2. Bulk generation and label sheets refuse a refused logo per item, plainly
+// ==============================================================================
+
+/**
+ * 🖼️ A PNG data address of the given size (see-through background).
+ *
+ * @param int $r19Width
+ * @param int $r19Height
+ * @return string
+ */
+function r19Png(int $r19Width, int $r19Height): string
+{
+    $r19Image = imagecreatetruecolor($r19Width, $r19Height);
+    imagesavealpha($r19Image, true);
+    imagealphablending($r19Image, false);
+    imagefill($r19Image, 0, 0, imagecolorallocatealpha($r19Image, 0, 0, 0, 127));
+    imagefilledellipse($r19Image, intdiv($r19Width, 2), intdiv($r19Height, 2), intdiv($r19Width, 2), intdiv($r19Height, 2), imagecolorallocatealpha($r19Image, 30, 90, 160, 0));
+    ob_start();
+    imagepng($r19Image);
+
+    return 'data:image/png;base64,' . base64_encode((string) ob_get_clean());
+}
+
+/**
+ * 🧪 Run handleBulkGenerate() in a separate PHP (it streams its answer and
+ *    exits) and give back what it printed.
+ *
+ * @param array<string, mixed> $r19Request
+ * @return string
+ */
+function r19RunBulk(array $r19Request): string
+{
+    $r19Child = testTempPath('cuercode_r19_bulk_', '.php');
+    $r19Data  = testTempPath('cuercode_r19_bulk_', '.json');
+    file_put_contents($r19Data, (string) json_encode($r19Request));
+    file_put_contents($r19Child, '<?php' . PHP_EOL
+        . 'require ' . var_export(CUERCODE_TEST_REPO_ROOT . 'tests' . DIRECTORY_SEPARATOR . 'bootstrap.php', true) . ';' . PHP_EOL
+        . 'requireLibraryAutoloader(); requireFn("fn_response.php"); requireFn("fn_validation.php"); requireFn("fn_api_generate.php"); requireFn("fn_api_bulk.php");' . PHP_EOL
+        . 'handleBulkGenerate(["method" => "anonymous"], json_decode((string) file_get_contents(' . var_export($r19Data, true) . '), true));' . PHP_EOL);
+    $r19Out = (string) shell_exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($r19Child) . ' 2>/dev/null');
+    @unlink($r19Child);
+    @unlink($r19Data);
+
+    return $r19Out;
+}
+
+/**
+ * 📦 The manifest inside a bulk ZIP ('' when it is not a ZIP).
+ *
+ * @param string $r19Zip
+ * @return string
+ */
+function r19Manifest(string $r19Zip): string
+{
+    if (!str_starts_with($r19Zip, "PK\x03\x04")) {
+        return '';
+    }
+    $r19File = testTempPath('cuercode_r19_zip_', '.zip');
+    file_put_contents($r19File, $r19Zip);
+    $r19Archive = new \ZipArchive();
+    $r19Text = '';
+    if ($r19Archive->open($r19File) === true) {
+        $r19Text = (string) $r19Archive->getFromName('manifest.txt');
+        $r19Archive->close();
+    }
+    @unlink($r19File);
+
+    return $r19Text;
+}
+
+$r19BigLogo = r19Png(2100, 900);
+$r19SmallLogo = r19Png(300, 300);
+$r19ZipManifest = r19Manifest(r19RunBulk([
+    'customization' => ['format' => 'png', 'size' => 300, 'logo' => 'upload', 'logo_data' => $r19BigLogo, 'logo_mime' => 'image/png'],
+    'items' => [
+        ['type' => 'url', 'input' => ['url' => 'https://cuercode.net/a']],
+        ['type' => 'url', 'input' => ['url' => 'https://cuercode.net/b'], 'customization' => ['logo_data' => $r19SmallLogo]],
+        ['type' => 'url', 'input' => ['url' => 'https://cuercode.net/c'], 'customization' => ['logo_data' => 'data:image/png;base64,' . base64_encode('this is not a picture')]],
+    ],
+]));
+assertContains('[001] FAILED  type=url  reason=Logo refused (LOGO_TOO_LARGE): The logo picture is 2100 x 900 pixels. The largest allowed is 2000 pixels wide or high.', $r19ZipManifest, 'M2: a bulk item whose logo is over 2000 pixels is a FAILED line saying why (it used to be made WITHOUT its logo and reported "OK")');
+assertContains('[002] OK', $r19ZipManifest, 'M2: ...the next item, with a logo within the limit, is made as before');
+assertContains('[003] FAILED  type=url  reason=Logo refused (LOGO_NOT_USABLE): The logo could not be read as a PNG, JPEG, GIF, WebP or SVG picture.', $r19ZipManifest, 'M2: a damaged logo fails its item in plain words too');
+assertContains('Succeeded: 1  Failed: 2', $r19ZipManifest, 'M2: the totals count them as failed');
+
+$r19Sheet = r19RunBulk([
+    'customization' => ['format' => 'pdf', 'pdf_layout' => 'avery_5160', 'logo' => 'upload', 'logo_data' => $r19BigLogo],
+    'items' => [
+        ['type' => 'url', 'input' => ['url' => 'https://cuercode.net/a']],
+        ['type' => 'url', 'input' => ['url' => 'https://cuercode.net/b']],
+    ],
+]);
+assertContains('BULK_AVERY_ALL_FAILED', $r19Sheet, 'M2: a label sheet whose every item has a refused logo answers 422 BULK_AVERY_ALL_FAILED...');
+assertContains('Item 1: Logo refused (LOGO_TOO_LARGE): The logo picture is 2100 x 900 pixels.', $r19Sheet, '...and now says why, item by item (it used to say only "None of the requested items could be generated")');
+$r19BulkSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_bulk.php');
+assertContains("header('X-Bulk-Failed-Items: ' . implode(',', \$failedItems));", $r19BulkSource, 'M2: a label sheet with some items left off names them (X-Bulk-Failed-Items)');
+assertContains('X-Bulk-Failed-Items', $r19OpenApi . (string) file_get_contents($r19Public . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'openapi.json'), 'M2: documented in openapi.json');
+
+// 🧐 The same refusal for a damaged or mislabelled logo everywhere else.
+$r19Damaged = qrPrepareCustomization(['logo' => 'upload', 'logo_data' => 'data:image/png;base64,' . base64_encode("\x89PNG not really")]);
+assertEquals([422, 'LOGO_NOT_USABLE'], [$r19Damaged['status'], $r19Damaged['errorCode']], 'M2: POST /generate refuses a damaged logo (422 LOGO_NOT_USABLE) instead of making the code without it');
+$r19SvgAsPng = qrPrepareCustomization(['logo' => 'upload', 'logo_data' => 'data:image/png;base64,' . base64_encode('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="3"/></svg>')]);
+assertEquals('LOGO_NOT_USABLE', $r19SvgAsPng['errorCode'], 'M2: ...and an SVG sent as a PNG (the drawing refuses it)');
+assertEquals(null, qrUploadedLogoRefusal(['logo' => 'upload', 'logo_data' => $r19SmallLogo]), 'M2: a good logo passes every check');
+assertEquals(null, qrUploadedLogoRefusal(['logo' => 'upload', 'logo_data' => 'data:image/svg+xml;base64,' . base64_encode('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 8"><circle cx="4" cy="4" r="3"/></svg>')]), 'M2: ...and so does a safe SVG');
+
+// ==============================================================================
+// L1. A late shrink result no longer replaces a later logo choice
+// ==============================================================================
+$r19Generator = (string) file_get_contents($r19Public . 'assets' . DIRECTORY_SEPARATOR . 'js' . DIRECTORY_SEPARATOR . 'cuercode-generator.js');
+assertContains("if (thisChoice !== logoChoiceNumber) {\n                return;\n            }", $r19Generator, 'L1: a picture that finishes shrinking after another choice is dropped (checked in headless Edge: an 8000 x 8000 photo, then a site logo straight away - the old code ended with the photo, the new with the site logo)');
+assertEquals(4, substr_count($r19Generator, 'logoChoiceNumber += 1;'), 'L1: every logo choice counts as the latest (an upload, a site logo, an emoji, "remove")');
+
+// ==============================================================================
+// L2. A kept dynamic style with a 2,001-4,096 pixel logo still applies
+// ==============================================================================
+requireFn('fn_dynamic_qr_member.php');
+requireFn('fn_dynamic_qr_style.php');
+$r19KeptLogo = r19Png(3000, 1500);
+$r19Kept = dynamicQrStyleCustomization((string) json_encode(['logo' => 'upload', 'logo_data' => $r19KeptLogo, 'logo_size_pct' => 20, 'fg_color' => '#111111']), 'png');
+assertTrue($r19Kept['styled'] === true && $r19Kept['problem'] === '', 'L2: a dynamic code whose kept style has a 3000 x 1500 logo (allowed before decision 0068) is still drawn in its style (it used to fall back to the plain style) - ' . $r19Kept['problem']);
+$r19KeptUri = '';
+if (isset($r19Kept['customization']['logo']) && is_string($r19Kept['customization']['logo'])) {
+    $r19KeptUri = $r19Kept['customization']['logo'];
+}
+$r19KeptInfo = @getimagesizefromstring((string) base64_decode(substr($r19KeptUri, (int) strpos($r19KeptUri, ',') + 1), true));
+assertTrue(is_array($r19KeptInfo) && $r19KeptInfo[0] === 2000 && $r19KeptInfo[1] === 1000 && $r19KeptInfo[2] === IMAGETYPE_PNG, 'L2: ...with its logo made 2000 x 1000 on the server (same shape), still a PNG');
+$r19KeptImage = @imagecreatefromstring((string) base64_decode(substr($r19KeptUri, (int) strpos($r19KeptUri, ',') + 1), true));
+assertTrue($r19KeptImage !== false && ((imagecolorat($r19KeptImage, 5, 5) >> 24) & 0x7F) === 127, 'L2: ...keeping its see-through parts');
+$r19New = dynamicQrStyleCheck(['logo' => 'upload', 'logo_data' => $r19KeptLogo], 'png');
+assertEquals('LOGO_TOO_LARGE', $r19New['errorCode'], 'L2: a NEW style with such a logo is still refused (decision 0068: the browser shrinks, the API refuses)');
+assertEquals(null, qrLogoShrinkDataUri('data:image/png;base64,' . base64_encode('not a picture at all'), 2000), 'L2: the server shrinker gives nothing back for something that is not a picture');
+$r19Room = (string) shell_exec(escapeshellarg(PHP_BINARY) . ' -d memory_limit=128M -r ' . escapeshellarg('require ' . var_export(CUERCODE_FUNCTIONS_DIR . 'fn_qr_logo.php', true) . '; echo json_encode([qrMemoryRoomFor(1048576), qrMemoryRoomFor(4096 * 4096 * 4 * 2)]);') . ' 2>&1');
+assertEquals('[true,false]', trim($r19Room), 'L2: with 128 MB, a 4096 x 4096 PNG (128 MB to open with GD built in, measured) is not even tried - the code is drawn in the plain style with the reason, never a blank "out of memory" error; a small picture has room');
+
+// ==============================================================================
+// L3. Asset versions come from the folder serving the page
+// ==============================================================================
+// 📌 A file name no other test asks for (cuercodeAssetUrl() remembers each
+//    address for the rest of the run).
+$r19Served = testTempPath('cuercode_r19_docroot_', '');
+@unlink($r19Served);
+mkdir($r19Served . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'js', 0700, true);
+file_put_contents($r19Served . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'js' . DIRECTORY_SEPARATOR . 'cuercode-round19-check.js', 'console.log("the alpha copy");');
+$r19SavedRoot = $_SERVER['DOCUMENT_ROOT'] ?? null;
+$_SERVER['DOCUMENT_ROOT'] = $r19Served;
+requireFn('fn_assets.php');
+assertEquals($r19Served . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'js' . DIRECTORY_SEPARATOR . 'cuercode-round19-check.js', cuercodeAssetFilePath('/assets/js/cuercode-round19-check.js'), 'L3: an alpha or beta copy\'s page fingerprints the script in ITS OWN folder (it used to read the live copy\'s file)');
+assertEquals(cuercodeAssetFingerprint($r19Served . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'js' . DIRECTORY_SEPARATOR . 'cuercode-round19-check.js'), substr(cuercodeAssetUrl('/assets/js/cuercode-round19-check.js'), -12), 'L3: ...so the address changes when that copy\'s script changes');
+assertContains('public_html' . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'css', cuercodeAssetFilePath('/assets/css/cuercode.css'), 'L3: a file that copy does not have falls back to the public folder, as before');
+if ($r19SavedRoot === null) {
+    unset($_SERVER['DOCUMENT_ROOT']);
+} else {
+    $_SERVER['DOCUMENT_ROOT'] = $r19SavedRoot;
+}
+@unlink($r19Served . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'js' . DIRECTORY_SEPARATOR . 'cuercode-round19-check.js');
+@rmdir($r19Served . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'js');
+@rmdir($r19Served . DIRECTORY_SEPARATOR . 'assets');
+@rmdir($r19Served);
+
+// ==============================================================================
+// Wording and documentation notes
+// ==============================================================================
+$r19Page = (string) file_get_contents($r19Public . 'index.php');
+assertFalse(str_contains($r19Page, 'at most 2 MB'), 'wording: the generator page no longer writes the logo limit as a second "2 MB"; it says the one number (qrPlainBytes())');
+assertFalse(str_contains((string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_generate.php'), 'at most 2 MB'), 'wording: ...nor does the no-JavaScript form\'s logo check');
+$r19SmallPng = (string) base64_decode(substr($r19SmallLogo, strlen('data:image/png;base64,')), true);
+$r19NoScript = noScriptGeneratorRawCustomization(['qr_type' => 'url'], $r19SmallPng . str_repeat("\0", 2097152 + 52000 - strlen($r19SmallPng)), UPLOAD_ERR_OK, '#000000');
+assertContains('The logo file is 2.05 MB. The largest allowed is 2 MB.', (string) $r19NoScript['error'], 'wording: the no-JavaScript form says how large the file is');
+assertContains('The `message` of every answer is plain text', (string) file_get_contents($r19Public . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'openapi.json'), 'documentation: the API says its messages are plain text (escape them before showing them in a page)');
+assertContains('RewriteRule ^favicon\.ico$ assets/img/branding/favicon.ico [L]', (string) file_get_contents($r19Public . '.htaccess'), 'the browser\'s own /favicon.ico request is answered (checked on Apache 2.4 in Docker: 200, the site icon)');
+assertContains('an alpha deploy also changes the code the live', (string) file_get_contents(CUERCODE_TEST_REPO_ROOT . '.github' . DIRECTORY_SEPARATOR . 'workflows' . DIRECTORY_SEPARATOR . 'deploy.yml'), 'documentation: deploy.yml says plainly that every copy shares the private folders');

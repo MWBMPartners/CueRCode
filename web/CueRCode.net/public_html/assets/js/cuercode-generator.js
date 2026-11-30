@@ -51,6 +51,15 @@
     var uploadedLogoMimeType = null;
 
     /**
+     * 🎫 #208 L1: which logo choice is the latest. Every choice (an upload
+     * starting, a site logo, an emoji, "remove") adds one; a picture that
+     * finishes shrinking after a later choice was made is then ignored, so
+     * it can no longer replace the logo the visitor chose afterwards.
+     * @type {number}
+     */
+    var logoChoiceNumber = 0;
+
+    /**
      * 📌 Reference to the current preview AJAX request (for aborting stale calls)
      * @type {jqXHR|null}
      */
@@ -1212,7 +1221,17 @@
             maxSide = 2000;
         }
 
+        /* 🎫 #208 L1: this upload's place in the order of logo choices. */
+        logoChoiceNumber += 1;
+        var thisChoice = logoChoiceNumber;
+
         window.CueRCodeLogoShrink.prepare(file, { maxSide: maxSide, maxBytes: maxSize }, function (answer) {
+            /* 🎫 #208 L1: another logo was chosen while this one was being
+               made smaller (a large photo can take a second or two): the
+               later choice stands, and this result is dropped quietly. */
+            if (thisChoice !== logoChoiceNumber) {
+                return;
+            }
             if (!answer.ok) {
                 CueRCode.notify(answer.message, 'danger', 9000);
                 $(fileInput).val('');
@@ -1252,6 +1271,9 @@
      * the "None" predefined logo button.
      */
     function removeUploadedLogo() {
+        /* 🎫 #208 L1: a later choice than any upload still being shrunk. */
+        logoChoiceNumber += 1;
+
         /* 📌 Clear the file input */
         $('#opt-logo-upload').val('');
 
@@ -1286,6 +1308,9 @@
      * @param {jQuery}  $btn     - The clicked button element
      */
     function handlePredefinedLogoSelect(logoValue, $btn) {
+        /* 🎫 #208 L1: a later choice than any upload still being shrunk. */
+        logoChoiceNumber += 1;
+
         /* 📌 Clear any uploaded logo when selecting a predefined one */
         if (uploadedLogoBase64) {
             $('#opt-logo-upload').val('');
@@ -1315,6 +1340,9 @@
      * @param {jQuery}  $btn     - The clicked button element
      */
     function handleEmojiLogoSelect(logoValue, $btn) {
+        /* 🎫 #208 L1: a later choice than any upload still being shrunk. */
+        logoChoiceNumber += 1;
+
         /* 📌 Clear any uploaded logo when selecting an emoji */
         if (uploadedLogoBase64) {
             $('#opt-logo-upload').val('');

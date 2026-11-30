@@ -25,7 +25,14 @@
  *   C. #208 M1 - a signed-in member's profile picture of about 1.5 MB is
  *      taken by PATCH /api/v1/account/profile (it had the same 256 KB limit).
  *   D. #208 M1 - POST /api/v1/bulk-generate with one shared logo of almost
- *      2 MB makes every code with the logo.
+ *      2 MB makes every code with the logo; #208 M2 - an item whose logo is
+ *      over the pixel limit is a FAILED manifest line saying why (it used to
+ *      be made without its logo and reported "OK").
+ *   E. #208 M3 - "Download my data" (GET /api/v1/account/export and the
+ *      /account/export/ page) answers 500 with a plain message, never a
+ *      complete-looking partial file, when one part (here the API keys
+ *      table) cannot be read; and works again once it can. A table whose
+ *      upgrade is not applied yet is not a failure (checked too).
  *
  * It is NOT run by tests/run.php. tools/ci/run-integration-tests.sh runs it
  * (CI and deploy). By hand (Docker example):
@@ -432,6 +439,7 @@ $luHash = password_hash($luPassword, PASSWORD_DEFAULT);
 $luInsert = $luServer->prepare("INSERT INTO `tblUsers` (`email`, `emailVerifiedAt`, `passwordHash`, `displayName`, `status`, `roleID`) VALUES (?, '2026-11-01 09:00:00', ?, 'Logo member', 'active', 3)");
 $luInsert->bind_param('ss', $luEmail, $luHash);
 $luInsert->execute();
+$luMemberId = (int) $luServer->insert_id;
 $luInsert->close();
 $luMemberJar = (string) tempnam(sys_get_temp_dir(), 'cuercode_it_lu_member_');
 $luLoginPage = luHttp('GET', $luBase . '/login/', $luMemberJar);
@@ -466,6 +474,64 @@ if ($luBulk['status'] === 200 && str_starts_with($luBulk['body'], "PK\x03\x04"))
     @unlink($luZipFile);
 }
 luCheck('D', str_contains($luManifest, 'Succeeded: 2  Failed: 0'), 'POST /api/v1/bulk-generate, two codes sharing a ' . number_format(strlen($luPhoto)) . '-byte logo: a ZIP with both - status ' . $luBulk['status'] . ' ' . substr(str_replace("\n", ' | ', $luManifest), -60));
+
+// ✂️ M2: an item whose own logo is over 2000 pixels.
+$luWide = imagecreatetruecolor(2100, 300);
+imagefill($luWide, 0, 0, imagecolorallocate($luWide, 20, 90, 160));
+ob_start();
+imagepng($luWide);
+$luWideUri = 'data:image/png;base64,' . base64_encode((string) ob_get_clean());
+$luMixed = luHttp('POST', $luBase . '/api/v1/bulk-generate', $luJar, [], (string) json_encode([
+    'customization' => ['format' => 'png', 'size' => 300],
+    'items' => [
+        ['type' => 'url', 'input' => ['url' => 'https://cuercode.net/bulk-wide'], 'customization' => ['logo' => 'upload', 'logo_data' => $luWideUri]],
+        ['type' => 'url', 'input' => ['url' => 'https://cuercode.net/bulk-plain']],
+    ],
+]), $luApiHeaders);
+$luMixedManifest = '';
+if ($luMixed['status'] === 200 && str_starts_with($luMixed['body'], "PK\x03\x04")) {
+    $luZipFile = (string) tempnam(sys_get_temp_dir(), 'cuercode_it_lu_zip_');
+    file_put_contents($luZipFile, $luMixed['body']);
+    $luZip = new \ZipArchive();
+    if ($luZip->open($luZipFile) === true) {
+        $luMixedManifest = (string) $luZip->getFromName('manifest.txt');
+        $luZip->close();
+    }
+    @unlink($luZipFile);
+}
+luCheck('D', str_contains($luMixedManifest, '[001] FAILED  type=url  reason=Logo refused (LOGO_TOO_LARGE): The logo picture is 2100 x 300 pixels.') && str_contains($luMixedManifest, '[002] OK'), 'M2: an item with a 2100-pixel logo is a FAILED line saying why; the next item is made - ' . substr(str_replace("\n", ' | ', $luMixedManifest), 0, 260));
+
+// ==============================================================================
+// E. "Download my data" is complete, or an error
+// ==============================================================================
+echo PHP_EOL . 'E. #208 M3: "Download my data" when one part cannot be read' . PHP_EOL;
+// 🔑 The member has one API key (its secret is never in the download).
+$luKeyHash = hash('sha256', 'test-key-' . bin2hex(random_bytes(8)));
+$luInsertKey = $luServer->prepare("INSERT INTO `tblAPIKeys` (`apiKeyHash`, `apiKeyPrefix`, `apiKeyName`, `userID`, `permissions`) VALUES (?, 'cuercode_ab', 'Download test key', ?, JSON_ARRAY('generate'))");
+$luInsertKey->bind_param('si', $luKeyHash, $luMemberId);
+$luInsertKey->execute();
+$luInsertKey->close();
+$luPageWhole = luHttp('GET', $luBase . '/account/export/', $luMemberJar);
+$luPageDoc = json_decode($luPageWhole['body'], true);
+luCheck('E', $luPageWhole['status'] === 200 && is_array($luPageDoc) && isset($luPageDoc['api_keys']) && count($luPageDoc['api_keys']) === 1, 'the /account/export/ page\'s download includes the member\'s API key (it never loaded the API-key reader, so "api_keys" was always empty) - status ' . $luPageWhole['status']);
+$luExport = luHttp('GET', $luBase . '/api/v1/account/export', $luMemberJar, [], null, ['X-CSRF-Token: ' . $luMemberToken]);
+luCheck('E', $luExport['status'] === 200 && is_array($luExport['json']) && isset($luExport['json']['data']['api_keys']), 'with everything readable: 200 and the whole download - status ' . $luExport['status']);
+// 🔧 A table that EXISTS but cannot be read: a view over a table that has
+//    since gone (error 1356). A missing table (1146) would not do: that
+//    means "upgrade not applied yet", which is not a failed read.
+$luServer->query('RENAME TABLE `tblAPIKeys` TO `tblAPIKeys_hidden_by_test`');
+$luServer->query('CREATE VIEW `tblAPIKeys` AS SELECT * FROM `tblAPIKeys_hidden_by_test`');
+$luServer->query('RENAME TABLE `tblAPIKeys_hidden_by_test` TO `tblAPIKeys_gone_by_test`');
+$luBroken = luHttp('GET', $luBase . '/api/v1/account/export', $luMemberJar, [], null, ['X-CSRF-Token: ' . $luMemberToken]);
+luCheck('E', $luBroken['status'] === 500 && ($luBroken['json']['error_code'] ?? '') === 'EXPORT_FAILED' && !str_contains($luBroken['body'], '"api_keys"'), 'with the API keys unreadable: GET /api/v1/account/export answers 500 EXPORT_FAILED (it used to be 200 with "api_keys": [] in a complete-looking file) - status ' . $luBroken['status']);
+$luBrokenXml = luHttp('GET', $luBase . '/api/v1/account/export?format=xml', $luMemberJar, [], null, ['X-CSRF-Token: ' . $luMemberToken]);
+luCheck('E', $luBrokenXml['status'] === 500 && str_contains($luBrokenXml['body'], 'EXPORT_FAILED'), '...the XML answer too - status ' . $luBrokenXml['status']);
+$luBrokenPage = luHttp('GET', $luBase . '/account/export/', $luMemberJar);
+luCheck('E', $luBrokenPage['status'] === 500 && !str_contains($luBrokenPage['body'], '"api_keys"'), '...and the /account/export/ page answers 500 with its plain message - status ' . $luBrokenPage['status']);
+$luServer->query('DROP VIEW `tblAPIKeys`');
+$luServer->query('RENAME TABLE `tblAPIKeys_gone_by_test` TO `tblAPIKeys`');
+$luAgain = luHttp('GET', $luBase . '/api/v1/account/export', $luMemberJar, [], null, ['X-CSRF-Token: ' . $luMemberToken]);
+luCheck('E', $luAgain['status'] === 200, 'once the table is back, the download works again - status ' . $luAgain['status']);
 
 // ==============================================================================
 // 🧹 Clean up and report

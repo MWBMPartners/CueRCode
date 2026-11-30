@@ -39,6 +39,12 @@
     # 🚫 Block access to sensitive file types
     RewriteRule \.(htaccess|htpasswd|ini|log|sh|sql|bak|config|dist|fla|inc|psd|swp|git|svn|md)$ - [F]
 
+    # 🖼️ #208 (round-nineteen check): browsers ask for /favicon.ico on their
+    #    own (for example when showing a PDF, an API answer or an error page
+    #    that has no icon tag); it used to be "not found". The site's icon
+    #    lives in /assets/img/branding/, so the request is served from there.
+    RewriteRule ^favicon\.ico$ assets/img/branding/favicon.ico [L]
+
     # 📄 Remove .php extension from URLs (clean URLs)
     # Checks if the requested URL without .php exists as a file
     RewriteCond %{REQUEST_FILENAME} !-f

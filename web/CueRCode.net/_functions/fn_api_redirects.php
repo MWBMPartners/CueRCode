@@ -109,6 +109,10 @@ if (basename($apiRedirectsScriptFilename) === basename(__FILE__)) {
     }
     exit('Access denied.');
 }
+
+// 🧾 #208 M3: readers here note a failed database read (fn_read_failures.php),
+//    so "Download my data" can tell a complete download from a partial one.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
 unset($apiRedirectsScriptFilename);
 
 // ==============================================================================
@@ -1235,6 +1239,7 @@ function dynamicQrCountColumns(array $columns): ?int
         $row = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {
+        readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         return null;
     }
 

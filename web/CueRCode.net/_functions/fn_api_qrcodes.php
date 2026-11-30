@@ -1581,22 +1581,13 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         // generic 400 or a silently logo-less regeneration.
         // @see fn_qr_logo.php - rejectUnsafeBase64SvgLogo()
         // --------------------------------------------------------------
-        if (function_exists('rejectUnsafeBase64SvgLogo')) {
-            $logoSvgRejection = rejectUnsafeBase64SvgLogo($customization);
-
-            if ($logoSvgRejection !== null) {
-                errorResponse($logoSvgRejection, 422, 'LOGO_SVG_REJECTED');
-                return;
-            }
-        }
-
-        // 📏 Decision 0068: a picture logo over the size limit, refused plainly.
-        if (function_exists('rejectOversizedBase64Logo')) {
-            $logoSizeRejection = rejectOversizedBase64Logo($customization);
-            if ($logoSizeRejection !== null) {
-                errorResponse($logoSizeRejection, 422, 'LOGO_TOO_LARGE');
-                return;
-            }
+        // 🛂 #208 M2: the same logo checks as making a code
+        //    (qrUploadedLogoRefusal(), fn_qr_logo.php): LOGO_SVG_REJECTED,
+        //    LOGO_TOO_LARGE (decision 0068) or LOGO_NOT_USABLE.
+        $logoRefusal = qrUploadedLogoRefusal($customization);
+        if ($logoRefusal !== null) {
+            errorResponse($logoRefusal['message'], 422, $logoRefusal['errorCode']);
+            return;
         }
 
         $validationError = validateCustomization($customization);

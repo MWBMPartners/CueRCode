@@ -195,6 +195,9 @@ Since Dreamhost shared hosting has no CLI/Composer access:
 
 - The browser shrinker (`assets/js/cuercode-logo-shrink.js`) must not use `blob:` addresses: the site policy's `img-src` allows only 'self', `data:` and https, and Chrome refused the pictures (found in headless Chrome). It uses `createImageBitmap()`, else a data address.
 - `logo_max_side_px` has no seeded row (like the link limits): `qrLogoMaxSide()` uses 2000 until a Global Admin saves a value. Profile pictures pass the older 4096 limit to `saveBase64LogoToTemp()` on purpose.
+- #208 M2: every check on an uploaded logo lives in `qrUploadedLogoRefusal()`; a new path that takes a logo calls it, never its own subset of the checks.
+- #208 M3: a reader that answers "nothing" when the database fails must also call `readFailureNote($e)` (fn_read_failures.php) if "Download my data" uses it, or the download can look complete while missing that part. A view over a vanished table (error 1356) is how the real-database test makes a table unreadable; a missing table (1146) means "not upgraded yet" and is deliberately not a failure.
+- #208 L2: GD built into PHP holds TWO full copies of a PNG while reading it (4 bytes a pixel each), so a 4096 x 4096 PNG needs 128 MB just to open. Check `qrMemoryRoomFor()` before opening a large picture on the server.
 - #208 M1: a route that takes a picture is marked `'carriesPicture' => true` in the API route table; its request limit is `apiRequestBodyLimit()` (fn_qr_logo.php), worked out from `CUERCODE_LOGO_MAX_DECODED_BYTES`. A new route that takes a logo or picture must be marked too, or its pictures are refused at 256 KB. Two numbers that must agree should be one number and a formula, never two settings.
 
 ### Zero-Deprecation DoD Bar (cycle 10)

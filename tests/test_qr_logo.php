@@ -327,21 +327,28 @@ assertContains(
 // 🔐 All three JSON API call sites that reach validateCustomization() must be
 // wired to reject an unsafe base64 SVG logo with a distinct 422
 // LOGO_SVG_REJECTED BEFORE validateCustomization() runs.
+// 🛂 #208 M2: the refusal (with its code, LOGO_SVG_REJECTED for an unsafe
+//    SVG) is made in one place, qrUploadedLogoRefusal(), and passed on.
 assertEquals(
     1,
-    substr_count((string) $apiGenerateSource, "errorResponse(\$logoSvgRejection, 422, 'LOGO_SVG_REJECTED')"),
-    'fn_api_generate.php wires the LOGO_SVG_REJECTED 422 into handlePreview()'
+    substr_count((string) $apiGenerateSource, "errorResponse(\$logoRefusal['message'], 422, \$logoRefusal['errorCode'])"),
+    'fn_api_generate.php wires the logo refusal (LOGO_SVG_REJECTED for an unsafe SVG) into handlePreview()'
+);
+assertEquals(
+    ['errorCode' => 'LOGO_SVG_REJECTED', 'message' => (string) rejectUnsafeBase64SvgLogo(['logo_data' => $maliciousSvgDataUri])],
+    qrUploadedLogoRefusal(['logo_data' => $maliciousSvgDataUri]),
+    'qrUploadedLogoRefusal() answers an unsafe SVG with LOGO_SVG_REJECTED and the same words'
 );
 // 🧰 #197 L2: handleGenerate() (and the website's no-JavaScript form) run the
 //    shared qrPrepareCustomization(), which gives the same 422.
 assertTrue(
-    str_contains((string) $apiGenerateSource, "\$answer['errorCode'] = 'LOGO_SVG_REJECTED';")
+    str_contains((string) $apiGenerateSource, "\$answer['errorCode'] = \$logoRefusal['errorCode'];")
         && str_contains((string) $apiGenerateSource, '$prepared = qrPrepareCustomization($rawCustomization);'),
     'fn_api_generate.php: handleGenerate() gets the LOGO_SVG_REJECTED 422 from qrPrepareCustomization() (#197 L2)'
 );
 
 assertContains(
-    "errorResponse(\$logoSvgRejection, 422, 'LOGO_SVG_REJECTED')",
+    "errorResponse(\$logoRefusal['message'], 422, \$logoRefusal['errorCode'])",
     (string) $apiQrcodesSource,
     'fn_api_qrcodes.php\'s PATCH /qrcodes/{uuid} handler wires the SAME LOGO_SVG_REJECTED 422'
 );

@@ -286,7 +286,8 @@ $noScriptAccessibleMeta = null;
 //    no answer at all; now the visitor is told why.
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && empty($_POST) && isset($_SERVER['CONTENT_LENGTH']) && (int) $_SERVER['CONTENT_LENGTH'] > 0) {
     http_response_code(413);
-    $generatedResult = ['success' => false, 'error' => 'What you sent was too large for the server. Choose a logo of at most 2 MB and try again.'];
+    // 🗣️ #208: the limit in the words of its one number (never a second "2 MB").
+    $generatedResult = ['success' => false, 'error' => 'What you sent was too large for the server. Choose a logo of at most ' . qrPlainBytes(CUERCODE_LOGO_MAX_DECODED_BYTES) . ' and try again.'];
 }
 
 // 📤 #206 L2: any posted form is answered (a missing type means a web address,

@@ -131,8 +131,11 @@ assertEquals(null, $lsNoScript['error'], 'the no-JavaScript form reads the uploa
 assertEquals('LOGO_TOO_LARGE', qrPrepareCustomization($lsNoScript['raw'])['errorCode'], '...and the same check refuses it');
 $lsStyle = dynamicQrStyleCheck(['logo' => 'upload', 'logo_data' => lsPicture(2100, 10)], 'png');
 assertTrue(!$lsStyle['ok'] && $lsStyle['errorCode'] === 'LOGO_TOO_LARGE', 'a dynamic code\'s style refuses it the same way');
-foreach (['fn_api_generate.php' => 2, 'fn_api_qrcodes.php' => 1, 'fn_dynamic_qr_style.php' => 1] as $lsFile => $lsTimes) {
-    assertEquals($lsTimes, substr_count((string) file_get_contents(CUERCODE_FUNCTIONS_DIR . $lsFile), 'rejectOversizedBase64Logo($customization)'), $lsFile . ' checks the size wherever it checks for an unsafe SVG logo (making a code / the preview / changing a saved code / a dynamic code\'s style)');
+// 🛂 #208 M2: the size check is one of the logo checks made in one place
+//    (qrUploadedLogoRefusal()), called wherever a logo is taken.
+assertContains('$sizeProblem = rejectOversizedBase64Logo($customization);', (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_qr_logo.php'), 'qrUploadedLogoRefusal() checks the size along with the unsafe-SVG check');
+foreach (['fn_api_generate.php' => 2, 'fn_api_qrcodes.php' => 1, 'fn_dynamic_qr_style.php' => 1, 'fn_api_bulk.php' => 1] as $lsFile => $lsTimes) {
+    assertEquals($lsTimes, substr_count((string) file_get_contents(CUERCODE_FUNCTIONS_DIR . $lsFile), 'qrUploadedLogoRefusal($customization)'), $lsFile . ' runs the logo checks (making a code / the preview / changing a saved code / a dynamic code\'s style / bulk items)');
 }
 
 // 🧹 Drawing never keeps a picture over the limit either.

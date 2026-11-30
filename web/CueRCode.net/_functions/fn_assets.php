@@ -135,15 +135,34 @@ if (!function_exists('cuercodeAssetFingerprint')) {
 
 if (!function_exists('cuercodeAssetFilePath')) {
     /**
-     * 📂 Where an /assets/... address lives on disk: inside the public web
-     *    folder (CUERCODE_PUBLIC_ROOT when the start-up code set it, else the
-     *    public_html folder beside this one). '' when it cannot be worked out.
+     * 📂 Where an /assets/... address lives on disk: in the web folder that
+     *    is serving this page when the file is there (#208 L3), else inside
+     *    the public web folder (CUERCODE_PUBLIC_ROOT when the start-up code
+     *    set it, else the public_html folder beside this one). '' when it
+     *    cannot be worked out.
+     *
+     * 🗂️ #208 L3: the alpha and beta copies of the site are served from their
+     *    own folders (public_html_dev_alpha, public_html_dev_beta) but share
+     *    this code with the live copy, so the fingerprint used to be read
+     *    from the LIVE copy's file: after an alpha deploy, alpha pages named
+     *    their new scripts by the live scripts' fingerprints, and a browser
+     *    could keep its old copy. The web server's own DOCUMENT_ROOT (set by
+     *    the server, never by the visitor) says which folder that is.
      *
      * @param string $path Address starting with /assets/
      * @return string Absolute file path, or ''
      */
     function cuercodeAssetFilePath(string $path): string
     {
+        $relative = str_replace('/', DIRECTORY_SEPARATOR, ltrim($path, '/'));
+
+        if (isset($_SERVER['DOCUMENT_ROOT']) && is_string($_SERVER['DOCUMENT_ROOT']) && $_SERVER['DOCUMENT_ROOT'] !== '') {
+            $served = rtrim($_SERVER['DOCUMENT_ROOT'], '/\\') . DIRECTORY_SEPARATOR . $relative;
+            if (is_file($served)) {
+                return $served;
+            }
+        }
+
         if (defined('CUERCODE_PUBLIC_ROOT')) {
             $root = (string) CUERCODE_PUBLIC_ROOT;
         } else {
@@ -153,7 +172,7 @@ if (!function_exists('cuercodeAssetFilePath')) {
             return '';
         }
 
-        return rtrim($root, '/\\') . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, ltrim($path, '/'));
+        return rtrim($root, '/\\') . DIRECTORY_SEPARATOR . $relative;
     }
 }
 

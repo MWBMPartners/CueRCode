@@ -340,6 +340,212 @@ function rejectOversizedBase64Logo(array $customization): ?string
     return null;
 }
 
+/**
+ * 🧠 Is there room for this many more bytes under PHP's memory limit, as it
+ *    stands for this request? An unlimited limit (-1) always has room.
+ *
+ * @param int $bytes
+ * @return bool
+ * @see https://www.php.net/manual/en/ini.core.php#ini.memory-limit
+ */
+function qrMemoryRoomFor(int $bytes): bool
+{
+    $setting = trim((string) ini_get('memory_limit'));
+    if ($setting === '' || $setting === '-1') {
+        return true;
+    }
+
+    // 📏 "128M", "1G", "512K" or a plain number of bytes.
+    $limit  = (int) $setting;
+    $suffix = strtoupper(substr($setting, -1));
+    if ($suffix === 'G') {
+        $limit = $limit * 1073741824;
+    } elseif ($suffix === 'M') {
+        $limit = $limit * 1048576;
+    } elseif ($suffix === 'K') {
+        $limit = $limit * 1024;
+    }
+    if ($limit <= 0) {
+        return true;
+    }
+
+    return memory_get_usage() + $bytes <= $limit;
+}
+
+/**
+ * ✂️ Make an uploaded picture logo smaller on the server, keeping its shape
+ *    and see-through parts (#208 L2). ONLY for a logo the site already
+ *    keeps: a dynamic code's style saved before decision 0068 may hold a
+ *    picture of 2,001 to 4,096 pixels, which the code's owner cannot send
+ *    again. New logos are never shrunk here (decision 0068: the visitor's
+ *    browser does it; the API refuses).
+ *
+ * A JPEG stays a JPEG (quality 90); anything else becomes a PNG with its
+ * see-through parts, or a WebP (also see-through) when the PNG would be over
+ * the byte limit and this PHP can write WebP.
+ *
+ * Memory: the original picture is held in full (4 bytes a pixel; a PNG
+ * twice while it is read) and released before the code is drawn. It is only
+ * tried when that fits (qrMemoryRoomFor()); measured on PHP 8.4.27 with GD
+ * built in at 128 MB, see the #208 notes in CHANGELOG.md.
+ *
+ * @param string $dataUri 'data:image/...;base64,...'
+ * @param int    $maxSide The longest side wanted (qrLogoMaxSide())
+ * @return string|null The smaller picture's data address, or null when it
+ *                     cannot be made (not a picture, too large to open, or
+ *                     still over the byte limit)
+ * @see https://www.php.net/manual/en/function.imagecopyresampled.php
+ */
+function qrLogoShrinkDataUri(string $dataUri, int $maxSide): ?string
+{
+    if (!extension_loaded('gd') || preg_match('/^data:image\/[a-zA-Z0-9+.-]+;base64,(.+)$/s', $dataUri, $match) !== 1) {
+        return null;
+    }
+    $bytes = base64_decode($match[1], true);
+    if (!is_string($bytes) || strlen($bytes) > CUERCODE_LOGO_MAX_DECODED_BYTES) {
+        return null;
+    }
+
+    // 🔎 The header first: only a raster picture within the older outer limit.
+    $info = @getimagesizefromstring($bytes);
+    $mime = qrLogoRasterMime($info);
+    if ($mime === null) {
+        return null;
+    }
+    $width  = (int) $info[0];
+    $height = (int) $info[1];
+    if ($width > CUERCODE_LOGO_MAX_WIDTH || $height > CUERCODE_LOGO_MAX_HEIGHT || $width < 1 || $height < 1) {
+        return null;
+    }
+    if ($width <= $maxSide && $height <= $maxSide) {
+        return $dataUri;
+    }
+
+    // 🧠 Opening it must fit in this request's memory. Measured on PHP 8.4.27
+    //    with GD built in: a picture costs 4 bytes a pixel once open, and
+    //    GD's PNG reader holds a second full copy while it reads (a 4096 x
+    //    4096 PNG needs 128 MB just to open, which never fits in 128 MB).
+    //    When it does not fit, nothing is tried (a fatal "out of memory"
+    //    would give the member a blank error) and the code is drawn in the
+    //    plain style with the plain reason, as before.
+    $openCost = $width * $height * 4;
+    if ($mime === 'image/png') {
+        $openCost = $openCost * 2;
+    }
+    $newCost = (int) ceil($maxSide * $maxSide * 4);
+    if (!qrMemoryRoomFor($openCost + $newCost + 8 * 1048576)) {
+        return null;
+    }
+
+    $source = @imagecreatefromstring($bytes);
+    unset($bytes);
+    if ($source === false) {
+        return null;
+    }
+
+    // 📐 The longer side becomes $maxSide; the other keeps the shape.
+    $scale     = $maxSide / max($width, $height);
+    $newWidth  = max(1, (int) round($width * $scale));
+    $newHeight = max(1, (int) round($height * $scale));
+
+    $target = imagecreatetruecolor($newWidth, $newHeight);
+    // 🫥 Start fully see-through, and copy see-through parts as they are.
+    imagealphablending($target, false);
+    imagesavealpha($target, true);
+    imagefill($target, 0, 0, imagecolorallocatealpha($target, 0, 0, 0, 127));
+    imagecopyresampled($target, $source, 0, 0, 0, 0, $newWidth, $newHeight, $width, $height);
+    unset($source);
+
+    $tries = [['image/png', 'imagepng', 9]];
+    if ($mime === 'image/jpeg') {
+        $tries = [['image/jpeg', 'imagejpeg', 90]];
+    } elseif (function_exists('imagewebp')) {
+        $tries[] = ['image/webp', 'imagewebp', 90];
+    }
+    foreach ($tries as $try) {
+        ob_start();
+        $written = $try[1]($target, null, $try[2]);
+        $encoded = (string) ob_get_clean();
+        if ($written === true && $encoded !== '' && strlen($encoded) <= CUERCODE_LOGO_MAX_DECODED_BYTES) {
+            return 'data:' . $try[0] . ';base64,' . base64_encode($encoded);
+        }
+    }
+
+    return null;
+}
+
+/**
+ * 🧐 Is an uploaded logo (a base64 data address in logo_data or logo)
+ *    something the drawing can use: a PNG, JPEG, GIF, WebP or SVG, as it says
+ *    it is? The plain refusal, or null (#208, round nineteen: a damaged
+ *    picture used to give a code without its logo and no word). Reads only
+ *    the picture's header, in memory. Anything that is not a data address
+ *    (a site logo, an emoji) is left to the other checks.
+ *
+ * @param array<string, mixed> $customization
+ * @return string|null
+ */
+function rejectUnreadableBase64Logo(array $customization): ?string
+{
+    foreach (['logo_data', 'logo'] as $field) {
+        if (!isset($customization[$field]) || !is_string($customization[$field])) {
+            continue;
+        }
+        if (preg_match('/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/s', $customization[$field], $match) !== 1) {
+            continue;
+        }
+        $bytes = base64_decode($match[2], true);
+        $kind  = null;
+        if (is_string($bytes)) {
+            $kind = detectEmbeddableLogoMime($bytes);
+        }
+        // 📌 A picture sent as a PNG (or JPEG...) must really be one: the
+        //    drawing refuses an SVG sent under a picture's name, as on PHP 8.4.
+        if ($kind === 'image/svg+xml' && strtolower($match[1]) !== 'svg+xml') {
+            $kind = null;
+        }
+        if ($kind === null) {
+            return 'The logo could not be read as a PNG, JPEG, GIF, WebP or SVG picture. It may be damaged, or another kind of file with a picture\'s name. Open it in a picture program, save it again, and try again.';
+        }
+    }
+
+    return null;
+}
+
+/**
+ * 🛂 Every check on an uploaded logo, in one place (#208 M2), with the error
+ *    code each refusal is answered with (422):
+ *      1. an SVG with active content                  - LOGO_SVG_REJECTED (F-024)
+ *      2. a file over the byte limit, or a picture
+ *         wider or taller than the pixel limit        - LOGO_TOO_LARGE (decision 0068)
+ *      3. not a readable PNG, JPEG, GIF, WebP or SVG  - LOGO_NOT_USABLE
+ *    Used by making a code, the preview, changing a saved code, a dynamic
+ *    code's style, the no-JavaScript form and each item of bulk generation
+ *    (which used to leave a refused logo out of its codes without a word).
+ *
+ * @param array<string, mixed> $customization After buildCustomizationFromRequest()
+ * @return array{errorCode: string, message: string}|null Null when there is nothing to refuse
+ */
+function qrUploadedLogoRefusal(array $customization): ?array
+{
+    $svgProblem = rejectUnsafeBase64SvgLogo($customization);
+    if ($svgProblem !== null) {
+        return ['errorCode' => 'LOGO_SVG_REJECTED', 'message' => $svgProblem];
+    }
+
+    $sizeProblem = rejectOversizedBase64Logo($customization);
+    if ($sizeProblem !== null) {
+        return ['errorCode' => 'LOGO_TOO_LARGE', 'message' => $sizeProblem];
+    }
+
+    $readProblem = rejectUnreadableBase64Logo($customization);
+    if ($readProblem !== null) {
+        return ['errorCode' => 'LOGO_NOT_USABLE', 'message' => $readProblem];
+    }
+
+    return null;
+}
+
 // ==============================================================================
 // 🖼️ overlayLogoOnRaster() - Overlay logo on raster QR code image
 // ==============================================================================

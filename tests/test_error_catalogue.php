@@ -368,6 +368,11 @@ $scannedFiles = [
     //    _UNAVAILABLE) are built in humanCheckResult() and passed on by
     //    requireHumanCheckForApi() in fn_api_accounts.php.
     'fn_human_check.php'   => [CUERCODE_FUNCTIONS_DIR . 'fn_human_check.php', false],
+    // 🛂 #208 M2: every uploaded-logo refusal (LOGO_SVG_REJECTED,
+    //    LOGO_TOO_LARGE, LOGO_NOT_USABLE) is built in qrUploadedLogoRefusal()
+    //    and passed on by /generate, /preview, PATCH /qrcodes/{uuid}, a
+    //    dynamic code's style and each bulk item.
+    'fn_qr_logo.php'       => [CUERCODE_FUNCTIONS_DIR . 'fn_qr_logo.php', false],
     // 🔗 WP4c (#166): the change planner (dynamicQrPlanChange()) and the
     //    Go2My.Link failure answers (dynamicQrServiceErrorFacts()) build
     //    codes that fn_api_redirects.php passes on to the response.
@@ -381,9 +386,9 @@ $scannedFiles = [
 ];
 
 assertEquals(
-    18,
+    19,
     count($scannedFiles),
-    'the scanned-file allowlist has exactly the 18 files the plan specifies (14, plus fn_human_check.php for #163, fn_redirects.php for WP4c, #166, fn_dynamic_qr_style.php for decision 0054 and fn_dynamic_qr_changes.php for decision 0059)'
+    'the scanned-file allowlist has exactly the 19 files the plan specifies (14, plus fn_human_check.php for #163, fn_redirects.php for WP4c, #166, fn_dynamic_qr_style.php for decision 0054, fn_dynamic_qr_changes.php for decision 0059 and fn_qr_logo.php for #208 M2)'
 );
 
 foreach ($scannedFiles as $fileLabel => $fileInfo) {

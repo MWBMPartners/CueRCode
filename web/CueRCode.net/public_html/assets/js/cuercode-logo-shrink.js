@@ -291,7 +291,7 @@
                         return;
                     }
                     done({ ok: true, dataUrl: dataUrl, mime: file.type, shrunk: false, level: 'warning',
-                        message: 'Your browser could not open this picture to check its size, so it is sent as it is. If it is wider or taller than ' + maxSide + ' pixels it will be refused.' });
+                        message: 'Your browser could not open this picture to check its size, so it is sent as it is. If it is damaged, or wider or taller than ' + maxSide + ' pixels, it will be refused with a message saying why.' });
                 });
                 return;
             }

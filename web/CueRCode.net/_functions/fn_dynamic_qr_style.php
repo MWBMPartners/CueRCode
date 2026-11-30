@@ -69,6 +69,10 @@ if (basename($dynamicStyleScriptFilename) === basename(__FILE__)) {
     }
     exit('Access denied.');
 }
+
+// 🧾 #208 M3: readers here note a failed database read (fn_read_failures.php),
+//    so "Download my data" can tell a complete download from a partial one.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
 unset($dynamicStyleScriptFilename);
 
 // ==============================================================================
@@ -192,14 +196,12 @@ function dynamicQrStyleCheck(array $raw, string $format): array
             return $refuse(['httpCode' => 422, 'errorCode' => 'ACCESSIBLE_CONTRAST_TOO_LOW', 'message' => 'Accessible preset rejected: the foreground/background contrast ratio (' . $meta['contrast_ratio'] . ':1) is below the WCAG minimum of 3:1 required for the accessible preset. Choose a higher-contrast foreground/background colour pair.']);
         }
     }
-    $svgProblem = rejectUnsafeBase64SvgLogo($customization);
-    if ($svgProblem !== null) {
-        return $refuse(['httpCode' => 422, 'errorCode' => 'LOGO_SVG_REJECTED', 'message' => $svgProblem]);
-    }
-    // 📏 Decision 0068: a picture logo over the size limit, refused plainly.
-    $sizeProblem = rejectOversizedBase64Logo($customization);
-    if ($sizeProblem !== null) {
-        return $refuse(['httpCode' => 422, 'errorCode' => 'LOGO_TOO_LARGE', 'message' => $sizeProblem]);
+    // 🛂 #208 M2: the same logo checks as making any code
+    //    (qrUploadedLogoRefusal(), fn_qr_logo.php): LOGO_SVG_REJECTED,
+    //    LOGO_TOO_LARGE (decision 0068) or LOGO_NOT_USABLE.
+    $logoRefusal = qrUploadedLogoRefusal($customization);
+    if ($logoRefusal !== null) {
+        return $refuse(['httpCode' => 422, 'errorCode' => $logoRefusal['errorCode'], 'message' => $logoRefusal['message']]);
     }
     $problem = validateCustomization($customization);
     if ($problem !== null) {
@@ -210,7 +212,7 @@ function dynamicQrStyleCheck(array $raw, string $format): array
     //    now (when drawing, a logo that fails is silently left out).
     if ($logoKind === 'upload') {
         if (!isset($customization['logo']) || !is_string($customization['logo']) || !dynamicQrStyleUploadedLogoUsable($customization['logo'])) {
-            return $refuse(['httpCode' => 422, 'errorCode' => 'LOGO_NOT_USABLE', 'message' => 'The uploaded logo could not be used: it must be a PNG, JPEG, GIF, WebP or safe SVG picture of at most 2 MB, and a picture (not SVG) at most ' . qrLogoMaxSide() . ' pixels wide or high.']);
+            return $refuse(['httpCode' => 422, 'errorCode' => 'LOGO_NOT_USABLE', 'message' => 'The uploaded logo could not be used: it must be a PNG, JPEG, GIF, WebP or safe SVG picture of at most ' . qrPlainBytes(CUERCODE_LOGO_MAX_DECODED_BYTES) . ', and a picture (not SVG) at most ' . qrLogoMaxSide() . ' pixels wide or high.']);
         }
     }
 
@@ -481,6 +483,7 @@ function dynamicQrStyleTextOf(int $redirectId): ?string
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {
+        readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         return null;
     }
 
@@ -495,7 +498,9 @@ function dynamicQrStyleTextOf(int $redirectId): ?string
  * 🎨 The customisation for a new picture of a code: its kept style, checked
  *    again (decision 0054), in the chosen format. A code without a style, or
  *    whose kept style no longer passes the checks (for example its logo was
- *    removed from the site), is drawn in the plain style and says so.
+ *    removed from the site), is drawn in the plain style and says so. A kept
+ *    logo picture over today's pixel limit (kept before decision 0068) is
+ *    made smaller on the server first, so the style still applies (#208 L2).
  *
  * @param string|null $styleText From dynamicQrStyleTextOf()
  * @param string      $format    png | svg | pdf
@@ -519,6 +524,27 @@ function dynamicQrStyleCustomization(?string $styleText, string $format): array
     }
 
     $checked = dynamicQrStyleCheck($decoded, $format);
+
+    // ✂️ #208 L2: a style kept before decision 0068 may hold a logo picture
+    //    of 2,001 to 4,096 pixels, now over the limit. Its owner cannot send
+    //    it again, so it is made smaller here (shape and see-through parts
+    //    kept) and checked again, instead of the code falling back to the
+    //    plain style. At the sizes a logo is drawn (at most 35% of the code)
+    //    the picture looks the same.
+    if ($checked['ok'] !== true && $checked['errorCode'] === 'LOGO_TOO_LARGE') {
+        $logoField = 'logo_data';
+        if (!isset($decoded['logo_data']) || !is_string($decoded['logo_data'])) {
+            $logoField = 'logo';
+        }
+        if (isset($decoded[$logoField]) && is_string($decoded[$logoField])) {
+            $smaller = qrLogoShrinkDataUri($decoded[$logoField], qrLogoMaxSide());
+            if ($smaller !== null) {
+                $decoded[$logoField] = $smaller;
+                $checked = dynamicQrStyleCheck($decoded, $format);
+            }
+        }
+    }
+
     if ($checked['ok'] !== true) {
         if (function_exists('logError')) {
             logError('warning', 'A dynamic code\'s saved style no longer passes the checks; drawn in the plain style', 'errorCode: ' . $checked['errorCode']);

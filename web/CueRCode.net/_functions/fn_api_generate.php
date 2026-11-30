@@ -733,23 +733,13 @@ function handlePreview(array $requestData): void
     // @see fn_qr_logo.php - rejectUnsafeBase64SvgLogo(), screenBase64LogoDataUri()
     // @see handleGenerate() - identical logic, documented in full there
     // ==================================================================
-    if (function_exists('rejectUnsafeBase64SvgLogo')) {
-        $logoSvgRejection = rejectUnsafeBase64SvgLogo($customization);
-
-        if ($logoSvgRejection !== null) {
-            errorResponse($logoSvgRejection, 422, 'LOGO_SVG_REJECTED');
-            return; // @codeCoverageIgnore - errorResponse exits
-        }
-    }
-
-    // 📏 Decision 0068: a picture logo over the size limit is refused plainly
-    //    (the same check as /generate, so the preview and the code agree).
-    if (function_exists('rejectOversizedBase64Logo')) {
-        $logoSizeRejection = rejectOversizedBase64Logo($customization);
-        if ($logoSizeRejection !== null) {
-            errorResponse($logoSizeRejection, 422, 'LOGO_TOO_LARGE');
-            return; // @codeCoverageIgnore - errorResponse exits
-        }
+    // 🛂 #208 M2: the same logo checks as /generate (qrUploadedLogoRefusal()),
+    //    so the preview and the code agree: LOGO_SVG_REJECTED, LOGO_TOO_LARGE
+    //    (decision 0068) or LOGO_NOT_USABLE.
+    $logoRefusal = qrUploadedLogoRefusal($customization);
+    if ($logoRefusal !== null) {
+        errorResponse($logoRefusal['message'], 422, $logoRefusal['errorCode']);
+        return; // @codeCoverageIgnore - errorResponse exits
     }
 
     // ==================================================================
@@ -1291,8 +1281,11 @@ function noScriptGeneratorRawCustomization(array $post, ?string $uploadBytes, in
 
     // 🖼️ A logo: an uploaded file wins over a site logo chosen from the list.
     if ($uploadError !== UPLOAD_ERR_NO_FILE) {
+        // 🗣️ #208: the byte limit is said from its one number (fn_qr_logo.php).
+        loadQRGenerationFunctions();
+        $logoLimitWords = qrPlainBytes(CUERCODE_LOGO_MAX_DECODED_BYTES);
         if ($uploadError !== UPLOAD_ERR_OK || $uploadBytes === null || $uploadBytes === '') {
-            return ['raw' => $raw, 'error' => 'The logo could not be uploaded. Choose a picture of at most 2 MB and try again.'];
+            return ['raw' => $raw, 'error' => 'The logo could not be uploaded. Choose a picture of at most ' . $logoLimitWords . ' and try again.'];
         }
         $mime = null;
         if (function_exists('detectEmbeddableLogoMime')) {
@@ -1301,8 +1294,8 @@ function noScriptGeneratorRawCustomization(array $post, ?string $uploadBytes, in
         if ($mime === null) {
             return ['raw' => $raw, 'error' => 'The logo must be a PNG, JPEG, GIF, WebP or SVG picture.'];
         }
-        if (defined('CUERCODE_LOGO_MAX_DECODED_BYTES') && strlen($uploadBytes) > CUERCODE_LOGO_MAX_DECODED_BYTES) {
-            return ['raw' => $raw, 'error' => 'The logo is too large. Choose a picture of at most 2 MB.'];
+        if (strlen($uploadBytes) > CUERCODE_LOGO_MAX_DECODED_BYTES) {
+            return ['raw' => $raw, 'error' => qrLogoTooManyBytesMessage(strlen($uploadBytes))];
         }
         $raw['logo']      = 'upload';
         $raw['logo_data'] = 'data:' . $mime . ';base64,' . base64_encode($uploadBytes);
@@ -1375,33 +1368,21 @@ function qrPrepareCustomization(array $rawCustomization): array
         }
     }
 
-    // 🛡️ An unsafe base64 SVG logo gets a distinct 422 rather than a generic
-    //    400 or a silently logo-less code (F-024, #52). The real enforcement
-    //    (never writing unscreened SVG to disk) is in saveBase64LogoToTemp().
-    if (function_exists('rejectUnsafeBase64SvgLogo')) {
-        $logoSvgRejection = rejectUnsafeBase64SvgLogo($customization);
-        if ($logoSvgRejection !== null) {
-            $answer['error']     = $logoSvgRejection;
-            $answer['status']    = 422;
-            $answer['errorCode'] = 'LOGO_SVG_REJECTED';
+    // 🛂 #208 M2: every check on an uploaded logo, in one place
+    //    (qrUploadedLogoRefusal(), fn_qr_logo.php): an unsafe SVG (422
+    //    LOGO_SVG_REJECTED, F-024 - the real enforcement, never writing
+    //    unscreened SVG to disk, is in saveBase64LogoToTemp()); a file over
+    //    2 MB or a picture over the pixel limit (422 LOGO_TOO_LARGE,
+    //    decision 0068 - the website shrinks it in the browser first); a
+    //    damaged picture (422 LOGO_NOT_USABLE). Never a code silently
+    //    without its logo.
+    $logoRefusal = qrUploadedLogoRefusal($customization);
+    if ($logoRefusal !== null) {
+        $answer['error']     = $logoRefusal['message'];
+        $answer['status']    = 422;
+        $answer['errorCode'] = $logoRefusal['errorCode'];
 
-            return $answer;
-        }
-    }
-
-    // 📏 Decision 0068 (#205): a picture logo wider or taller than the limit
-    //    (2000 pixels by default, a Global Admin setting) is refused in plain
-    //    words. The website's generator shrinks it in the browser first, so
-    //    this is met only without JavaScript and through the API.
-    if (function_exists('rejectOversizedBase64Logo')) {
-        $logoSizeRejection = rejectOversizedBase64Logo($customization);
-        if ($logoSizeRejection !== null) {
-            $answer['error']     = $logoSizeRejection;
-            $answer['status']    = 422;
-            $answer['errorCode'] = 'LOGO_TOO_LARGE';
-
-            return $answer;
-        }
+        return $answer;
     }
 
     // ✅ Every value checked.
