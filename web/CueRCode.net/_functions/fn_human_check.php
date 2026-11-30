@@ -2338,10 +2338,17 @@ function humanCheckCliSaveChoice(string $choice, string $actorLabel): array
     try {
         $database->begin_transaction();
 
-        // 🔐 Read the row with a lock, so the change-log row says what it really was.
-        $stmt = dbQuery('SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = ? FOR UPDATE', 's', ['bot_protection_provider']);
-        $row  = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
+        // 🔐 Read the row with a lock, so the change-log row says what it
+        //    really was. #210 P3: through the per-copy layer - on a test copy
+        //    its own value (locked there), never live's row.
+        if (!function_exists('configReadRows')) {
+            throw new \RuntimeException('The settings reader is not loaded');
+        }
+        $read = configReadRows(['bot_protection_provider'], 'FOR UPDATE');
+        if ($read === null) {
+            throw new \RuntimeException('The provider setting could not be read');
+        }
+        $row = $read['rows']['bot_protection_provider']['effective'];
         if (is_array($row) && isset($row['settingValue'])) {
             $before = (string) $row['settingValue'];
         }
@@ -2366,7 +2373,8 @@ function humanCheckCliSaveChoice(string $choice, string $actorLabel): array
                 'actorLabel'  => $actorLabel,
                 'action'      => 'setting.update',
                 'entityType'  => 'setting',
-                'entityKey'   => 'bot_protection_provider',
+                // 🧾 #210 P3: names the copy on a test copy ("alpha:...").
+                'entityKey'   => siteCopyAuditKey('bot_protection_provider'),
                 'outcome'     => 'success',
                 'changes'     => adminAuditChanges(['bot_protection_provider' => $before], ['bot_protection_provider' => $choice], []),
                 'reason'      => 'Changed with _includes/cli/human_check.php',

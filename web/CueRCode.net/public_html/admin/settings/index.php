@@ -31,6 +31,11 @@
  *    settings changed since (another tab, another admin), the save is refused
  *    and nothing is written (plan §7.5).
  *
+ * 🧪 #210 P3: on a test site every box also says whether the value is this
+ *    test site's own or live's (with live's beside it), settings every copy
+ *    shares are read-only, and a "Use live value" button (use_live=<key> in
+ *    the section form) drops the test site's own value.
+ *
  * 🚪 requireGlobalAdminPage() is the first application call (a test checks
  *    this for every admin page).
  *
@@ -65,7 +70,11 @@ $settingsTimezoneLabel = adminTimezoneLabel($settingsTimezone);
 
 $settingsDatabaseReady = adminDatabaseReadyForChanges();
 $settingsSecondsLeft   = adminReauthSecondsLeftForAdmin($adminUser);
-$settingsCanEdit       = ($settingsDatabaseReady && $settingsSecondsLeft > 0);
+// 🏷️ #210 P1/P3: a copy that cannot tell which copy it is, or a test copy
+//    that cannot read its own settings, saves nothing: its forms are shown
+//    read-only (the red notice above them says why).
+$settingsCopyMaySave   = (siteCopySettingSaveRefusal() === '');
+$settingsCanEdit       = ($settingsDatabaseReady && $settingsSecondsLeft > 0 && $settingsCopyMaySave);
 
 $settingsMessages     = [];
 $settingsErrors       = [];      // setting key => message (shown beside the box)
@@ -130,6 +139,20 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
         }
         adminFlashAdd($settingsType, $settingsResult['message']);
         adminRedirect('/admin/settings/#section-dynamic');
+    } elseif ($settingsAction === 'save_section' && isset($_POST['use_live']) && is_string($_POST['use_live'])) {
+        // 🧪 #210 P3: "Use live value" on a test site (only this one setting).
+        $settingsSectionID = '';
+        if (isset($_POST['section']) && is_string($_POST['section']) && isset($settingsSections[$_POST['section']])) {
+            $settingsSectionID = $_POST['section'];
+        }
+        $settingsResult = adminSettingsUseLiveValue($adminUser, $_POST['use_live']);
+        adminReauthTouch($adminUser);
+        $settingsType = 'danger';
+        if ($settingsResult['ok']) {
+            $settingsType = 'success';
+        }
+        adminFlashAdd($settingsType, $settingsResult['message']);
+        adminRedirect('/admin/settings/#section-' . $settingsSectionID);
     } elseif ($settingsAction === 'save_section') {
         $settingsSectionID = '';
         if (isset($_POST['section']) && is_string($_POST['section'])) {
@@ -203,13 +226,20 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
 
     // 🔓 The password confirmation may have run out while the form was open.
     $settingsSecondsLeft = adminReauthSecondsLeftForAdmin($adminUser);
-    $settingsCanEdit     = ($settingsDatabaseReady && $settingsSecondsLeft > 0);
+    $settingsCanEdit     = ($settingsDatabaseReady && $settingsSecondsLeft > 0 && $settingsCopyMaySave);
 }
 
 // ==============================================================================
 // 📥 Read the saved state for the page (secrets: only "set" / "not set")
 // ==============================================================================
 $settingsStates = adminSettingsLoadRows(array_keys($settingsRegistry));
+
+// 🧪 #210 P3: on a test site, the settings it must have its own value for
+//    and has not set (decision 0083), so the admin knows what is off here.
+$settingsCopyUnset = [];
+if (is_array($settingsStates)) {
+    $settingsCopyUnset = adminSettingsCopyUnsetOwnLabels($settingsStates);
+}
 $settingsUnlockedUntil = '';
 if ($settingsSecondsLeft > 0) {
     $settingsUnlockedUntil = adminFormatClockTime(time() + $settingsSecondsLeft, $settingsTimezone);
@@ -293,6 +323,19 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php } ?>
                         </div>
                     </div>
+
+                    <?php if ($settingsCopyUnset !== []) { ?>
+                    <?php /* 🧪 #210 P3: what this test site has not set, so is off here */ ?>
+                    <div class="alert alert-warning" role="status" id="settings-copy-unset">
+                        <p class="fw-bold mb-1"><i class="fa-solid fa-flask me-1" aria-hidden="true"></i>Not set on this <?php echo adminEscape(siteCopyLabel(siteCopyValuesCopy())); ?> test site, so what they control is off here</p>
+                        <p class="mb-1">A test site never uses the live site's addresses, keys, payment mode or on/off switches (decision 0083). Enter this site's own below if it needs them:</p>
+                        <ul class="mb-0">
+                            <?php foreach ($settingsCopyUnset as $settingsCopyUnsetLabel) { ?>
+                            <li><?php echo adminEscape($settingsCopyUnsetLabel); ?></li>
+                            <?php } ?>
+                        </ul>
+                    </div>
+                    <?php } ?>
 
                     <?php if ($settingsStates === null) { ?>
                     <div class="alert alert-danger" role="alert">

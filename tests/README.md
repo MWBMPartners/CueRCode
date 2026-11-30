@@ -128,6 +128,8 @@ Sections G-K of `tests/integration/dynamic_qr_abuse_real_mysql.php`: storing rep
 
 ## Real-database check (site time zone, #158, #130)
 
+`tests/test_site_copy_values.php` (no database) and `tests/integration/site_copy_values_real_mysql.php` (its own `cuercode_it_` database) prove each test copy's own settings (#210 P3, decisions 0073 and 0083): the three groups checked against the settings screen, which value each copy uses, the refusals, the audit key naming the copy and the Go2My.Link pacing tag; then on a real server: before and after upgrade 0040, the live copy never reading `tblSiteCopyValues` (the server's own query log is searched), own, following and shared settings, practice money, every direct reader going through the layer, pacing per key, the table missing after the upgrade, and the real `/admin/settings/` page as alpha. Measured 2026-11-30: 127 checks in the unit file, 68 in the real-database script on MariaDB 10.11.19 and MySQL 8.0.36.
+
 `tests/integration/site_timezone_real_mysql.php` runs the real link, session,
 lock-out and API-key checks with PHP's clock in UTC, America/New_York,
 Europe/London, Pacific/Kiritimati and Pacific/Pago_Pago, each half an hour

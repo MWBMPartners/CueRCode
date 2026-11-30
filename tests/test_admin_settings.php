@@ -1218,7 +1218,8 @@ foreach ([
     $asGuardText = (string) file_get_contents($asRepoRoot . $asGuardFile);
     assertFalse(stripos($asGuardText, 'must use its own address') !== false, 'wording guard: ' . $asGuardFile . ' does not say a test site must use its own address');
 }
-assertContains('shares this one value', $asFunctions, 'wording guard: the section help says copies sharing a database share one value');
+assertContains('Each test site keeps its own (decision 0083)', $asFunctions, 'wording guard (#210 P3): the section help says each test site keeps its own address');
+assertFalse(str_contains($asFunctions, 'shares this one value'), 'wording guard (#210 P3): the old "every copy shares this one value" wording is gone');
 assertContains('a trailing slash is removed for you', $asFunctions, 'wording guard: the help says a trailing slash is removed for you');
 assertContains('register the new callback addresses', $asFunctions, 'the help warns to register new sign-in callback addresses first');
 

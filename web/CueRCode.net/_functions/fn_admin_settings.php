@@ -77,9 +77,11 @@ if (basename($adminSettingsScriptFilename) === basename(__FILE__)) {
 
 // 📦 The admin functions this file builds on (audit helpers, HTML helpers).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
-// 🏷️ #210 P1: siteCopyCurrent() and siteCopySaveRefusal() - which copy of the
-//    site this is, and whether it may save settings.
+// 🏷️ #210 P1: siteCopyCurrent() - which copy of the site this is. #210 P3:
+//    siteCopySettingSaveRefusal(), siteCopyAuditKey() and the rest of the
+//    per-copy settings layer (pure on loading; fn_config.php loads it too).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
 
 // 📏 The sizes of the "emailed link" limits live in ONE place (fn_auth.php), so
 //    this editor and the code that enforces them cannot disagree. The site's
@@ -315,7 +317,7 @@ function adminSettingsSections(): array
             'saveLabel' => 'Save website address',
             'title' => 'Website address',
             'icon'  => 'fa-solid fa-globe',
-            'intro' => 'The address people use to reach the site. Links in emails (verify your email, reset your password), the sign-in callback addresses below, the main-address and share-preview tags of every page and the example addresses on the developer pages are all built from it, so set it BEFORE you turn email on. It is stored in the database, so every copy of the site that uses the same database shares this one value. With the standard layout (one folder and one credentials file) it must stay the LIVE address. A test site may have its own value only if it has its own database (its own folder and credentials file). If Microsoft or Google sign-in is switched on, register the new callback addresses with them first, or sign-in will stop working; sign-ins in progress during the change also fail.',
+            'intro' => 'The address people use to reach the site. Links in emails (verify your email, reset your password), the sign-in callback addresses below, the main-address and share-preview tags of every page and the example addresses on the developer pages are all built from it, so set it BEFORE you turn email on. On the live site this is the live address. Each test site keeps its own (decision 0083): set it on the test site itself, and the live value is not changed. If Microsoft or Google sign-in is switched on, register the new callback addresses with them first, or sign-in will stop working; sign-ins in progress during the change also fail.',
         ],
         'email' => [
             'saveLabel' => 'Save email settings',
@@ -702,7 +704,7 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => 'go2mylink_api_base_url', 'section' => 'dynamic', 'kind' => 'https_url', 'group' => 'redirects', 'type' => 'url',
         'label' => 'Go2My.Link API address',
-        'help' => 'Normally https://go2my.link/api/v1. A test (alpha) database that uses a different Go2My.Link sets that address here (decision 0030). Must start with https://.',
+        'help' => 'Normally https://go2my.link/api/v1. Each test site keeps its own (decision 0083): a test site that uses a different Go2My.Link sets that address on its own settings page. Must start with https://.',
         'allowEmpty' => false, 'maxLength' => 255,
         'description' => 'Go2My.Link API address used for dynamic codes (production by default; an alpha test database sets its own, decision 0030)',
     ]);
@@ -796,7 +798,7 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => 'dynamic_redirect_base_url', 'section' => 'dynamic', 'kind' => 'site_url', 'group' => 'redirects', 'type' => 'url',
         'label' => 'Short-link address printed in dynamic codes',
-        'help' => 'https://QRmy.Link for real codes; https://alpha.QRmy.Link on the alpha test database (decision 0030). An alpha or beta copy of the site that can be recognised (its folder, or an address starting alpha. or beta.) refuses to make codes on the live https://QRmy.Link. It must be the CueRCode organisation\'s default short domain on Go2My.Link: a link Go2My.Link makes on any other domain, or one whose domain cannot be confirmed, is held and never printed. Only the website name, no path.',
+        'help' => 'https://QRmy.Link for real codes on the live site; each test site keeps its own, for example https://alpha.QRmy.Link on alpha (decisions 0030 and 0083). A test site (known from its own folder) refuses to make codes on the live https://QRmy.Link. It must be the CueRCode organisation\'s default short domain on Go2My.Link: a link Go2My.Link makes on any other domain, or one whose domain cannot be confirmed, is held and never printed. Only the website name, no path.',
         'allowEmpty' => false, 'maxLength' => 253,
         'description' => 'The short-link address printed in dynamic codes ({address}/{short code}); must be the CueRCode organisation\'s default short domain on Go2My.Link',
     ]);
@@ -1927,6 +1929,12 @@ function adminSettingsProcessSection(string $sectionId, #[\SensitiveParameter] a
             $state = array_merge($state, $current[$key]);
         }
 
+        // 🤝 #210 P3: a setting every copy shares is only shown on a test
+        //    copy, never changed there (decision 0083).
+        if (isset($state['readOnlyHere']) && $state['readOnlyHere'] === true) {
+            continue;
+        }
+
         // ---------------------------------------------------------------- secret
         if (adminSettingsFieldIsSecret($field)) {
             $typed = '';
@@ -2243,14 +2251,16 @@ function adminSettingsDynamicSwitchedOnNow(): bool
         return true;
     }
 
-    try {
-        $stmt = dbQuery('SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = ? LIMIT 1', 's', ['dynamic_qr_enabled']);
-        $row  = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
-    } catch (\Throwable $e) {
+    // 🧪 #210 P3: THIS copy's switch (a test copy's own value, never live's).
+    $read = null;
+    if (function_exists('configReadRows')) {
+        $read = configReadRows(['dynamic_qr_enabled']);
+    }
+    if ($read === null) {
         return true;
     }
 
+    $row = $read['rows']['dynamic_qr_enabled']['effective'];
     if (!is_array($row)) {
         return false;
     }
@@ -2373,11 +2383,12 @@ function adminSettingsDynamicSwitchOnProblem(): string
     }
 
     try {
+        // 🧪 #210 P3: only THIS copy's own tests count ("alpha:..." on alpha).
         $testStmt = dbQuery(
             "SELECT `auditID`, `outcome`, `changesJSON`, TIMESTAMPDIFF(MINUTE, `createdAt`, NOW()) AS `ageMinutes` FROM `tblAdminAuditLog` "
-            . "WHERE `action` = 'setting.test_go2mylink' AND `outcome` IN ('success', 'failed') ORDER BY `auditID` DESC LIMIT 1",
-            '',
-            []
+            . "WHERE `action` = 'setting.test_go2mylink' AND `entityKey` = ? AND `outcome` IN ('success', 'failed') ORDER BY `auditID` DESC LIMIT 1",
+            's',
+            [siteCopyAuditKey('go2mylink_connection')]
         );
         $testRow = $testStmt->get_result()->fetch_assoc();
         $testStmt->close();
@@ -2403,7 +2414,11 @@ function adminSettingsDynamicSwitchOnProblem(): string
                 $changed++;
             }
 
-            $watched      = CUERCODE_ADMIN_DYNAMIC_SWITCH_WATCHED_KEYS;
+            // 🧪 #210 P3: this copy's own changes ("alpha:<key>" on alpha).
+            $watched = [];
+            foreach (CUERCODE_ADMIN_DYNAMIC_SWITCH_WATCHED_KEYS as $watchedKey) {
+                $watched[] = siteCopyAuditKey($watchedKey);
+            }
             $placeholders = implode(', ', array_fill(0, count($watched), '?'));
             $changeStmt   = dbQuery(
                 "SELECT COUNT(*) AS `changed` FROM `tblAdminAuditLog` WHERE `auditID` > ? AND `entityType` = 'setting' "
@@ -2625,38 +2640,55 @@ function adminSettingsLoadRows(array $keys, bool $forUpdate = false): ?array
         return $states;
     }
 
-    if (!function_exists('dbQuery')) {
-        return null;
-    }
-
-    // The placeholder list is built from the NUMBER of keys only.
-    $placeholders = implode(', ', array_fill(0, count($keys), '?'));
-
-    // 🔒 The lock clause is fixed text, never built from input.
-    $lockClause = '';
+    // 🧪 #210 P3: read through the per-copy layer (fn_config.php). On live it
+    //    is the one SELECT ... FOR UPDATE this function always ran; on a test
+    //    copy the copy's own rows are locked instead (live's are never locked
+    //    or written from a test copy).
+    $lock = '';
     if ($forUpdate) {
-        $lockClause = ' ORDER BY `settingKey` FOR UPDATE';
+        $lock = 'FOR UPDATE';
     }
-
-    try {
-        $stmt = dbQuery(
-            'SELECT `settingKey`, `settingType`, `isSensitive`, `isEditable`, `settingValue`, `updatedAt` '
-            . 'FROM `tblSettings` WHERE `settingKey` IN (' . $placeholders . ')' . $lockClause,
-            str_repeat('s', count($keys)),
-            array_values($keys)
-        );
-        $result = $stmt->get_result();
-        while ($row = $result->fetch_assoc()) {
-            $states[(string) $row['settingKey']] = adminSettingsStateFromRow($row);
-            // 🧹 The raw row (which may hold ciphertext) is not kept.
-            unset($row);
-        }
-        $stmt->close();
-    } catch (\Throwable $e) {
+    $read = null;
+    if (function_exists('configReadRows')) {
+        $read = configReadRows(array_values($keys), $lock);
+    }
+    if ($read === null) {
         if (function_exists('logError')) {
-            logError('error', 'Admin settings could not be read', get_class($e));
+            logError('error', 'Admin settings could not be read', '');
         }
         return null;
+    }
+
+    $copy   = siteCopyValuesCopy();
+    $isTest = siteCopyIsTest($copy);
+
+    foreach ($read['rows'] as $key => $found) {
+        if (is_array($found['effective'])) {
+            $states[$key] = adminSettingsStateFromRow(array_merge(['settingKey' => $key, 'isEditable' => 1, 'updatedAt' => null], $found['effective']));
+        }
+
+        if (!$isTest) {
+            continue;
+        }
+
+        // 🧪 What a test copy's screen also needs: where the value comes from
+        //    and live's value beside it (a secret: only "set" or not).
+        $liveState = ['exists' => false, 'hasValue' => false, 'value' => null, 'isSensitive' => false];
+        if (is_array($found['live'])) {
+            $liveState = adminSettingsStateFromRow(array_merge(['settingKey' => $key, 'updatedAt' => null], $found['live']));
+        }
+        $states[$key]['siteCopy'] = [
+            'copy'      => $copy,
+            'group'     => $found['group'],
+            'source'    => $found['source'],
+            'copyState' => $read['copyState'],
+            'live'      => $liveState,
+        ];
+        // 🔖 Where the value comes from is part of what the form showed.
+        $states[$key]['marker'] = substr(hash('sha256', (string) $states[$key]['marker'] . "\x1f" . $found['source']), 0, 24);
+        // 🤝 A shared setting can only be changed on live (decision 0083).
+        $states[$key]['readOnlyHere'] = ($found['group'] === 'shared');
+        unset($found);
     }
 
     return $states;
@@ -2724,6 +2756,12 @@ function adminSettingsClearCache(string $key): bool
         return false;
     }
 
+    // 🧪 #210 P3: a test copy forgets ITS OWN saved token (a "_cache"
+    //    setting is always its own, never live's).
+    if (siteCopyIsTest(siteCopyValuesCopy())) {
+        return siteCopySettingRemove($key);
+    }
+
     try {
         $stmt = dbQuery(
             "UPDATE `tblSettings` SET `settingValue` = '', `encryptionSalt` = NULL WHERE `settingKey` = ?",
@@ -2775,6 +2813,12 @@ function adminSettingsRunAfterSave(string $name, array $admin = []): bool
     //    its own audit rows for the admin who saved. Any failure refuses the
     //    whole save.
     if ($name === 'legacy_price_mirror') {
+        // 🧪 #210 P3: the copy writes the shared PLAN rows, which a test site
+        //    never changes (decision 0073); its own main currency is kept for
+        //    it alone. Plans per test site are a later part of #210 P3.
+        if (siteCopyIsTest(siteCopyValuesCopy())) {
+            return true;
+        }
         if (!isset($admin['userID'], $admin['email'])) {
             return false;
         }
@@ -2859,9 +2903,11 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
         $key = $spec['key'];
     }
 
-    // 🏷️ 0. #210 P1: a copy that cannot tell which copy it is, or a test
-    //       copy (it shares the live database; decision 0073), saves nothing.
-    $copyRefusal = siteCopySaveRefusal();
+    // 🏷️ 0. #210 P1: a copy that cannot tell which copy it is saves nothing.
+    //       #210 P3: a test copy saves its OWN value (never live's), but not
+    //       a setting every copy shares, nor while its own settings cannot be
+    //       read (siteCopySettingSaveRefusal()).
+    $copyRefusal = siteCopySettingSaveRefusal($key);
     if ($copyRefusal !== '') {
         return $refuse($copyRefusal);
     }
@@ -2945,6 +2991,14 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
     }
     $value = $checked['value'];
 
+    // 💳 6b. #210 P3 (decision 0083): a test copy always uses practice money.
+    if (!$isSecret) {
+        $forcedRefusal = siteCopySettingSaveRefusal($key, $value);
+        if ($forcedRefusal !== '') {
+            return $refuse($forcedRefusal);
+        }
+    }
+
     // ➖ 7. Nothing to do?
     $oldCanonical = '';
     if (!$isSecret) {
@@ -3001,7 +3055,8 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
         $changes = adminAuditChanges([$key => $oldCanonical], [$key => $value], []);
     }
 
-    $entry = adminAuditEntryForAdmin($admin, $auditAction, 'setting', $key, 'success', $changes, $reason);
+    // 🧾 #210 P3: on a test copy the row names the copy ("alpha:<key>").
+    $entry = adminAuditEntryForAdmin($admin, $auditAction, 'setting', siteCopyAuditKey($key), 'success', $changes, $reason);
 
     // 💾 9. The setting AND its audit row, in the one transaction.
     $options = [
@@ -3091,8 +3146,10 @@ function adminSettingsSaveSection(array $admin, string $sectionId, string $poste
         return ['ok' => true, 'saved' => 0, 'stale' => false, 'message' => ''];
     }
 
-    // 🏷️ #210 P1: an unknown copy, or a test copy, saves nothing (siteCopySaveRefusal()).
-    $copyRefusal = siteCopySaveRefusal();
+    // 🏷️ #210 P1: an unknown copy saves nothing. #210 P3: a test copy saves
+    //    its own values, unless they cannot be read (each setting is checked
+    //    again by adminSaveSetting(), shared ones are refused there).
+    $copyRefusal = siteCopySettingSaveRefusal();
     if ($copyRefusal !== '') {
         return ['ok' => false, 'saved' => 0, 'stale' => false, 'message' => $copyRefusal];
     }
@@ -3179,6 +3236,132 @@ function adminSettingsSaveSection(array $admin, string $sectionId, string $poste
     return ['ok' => true, 'saved' => $saved, 'stale' => false, 'message' => ''];
 }
 
+/**
+ * ↩️ #210 P3: "Use live value" on a test site - drop this test site's own
+ *    value for one setting, so it follows the live value again (Go2My.Link
+ *    D-070). With its audit row ("setting.use_live", naming the copy), in ONE
+ *    transaction; the setting's after-save step (forgetting a saved token)
+ *    runs inside it too.
+ *
+ * Refused: on live and on an unknown copy; for a setting a test site must
+ * have its own value for (decision 0083 group 'own': never borrowed - clear
+ * or replace it instead) or that every copy shares; for a locked or unknown
+ * setting; while the copy's own settings cannot be read.
+ *
+ * @param array<string, mixed> $admin From requireGlobalAdminPage()
+ * @param string               $key   Setting key
+ * @return array{ok: bool, changed: bool, message: string}
+ */
+function adminSettingsUseLiveValue(array $admin, string $key): array
+{
+    $registry = adminSettingsRegistry();
+    if (!isset($registry[$key]) || adminSettingsKeyIsLocked($key)) {
+        return ['ok' => false, 'changed' => false, 'message' => 'That setting cannot be changed from this screen.'];
+    }
+    $field = $registry[$key];
+
+    if (!siteCopyIsTest(siteCopyValuesCopy())) {
+        return ['ok' => false, 'changed' => false, 'message' => 'Only a test site can go back to the live value.'];
+    }
+
+    $refusal = siteCopySettingSaveRefusal($key);
+    if ($refusal !== '') {
+        return ['ok' => false, 'changed' => false, 'message' => $refusal];
+    }
+
+    if (siteCopySettingGroup($key) !== 'follow') {
+        return ['ok' => false, 'changed' => false, 'message' => 'A test site must have its own value for this setting and never uses live\'s (decision 0083). Change or remove it instead.'];
+    }
+
+    if (!function_exists('adminTableExists') || !adminTableExists('tblAdminAuditLog')) {
+        return ['ok' => false, 'changed' => false, 'message' => 'Database upgrades are waiting, so nothing can be saved yet.'];
+    }
+
+    $failed = ['ok' => false, 'changed' => false, 'message' => 'Not saved. Nothing was changed. Please try again.'];
+
+    try {
+        getDB()->begin_transaction();
+    } catch (\Throwable $e) {
+        return $failed;
+    }
+
+    try {
+        // 🔐 This copy's row, locked; live's row is only read.
+        $lockedRows = adminSettingsLoadRows([$key], true);
+        if ($lockedRows === null) {
+            adminRollbackQuietly(getDB());
+            return $failed;
+        }
+        $state = $lockedRows[$key];
+        if (!isset($state['siteCopy']['source']) || $state['siteCopy']['source'] !== 'copy') {
+            getDB()->commit();
+            return ['ok' => true, 'changed' => false, 'message' => 'This setting already follows the live value.'];
+        }
+
+        // 🧾 What changed, a secret reduced to a marker as everywhere else.
+        $isSecret = adminSettingsFieldIsSecret($field);
+        $live     = $state['siteCopy']['live'];
+        if ($isSecret) {
+            $before = '';
+            if ($state['hasValue']) {
+                $before = 'was-set';
+            }
+            $after = '';
+            if ($live['hasValue']) {
+                $after = 'is-live';
+            }
+            $changes = adminAuditChanges([$key => $before], [$key => $after], [$key]);
+        } else {
+            $changes = adminAuditChanges([$key => adminSettingsCanonicalCurrent($field, $state['value'])], [$key => adminSettingsCanonicalCurrent($field, $live['value'])], []);
+        }
+        $entry = adminAuditEntryForAdmin($admin, 'setting.use_live', 'setting', siteCopyAuditKey($key), 'success', $changes, 'Follows the live value again');
+
+        $afterSave = (string) $field['afterSave'];
+        if (!siteCopySettingRemove($key) || !adminAuditWrite($entry) || ($afterSave !== '' && !adminSettingsRunAfterSave($afterSave, $admin))) {
+            adminRollbackQuietly(getDB());
+            clearConfigCache($key);
+            return $failed;
+        }
+
+        getDB()->commit();
+    } catch (\Throwable $e) {
+        adminRollbackQuietly(getDB());
+        clearConfigCache($key);
+        if (function_exists('logError')) {
+            logError('error', 'Admin setting could not go back to the live value', 'key: ' . $key . ' | ' . get_class($e));
+        }
+        return $failed;
+    }
+
+    siteCopyValuesLoad(true);
+    clearConfigCache($key);
+
+    return ['ok' => true, 'changed' => true, 'message' => '"' . $field['label'] . '" follows the live value again on this test site (recorded in the admin change log).'];
+}
+
+/**
+ * 📋 #210 P3: the settings a test site must have its own value for (decision
+ *    0083 group 'own') that it has not set, so what they control is off
+ *    there. Labels in page order; [] on live, and when nothing is missing.
+ *
+ * @param array<string, array<string, mixed>> $states From adminSettingsLoadRows()
+ * @return array<int, string>
+ */
+function adminSettingsCopyUnsetOwnLabels(array $states): array
+{
+    $labels = [];
+    foreach (adminSettingsRegistry() as $key => $field) {
+        if (!isset($states[$key]['siteCopy']) || $states[$key]['siteCopy']['group'] !== 'own') {
+            continue;
+        }
+        if ($states[$key]['siteCopy']['source'] === 'unset' || ($states[$key]['siteCopy']['source'] === 'copy' && $states[$key]['hasValue'] !== true)) {
+            $labels[] = (string) $field['label'];
+        }
+    }
+
+    return $labels;
+}
+
 // ==============================================================================
 // 🔌 The two test actions (plan §7.1)
 // ==============================================================================
@@ -3256,7 +3439,8 @@ function adminSettingsRecentAttemptTimes(int $userID, string $action, int $now, 
  */
 function adminSettingsWriteTestAttempt(array $admin, string $action, string $entity): bool
 {
-    return adminAuditWrite(adminAuditEntryForAdmin($admin, $action . CUERCODE_ADMIN_TEST_STARTED_SUFFIX, 'setting', $entity, 'failed', [], CUERCODE_ADMIN_TEST_ATTEMPT_REASON));
+    // 🧾 #210 P3: a test copy's row names the copy (siteCopyAuditKey()).
+    return adminAuditWrite(adminAuditEntryForAdmin($admin, $action . CUERCODE_ADMIN_TEST_STARTED_SUFFIX, 'setting', siteCopyAuditKey($entity), 'failed', [], CUERCODE_ADMIN_TEST_ATTEMPT_REASON));
 }
 
 /**
@@ -3276,7 +3460,7 @@ function adminSettingsAttemptWithinLimit(array $admin, string $action, string $e
     $times = adminSettingsRecentAttemptTimes((int) $admin['userID'], $action, $now, CUERCODE_ADMIN_TEST_EMAIL_WINDOW_SECONDS);
 
     if ($times === null) {
-        adminAuditWrite(adminAuditEntryForAdmin($admin, $action, 'setting', $entity, 'refused', [], CUERCODE_ADMIN_TEST_LIMITED_REASON));
+        adminAuditWrite(adminAuditEntryForAdmin($admin, $action, 'setting', siteCopyAuditKey($entity), 'refused', [], CUERCODE_ADMIN_TEST_LIMITED_REASON));
         return ['allowed' => false, 'unreadable' => true, 'waitSeconds' => 0];
     }
 
@@ -3291,7 +3475,7 @@ function adminSettingsAttemptWithinLimit(array $admin, string $action, string $e
     //    have left the window: exactly the window helper's answer for $max.
     $wait = adminSettingsTestEmailWindow($times, $now, $max)['waitSeconds'];
 
-    adminAuditWrite(adminAuditEntryForAdmin($admin, $action, 'setting', $entity, 'refused', [], CUERCODE_ADMIN_TEST_LIMITED_REASON));
+    adminAuditWrite(adminAuditEntryForAdmin($admin, $action, 'setting', siteCopyAuditKey($entity), 'refused', [], CUERCODE_ADMIN_TEST_LIMITED_REASON));
 
     return ['allowed' => false, 'unreadable' => false, 'waitSeconds' => max(1, (int) $wait)];
 }
@@ -3312,7 +3496,8 @@ function adminSettingsWriteTestResult(array $admin, string $action, string $enti
         $outcome = 'success';
     }
 
-    return adminAuditWrite(adminAuditEntryForAdmin($admin, $action, 'setting', $entity, $outcome, $changes, CUERCODE_ADMIN_TEST_RESULT_REASON));
+    // 🧾 #210 P3: a test copy's row names the copy (siteCopyAuditKey()).
+    return adminAuditWrite(adminAuditEntryForAdmin($admin, $action, 'setting', siteCopyAuditKey($entity), $outcome, $changes, CUERCODE_ADMIN_TEST_RESULT_REASON));
 }
 
 /**
@@ -3333,24 +3518,24 @@ function adminSettingsDynamicWatchedFingerprint(): string
         return '';
     }
 
-    $watched      = CUERCODE_ADMIN_DYNAMIC_SWITCH_WATCHED_KEYS;
-    $placeholders = implode(', ', array_fill(0, count($watched), '?'));
-
-    try {
-        $stmt = dbQuery(
-            'SELECT `settingKey`, `settingValue` FROM `tblSettings` WHERE `settingKey` IN (' . $placeholders . ') ORDER BY `settingKey`',
-            str_repeat('s', count($watched)),
-            $watched
-        );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
-        $stmt->close();
-    } catch (\Throwable $e) {
+    // 🧪 #210 P3: the values THIS copy uses (a test copy's own ones).
+    $watched = CUERCODE_ADMIN_DYNAMIC_SWITCH_WATCHED_KEYS;
+    $read    = null;
+    if (function_exists('configReadRows')) {
+        $read = configReadRows($watched);
+    }
+    if ($read === null) {
         return '';
     }
 
+    // 📋 In key order, a missing row left out (as the old SELECT did).
+    $sorted = $watched;
+    sort($sorted, SORT_STRING);
     $values = [];
-    foreach ($rows as $row) {
-        $values[(string) $row['settingKey']] = $row['settingValue'];
+    foreach ($sorted as $key) {
+        if (is_array($read['rows'][$key]['effective'])) {
+            $values[$key] = $read['rows'][$key]['effective']['settingValue'];
+        }
     }
 
     return hash('sha256', (string) json_encode($values, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
@@ -3682,6 +3867,101 @@ function adminSettingsFieldIsRequired(array $field, ?array $state = null): bool
  * @return string HTML
  */
 function adminSettingsRenderField(array $field, array $view): string
+{
+    $html = adminSettingsRenderFieldBox($field, $view);
+
+    $state = [];
+    if (isset($view['state']) && is_array($view['state'])) {
+        $state = $view['state'];
+    }
+    if (!isset($state['siteCopy']) || !is_array($state['siteCopy'])) {
+        return $html;
+    }
+
+    // 🧪 #210 P3: on a test site, where the value comes from and live's value
+    //    beside it, inside the box's own block (before its closing tag).
+    $note = adminSettingsCopyNoteHtml($field, $state);
+    if (str_ends_with($html, '</div>')) {
+        $html = substr($html, 0, -strlen('</div>')) . $note . '</div>';
+    }
+
+    // 🤝 Shared by every copy: shown, never changed here (decision 0083).
+    if (isset($state['readOnlyHere']) && $state['readOnlyHere'] === true) {
+        $html = '<fieldset disabled>' . $html . '</fieldset>';
+    }
+
+    return $html;
+}
+
+/**
+ * 🧪 #210 P3: the "this test site / live" line under one box, and the "Use
+ *    live value" button where the test site has its own value for a setting
+ *    that follows live. The button submits the section's own form with
+ *    use_live=<key> (the page handles it apart from a normal save). PURE.
+ *
+ * @param array<string, mixed> $field A registry entry
+ * @param array<string, mixed> $state From adminSettingsLoadRows() on a test copy
+ * @return string HTML
+ */
+function adminSettingsCopyNoteHtml(array $field, array $state): string
+{
+    $copyInfo = $state['siteCopy'];
+    $key      = (string) $field['key'];
+    $site     = siteCopyLabel((string) $copyInfo['copy']) . ' test site';
+
+    // 👀 Live's value as the page may show it: a secret only "set" or not.
+    $live = $copyInfo['live'];
+    if (adminSettingsFieldIsSecret($field)) {
+        $liveText = 'not set';
+        if (isset($live['hasValue']) && $live['hasValue'] === true) {
+            $liveText = 'set';
+        }
+    } elseif (!isset($live['exists']) || $live['exists'] !== true) {
+        $liveText = 'nothing saved (the default is used)';
+    } else {
+        $liveText = adminSettingsCanonicalCurrent($field, $live['value']);
+        if ($liveText === '') {
+            $liveText = '(empty)';
+        }
+        if (mb_strlen($liveText) > 120) {
+            $liveText = mb_substr($liveText, 0, 120) . '...';
+        }
+    }
+
+    $button = '';
+    $group  = (string) $copyInfo['group'];
+    $source = (string) $copyInfo['source'];
+    if ($source === 'forced') {
+        $text = 'On the ' . $site . ' this is always PayPal\'s practice money (sandbox), whatever is saved.';
+    } elseif ($group === 'shared') {
+        $text = 'Shared by the live site and every test site, so it can only be changed on the live site.';
+    } elseif ($group === 'own') {
+        if ($source === 'copy' && $state['hasValue'] === true) {
+            $text = 'The ' . $site . '\'s own value. Live\'s value is never used here.';
+        } else {
+            $text = 'Not set on the ' . $site . ', so what it controls is off here. Live\'s value is never used here: enter this site\'s own.';
+        }
+    } elseif ($source === 'copy') {
+        $text = 'The ' . $site . '\'s own value. Live: ' . $liveText . '.';
+        $button = ' <button type="submit" class="btn btn-sm btn-outline-secondary ms-1" name="use_live" value="' . adminEscape($key) . '">'
+            . '<i class="fa-solid fa-rotate-left me-1" aria-hidden="true"></i>Use live value</button>';
+    } else {
+        $text = 'The same as live (it follows live until it is changed on the ' . $site . ').';
+    }
+
+    return '<p class="small text-body-secondary mt-1 mb-0" id="copy-' . adminEscape($key) . '">'
+        . '<i class="fa-solid fa-flask me-1" aria-hidden="true"></i>' . adminEscape($text) . $button . '</p>';
+}
+
+/**
+ * 🧱 One settings box with its label, help text and any error, as on every
+ *    copy (adminSettingsRenderField() adds the test-site line). PURE.
+ *
+ * @param array<string, mixed> $field A registry entry
+ * @param array<string, mixed> $view  See adminSettingsRenderField()
+ * @return string HTML
+ */
+function adminSettingsRenderFieldBox(array $field, array $view): string
 {
     $key = (string) $field['key'];
     $id = 'f-' . $key;

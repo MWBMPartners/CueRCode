@@ -260,7 +260,9 @@ assertEquals(
     [
         'reauth.success', 'reauth.failed', 'reauth.lockout', 'admin.grant', 'admin.revoke', 'admin.first_seen', 'schema.migrate',
         'schema.migrate.started',
-        'setting.update', 'setting.secret_set', 'setting.secret_replace', 'setting.secret_clear', 'setting.test_graph', 'setting.test_email',
+        'setting.update', 'setting.secret_set', 'setting.secret_replace', 'setting.secret_clear',
+        'setting.use_live',
+        'setting.test_graph', 'setting.test_email',
         'setting.test_graph.started', 'setting.test_email.started',
         'setting.test_go2mylink', 'setting.test_go2mylink.started',
         'dynamic_code.suspend', 'dynamic_code.restore', 'abuse.report_update', 'abuse.report_bulk_dismiss',
@@ -272,7 +274,7 @@ assertEquals(
         'customer.lookup', 'deal.create', 'deal.start', 'deal.update', 'deal.end', 'payg.pack_create', 'payg.pack_update', 'payg.cap_update',
     ],
     adminAuditActionNames(),
-    'audit action names are exactly the plan §6.7 list, plus the two ".started" rows (final review N-2), "schema.migrate.started" (Codex C2-2) and the Go2My.Link "Test connection" pair (#165), the three dynamic-code takedown actions (#168, #169), the bulk dismissal of reports about unknown codes (#183) the two trust actions (#185, decision 0053) flagging a member for a review and reviewing it (decision 0056), ending a cooling-off early (decision 0059), and the three held-code actions (#209)'
+    'audit action names are exactly the plan §6.7 list, plus the two ".started" rows (final review N-2), "schema.migrate.started" (Codex C2-2) and the Go2My.Link "Test connection" pair (#165), the three dynamic-code takedown actions (#168, #169), the bulk dismissal of reports about unknown codes (#183) the two trust actions (#185, decision 0053) flagging a member for a review and reviewing it (decision 0056), ending a cooling-off early (decision 0059), the three held-code actions (#209), and a test site going back to the live value (#210 P3)'
 );
 
 $aaSecret = 'S3cr3t-Value-Do-Not-Log-7f2a';

@@ -152,9 +152,10 @@ $scRead = static function (string $file, string $function, int $length): string 
     return substr($text, (int) strpos($text, 'function ' . $function . '('), $length);
 };
 $scSave = $scRead('fn_admin_settings.php', 'adminSaveSetting', 4000);
-assertTrue(strpos($scSave, 'siteCopySaveRefusal()') !== false && strpos($scSave, 'siteCopySaveRefusal()') < strpos($scSave, 'adminSettingsKeyIsLocked('), 'one setting: the copy is checked before anything else');
+// 🧪 #210 P3: settings ask the per-copy rule (siteCopySettingSaveRefusal()), plans and limits the P1 rule.
+assertTrue(strpos($scSave, 'siteCopySettingSaveRefusal($key)') !== false && strpos($scSave, 'siteCopySettingSaveRefusal($key)') < strpos($scSave, 'adminSettingsKeyIsLocked('), 'one setting: the copy is checked before anything else');
 $scSection = $scRead('fn_admin_settings.php', 'adminSettingsSaveSection', 2000);
-assertTrue(strpos($scSection, 'siteCopySaveRefusal()') !== false && strpos($scSection, 'siteCopySaveRefusal()') < strpos($scSection, 'begin_transaction()'), 'a settings section: checked before the transaction starts');
+assertTrue(strpos($scSection, 'siteCopySettingSaveRefusal()') !== false && strpos($scSection, 'siteCopySettingSaveRefusal()') < strpos($scSection, 'begin_transaction()'), 'a settings section: checked before the transaction starts');
 $scPlans = $scRead('fn_admin_plans.php', 'adminPlansInTransaction', 2000);
 assertTrue(strpos($scPlans, 'siteCopySaveRefusal()') !== false && strpos($scPlans, 'siteCopySaveRefusal()') < strpos($scPlans, 'begin_transaction()'), 'every plan and price save: checked before the transaction starts');
 $scLimits = $scRead('fn_admin_limits.php', 'adminSetUserLimitOverride', 3000);

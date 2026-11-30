@@ -115,11 +115,11 @@ copy of `web/` on the server, and all of them share the live database.
 - **Unknown** saves nothing (settings, plans, prices, people's limits), runs
   no timed jobs, and sends nothing to Go2My.Link (`copy_unknown`). Admin pages
   show a red notice saying why.
-- **Test copies** (alpha, beta, rc) also save none of those and run no timed
-  jobs **for now**: they share the live database, and decision 0073 rules out
-  a test site changing live settings, plans or limits. Per-copy settings come
-  in P3 and copy-aware jobs in P5; the two rules live in
-  `siteCopySaveRefusal()` and `siteCopyMayRunJobs()`.
+- **Test copies** (alpha, beta, rc) run no timed jobs and save no plans,
+  prices or people's limits **for now** (copy-aware jobs come in P5, per-copy
+  plans and limits in the rest of P3; the rules live in `siteCopyMayRunJobs()`
+  and `siteCopySaveRefusal()`). Since P3 part 1 they DO save settings, into
+  their own rows (next section).
 - The cron jobs (`process_email_queue.php`, `dynamic_qr_daily.php`) stop
   before the start-up code on any copy but live, with exit code 1 and one
   plain sentence. `--help` and bad options still answer first.
@@ -130,6 +130,59 @@ copy of `web/` on the server, and all of them share the live database.
 - Functions that call out take a `'siteCopy'` option in tests (it replaced
   the old `'server'` option); `go2mylinkReadSettings()` takes the copy as its
   third argument.
+
+### Each test copy's own settings (P3 part 1, `_functions/fn_site_copy_values.php`)
+
+- **Table:** `tblSiteCopyValues` (upgrade `0040`): one row per setting a test
+  copy has given its own value (`siteCopy` alpha/beta/rc, `dataKind`
+  `setting`, `rowKey` = the setting key, `valueText`, `valueType`,
+  `isEncrypted`). Secrets are encrypted with `encryptValue()` exactly as in
+  `tblSettings`. `dataKind` leaves room for plans, prices and limits.
+- **Decision 0083's groups** (`siteCopySettingGroup()`): `own` (addresses,
+  keys for outside services, `paypal_mode`, `email_enabled`,
+  `dynamic_qr_enabled`, `trusted_proxy_ips`, `api_cors_allowed_origins`,
+  `debug_mode`, every `*_cache` and `sso_*_client_id/secret`) is never
+  borrowed: not set on a test copy = not set (getConfig() returns the
+  caller's default, so the feature is off) and the settings page lists it;
+  `paypal_mode` always reads `sandbox` on a test copy and `live` is refused.
+  `shared` (the daily link-check cap, shares and allowances, every keeping
+  period, the jobs' bookkeeping rows) always reads live's and is refused on a
+  test copy (shown read-only). Everything else is `follow`: live's value until
+  changed on the test copy; **Use live value** (`adminSettingsUseLiveValue()`,
+  audit action `setting.use_live`) drops the copy's row again.
+- **One reader:** `getConfig()`, `getConfigGroup()`, `getAllConfig()`,
+  `configStoredValueState()` and `setConfig()` go through
+  `siteCopySettingEffective()`; the places that need fresh or locked rows use
+  `configReadRows($keys, $lock)` (the admin loader with `FOR UPDATE`, the
+  dynamic switch, the watched-settings fingerprint, the plans screen's
+  currency and plan-key reads with `LOCK IN SHARE MODE`, the human-check
+  command-line switch). On a test copy only the copy's own rows are locked;
+  live's are read, never locked or written. The only direct `tblSettings`
+  readers left are the installer and upgrade tool, the debug fallback (live
+  only) and the visitor-details mark (shared bookkeeping, live jobs only).
+- **Live never reads `tblSiteCopyValues`:** every function answers at once for
+  live and unknown copies. `site_copy_values_real_mysql.php` scenario C proves
+  it with the server's own query log.
+- **Table missing or unreadable** (`siteCopyValuesProblem()`): a test copy
+  shows live's `follow`/`shared` values, keeps `own` unset, refuses every save
+  and shows a red banner on its admin pages (`siteCopyValuesBanner()`,
+  Go2My.Link D-071). Live is unaffected.
+- **Audit:** a test copy's setting rows name it in `entityKey`
+  (`siteCopyAuditKey()`: `alpha:site_url`), so live's dynamic-code switch only
+  counts live's own "Test connection" and changes, and a test copy only its own.
+- **Pacing (round-twenty-one L7):** `tblGo2MyLinkCalls.paceKey` (upgrade
+  0040) is `''` for live and `go2mylinkPaceTag()` (16 hex characters of a
+  SHA-256 of the copy's Go2My.Link address and key) for a test copy, so a test
+  key's minute and "wait" (429) never hold live back. Only live counts the day.
+  Before upgrade 0040 live counts exactly as before and a test copy's call is
+  held back ('busy').
+- **Tests (in-process):** `siteCopyValuesPretend('alpha')` (command line only)
+  makes the layer act as another copy; the real page is run as alpha with
+  `CUERCODE_DEV_SITE_COPY=alpha`.
+- **Still to build in P3:** each test copy's own plans, prices and people's
+  limits, with "the stricter limit applies" when something is created on a
+  test copy (Go2My.Link D-086). Until then those screens stay read-only on a
+  test copy.
 
 **An unmarked developer checkout** (folder `web`, no marker) is **unknown**:
 it shows the live values, saves nothing and runs no jobs. To work locally,

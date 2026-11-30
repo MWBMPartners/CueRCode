@@ -1,0 +1,648 @@
+<?php
+/**
+ * ==============================================================================
+ * 🧪 CueRCode - Real-database check: each test copy's own settings (#210 P3)
+ * ==============================================================================
+ *
+ * Path: tests/integration/site_copy_values_real_mysql.php
+ *
+ * The live site and the test sites (alpha, beta, rc) share one database. This
+ * proves on a real MySQL/MariaDB server, against one throwaway database built
+ * from install.sql + seed_data.sql + the upgrades:
+ *
+ *   A. Before upgrade 0040: the live copy reads and saves as before, and its
+ *      Go2My.Link pacing counts as before (no paceKey column); a test copy
+ *      shows live's values except its own addresses, keys and switches (left
+ *      unset), always uses practice money, saves nothing, and has a banner.
+ *   B. Upgrade 0040 applies (a table and a column, nothing else).
+ *   C. The live copy never reads tblSiteCopyValues (the server's own query
+ *      log is searched), and its values are unchanged.
+ *   D. 'own' settings: alpha saves its own website address and Go2My.Link key
+ *      (stored encrypted, never as typed); live and beta do not see them; the
+ *      audit rows name the copy ("alpha:<key>").
+ *   E. 'follow' settings: alpha follows live until it changes one, keeps its
+ *      own after live changes, and "Use live value" puts it back (audited).
+ *      An 'own' setting cannot "use live".
+ *   F. 'shared' settings and the payment mode: refused on alpha; alpha reads
+ *      live's shared value; the payment mode is always practice money.
+ *   G. Every direct reader goes through the layer: the locked admin loader,
+ *      the dynamic switch, the human-check command-line switch, plans'
+ *      currency settings and the mail token cache all use alpha's own values
+ *      on alpha and never write live's row.
+ *   H. Pacing (round-twenty-one L7): alpha's key has its own count and its
+ *      own "wait"; neither pauses the other; live's rows keep paceKey ''.
+ *   I. The table missing after the upgrade (renamed away): live unaffected;
+ *      alpha shows live values, keeps 'own' unset, saves nothing, banner.
+ *   J. The REAL /admin/settings/ page as alpha (child process, CUERCODE_DEV_SITE_COPY=alpha):
+ *      "this copy / live" lines, the "Use live value" button, the list of
+ *      unset 'own' settings, read-only shared settings; the button works.
+ *
+ * Exit codes: 0 every scenario passed | 1 a scenario failed | 2 refused.
+ * ⚠️ SAFETY: it creates and DROPS a whole database and refuses to run unless
+ *    the name starts with "cuercode_it_". It never reads auth_creds.php; no
+ *    real Go2My.Link or Microsoft call is made. It switches the THROWAWAY
+ *    server's general query log on for scenario C and off again.
+ *
+ * @package     CueRCode
+ * @subpackage  Tests
+ * @copyright   2025–2026 MWBM Partners Ltd
+ * @version     1.0.0
+ * @since       2026-11-30 (#210 P3)
+ * @see         web/CueRCode.net/_functions/fn_site_copy_values.php
+ * @see         tests/integration/admin_settings_real_mysql.php - the pattern copied here
+ */
+
+// ==============================================================================
+// 🚫 Command line only - the first statement
+// ==============================================================================
+if (PHP_SAPI !== 'cli') {
+    if (!headers_sent()) {
+        header('HTTP/1.1 403 Forbidden');
+    }
+    exit('Access denied.');
+}
+
+$svSiteRoot = dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'web' . DIRECTORY_SEPARATOR . 'CueRCode.net' . DIRECTORY_SEPARATOR;
+
+/**
+ * 🔧 One CUERCODE_IT_DB_* value ('' when unset).
+ */
+function svEnv(string $svKey): string
+{
+    $svValue = getenv('CUERCODE_IT_DB_' . $svKey);
+    if ($svValue === false) {
+        return '';
+    }
+    return $svValue;
+}
+
+/**
+ * 🗄️ Define the site's database constants for the test server (before any
+ *    site code loads). A child process gets the parent's encryption key.
+ */
+function svDefineDatabase(string $svDbName): void
+{
+    $svPort = svEnv('PORT');
+    if ($svPort === '') {
+        $svPort = '3306';
+    }
+    define('DB_HOST', svEnv('HOST'));
+    define('DB_PORT', (int) $svPort);
+    define('DB_USER', svEnv('USER'));
+    define('DB_PASS', svEnv('PASS'));
+    define('DB_NAME', $svDbName);
+
+    $svKey = getenv('CUERCODE_IT_ENCRYPTION_KEY');
+    if ($svKey === false || $svKey === '') {
+        $svKey = bin2hex(random_bytes(16));
+    }
+    define('ENCRYPTION_KEY', $svKey);
+}
+
+$svArguments = array_slice($argv, 1);
+
+// ==============================================================================
+// 👶 CHILD mode: render the REAL /admin/settings/ page (the copy comes from
+//    CUERCODE_DEV_SITE_COPY, set by the parent - the real identity rule)
+// php <this file> --render-page <db> <base64 json {userID, token, method, post, csrf}>
+// ==============================================================================
+if (isset($svArguments[0]) && $svArguments[0] === '--render-page') {
+    $svChildDb = '';
+    if (isset($svArguments[1])) {
+        $svChildDb = $svArguments[1];
+    }
+    if (preg_match('/^cuercode_it_[a-z0-9_]+$/', $svChildDb) !== 1 || !isset($svArguments[2])) {
+        fwrite(STDERR, 'Refusing: bad arguments.' . PHP_EOL);
+        exit(9);
+    }
+    $svRequest = json_decode((string) base64_decode($svArguments[2], true), true);
+    if (!is_array($svRequest)) {
+        fwrite(STDERR, 'Refusing: bad request.' . PHP_EOL);
+        exit(9);
+    }
+
+    svDefineDatabase($svChildDb);
+    $_SERVER['HTTP_HOST']       = 'alpha.cuercode.test';
+    $_SERVER['REQUEST_METHOD']  = $svRequest['method'];
+    $_SERVER['REQUEST_URI']     = '/admin/settings/';
+    $_SERVER['SCRIPT_NAME']     = '/admin/settings/index.php';
+    $_SERVER['SCRIPT_FILENAME'] = $svSiteRoot . 'public_html/admin/settings/index.php';
+    $_SERVER['REMOTE_ADDR']     = '203.0.113.9';
+    $_SERVER['HTTP_USER_AGENT'] = 'integration-test';
+
+    require_once $svSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+    restore_error_handler();
+    restore_exception_handler();
+
+    ini_set('session.save_path', sys_get_temp_dir());
+    session_id('cuercode' . bin2hex(random_bytes(8)));
+    session_start();
+    $_SESSION[CUERCODE_SESSION_TOKEN_KEY]   = $svRequest['token'];
+    $_SESSION[CUERCODE_CSRF_SESSION_KEY]    = $svRequest['csrf'];
+    $_SESSION[CUERCODE_CSRF_TIMESTAMP_KEY]  = time();
+    $_SESSION['cuercode_admin_reauth'] = [
+        'userID'      => (int) $svRequest['userID'],
+        'sessionHash' => hash('sha256', (string) $svRequest['token']),
+        'confirmedAt' => time(),
+        'lastUsedAt'  => time(),
+    ];
+    $_POST = $svRequest['post'];
+
+    register_shutdown_function(static function (): void {
+        $svFlash = [];
+        if (isset($_SESSION['cuercode_admin_flash'])) {
+            $svFlash = $_SESSION['cuercode_admin_flash'];
+        }
+        echo PHP_EOL . '@@STATE@@' . json_encode(['flash' => $svFlash, 'copy' => siteCopyCurrent()]) . PHP_EOL;
+    });
+
+    require $svSiteRoot . 'public_html' . DIRECTORY_SEPARATOR . 'admin' . DIRECTORY_SEPARATOR . 'settings' . DIRECTORY_SEPARATOR . 'index.php';
+    exit(0);
+}
+
+// ==============================================================================
+// 🛡️ Safety - only ever a throwaway database named cuercode_it_*
+// ==============================================================================
+$svBaseName = svEnv('NAME');
+if (preg_match('/^cuercode_it_[a-z0-9_]+$/', $svBaseName) !== 1) {
+    fwrite(STDERR, 'Refusing to run: CUERCODE_IT_DB_NAME must start with "cuercode_it_" (this script creates and drops a whole database).' . PHP_EOL);
+    exit(2);
+}
+if (svEnv('HOST') === '' || svEnv('USER') === '') {
+    fwrite(STDERR, 'Refusing to run: set CUERCODE_IT_DB_HOST and CUERCODE_IT_DB_USER.' . PHP_EOL);
+    exit(2);
+}
+$svDbName = $svBaseName . '_copies';
+if (preg_match('/^cuercode_it_[a-z0-9_]+$/', $svDbName) !== 1 || strlen($svDbName) > 64) {
+    fwrite(STDERR, 'Refusing: the derived database name is not safe.' . PHP_EOL);
+    exit(2);
+}
+$svPort = svEnv('PORT');
+if ($svPort === '') {
+    $svPort = '3306';
+}
+
+mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+
+// ⏳ Wait for the server (up to 120 seconds).
+$svServer   = null;
+$svDeadline = microtime(true) + 120;
+$svLastError = '';
+while ($svServer === null && microtime(true) < $svDeadline) {
+    try {
+        $svServer = new \mysqli(svEnv('HOST'), svEnv('USER'), svEnv('PASS'), '', (int) $svPort);
+    } catch (\Throwable $svError) {
+        $svLastError = $svError->getMessage();
+        usleep(500000);
+    }
+}
+if ($svServer === null) {
+    fwrite(STDERR, 'Refusing: the test database server could not be reached (' . $svLastError . ').' . PHP_EOL);
+    exit(2);
+}
+echo 'Server: ' . $svServer->server_info . PHP_EOL;
+
+// 🧱 A fresh database: install.sql + seed_data.sql.
+$svServer->query('DROP DATABASE IF EXISTS `' . $svDbName . '`');
+$svServer->query('CREATE DATABASE `' . $svDbName . '` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');
+$svServer->select_db($svDbName);
+$svServer->query("SET time_zone = '+00:00'");
+foreach (['install.sql', 'seed_data.sql'] as $svSqlFile) {
+    $svServer->multi_query((string) file_get_contents($svSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . $svSqlFile));
+    do {
+        $svStored = $svServer->store_result();
+        if ($svStored instanceof \mysqli_result) {
+            $svStored->free();
+        }
+    } while ($svServer->more_results() && $svServer->next_result());
+}
+
+// ==============================================================================
+// 🧰 Helpers
+// ==============================================================================
+$svChecks = [];
+$svCheckCount = 0;
+
+/**
+ * 📝 Record one check and print it.
+ */
+function svCheck(string $svScenario, bool $svPassed, string $svWhat): void
+{
+    $GLOBALS['svCheckCount']++;
+    if (!isset($GLOBALS['svChecks'][$svScenario])) {
+        $GLOBALS['svChecks'][$svScenario] = true;
+    }
+    if (!$svPassed) {
+        $GLOBALS['svChecks'][$svScenario] = false;
+        echo '    FAIL ';
+    } else {
+        echo '    ok   ';
+    }
+    echo $svWhat . PHP_EOL;
+}
+
+/**
+ * 🔎 One row from the test database (the test's own connection, prepared).
+ */
+function svRow(\mysqli $svDb, string $svSql, string $svTypes = '', array $svParams = []): ?array
+{
+    $svStatement = $svDb->prepare($svSql);
+    if ($svTypes !== '') {
+        $svStatement->bind_param($svTypes, ...$svParams);
+    }
+    $svStatement->execute();
+    $svFetched = $svStatement->get_result()->fetch_assoc();
+    $svStatement->close();
+    return $svFetched;
+}
+
+/**
+ * 🔢 A single number from the test database.
+ */
+function svCount(\mysqli $svDb, string $svSql, string $svTypes = '', array $svParams = []): int
+{
+    $svFetched = svRow($svDb, $svSql, $svTypes, $svParams);
+    if ($svFetched === null) {
+        return -1;
+    }
+    return (int) array_values($svFetched)[0];
+}
+
+/**
+ * 💾 live's raw row of one setting.
+ */
+function svLive(\mysqli $svDb, string $svKey): ?array
+{
+    return svRow($svDb, 'SELECT `settingValue`, `isSensitive`, `updatedAt` FROM `tblSettings` WHERE `settingKey` = ?', 's', [$svKey]);
+}
+
+/**
+ * 💾 A test copy's raw row of one setting.
+ */
+function svCopyRow(\mysqli $svDb, string $svCopy, string $svKey): ?array
+{
+    return svRow($svDb, "SELECT `valueText`, `valueType`, `isEncrypted` FROM `tblSiteCopyValues` WHERE `siteCopy` = ? AND `dataKind` = 'setting' AND `rowKey` = ?", 'ss', [$svCopy, $svKey]);
+}
+
+/**
+ * 🔁 Read a setting fresh, as one copy.
+ */
+function svAs(string $svCopy, string $svKey, mixed $svDefault = null): mixed
+{
+    siteCopyValuesPretend($svCopy);
+    siteCopyValuesLoad(true);
+    clearConfigCache();
+    $svValue = getConfig($svKey, $svDefault);
+    clearConfigCache();
+    return $svValue;
+}
+
+/**
+ * 🖼️ Run the REAL /admin/settings/ page in a child process as one copy.
+ *
+ * @return array{exit: int, html: string, err: string, state: array}
+ */
+function svRenderPage(string $svDb, string $svCopy, array $svRequest): array
+{
+    $svCommand = [PHP_BINARY, __FILE__, '--render-page', $svDb, base64_encode((string) json_encode($svRequest))];
+    $svEnvironment = ['CUERCODE_IT_ENCRYPTION_KEY' => ENCRYPTION_KEY, 'CUERCODE_DEV_SITE_COPY' => $svCopy] + getenv();
+    $svProcess = proc_open($svCommand, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $svPipes, null, $svEnvironment);
+    if (!is_resource($svProcess)) {
+        return ['exit' => -1, 'html' => '', 'err' => 'proc_open failed', 'state' => []];
+    }
+    fclose($svPipes[0]);
+    $svOut = (string) stream_get_contents($svPipes[1]);
+    fclose($svPipes[1]);
+    $svErr = (string) stream_get_contents($svPipes[2]);
+    fclose($svPipes[2]);
+    $svExit = proc_close($svProcess);
+
+    $svState = [];
+    $svHtml  = $svOut;
+    $svMarker = strrpos($svOut, '@@STATE@@');
+    if ($svMarker !== false) {
+        $svHtml = substr($svOut, 0, $svMarker);
+        $svDecoded = json_decode(trim(substr($svOut, $svMarker + strlen('@@STATE@@'))), true);
+        if (is_array($svDecoded)) {
+            $svState = $svDecoded;
+        }
+    }
+
+    return ['exit' => $svExit, 'html' => $svHtml, 'err' => $svErr, 'state' => $svState];
+}
+
+// 👤 A Global Admin and a real session for the page child.
+$svAdminEmail = 'copies-admin@it.cuercode.invalid';
+$svInsert = $svServer->prepare("INSERT INTO `tblUsers` (`email`, `emailVerifiedAt`, `passwordHash`, `displayName`, `status`, `roleID`) VALUES (?, '2026-11-01 09:00:00', 'x', 'IT copies admin', 'active', 1)");
+$svInsert->bind_param('s', $svAdminEmail);
+$svInsert->execute();
+$svAdminID = (int) $svServer->insert_id;
+$svInsert->close();
+$svSessionToken = bin2hex(random_bytes(32));
+$svInsert = $svServer->prepare('INSERT INTO `tblUserSessions` (`sessionID`, `userID`, `expiresAt`) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))');
+$svInsert->bind_param('si', $svSessionToken, $svAdminID);
+$svInsert->execute();
+$svInsert->close();
+
+// 🚀 The real site code, in this process, against the test database.
+svDefineDatabase($svDbName);
+require_once $svSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
+require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_admin_settings.php';
+require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_admin_plans.php';
+require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_migrations.php';
+restore_error_handler();
+restore_exception_handler();
+ini_set('display_errors', 'stderr');
+
+$svAdmin = ['userID' => $svAdminID, 'email' => $svAdminEmail, 'displayName' => 'IT copies admin', 'sessionHash' => hash('sha256', $svSessionToken), 'hasPassword' => true];
+
+// 📂 Every upgrade but 0040, in a private folder (removed at the end).
+$svOlderDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuercode_it_upgrades_' . bin2hex(random_bytes(6));
+mkdir($svOlderDir, 0700);
+foreach (glob(migrationDefaultDirectory() . DIRECTORY_SEPARATOR . '*.php') as $svFile) {
+    if (!str_starts_with(basename($svFile), '0040_')) {
+        copy($svFile, $svOlderDir . DIRECTORY_SEPARATOR . basename($svFile));
+    }
+}
+$svOlder = migrationRun(getDB(), 'apply', 'it', $svOlderDir, migrationDefaultInstallSqlPath());
+foreach (glob($svOlderDir . DIRECTORY_SEPARATOR . '*.php') as $svFile) {
+    unlink($svFile);
+}
+rmdir($svOlderDir);
+adminTableExists('tblAdminAuditLog', true);
+
+// ==============================================================================
+// A. Before upgrade 0040
+// ==============================================================================
+echo PHP_EOL . 'A. Before upgrade 0040' . PHP_EOL;
+svCheck('A', $svOlder['status'] === 'ok' && svCount($svServer, "SELECT COUNT(*) FROM `INFORMATION_SCHEMA`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'tblSiteCopyValues'") === 0, 'every upgrade but 0040 applied; no tblSiteCopyValues yet');
+$svLiveSiteUrl = (string) svLive($svServer, 'site_url')['settingValue'];
+svCheck('A', svAs('live', 'site_url') === $svLiveSiteUrl && svAs('live', 'email_from_name') === (string) svLive($svServer, 'email_from_name')['settingValue'], 'live reads its values as before');
+svCheck('A', adminSaveSetting(['key' => 'email_from_name'], 'Live Sender', $svAdmin)['outcome'] === 'saved' && svAs('live', 'email_from_name') === 'Live Sender', 'live saves as before');
+svCheck('A', svAs('alpha', 'site_url', 'DEFAULT') === 'DEFAULT', 'alpha: the website address (own) is not borrowed from live: the caller\'s default');
+svCheck('A', svAs('alpha', 'email_from_name') === 'Live Sender', 'alpha: a following setting shows live\'s value');
+svCheck('A', svAs('alpha', 'paypal_mode') === 'sandbox', 'alpha: the payment mode is practice money');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+svCheck('A', siteCopyValuesProblem() === 'missing' && str_contains(siteCopyValuesBanner(), 'upgrade 0040'), 'alpha: the banner says upgrade 0040 is missing');
+$svRefused = adminSaveSetting(['key' => 'email_from_name'], 'Alpha Sender', $svAdmin);
+svCheck('A', $svRefused['outcome'] === 'refused' && str_contains($svRefused['message'], 'cannot read its own settings'), 'alpha: a save is refused, saying why');
+svCheck('A', setConfig('email_from_name', 'Alpha Sender') === false && configReadRows(['email_from_name'], 'FOR UPDATE') === null, 'alpha: setConfig() and the locked reader refuse');
+svCheck('A', (string) svLive($svServer, 'email_from_name')['settingValue'] === 'Live Sender', 'alpha: live\'s row is untouched');
+siteCopyValuesPretend('live');
+// ⏳ Live pacing before the upgrade: the old way (no paceKey column).
+$svPace = go2mylinkPaceTake('member', ['paceTag' => '']);
+svCheck('A', $svPace['ok'] === true && svCount($svServer, 'SELECT COUNT(*) FROM `tblGo2MyLinkCalls`') === 1, 'live: a call is counted as before the upgrade');
+$svPace = go2mylinkPaceTake('member', ['paceTag' => 'abcdef0123456789']);
+svCheck('A', $svPace['ok'] === false && $svPace['reason'] === 'busy', 'a test copy\'s key cannot be counted apart before the upgrade, so its call is held back');
+
+// ==============================================================================
+// B. Upgrade 0040
+// ==============================================================================
+echo PHP_EOL . 'B. Upgrade 0040' . PHP_EOL;
+$svFull = migrationRun(getDB(), 'apply', 'it', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+$svApplied = [];
+foreach ($svFull['migrations'] as $svMigration) {
+    if ($svMigration['outcome'] === 'applied') {
+        $svApplied[] = $svMigration['key'] . ':' . $svMigration['stepsRun'];
+    }
+}
+svCheck('B', $svFull['status'] === 'ok' && $svApplied === ['0040_site_copy_values:2'], 'upgrade 0040 applied with its 2 steps (got ' . implode(', ', $svApplied) . ')');
+svCheck('B', svCount($svServer, "SELECT COUNT(*) FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'tblGo2MyLinkCalls' AND `COLUMN_NAME` = 'paceKey' AND `COLUMN_DEFAULT` IN ('', '''''')") === 1, 'tblGo2MyLinkCalls.paceKey exists with the default \'\'');
+svCheck('B', (string) svRow($svServer, 'SELECT `paceKey` FROM `tblGo2MyLinkCalls` LIMIT 1')['paceKey'] === '', 'live\'s earlier row reads as live\'s (paceKey \'\')');
+
+// ==============================================================================
+// C. The live copy never reads tblSiteCopyValues
+// ==============================================================================
+echo PHP_EOL . 'C. Live never reads the test copies\' table' . PHP_EOL;
+siteCopyValuesPretend('live');
+$svOldOutput = (string) svRow($svServer, 'SELECT @@GLOBAL.log_output AS `o`')['o'];
+$svOldGeneral = (string) svRow($svServer, 'SELECT @@GLOBAL.general_log AS `g`')['g'];
+$svServer->query("SET GLOBAL log_output = 'TABLE'");
+$svServer->query('TRUNCATE TABLE `mysql`.`general_log`');
+$svServer->query('SET GLOBAL general_log = 1');
+$svThread = (int) dbQuery('SELECT CONNECTION_ID() AS `id`', '', [])->get_result()->fetch_assoc()['id'];
+clearConfigCache();
+siteCopyValuesLoad(true);
+getConfig('site_url');
+getConfig('go2mylink_api_key');
+configStoredValueState('turnstile_secret_key');
+adminSettingsLoadRows(array_keys(adminSettingsRegistry()));
+adminSettingsDynamicWatchedFingerprint();
+adminPlansCurrencySettings(true);
+siteCopySettingSaveRefusal('email_from_name');
+$svServer->query('SET GLOBAL general_log = 0');
+$svLogged = svCount($svServer, 'SELECT COUNT(*) FROM `mysql`.`general_log` WHERE `thread_id` = ?', 'i', [$svThread]);
+$svReadsTable = svCount($svServer, "SELECT COUNT(*) FROM `mysql`.`general_log` WHERE `thread_id` = ? AND CAST(`argument` AS CHAR) LIKE '%tblSiteCopyValues%'", 'i', [$svThread]);
+$svServer->query('TRUNCATE TABLE `mysql`.`general_log`');
+$svServer->query("SET GLOBAL log_output = '" . $svServer->real_escape_string($svOldOutput) . "'");
+$svGeneralBack = '0';
+if (strtoupper($svOldGeneral) === 'ON' || $svOldGeneral === '1') {
+    $svGeneralBack = '1';
+}
+$svServer->query('SET GLOBAL general_log = ' . $svGeneralBack);
+svCheck('C', $svLogged > 5 && $svReadsTable === 0, 'the server\'s query log shows live\'s readers ran (' . $svLogged . ' entries) and none named tblSiteCopyValues');
+svCheck('C', svAs('live', 'site_url') === $svLiveSiteUrl && svAs('live', 'paypal_mode') === (string) svLive($svServer, 'paypal_mode')['settingValue'], 'live\'s values are unchanged, its payment mode is its own');
+
+// ==============================================================================
+// D. 'own' settings
+// ==============================================================================
+echo PHP_EOL . 'D. A test copy\'s own settings' . PHP_EOL;
+$svAlphaKey = 'g2ml_' . bin2hex(random_bytes(4)) . '_' . substr(bin2hex(random_bytes(22)), 0, 43);
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+svCheck('D', siteCopyValuesProblem() === '' && siteCopyValuesBanner() === '', 'alpha: its own settings can be read, no banner');
+$svSaved = adminSaveSetting(['key' => 'site_url'], 'https://alpha.cuercode.net', $svAdmin);
+svCheck('D', $svSaved['outcome'] === 'saved' && svAs('alpha', 'site_url') === 'https://alpha.cuercode.net', 'alpha saves its own website address and reads it back');
+svCheck('D', svAs('live', 'site_url') === $svLiveSiteUrl && (string) svLive($svServer, 'site_url')['settingValue'] === $svLiveSiteUrl, 'live\'s address is unchanged (row and getConfig())');
+svCheck('D', svAs('beta', 'site_url', 'DEFAULT') === 'DEFAULT', 'beta does not see alpha\'s address (and never live\'s)');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+$svSaved = adminSaveSetting(['key' => 'go2mylink_api_key'], $svAlphaKey, $svAdmin);
+$svRaw = svCopyRow($svServer, 'alpha', 'go2mylink_api_key');
+svCheck('D', $svSaved['outcome'] === 'saved' && $svRaw !== null && (int) $svRaw['isEncrypted'] === 1 && !str_contains((string) $svRaw['valueText'], $svAlphaKey) && strlen((string) $svRaw['valueText']) > 40, 'alpha\'s Go2My.Link key is stored encrypted (the typed key is not in the row)');
+svCheck('D', svAs('alpha', 'go2mylink_api_key') === $svAlphaKey && svAs('live', 'go2mylink_api_key', '') !== $svAlphaKey, 'alpha reads its key; live does not');
+$svAudit = svRow($svServer, "SELECT `entityKey`, `changesJSON` FROM `tblAdminAuditLog` WHERE `action` = 'setting.secret_set' ORDER BY `auditID` DESC LIMIT 1");
+svCheck('D', $svAudit !== null && $svAudit['entityKey'] === 'alpha:go2mylink_api_key' && !str_contains((string) $svAudit['changesJSON'], $svAlphaKey), 'the audit row names the copy ("alpha:go2mylink_api_key") and holds no key');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+$svCleared = adminSaveSetting(['key' => 'go2mylink_api_key'], '', $svAdmin);
+$svRaw = svCopyRow($svServer, 'alpha', 'go2mylink_api_key');
+svCheck('D', $svCleared['outcome'] === 'saved' && $svRaw !== null && (string) $svRaw['valueText'] === '' && (int) $svRaw['isEncrypted'] === 1, 'removing alpha\'s key empties its row, still marked as a secret');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+svCheck('D', adminSaveSetting(['key' => 'go2mylink_api_key'], $svAlphaKey, $svAdmin)['outcome'] === 'saved' && svAs('alpha', 'go2mylink_api_key') === $svAlphaKey, 'alpha can set its key again after removing it');
+
+// ==============================================================================
+// E. 'follow' settings and "Use live value"
+// ==============================================================================
+echo PHP_EOL . 'E. Following live' . PHP_EOL;
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+svCheck('E', svAs('alpha', 'email_from_name') === 'Live Sender', 'alpha follows live\'s sender name');
+siteCopyValuesPretend('alpha');
+svCheck('E', adminSaveSetting(['key' => 'email_from_name'], 'Alpha Sender', $svAdmin)['outcome'] === 'saved', 'alpha changes it');
+siteCopyValuesPretend('live');
+svCheck('E', adminSaveSetting(['key' => 'email_from_name'], 'Live Sender Two', $svAdmin)['outcome'] === 'saved', 'live changes its own');
+svCheck('E', svAs('alpha', 'email_from_name') === 'Alpha Sender' && svAs('live', 'email_from_name') === 'Live Sender Two' && svAs('beta', 'email_from_name') === 'Live Sender Two', 'alpha keeps its own; live and beta show live\'s');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+$svUse = adminSettingsUseLiveValue($svAdmin, 'email_from_name');
+svCheck('E', $svUse['ok'] === true && $svUse['changed'] === true && svCopyRow($svServer, 'alpha', 'email_from_name') === null && svAs('alpha', 'email_from_name') === 'Live Sender Two', '"Use live value" drops alpha\'s own value; alpha follows live again');
+$svAudit = svRow($svServer, "SELECT `entityKey`, `changesJSON` FROM `tblAdminAuditLog` WHERE `action` = 'setting.use_live' ORDER BY `auditID` DESC LIMIT 1");
+svCheck('E', $svAudit !== null && $svAudit['entityKey'] === 'alpha:email_from_name' && json_decode((string) $svAudit['changesJSON'], true) == ['email_from_name' => ['old' => 'Alpha Sender', 'new' => 'Live Sender Two']], 'it is audited as setting.use_live, naming alpha, old and new');
+siteCopyValuesPretend('alpha');
+$svUse = adminSettingsUseLiveValue($svAdmin, 'site_url');
+svCheck('E', $svUse['ok'] === false && svAs('alpha', 'site_url') === 'https://alpha.cuercode.net', 'an own setting (website address) cannot "use live"');
+siteCopyValuesPretend('live');
+svCheck('E', adminSettingsUseLiveValue($svAdmin, 'email_from_name')['ok'] === false, 'live has no "use live value"');
+
+// ==============================================================================
+// F. 'shared' settings and the payment mode
+// ==============================================================================
+echo PHP_EOL . 'F. Shared settings and practice money' . PHP_EOL;
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+$svRefused = adminSaveSetting(['key' => 'email_queue_retention_days'], '12', $svAdmin);
+svCheck('F', $svRefused['outcome'] === 'refused' && str_contains($svRefused['message'], 'only be changed on the live site'), 'alpha cannot change a keeping period (shared), and is told why');
+svCheck('F', setConfig('link_check_cap_per_day', '5') === false && svCount($svServer, "SELECT COUNT(*) FROM `tblSiteCopyValues` WHERE `rowKey` IN ('email_queue_retention_days', 'link_check_cap_per_day')") === 0, 'setConfig() refuses a shared setting on alpha too; nothing stored');
+siteCopyValuesPretend('live');
+adminSaveSetting(['key' => 'email_queue_retention_days'], '40', $svAdmin);
+svCheck('F', svAs('alpha', 'email_queue_retention_days') === 40, 'alpha reads live\'s keeping period');
+siteCopyValuesPretend('alpha');
+$svRefused = adminSaveSetting(['key' => 'paypal_mode'], 'live', $svAdmin);
+svCheck('F', $svRefused['outcome'] === 'refused' && str_contains($svRefused['message'], 'practice money'), 'alpha cannot choose real payments');
+siteCopyValuesPretend('live');
+adminSaveSetting(['key' => 'paypal_mode'], 'live', $svAdmin);
+svCheck('F', svAs('live', 'paypal_mode') === 'live' && svAs('alpha', 'paypal_mode') === 'sandbox', 'with live on real payments, alpha still uses practice money');
+
+// ==============================================================================
+// G. The direct readers go through the layer
+// ==============================================================================
+echo PHP_EOL . 'G. Every reader goes through the layer' . PHP_EOL;
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+getDB()->begin_transaction();
+$svLocked = adminSettingsLoadRows(['site_url', 'email_from_name'], true);
+getDB()->commit();
+svCheck('G', is_array($svLocked) && $svLocked['site_url']['value'] === 'https://alpha.cuercode.net' && $svLocked['site_url']['siteCopy']['source'] === 'copy' && $svLocked['email_from_name']['siteCopy']['source'] === 'live', 'the locked admin loader reads alpha\'s own rows (and says where each value comes from)');
+svCheck('G', adminSettingsDynamicSwitchedOnNow() === false, 'the dynamic switch reads alpha\'s own (unset = off)');
+siteCopyValuesPretend('live');
+dbQuery("UPDATE `tblSettings` SET `settingValue` = '1' WHERE `settingKey` = 'dynamic_qr_enabled'", '', [])->close();
+svCheck('G', adminSettingsDynamicSwitchedOnNow() === true, '(with live switched on, live reads on)');
+siteCopyValuesPretend('alpha');
+svCheck('G', adminSettingsDynamicSwitchedOnNow() === false && svAs('alpha', 'dynamic_qr_enabled', false) === false, '...while alpha still reads its own: off');
+dbQuery("UPDATE `tblSettings` SET `settingValue` = '0' WHERE `settingKey` = 'dynamic_qr_enabled'", '', [])->close();
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+$svLiveProvider = (string) svLive($svServer, 'bot_protection_provider')['settingValue'];
+$svCli = humanCheckCliSaveChoice('none', 'cli:it');
+svCheck('G', $svCli['ok'] === true && (string) svCopyRow($svServer, 'alpha', 'bot_protection_provider')['valueText'] === 'none' && (string) svLive($svServer, 'bot_protection_provider')['settingValue'] === $svLiveProvider, 'the human-check command-line switch on alpha writes alpha\'s own value, not live\'s');
+svCheck('G', svCount($svServer, "SELECT COUNT(*) FROM `tblAdminAuditLog` WHERE `actorType` = 'cli' AND `entityKey` = 'alpha:bot_protection_provider'") === 1, '...and its audit row names alpha');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+adminSaveSetting(['key' => 'billing_currencies'], 'GBP,EUR', $svAdmin);
+siteCopyValuesPretend('alpha');
+$svCurrencies = adminPlansCurrencySettings(true);
+siteCopyValuesPretend('live');
+$svLiveCurrencies = adminPlansCurrencySettings(true);
+svCheck('G', $svCurrencies['ok'] && $svCurrencies['offered'] === ['GBP', 'EUR'] && $svLiveCurrencies['offered'] !== ['GBP', 'EUR'], 'the plans screen\'s currency reader uses alpha\'s own list on alpha, live\'s on live');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+svCheck('G', setConfig('graph_token_cache', '{"access_token":"alpha-token","expires_at":9999999999}', ['group' => 'email', 'type' => 'json', 'isSensitive' => true, 'isEditable' => false]) === true, 'the mail token cache is written on alpha');
+$svTokenRow = svCopyRow($svServer, 'alpha', 'graph_token_cache');
+svCheck('G', $svTokenRow !== null && (int) $svTokenRow['isEncrypted'] === 1 && !str_contains((string) $svTokenRow['valueText'], 'alpha-token') && (string) svLive($svServer, 'graph_token_cache')['settingValue'] !== (string) $svTokenRow['valueText'], '...into alpha\'s own row, encrypted; live\'s cache row untouched');
+$svToken = svAs('alpha', 'graph_token_cache');
+svCheck('G', is_array($svToken) && $svToken['access_token'] === 'alpha-token' && svAs('live', 'graph_token_cache', []) === [], 'alpha reads its token back; live does not see it');
+siteCopyValuesPretend('alpha');
+svCheck('G', adminSettingsClearCache('graph_token_cache') === true && svCopyRow($svServer, 'alpha', 'graph_token_cache') === null, 'forgetting the token on alpha removes alpha\'s row only');
+
+// ==============================================================================
+// H. Pacing per key (round-twenty-one L7)
+// ==============================================================================
+echo PHP_EOL . 'H. Pacing per Go2My.Link key' . PHP_EOL;
+dbQuery('DELETE FROM `tblGo2MyLinkCalls`', '', [])->close();
+dbQuery('DELETE FROM `tblGo2MyLinkCallHours`', '', [])->close();
+siteCopyValuesPretend('alpha');
+$svAlphaTag = go2mylinkPaceTag(['apiBaseUrl' => 'https://go2my.link/api/v1', 'apiKey' => $svAlphaKey]);
+svCheck('H', preg_match('/^[0-9a-f]{16}$/', $svAlphaTag) === 1 && go2mylinkPaceTag(['apiBaseUrl' => 'x', 'apiKey' => 'y'], 'live') === '', 'alpha\'s tag is a 16-character one-way code; live\'s is empty');
+$svSmall = ['perMinute' => 3, 'priorityReserve' => 0, 'memberReserve' => 0];
+foreach ([1, 2, 3] as $svCall) {
+    go2mylinkPaceTake('member', ['paceTag' => $svAlphaTag, 'paceSettings' => $svSmall]);
+}
+$svFull = go2mylinkPaceTake('member', ['paceTag' => $svAlphaTag, 'paceSettings' => $svSmall]);
+$svLiveCall = go2mylinkPaceTake('member', ['paceTag' => '', 'paceSettings' => $svSmall]);
+svCheck('H', $svFull['ok'] === false && $svFull['reason'] === 'full' && $svLiveCall['ok'] === true, 'alpha\'s full minute does not hold live back');
+svCheck('H', svCount($svServer, "SELECT COUNT(*) FROM `tblGo2MyLinkCalls` WHERE `paceKey` = ''") === 1 && svCount($svServer, 'SELECT COUNT(*) FROM `tblGo2MyLinkCalls` WHERE `paceKey` = ?', 's', [$svAlphaTag]) === 3, 'the rows say whose count they are');
+svCheck('H', svCount($svServer, 'SELECT COALESCE(SUM(`calls`), 0) FROM `tblGo2MyLinkCallHours`') === 1, 'only live\'s call is counted in the day');
+go2mylinkPaceNoteRetryAfter(600, ['paceTag' => $svAlphaTag]);
+$svLiveCall = go2mylinkPaceTake('priority', ['paceTag' => '']);
+$svAlphaCall = go2mylinkPaceTake('priority', ['paceTag' => $svAlphaTag]);
+svCheck('H', $svLiveCall['ok'] === true && $svAlphaCall['ok'] === false && $svAlphaCall['reason'] === 'paused', 'a "wait" given to alpha\'s key pauses alpha only');
+svCheck('H', go2mylinkPaceState()['pauseLeft'] === 0, 'live\'s admins are not alerted about alpha\'s wait');
+go2mylinkPaceNoteRetryAfter(600, ['paceTag' => '']);
+$svBetaTag = go2mylinkPaceTag(['apiBaseUrl' => 'https://go2my.link/api/v1', 'apiKey' => 'other-key'], 'beta');
+svCheck('H', go2mylinkPaceTake('member', ['paceTag' => '', 'paceSettings' => $svSmall])['reason'] === 'paused' && go2mylinkPaceTake('member', ['paceTag' => $svBetaTag, 'paceSettings' => $svSmall])['ok'] === true, 'a "wait" given to live pauses live only, not another key');
+
+// ==============================================================================
+// I. The table unreadable after the upgrade
+// ==============================================================================
+echo PHP_EOL . 'I. The table missing after the upgrade' . PHP_EOL;
+$svServer->query('RENAME TABLE `tblSiteCopyValues` TO `tblSiteCopyValuesAway`');
+siteCopyValuesPretend('live');
+siteCopyValuesLoad(true);
+svCheck('I', svAs('live', 'site_url') === $svLiveSiteUrl && adminSaveSetting(['key' => 'email_from_name'], 'Live Sender Three', $svAdmin)['outcome'] === 'saved', 'live reads and saves as usual');
+svCheck('I', svAs('alpha', 'site_url', 'DEFAULT') === 'DEFAULT' && svAs('alpha', 'email_from_name') === 'Live Sender Three' && svAs('alpha', 'go2mylink_api_key', '') === '', 'alpha shows live\'s values but keeps its own addresses and keys unset (never live\'s)');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+svCheck('I', siteCopyValuesBanner() !== '' && adminSaveSetting(['key' => 'email_from_name'], 'X', $svAdmin)['outcome'] === 'refused' && adminSettingsLoadRows(['email_from_name'], true) === null, 'alpha shows the banner and refuses every save');
+$svAwayPage = svRenderPage($svDbName, 'alpha', ['userID' => $svAdminID, 'token' => $svSessionToken, 'method' => 'GET', 'post' => [], 'csrf' => str_repeat('c', 64)]);
+svCheck('I', str_contains($svAwayPage['html'], 'id="admin-copy-values-banner"') && str_contains($svAwayPage['html'], 'upgrade 0040') && !str_contains($svAwayPage['html'], 'Save email settings'), 'the real page as alpha shows the red banner and no save buttons');
+$svServer->query('RENAME TABLE `tblSiteCopyValuesAway` TO `tblSiteCopyValues`');
+siteCopyValuesPretend('live');
+siteCopyValuesLoad(true);
+
+// ==============================================================================
+// J. The real page as alpha
+// ==============================================================================
+echo PHP_EOL . 'J. The real /admin/settings/ page as alpha' . PHP_EOL;
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+adminSaveSetting(['key' => 'email_from_name'], 'Alpha Sender', $svAdmin);
+siteCopyValuesPretend('live');
+$svBase = ['userID' => $svAdminID, 'token' => $svSessionToken, 'method' => 'GET', 'post' => [], 'csrf' => str_repeat('b', 64)];
+$svPage = svRenderPage($svDbName, 'alpha', $svBase);
+svCheck('J', $svPage['exit'] === 0 && isset($svPage['state']['copy']) && $svPage['state']['copy'] === 'alpha' && str_contains($svPage['html'], '<h1'), 'the page renders as the alpha copy (identity from CUERCODE_DEV_SITE_COPY) ' . substr($svPage['err'], 0, 300));
+svCheck('J', str_contains($svPage['html'], 'id="copy-email_from_name"') && str_contains($svPage['html'], 'Live: Live Sender Three.') && str_contains($svPage['html'], 'name="use_live" value="email_from_name"'), 'a changed following setting shows "this test site / live" and a "Use live value" button');
+svCheck('J', str_contains($svPage['html'], 'id="settings-copy-unset"') && str_contains($svPage['html'], '<li>Send emails</li>') && !str_contains($svPage['html'], $svAlphaKey), 'the unset own settings are listed; no key is on the page');
+svCheck('J', (bool) preg_match('/<fieldset disabled><div class="mb-4">[^<]*<label for="f-email_queue_retention_days"/', $svPage['html']), 'a shared setting is shown read-only');
+svCheck('J', str_contains($svPage['html'], 'Settings saved here apply to this test site only'), 'the admin notice says settings here apply to this test site only');
+$svPost = ['csrf_token' => $svBase['csrf'], 'settings_action' => 'save_section', 'section' => 'email', 'use_live' => 'email_from_name'];
+$svUsed = svRenderPage($svDbName, 'alpha', array_merge($svBase, ['method' => 'POST', 'post' => $svPost]));
+svCheck('J', svCopyRow($svServer, 'alpha', 'email_from_name') === null && str_contains((string) json_encode($svUsed['state']), 'follows the live value again'), 'pressing "Use live value" on the page drops alpha\'s own value');
+$svLivePage = svRenderPage($svDbName, 'live', $svBase);
+svCheck('J', $svLivePage['exit'] === 0 && !str_contains($svLivePage['html'], 'id="copy-') && !str_contains($svLivePage['html'], 'use_live'), 'the live page has no test-site lines or buttons');
+
+// ==============================================================================
+// 🏁 Clean up and report
+// ==============================================================================
+siteCopyValuesPretend(null);
+$svServer->query('DROP DATABASE IF EXISTS `' . $svDbName . '`');
+$svServer->close();
+
+echo PHP_EOL . 'Summary (' . $svCheckCount . ' checks):' . PHP_EOL;
+$svAllPassed = true;
+foreach ($svChecks as $svScenario => $svPassed) {
+    if ($svPassed) {
+        echo '  PASS ' . $svScenario . PHP_EOL;
+    } else {
+        echo '  FAIL ' . $svScenario . PHP_EOL;
+        $svAllPassed = false;
+    }
+}
+echo '  NOT RUN: a real browser; a real Go2My.Link, Microsoft or PayPal call; a real server folder named alpha (the identity comes from CUERCODE_DEV_SITE_COPY here)' . PHP_EOL;
+
+if ($svAllPassed) {
+    exit(0);
+}
+exit(1);

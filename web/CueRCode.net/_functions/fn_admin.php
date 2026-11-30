@@ -573,6 +573,8 @@ function adminAuditActionNames(): array
         // 🧾 Independent review (Codex C2 finding 2): written BEFORE an upgrade runs.
         'schema.migrate.started',
         'setting.update', 'setting.secret_set', 'setting.secret_replace', 'setting.secret_clear',
+        // 🧪 #210 P3: a test site drops its own value and follows live again.
+        'setting.use_live',
         'setting.test_graph', 'setting.test_email',
         // 🧾 Final review N-2: the row written BEFORE a test runs.
         'setting.test_graph.started', 'setting.test_email.started',

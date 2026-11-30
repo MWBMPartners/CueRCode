@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Test sites keep their own settings (#210 P3 part 1, decisions 0073 and 0083, 2026-11-30)
+
+- **New table, upgrade `0040_site_copy_values`:** `tblSiteCopyValues` holds the settings a test site (alpha, beta, rc) has set for itself; the live site never reads it. The same upgrade adds `tblGo2MyLinkCalls.paceKey`. Both only add, so a test site may apply it (decision 0074).
+- **Three groups (decision 0083):** a test site's own web address, short-link address, keys for outside services, PayPal mode, email and dynamic-code switches (and trusted forwarding servers, the API's allowed origins, debug mode and saved service tokens) are never taken from live: until set on the test site they are unset, so what they control is off there, and the settings page lists them. PayPal is always practice money (sandbox) on a test site. The daily link-check limits and every keeping period are shared: shown read-only on a test site and refused there. Everything else follows live until changed on the test site.
+- **Settings page on a test site:** each box says whether the value is the test site's own or live's, with live's value beside it (a secret only "set" or "not set"), and a **Use live value** button puts a changed setting back to following live (audited as `setting.use_live`).
+- **Every reader goes through one layer:** `getConfig()` and friends, the locked admin loader, the dynamic-code switch and its connection-test check, the human-check command-line switch, the plans screen's currency reads and the Microsoft token cache all use the test site's own values on a test site, and never write live's rows from one. Change-log rows from a test site name it (`alpha:site_url`).
+- **If the table is missing or cannot be read:** the live site is unaffected; a test site shows live's values (never live's addresses, keys or switches), saves nothing and shows a red banner on its admin pages.
+- **Round-twenty-one L7 fixed:** a test site with its own Go2My.Link key is paced on its own count, so its calls and any "wait" answer for its key never hold the live site back.
+- Not yet: a test site's own plans, prices and people's limits (with "the stricter limit applies") - those screens still refuse changes on a test site.
+- Tests: `tests/test_site_copy_values.php` (127 checks) and `tests/integration/site_copy_values_real_mysql.php` (68 checks, MariaDB 10.11.19 and MySQL 8.0.36), which also proves with the server's own query log that the live site never reads the new table.
+
 ### Changed - Files are no longer shrunk before upload (#210, decision 0084, 2026-11-30)
 
 - **The upload sends exactly the tested files:** the minify steps are gone from `.github/workflows/deploy.yml` (the throwaway `node:22-bookworm-slim` container with terser, clean-css-cli and html-minifier-terser, and the XML whitespace step). No outside tool runs in the upload job, and the only file edited before upload is `infoAppVer.php` (its build-information lines). The checkouts still drop the GitHub token (`persist-credentials: false`) and every action is still pinned to a commit.

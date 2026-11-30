@@ -4186,6 +4186,10 @@ function clearOldActivityVisitorDetails(int $olderThanDays, int $limit): ?int
 
     try {
         // 1️⃣ Where the last run stopped (0 = start from the first entry).
+        //    🧪 #210 P3: read straight from tblSettings on purpose. The mark is
+        //    the shared log's own bookkeeping (group 'shared' in
+        //    fn_site_copy_values.php, the same row for every copy), and this
+        //    clean-up only ever runs on the live copy (siteCopyMayRunJobs()).
         $markStmt = dbQuery(
             'SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = ? LIMIT 1',
             's',

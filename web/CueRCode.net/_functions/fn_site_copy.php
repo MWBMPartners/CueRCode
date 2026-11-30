@@ -357,13 +357,15 @@ function siteCopyJobRefusal(string $copy): string
 }
 
 /**
- * 💾 May this copy save settings, plans, prices and people's limits? '' = yes,
- *    otherwise the plain reason to show.
+ * 💾 May this copy save plans, prices and people's limits? '' = yes,
+ *    otherwise the plain reason to show. (Settings have their own rule since
+ *    #210 P3: siteCopySettingSaveRefusal() in fn_site_copy_values.php.)
  *
  *   - An unknown copy never saves (it cannot tell whose values it would write).
- *   - A test copy does not save either, for now: they share the live
- *     database, and decision 0073 rules out a test site changing live
- *     settings, plans or limits. Test sites get their own values in #210 P3.
+ *   - A test copy does not save plans, prices or limits yet: they share the
+ *     live database, and decision 0073 rules out a test site changing live
+ *     plans or limits. A test site's own plans, prices and limits are the
+ *     part of #210 P3 still to be built; its settings are its own already.
  *
  * @param string|null $copy From siteCopyCurrent(); null = this copy
  * @return string
@@ -379,8 +381,8 @@ function siteCopySaveRefusal(?string $copy = null): string
     }
 
     if (siteCopyIsTest($copy)) {
-        return 'Saving is switched off here: this is the ' . siteCopyLabel($copy) . ' test site, which shares the live database. '
-            . 'Until test sites keep their own settings, change settings, plans, prices and limits on the live site.';
+        return 'This is the ' . siteCopyLabel($copy) . ' test site, which shares the live database. Settings saved here apply to this test site only. '
+            . 'Plans, prices and people\'s limits cannot be changed on a test site yet: change them on the live site.';
     }
 
     return '';

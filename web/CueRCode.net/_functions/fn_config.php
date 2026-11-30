@@ -46,6 +46,15 @@ if (basename($scriptFilename) === basename(__FILE__)) {
 // ==============================================================================
 
 // ==============================================================================
+// 🧪 #210 P3: every read and write goes through the per-copy layer. On the live
+//    copy (and a copy that cannot tell which it is) it hands back the live
+//    row untouched and never reads tblSiteCopyValues; on a test copy it lays
+//    the copy's own value over the live one (decision 0083's groups).
+// @see fn_site_copy_values.php
+// ==============================================================================
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+
+// ==============================================================================
 // ⚙️ getConfig() - Fetch a single configuration setting
 // ==============================================================================
 
@@ -125,7 +134,11 @@ function getConfig(string $key, mixed $default = null): mixed
         return $default;
     }
 
-    // ❌ Setting not found in database - return the provided default
+    // 🧪 #210 P3: the value THIS copy uses (live: the row as read).
+    $row = siteCopySettingEffective($key, $row)['row'];
+
+    // ❌ Setting not found in database (or, on a test copy, an 'own' setting
+    //    it has not set: never borrowed from live) - return the default
     if ($row === null) {
         return $default;
     }
@@ -213,6 +226,18 @@ function configStoredValueState(string $key): string
         $stmt->close();
     } catch (\Throwable $e) {
         return 'error';
+    }
+
+    // 🧪 #210 P3: on a test copy, the copy's own row (or "missing" for an
+    //    'own' setting it has not set). Only the stored text's length matters.
+    if (siteCopyIsTest(siteCopyValuesCopy())) {
+        $effective = siteCopySettingEffective($key, $row);
+        if ($effective['source'] !== 'live') {
+            if ($effective['row'] === null) {
+                return 'missing';
+            }
+            $row = ['storedLength' => strlen((string) $effective['row']['settingValue'])];
+        }
     }
 
     if ($row === null) {
@@ -307,6 +332,20 @@ function setConfig(string $key, #[\SensitiveParameter] mixed $value, array $opti
     // JSON values are encoded; booleans become '0'/'1'; all others cast to string.
     // @see https://www.php.net/manual/en/function.json-encode.php
     $storeValue = convertValueForStorage($value, $type);
+
+    // 🧪 #210 P3: only the live copy writes tblSettings. A test copy keeps
+    //    its own value (setConfigForTestCopy()); a copy that cannot tell which
+    //    copy it is saves nothing (#210 P1).
+    $copy = siteCopyValuesCopy();
+    if ($copy !== 'live') {
+        if (siteCopyIsTest($copy)) {
+            return setConfigForTestCopy($key, $storeValue, $type, (bool) $isSensitive);
+        }
+        if (function_exists('logError')) {
+            logError('warning', 'Config save refused: this copy of the site cannot tell which copy it is', 'Key: ' . $key);
+        }
+        return false;
+    }
 
     // 🔍 Check if the setting already exists to determine isSensitive flag
     // For existing settings, we respect the database isSensitive flag rather
@@ -439,6 +478,165 @@ function setConfig(string $key, #[\SensitiveParameter] mixed $value, array $opti
 }
 
 // ==============================================================================
+// 🧪 setConfigForTestCopy() - a test copy's own value (#210 P3)
+// ==============================================================================
+
+/**
+ * 🧪 Save a test copy's own value for one setting in tblSiteCopyValues (the
+ *    live row is never touched). Encrypted exactly like tblSettings when the
+ *    live row says the setting is sensitive (or, with no live row, when the
+ *    caller says so). Refused for a 'shared' setting, for any payment mode
+ *    but practice money, and while the copy's own settings cannot be read
+ *    (siteCopySettingWrite()).
+ *
+ * @param string      $key         Setting key
+ * @param string|null $storeValue  The value as text (from convertValueForStorage())
+ * @param string      $type        The caller's type, used when live has no row
+ * @param bool        $isSensitive The caller's "secret" flag, used when live has no row
+ * @return bool
+ */
+function setConfigForTestCopy(string $key, #[\SensitiveParameter] ?string $storeValue, string $type, bool $isSensitive): bool
+{
+    // 🔍 The live row's own type and "secret" flag win, as in setConfig().
+    try {
+        $checkStmt = dbQuery(
+            'SELECT `settingType`, `isSensitive` FROM `tblSettings` WHERE `settingKey` = ? LIMIT 1',
+            's',
+            [$key]
+        );
+        $live = $checkStmt->get_result()->fetch_assoc();
+        $checkStmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Config check failed (test copy)', 'Key: ' . $key . ' | ' . get_class($e));
+        }
+        return false;
+    }
+
+    if (is_array($live)) {
+        $type        = (string) $live['settingType'];
+        $isSensitive = ((int) $live['isSensitive'] === 1);
+    }
+
+    // 🔒 A secret is stored encrypted, with a fresh salt, never as typed.
+    //    Like tblSettings.isSensitive, the row stays marked as a secret even
+    //    when it is emptied (there is then nothing to decrypt).
+    if ($isSensitive && $storeValue !== null && $storeValue !== '') {
+        if (!function_exists('encryptValue')) {
+            if (function_exists('logError')) {
+                logError('warning', 'Cannot encrypt config value', 'Key: ' . $key . ' - fn_encryption.php not loaded');
+            }
+            return false;
+        }
+        try {
+            $storeValue = encryptValue($storeValue);
+        } catch (\RuntimeException $e) {
+            if (function_exists('logError')) {
+                logError('error', 'Config encryption failed', 'Key: ' . $key . ' | ' . get_class($e));
+            }
+            return false;
+        }
+    }
+
+    $saved = siteCopySettingWrite($key, $storeValue, $type, $isSensitive);
+    $storeValue = '';
+
+    clearConfigCache($key);
+
+    return $saved;
+}
+
+// ==============================================================================
+// 📥 configReadRows() - the raw rows a copy uses, read fresh (#210 P3)
+// ==============================================================================
+
+/**
+ * 📥 Read the raw rows for some setting keys, fresh from the database (never
+ *    from the request cache), as THIS copy sees them. For the admin screens
+ *    and the few places that must lock a row or read it inside a
+ *    transaction. Nothing is decrypted: a secret's value is ciphertext.
+ *
+ *   - Live (and unknown) copy: one SELECT on tblSettings, with the lock asked
+ *     for, exactly as the callers did before.
+ *   - Test copy: live's rows are read WITHOUT a lock (a test copy never
+ *     writes them), and the copy's own rows are read (with the lock asked
+ *     for). If the copy's rows cannot be read and a lock was asked for (a
+ *     save), null is returned so the save is refused; for showing, live
+ *     values are used and 'copyState' says why.
+ *
+ * @param array<int, string> $keys Setting keys
+ * @param string             $lock '' | 'FOR UPDATE' | 'LOCK IN SHARE MODE'
+ * @return array{copyState: string, rows: array<string, array{live: array<string, mixed>|null, effective: array<string, mixed>|null, source: string, group: string}>}|null
+ *         null when the rows could not be read; copyState: 'not_test', 'ready', 'missing' or 'unreadable'
+ */
+function configReadRows(array $keys, string $lock = ''): ?array
+{
+    // 🔒 Only these exact words, never anything built from input.
+    if (!in_array($lock, ['', 'FOR UPDATE', 'LOCK IN SHARE MODE'], true) || !function_exists('dbQuery')) {
+        return null;
+    }
+
+    $outcome = ['copyState' => 'not_test', 'rows' => []];
+    if ($keys === []) {
+        return $outcome;
+    }
+
+    $copy   = siteCopyValuesCopy();
+    $isTest = siteCopyIsTest($copy);
+
+    $liveLock = '';
+    if (!$isTest && $lock !== '') {
+        $liveLock = ' ORDER BY `settingKey` ' . $lock;
+    }
+
+    $liveRows = [];
+    try {
+        $stmt = dbQuery(
+            'SELECT `settingKey`, `settingType`, `isSensitive`, `isEditable`, `settingValue`, `updatedAt` '
+            . 'FROM `tblSettings` WHERE `settingKey` IN (' . implode(', ', array_fill(0, count($keys), '?')) . ')' . $liveLock,
+            str_repeat('s', count($keys)),
+            array_values($keys)
+        );
+        $result = $stmt->get_result();
+        while ($row = $result->fetch_assoc()) {
+            $liveRows[(string) $row['settingKey']] = $row;
+        }
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Settings could not be read', get_class($e));
+        }
+        return null;
+    }
+
+    $copyRows = [];
+    if ($isTest) {
+        $read = siteCopyValuesReadRows($copy, $keys, $lock !== '');
+        $outcome['copyState'] = $read['state'];
+        if ($read['state'] !== 'ready' && $lock !== '') {
+            return null;
+        }
+        $copyRows = $read['rows'];
+    }
+
+    foreach ($keys as $key) {
+        $liveRow = null;
+        if (isset($liveRows[$key])) {
+            $liveRow = $liveRows[$key];
+        }
+        $resolved = siteCopySettingResolve($key, $liveRow, $copy, $copyRows);
+        $outcome['rows'][$key] = [
+            'live'      => $liveRow,
+            'effective' => $resolved['row'],
+            'source'    => $resolved['source'],
+            'group'     => $resolved['group'],
+        ];
+    }
+
+    return $outcome;
+}
+
+// ==============================================================================
 // 📂 getConfigGroup() - Fetch all settings in a group
 // ==============================================================================
 
@@ -482,7 +680,15 @@ function getConfigGroup(string $group): array
 
         // 🔄 Process each row: decrypt if needed, type-cast, and cache
         while ($row = $result->fetch_assoc()) {
-            $key         = $row['settingKey'];
+            $key = $row['settingKey'];
+
+            // 🧪 #210 P3: the value THIS copy uses; an 'own' setting a test
+            //    copy has not set is left out (never borrowed from live).
+            $row = siteCopySettingEffective((string) $key, $row)['row'];
+            if ($row === null) {
+                continue;
+            }
+
             $rawValue    = $row['settingValue'];
             $settingType = $row['settingType'];
             $isSensitive = (int) $row['isSensitive'];
@@ -577,7 +783,15 @@ function getAllConfig(): array
 
         // 🔄 Process each row
         while ($row = $result->fetch_assoc()) {
-            $key         = $row['settingKey'];
+            $key = $row['settingKey'];
+
+            // 🧪 #210 P3: the value THIS copy uses; an 'own' setting a test
+            //    copy has not set is left out (never borrowed from live).
+            $row = siteCopySettingEffective((string) $key, $row)['row'];
+            if ($row === null) {
+                continue;
+            }
+
             $rawValue    = $row['settingValue'];
             $settingType = $row['settingType'];
             $isSensitive = (int) $row['isSensitive'];

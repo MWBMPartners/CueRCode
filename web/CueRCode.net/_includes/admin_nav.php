@@ -87,9 +87,27 @@ $adminNavCopyNotice = '';
 if (function_exists('siteCopySaveRefusal')) {
     $adminNavCopyNotice = siteCopySaveRefusal();
 }
+// 🧪 #210 P3: a test copy that cannot read its own settings shows live's
+//    (never live's keys or switches) and saves nothing: a red banner
+//    (Go2My.Link D-071). Otherwise a test copy's notice is only a warning:
+//    its settings are its own, only plans, prices and limits are refused.
+$adminNavCopyBanner = '';
+if (function_exists('siteCopyValuesBanner')) {
+    $adminNavCopyBanner = siteCopyValuesBanner();
+}
+$adminNavCopyClass = 'alert alert-danger';
+if (function_exists('siteCopyCurrent') && siteCopyIsTest(siteCopyCurrent())) {
+    $adminNavCopyClass = 'alert alert-warning';
+}
 ?>
+<?php if ($adminNavCopyBanner !== '') { ?>
+<div class="alert alert-danger" role="alert" id="admin-copy-values-banner">
+    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+    <?php echo htmlspecialchars($adminNavCopyBanner, ENT_QUOTES, 'UTF-8'); ?>
+</div>
+<?php } ?>
 <?php if ($adminNavCopyNotice !== '') { ?>
-<div class="alert alert-danger" role="alert">
+<div class="<?php echo htmlspecialchars($adminNavCopyClass, ENT_QUOTES, 'UTF-8'); ?>" role="alert">
     <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
     <?php echo htmlspecialchars($adminNavCopyNotice, ENT_QUOTES, 'UTF-8'); ?>
 </div>

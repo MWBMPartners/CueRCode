@@ -595,6 +595,8 @@ function itLaterUpgrades(): array
         '0026_scan_total_refreshes_per_member' => ['steps' => 1, 'redirectPieces' => [], 'tables' => ['tblScanTotalRefreshes']],
         // 📅 #212 M1: the calls to Go2My.Link counted by the hour.
         '0027_go2mylink_calls_by_hour'        => ['steps' => 1, 'redirectPieces' => [], 'tables' => ['tblGo2MyLinkCallHours']],
+        // 🧪 #210 P3: each test copy's own settings, and whose pacing count a call is.
+        '0040_site_copy_values'               => ['steps' => 2, 'redirectPieces' => [], 'tables' => ['tblSiteCopyValues'], 'otherPieces' => ['tblGo2MyLinkCalls' => ['paceKey']]],
     ];
 }
 

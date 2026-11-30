@@ -1078,6 +1078,11 @@ function go2mylinkSend(#[\SensitiveParameter] array $settings, string $method, s
     //    anything is sent (go2mylinkPaceTake()). Held back = nothing sent.
     $paced = go2mylinkPaceApplies($options);
     if ($paced) {
+        // 🔑 #210 P3 (round 21 L7): whose count - live's, or a test copy's
+        //    own key's (go2mylinkPaceTag()). A test may hand in its own.
+        if (!isset($options['paceTag']) || !is_string($options['paceTag'])) {
+            $options['paceTag'] = go2mylinkPaceTag($settings);
+        }
         $pace = go2mylinkPaceTake(go2mylinkPaceKind($options), $options);
         if ($pace['ok'] !== true) {
             return go2mylinkNormaliseReply(['ok' => false, 'paced' => true, 'retryAfter' => $pace['waitSeconds'], 'sent' => false]);
@@ -1134,7 +1139,133 @@ function go2mylinkSend(#[\SensitiveParameter] array $settings, string $method, s
 //     member or admin always finds room;
 //   - after a 429 from Go2My.Link nobody calls until its Retry-After is over.
 // A call held back sends nothing and fails with the reason "paced".
+//
+// 🔑 #210 P3 (round-twenty-one check, L7): Go2My.Link counts calls PER KEY,
+// and a test copy has its own key (decision 0083). So each row says whose
+// count it is (tblGo2MyLinkCalls.paceKey, upgrade 0040): '' for the live
+// copy (as every row was before), otherwise a short one-way code of the test
+// copy's Go2My.Link address and key (go2mylinkPaceTag()). A test copy's calls
+// and its "wait" answers then never use up, or pause, live's. Only live counts
+// the day (tblGo2MyLinkCallHours): a test copy's few calls stay under
+// Go2My.Link's own daily limit, which still answers 429 for that key alone.
+// Before upgrade 0040 the live copy counts exactly as before, and a test copy
+// (which cannot have its own key then) is held back.
 // ==============================================================================
+
+/**
+ * 🔑 Whose pacing count a call belongs to: '' for the live copy (and a copy
+ *    that cannot tell which it is, which sends nothing anyway); for a test
+ *    copy the first 16 characters of a SHA-256 of its Go2My.Link address and
+ *    key, so two copies with the same key share one count, as Go2My.Link
+ *    does, and the key cannot be read back from it. PURE.
+ *
+ * @param array<string, mixed> $settings From go2mylinkReadSettings() (apiBaseUrl, apiKey)
+ * @param string|null          $copy     null = this copy
+ * @return string
+ */
+function go2mylinkPaceTag(#[\SensitiveParameter] array $settings, ?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = 'live';
+        if (function_exists('siteCopyValuesCopy')) {
+            $copy = siteCopyValuesCopy();
+        } elseif (function_exists('siteCopyCurrent')) {
+            $copy = siteCopyCurrent();
+        }
+    }
+
+    if (!siteCopyIsTest($copy)) {
+        return '';
+    }
+
+    $address = '';
+    if (isset($settings['apiBaseUrl']) && is_string($settings['apiBaseUrl'])) {
+        $address = $settings['apiBaseUrl'];
+    }
+    $key = '';
+    if (isset($settings['apiKey']) && is_string($settings['apiKey'])) {
+        $key = $settings['apiKey'];
+    }
+
+    return substr(hash('sha256', 'cuercode-go2mylink-pace' . "\n" . $address . "\n" . $key), 0, 16);
+}
+
+/**
+ * 🔎 Has upgrade 0040 given tblGo2MyLinkCalls its paceKey column? A "yes" is
+ *    remembered for the rest of the request; "no" and "could not tell" are
+ *    asked again next time (the upgrade may be applied in the meantime).
+ *
+ * @return bool|null true yes, false no (or no table), null could not tell
+ */
+function go2mylinkPaceTagReady(): ?bool
+{
+    static $ready = false;
+
+    if ($ready) {
+        return true;
+    }
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `paceKey` FROM `tblGo2MyLinkCalls` LIMIT 0', '', []);
+        $stmt->close();
+    } catch (\mysqli_sql_exception $e) {
+        // 1054 = no such column, 1146 = no such table: upgrade not applied.
+        if (in_array((int) $e->getCode(), [1054, 1146], true)) {
+            return false;
+        }
+        return null;
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    $ready = true;
+
+    return true;
+}
+
+/**
+ * 🧩 The piece of SQL that keeps a pacing question to one count, with its
+ *    bound value: nothing before upgrade 0040 (live then counts as it always
+ *    did), otherwise "AND `paceKey` = ?". Null = this count cannot be kept
+ *    apart (a test copy before the upgrade, or the column could not be
+ *    checked): the caller holds the call back.
+ *
+ * @param string $tag From go2mylinkPaceTag()
+ * @return array{sql: string, types: string, params: array<int, string>, column: bool}|null
+ */
+function go2mylinkPaceTagClause(string $tag): ?array
+{
+    if (go2mylinkPaceTagReady() === true) {
+        return ['sql' => ' AND `paceKey` = ?', 'types' => 's', 'params' => [$tag], 'column' => true];
+    }
+
+    // 🚪 Live, before upgrade 0040 (or the column could not be checked):
+    //    count exactly as before (the questions fail open on a real fault).
+    if ($tag === '') {
+        return ['sql' => '', 'types' => '', 'params' => [], 'column' => false];
+    }
+
+    return null;
+}
+
+/**
+ * 🔑 The pacing tag a call's options carry (set by go2mylinkSend()), or ''
+ *    (live's) when none. PURE.
+ *
+ * @param array<string, mixed> $options
+ * @return string
+ */
+function go2mylinkPaceTagOf(#[\SensitiveParameter] array $options): string
+{
+    if (isset($options['paceTag']) && is_string($options['paceTag']) && preg_match('/^(?:|[0-9a-f]{16})$/D', $options['paceTag']) === 1) {
+        return $options['paceTag'];
+    }
+
+    return '';
+}
 
 /**
  * 🧮 The numbers of the minute for each kind of call, from the three
@@ -1317,6 +1448,13 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
         $allowed = (int) $limits['member'];
     }
 
+    // 🔑 #210 P3: whose count (live's, or a test copy's own key's).
+    $tag    = go2mylinkPaceTagOf($options);
+    $clause = go2mylinkPaceTagClause($tag);
+    if ($clause === null) {
+        return ['ok' => false, 'waitSeconds' => 60, 'reason' => 'busy'];
+    }
+
     try {
         $lockStmt = dbQuery('SELECT GET_LOCK(?, 2) AS `got`', 's', [CUERCODE_GO2MYLINK_PACE_LOCK]);
         $lockRow  = $lockStmt->get_result()->fetch_assoc();
@@ -1333,9 +1471,9 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
         //    its LATEST "wait" answer that is still in force.
         $pauseStmt = dbQuery(
             'SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), MAX(`pausedUntil`)) AS `left`, TIMESTAMPDIFF(SECOND, MAX(`calledAt`), UTC_TIMESTAMP()) AS `sinceAsked` '
-            . 'FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` > UTC_TIMESTAMP()',
-            '',
-            []
+            . 'FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` > UTC_TIMESTAMP()' . $clause['sql'],
+            $clause['types'],
+            $clause['params']
         );
         $pauseRow = $pauseStmt->get_result()->fetch_assoc();
         $pauseStmt->close();
@@ -1356,9 +1494,9 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
         // 🔢 2. The calls in the last 60 seconds.
         $countStmt = dbQuery(
             'SELECT COUNT(*) AS `made`, TIMESTAMPDIFF(SECOND, MIN(`calledAt`), UTC_TIMESTAMP()) AS `oldestAge` FROM `tblGo2MyLinkCalls` '
-            . 'WHERE `pausedUntil` IS NULL AND `calledAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 60 SECOND)',
-            '',
-            []
+            . 'WHERE `pausedUntil` IS NULL AND `calledAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 60 SECOND)' . $clause['sql'],
+            $clause['types'],
+            $clause['params']
         );
         $countRow = $countStmt->get_result()->fetch_assoc();
         $countStmt->close();
@@ -1373,7 +1511,8 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
         }
 
         // 📅 3. #212 M1: the day. Only members and the jobs stop here.
-        if ($kind !== 'priority') {
+        //    #210 P3: only live counts the day (see the section note above).
+        if ($kind !== 'priority' && $tag === '') {
             $used = go2mylinkPaceDayUsed();
             if ($used !== null && $used['used'] >= (int) $day['perDay'] - (int) $day['priorityPerDay']) {
                 return ['ok' => false, 'waitSeconds' => $used['waitSeconds'], 'reason' => 'day'];
@@ -1384,9 +1523,15 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
         if ($kind === 'member') {
             $forMember = 1;
         }
-        $insert = dbQuery('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`) VALUES (UTC_TIMESTAMP(), ?)', 'i', [$forMember]);
+        if ($clause['column']) {
+            $insert = dbQuery('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`, `paceKey`) VALUES (UTC_TIMESTAMP(), ?, ?)', 'is', [$forMember, $tag]);
+        } else {
+            $insert = dbQuery('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`) VALUES (UTC_TIMESTAMP(), ?)', 'i', [$forMember]);
+        }
         $insert->close();
-        go2mylinkPaceNoteHour($kind === 'priority');
+        if ($tag === '') {
+            go2mylinkPaceNoteHour($kind === 'priority');
+        }
 
         // 🧹 Old places and finished pauses are not needed (a few at a time).
         $purge = dbQuery(
@@ -1488,12 +1633,19 @@ function go2mylinkPaceState(): array
         return $state;
     }
 
+    // 🔑 #210 P3: the alert is about live's count only (a test copy's "wait"
+    //    never alarms live's admins).
+    $clause = go2mylinkPaceTagClause('');
+    if ($clause === null) {
+        return $state;
+    }
+
     try {
         $stmt = dbQuery(
             'SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), `pausedUntil`) AS `pauseLeft`, TIMESTAMPDIFF(SECOND, `calledAt`, `pausedUntil`) AS `pauseLength`, `pausedUntil` '
-            . 'FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` > UTC_TIMESTAMP() ORDER BY `pausedUntil` DESC LIMIT 1',
-            '',
-            []
+            . 'FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` > UTC_TIMESTAMP()' . $clause['sql'] . ' ORDER BY `pausedUntil` DESC LIMIT 1',
+            $clause['types'],
+            $clause['params']
         );
         $row = $stmt->get_result()->fetch_assoc();
         $stmt->close();
@@ -1550,12 +1702,27 @@ function go2mylinkPaceNoteRetryAfter(int $retryAfter, #[\SensitiveParameter] arr
     }
     $retryAfter = min($retryAfter, CUERCODE_GO2MYLINK_PACE_MAX_PAUSE);
 
+    // 🔑 #210 P3: the "wait" is for this key's count only.
+    $tag    = go2mylinkPaceTagOf($options);
+    $clause = go2mylinkPaceTagClause($tag);
+    if ($clause === null) {
+        return;
+    }
+
     try {
-        $stmt = dbQuery(
-            'INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`, `pausedUntil`) VALUES (UTC_TIMESTAMP(), 0, DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? SECOND))',
-            'i',
-            [$retryAfter]
-        );
+        if ($clause['column']) {
+            $stmt = dbQuery(
+                'INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`, `pausedUntil`, `paceKey`) VALUES (UTC_TIMESTAMP(), 0, DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? SECOND), ?)',
+                'is',
+                [$retryAfter, $tag]
+            );
+        } else {
+            $stmt = dbQuery(
+                'INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`, `pausedUntil`) VALUES (UTC_TIMESTAMP(), 0, DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? SECOND))',
+                'i',
+                [$retryAfter]
+            );
+        }
         $stmt->close();
     } catch (\Throwable $e) {
         go2mylinkPaceFailOpen($e);

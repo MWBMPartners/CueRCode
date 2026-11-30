@@ -1915,30 +1915,30 @@ function adminPlansSettingPlanKeys(bool $lock): ?array
         return null;
     }
 
-    $lockClause = '';
+    // 🧪 #210 P3: through the per-copy layer (fn_config.php configReadRows()):
+    //    on live the same SELECT ... LOCK IN SHARE MODE as before.
+    $lockMode = '';
     if ($lock) {
-        $lockClause = ' LOCK IN SHARE MODE';
+        $lockMode = 'LOCK IN SHARE MODE';
     }
 
     $keys = ['billing_past_due_downgrade_plan_key', 'billing_trial_plan_key'];
     $found = [];
 
-    try {
-        $stmt = dbQuery(
-            'SELECT `settingKey`, `settingValue` FROM `tblSettings` WHERE `settingKey` IN (?, ?)' . $lockClause,
-            'ss',
-            $keys
-        );
-        $result = $stmt->get_result();
-        while ($row = $result->fetch_assoc()) {
-            $found[(string) $row['settingKey']] = trim((string) $row['settingValue']);
-        }
-        $stmt->close();
-    } catch (\Throwable $e) {
+    $read = null;
+    if (function_exists('configReadRows')) {
+        $read = configReadRows($keys, $lockMode);
+    }
+    if ($read === null) {
         if (function_exists('logError')) {
-            logError('error', 'Admin plans: the plan settings could not be read', get_class($e));
+            logError('error', 'Admin plans: the plan settings could not be read', '');
         }
         return null;
+    }
+    foreach ($read['rows'] as $settingKey => $settingRow) {
+        if (is_array($settingRow['effective'])) {
+            $found[(string) $settingKey] = trim((string) $settingRow['effective']['settingValue']);
+        }
     }
 
     // 📌 The past-due setting falls back to the free plan when it has no row
@@ -1981,28 +1981,28 @@ function adminPlansCurrencySettings(bool $lock = false): array
         return $outcome;
     }
 
-    $lockClause = '';
+    // 🧪 #210 P3: through the per-copy layer (fn_config.php configReadRows()):
+    //    on live the same SELECT ... LOCK IN SHARE MODE as before.
+    $lockMode = '';
     if ($lock) {
-        $lockClause = ' LOCK IN SHARE MODE';
+        $lockMode = 'LOCK IN SHARE MODE';
     }
 
     $stored = [];
-    try {
-        $stmt = dbQuery(
-            'SELECT `settingKey`, `settingValue` FROM `tblSettings` WHERE `settingKey` IN (?, ?)' . $lockClause,
-            'ss',
-            ['billing_currencies', 'billing_default_currency']
-        );
-        $result = $stmt->get_result();
-        while ($row = $result->fetch_assoc()) {
-            $stored[(string) $row['settingKey']] = (string) $row['settingValue'];
-        }
-        $stmt->close();
-    } catch (\Throwable $e) {
+    $read   = null;
+    if (function_exists('configReadRows')) {
+        $read = configReadRows(['billing_currencies', 'billing_default_currency'], $lockMode);
+    }
+    if ($read === null) {
         if (function_exists('logError')) {
-            logError('error', 'Admin plans: the currency settings could not be read', get_class($e));
+            logError('error', 'Admin plans: the currency settings could not be read', '');
         }
         return $outcome;
+    }
+    foreach ($read['rows'] as $settingKey => $settingRow) {
+        if (is_array($settingRow['effective'])) {
+            $stored[(string) $settingKey] = (string) $settingRow['effective']['settingValue'];
+        }
     }
 
     $default = '';
