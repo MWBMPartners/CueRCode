@@ -557,6 +557,40 @@ function qrLogoOpensAsPicture(string $bytes): bool
 }
 
 /**
+ * 🛡️ #212 round 23 M1: may a picture with this header be opened here? GD
+ *    makes room for the WHOLE picture its header names before it reads a
+ *    single dot, so a file of a few bytes can ask for gigabytes. This reads
+ *    only the header (getimagesizefromstring()), and says yes only for a
+ *    picture within the logo limits (CUERCODE_LOGO_MAX_WIDTH and _HEIGHT)
+ *    whose opening fits in the memory left, and, when $width and $height are
+ *    given, whose header names exactly that size.
+ *
+ * @param string   $bytes  A picture file's bytes
+ * @param int|null $width  The size the picture must have (null = any within the limits)
+ * @param int|null $height
+ * @return bool
+ * @see https://www.php.net/manual/en/function.getimagesizefromstring.php
+ */
+function qrPictureHeaderFits(string $bytes, ?int $width = null, ?int $height = null): bool
+{
+    $info = @getimagesizefromstring($bytes);
+    if (!is_array($info)) {
+        return false;
+    }
+    $realWidth  = (int) $info[0];
+    $realHeight = (int) $info[1];
+    if ($realWidth < 1 || $realHeight < 1 || $realWidth > CUERCODE_LOGO_MAX_WIDTH || $realHeight > CUERCODE_LOGO_MAX_HEIGHT) {
+        return false;
+    }
+    if (($width !== null && $realWidth !== $width) || ($height !== null && $realHeight !== $height)) {
+        return false;
+    }
+
+    // 🧠 4 bytes a dot once open, and a second copy while some readers work.
+    return qrMemoryRoomFor($realWidth * $realHeight * 8 + 8388608);
+}
+
+/**
  * 🎞️ An animated WebP's FIRST FRAME as a still PNG, at the picture's full
  *    size (#212 L2). GD cannot open an animated WebP at all, so a logo the
  *    documents promise is "drawn from its first frame" was refused as
@@ -645,6 +679,14 @@ function qrLogoWebpFirstFrame(string $bytes): ?string
         $body   = 'VP8X' . pack('V', 10) . $header . $alpha . $image;
     }
     $still = 'RIFF' . pack('V', 4 + strlen($body)) . 'WEBP' . $body;
+
+    // 🛡️ Round 23 M1: the still picture inside the frame carries its OWN size.
+    //    A frame that says 10 x 10 can hold a picture that says 16383 x 16383,
+    //    and opening that made GD ask for about 2 GB (a 142-byte file, from the
+    //    public preview). Its header must name exactly the frame's size.
+    if (!qrPictureHeaderFits($still, $width, $height)) {
+        return null;
+    }
 
     try {
         $opened = @imagecreatefromstring($still);
@@ -2627,6 +2669,18 @@ function loadLogoImage(string $logoPath): ?\GdImage
 
         return null;
     }
+
+    // 🛡️ Round 23 M1: never open a picture whose header names more than the
+    //    logo limits or the memory left (GD makes room for the whole picture
+    //    first). This covers every file that reaches here - site logos,
+    //    emoji, kept uploads - not only fresh uploads, which were checked.
+    //    An animated WebP's header names its canvas, also checked here; its
+    //    frame is checked again by qrLogoWebpFirstFrame().
+    $headerBytes = @file_get_contents($logoPath);
+    if (!is_string($headerBytes) || !qrPictureHeaderFits($headerBytes)) {
+        return null;
+    }
+    unset($headerBytes);
 
     // 📌 Detect the image type using exif_imagetype() or mime_content_type()
     // @see https://www.php.net/manual/en/function.exif-imagetype.php

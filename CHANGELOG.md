@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-twenty-three check findings (#212, 2026-11-30)
+
+- **M1 - a tiny crafted picture can no longer take gigabytes of memory:** an animated WebP logo of under 100 bytes whose first frame said 10 x 10 while the picture inside said 16383 x 16383 made the server reserve about 3 GB while drawing its first frame (reachable from the public preview). The picture inside a frame must now name exactly the frame's size within the logo limits before it is opened (`qrPictureHeaderFits()`), and the drawing's own logo loader checks every raster file's header the same way before opening it (site logos, emoji and kept uploads, not only fresh uploads). Test: `tests/test_round23_review_fixes.php` builds the crafted files and opens them in a fresh PHP with the site's 128 MB limit (the old code's process grew to 3,411 MB).
+
 ### Fixed - Round-twenty-two check findings in the multi-copy upload (#210, 2026-11-30)
 
 - **M1 - symlinks are never uploaded:** the upload now stages only the files git knows about and stops if any is a symlink or other special file (one pointing at `auth_creds.php` would have published live credentials).
