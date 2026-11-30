@@ -852,6 +852,21 @@ foreach (installExtensionChecks(get_loaded_extensions()) as $extCheck) {
     ];
 }
 
+// 💡 #209: recommended extensions - shown, never blocking (a warning row)
+foreach (installRecommendedExtensionChecks(get_loaded_extensions()) as $extCheck) {
+    $extCurrentStatus = 'Loaded';
+    if (!$extCheck['ok']) {
+        $extCurrentStatus = 'Not loaded - ' . $extCheck['message'];
+    }
+    $prerequisites[] = [
+        'name' => 'PHP Extension (recommended): ' . $extCheck['name'],
+        'required' => 'Recommended (' . $extCheck['purpose'] . ')',
+        'current' => $extCurrentStatus,
+        'ok' => true,
+        'warning' => !$extCheck['ok'],
+    ];
+}
+
 // Storage folders PHP must be able to write to (#113 B7)
 $storageFolders = [
     '_uploads' => 'user-uploaded logos and files',
@@ -1099,7 +1114,10 @@ foreach ($prerequisites as $prereq) {
                                 <tr>
                                     <td class="prereq-icon">
                                         <?php
-                                        if ($prereq['ok']) {
+                                        if (isset($prereq['warning']) && $prereq['warning'] === true) {
+                                            // 💡 #209: recommended, not required - never stops the install.
+                                            echo '<span class="text-warning" aria-hidden="true">!</span> <span class="visually-hidden">Recommended, missing</span>';
+                                        } elseif ($prereq['ok']) {
                                             echo '<span class="text-success" aria-hidden="true">&#10004;</span> <span class="visually-hidden">Pass</span>';
                                         } else {
                                             echo '<span class="text-danger" aria-hidden="true">&#10008;</span> <span class="visually-hidden">Fail</span>';
@@ -1109,7 +1127,7 @@ foreach ($prerequisites as $prereq) {
                                     <td><?php echo htmlspecialchars($prereq['name'], ENT_QUOTES, 'UTF-8'); ?></td>
                                     <td><code><?php echo htmlspecialchars($prereq['required'], ENT_QUOTES, 'UTF-8'); ?></code></td>
                                     <td>
-                                        <code class="<?php if ($prereq['ok']) { echo 'text-success'; } else { echo 'text-danger'; } ?>">
+                                        <code class="<?php if (isset($prereq['warning']) && $prereq['warning'] === true) { echo 'text-warning-emphasis'; } elseif ($prereq['ok']) { echo 'text-success'; } else { echo 'text-danger'; } ?>">
                                             <?php echo htmlspecialchars($prereq['current'], ENT_QUOTES, 'UTF-8'); ?>
                                         </code>
                                     </td>

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Docs - docs/INSTALL.md gaps from the dynamic-QR review, and the installer's intl check (#209, 2026-11-30)
+
+- **Owner-only list** now names everything dynamic codes need from the owner: the Go2My.Link side, the Google Web Risk key, the abuse mailbox, the daily cron job, deciding held codes and editing the Pro plan's "coming soon" wording.
+- **No upgrade number that goes stale:** section 7c no longer says "`0018` at the time of writing"; it sends the owner to `migrate.php --status` (exit 0) or `/admin/upgrades/`.
+- **New 7d, the Go2My.Link side as a plain tick-list** (plan with API access, a never-deleted owner account, no link limit, all-time click counts, QRmy.Link as the verified default domain, certificate, the key and its permissions, its two CueRCode settings, its per-minute and daily numbers, and the look-up still asked of it, #276), and **new 7e, settling held codes** on `/admin/held-codes/`.
+- The wrong alpha guidance ("an alpha test database sets ...") is replaced by "do not switch codes on for alpha or beta yet" while #210 designs the test copies; 7b and 7 describe the paced, few-at-a-time comparison.
+- **The installer checks `intl`** as a recommended extension: a "!" warning row that never stops the install (without it a destination with a website name in another alphabet is refused).
+- Tests: new `tests/test_install_doc_209.php` (all 25 checks fail on 5ea7711).
+
 ### Fixed - Whole-feature review of dynamic QR: M1-M3 and the Lows (#209, 2026-11-30)
 
 - **M1 - Go2My.Link's newer refusals are recognised** (read from its branch `work/2026-11-27`): one person's link limit (any 403 with the field `destination_url`), a plan without API access (its #328, new reason `plan_no_api`), a paused key (its #344/#350, `key_paused`), its guard against wrong keys from one address (`too_many_bad_keys`), and two more 503s it sends before doing anything (its plan check could not be read; a create whose link-limit lock was busy), which now count as "nothing was made" instead of "may have been made".

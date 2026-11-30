@@ -11,6 +11,7 @@
  * without a web server or a database:
  *
  *   - installExtensionChecks()       - PHP extensions needed (decision 0012 list)
+ *   - installRecommendedExtensionChecks() - PHP extensions recommended, never blocking (intl, #209)
  *   - installCheckDatabaseVersion()  - MySQL 8.0.13+ / MariaDB 10.6+ (decision 0012)
  *   - installCheckWritableFolder()   - _uploads / _backups exist and PHP can write (B7)
  *   - installOpenDatabase()          - connect without ever throwing (Codex C1 finding 5)
@@ -72,6 +73,50 @@ function installExtensionChecks(array $loadedExtensions): array
             $message = 'The PHP "' . $name . '" extension is missing. It ' . $purpose
                 . '. In the DreamHost panel open Websites > Manage Websites > Manage for this domain'
                 . ' and check the PHP version and extensions, or ask DreamHost support to enable it.';
+        }
+        $rows[] = [
+            'name'    => $name,
+            'purpose' => $purpose,
+            'ok'      => $isLoaded,
+            'message' => $message,
+        ];
+    }
+
+    return $rows;
+}
+
+/**
+ * 🧩 PHP extensions CueRCode works without, but better with (#209), with
+ *    what each one is for and what happens without it, in plain words.
+ *
+ * @return array<string, string> Extension name => what it is for and what is lost without it.
+ */
+function installRecommendedExtensions(): array
+{
+    return [
+        'intl' => 'reads website names written in other alphabets (such as bücher.de) in dynamic-code destinations; without it such a destination is refused with a plain message, and everything else works',
+    ];
+}
+
+/**
+ * 💡 Check each recommended extension. A missing one never stops the
+ *    install: the row is a warning, not a failure (#209).
+ *
+ * @param array<int, string> $loadedExtensions Names from get_loaded_extensions().
+ *
+ * @return array<int, array{name: string, purpose: string, ok: bool, message: string}>
+ */
+function installRecommendedExtensionChecks(array $loadedExtensions): array
+{
+    $loaded = array_map('strtolower', $loadedExtensions);
+    $rows   = [];
+
+    foreach (installRecommendedExtensions() as $name => $purpose) {
+        $isLoaded = in_array($name, $loaded, true);
+        $message  = 'Loaded.';
+        if (!$isLoaded) {
+            $message = 'Recommended, not required: the PHP "' . $name . '" extension is not loaded. It ' . $purpose
+                . '. In the DreamHost panel open Websites > Manage Websites > Manage for this domain and check the PHP extensions, or ask DreamHost support to enable it.';
         }
         $rows[] = [
             'name'    => $name,
