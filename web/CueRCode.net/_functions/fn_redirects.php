@@ -1144,7 +1144,10 @@ function dynamicQrSameAddress(string $urlA, string $urlB): bool
  *        so "[2606:4700:0:0:0:0:0:1111]" is "[2606:4700::1111]";
  *      - %XX codes in the path decoded completely (also %2F and codes of
  *        codes such as %252F), as Google decodes an address before it
- *        matches it, then written again in one fixed way.
+ *        matches it, then written again in one fixed way. ⚖️ Accepted
+ *        trade-off (#203 round-eighteen check, Low 3; DEV_NOTES.md): a site
+ *        that serves different pages at "group%2Fproj" and "group/proj"
+ *        has them treated as one page here.
  *    The query (after "?") is kept as in the canonical form (decision
  *    0063), and so are the scheme and the port. Something that cannot be
  *    read as an address is compared exactly as it is.
