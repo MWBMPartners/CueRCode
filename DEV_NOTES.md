@@ -184,6 +184,18 @@ Since Dreamhost shared hosting has no CLI/Composer access:
 
 ## ⚠️ Known Caveats & Intentional Patterns
 
+### Versioned asset addresses and the inline "scripts run" mark (#206 M1, 2026-11-30)
+
+- Name every local script, stylesheet and icon through `cuercodeAssetUrl()` (`_functions/fn_assets.php`); `$pageJS` and `$pageCSS` are versioned by the header and footer. A literal `src="/assets/..."` in a PHP page fails `tests/test_asset_versions.php`. The picture grids on the generator (site logos, emoji) are deliberately left unversioned: they are data, one file per choice, and an old copy cannot break a page.
+- The local fallback copies of jQuery, Bootstrap and Font Awesome are named with the library version in the JavaScript (`?v=3.7.1` ...); bump it with the CDN address (the test checks they agree).
+- The "scripts run" mark is the one inline script in the shared header (`CUERCODE_SCRIPT_MARK_JS`). The admin policy names its SHA-256 fingerprint in TWO places, `public_html/admin/.htaccess` (written out) and `adminSendSecurityHeaders()` (computed); change the text and update the .htaccess line. Never add a fingerprint to the SITE policy: browsers then ignore its 'unsafe-inline'.
+- The offline worker precaches only `offline.html`; versioned files are kept on first use and a new version replaces the old copy.
+
+### Large logo pictures (#205, decision 0068, 2026-11-30)
+
+- The browser shrinker (`assets/js/cuercode-logo-shrink.js`) must not use `blob:` addresses: the site policy's `img-src` allows only 'self', `data:` and https, and Chrome refused the pictures (found in headless Chrome). It uses `createImageBitmap()`, else a data address.
+- `logo_max_side_px` has no seeded row (like the link limits): `qrLogoMaxSide()` uses 2000 until a Global Admin saves a value. Profile pictures pass the older 4096 limit to `saveBase64LogoToTemp()` on purpose.
+
 ### Zero-Deprecation DoD Bar (cycle 10)
 
 PHP 8.4/8.5 zero-deprecation is a hard Definition-of-Done gate. As of cycle 10, zero `E_DEPRECATED` or `E_STRICT` notices are emitted by any file under `web/CueRCode.net/`. Any future change must preserve this bar — run `php -l` and verify no deprecation output before committing. (PHP 8.6 is reported but not yet a hard gate; see "PHP 8.6 readiness and version guards" below and decision 0002.)
