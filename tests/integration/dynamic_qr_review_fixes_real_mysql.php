@@ -1173,6 +1173,32 @@ if (function_exists('dynamicQrStuckTakedownAlert')) {
 }
 fxPaceReset();
 
+// 🚨 G6 (L2). A suspended code still "pending" (its create answer was lost) is
+//    settled by the tidy step at takedown priority: with no calls left this
+//    minute for the scheduled jobs, it still reaches the neutral page.
+//    (Made on Go2My.Link, then put back to "pending" as a lost answer leaves it.)
+fxFakeModes([]);
+$fxLostMade = createDynamicRedirectForOwner(fxUser('r23pending'), 'https://example.com/r23-lost-then-harmful', fxOptions());
+$fxLostCode = (int) $fxLostMade['row']['redirectID'];
+dynamicQrSuspend($fxLostCode, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: harmful while still pending', fxOptions(['notify' => false, 'applyNow' => false]));
+fxExec("UPDATE `tblQRRedirects` SET `syncState` = 'pending', `updatedAt` = NOW() - INTERVAL 20 MINUTE WHERE `redirectID` = ?", 'i', [$fxLostCode]);
+fxPaceReset();
+fxFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
+// 6 calls a minute, 5 kept for takedowns, 1 for members: none for the jobs.
+$fxNoJobs = ['perMinute' => 6, 'priorityReserve' => 5, 'memberReserve' => 1];
+dynamicQrTidyPendingRows(fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxNoJobs]]));
+fxCheck(fxCode($fxLostCode)['syncState'] !== 'pending', 'G6 (L2): with no calls left for the jobs this minute, the tidy step still settles a suspended pending code (state ' . fxCode($fxLostCode)['syncState'] . ', ' . (string) fxCode($fxLostCode)['lastSyncError'] . '; seen ' . implode(', ', fxFakeSeen()) . ')');
+fxPaceReset();
+fxFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
+dynamicQrApplyPendingSuspensions(fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxNoJobs]]));
+$fxLostRow  = fxCode($fxLostCode);
+$fxLostLink = ['destination' => ''];
+if (isset($GLOBALS['fxFake']['links'][strtolower((string) $fxLostRow['shortCode'])])) {
+    $fxLostLink = $GLOBALS['fxFake']['links'][strtolower((string) $fxLostRow['shortCode'])];
+}
+fxCheck($fxLostRow['suspensionAppliedAt'] !== null && str_contains((string) $fxLostLink['destination'], '/unavailable/'), 'G6 (L2): ...and the next takedown step points it at the neutral page and confirms it');
+fxPaceReset();
+
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up
 // ==============================================================================

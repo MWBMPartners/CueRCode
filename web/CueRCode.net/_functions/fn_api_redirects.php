@@ -2982,8 +2982,9 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
 
     try {
         $stmt = dbQuery(
+            // 🚨 #212 round 23 L2: suspended codes first (their settling is a takedown).
             'SELECT ' . CUERCODE_DYNAMIC_ROW_COLUMNS . " FROM `tblQRRedirects` WHERE `syncState` = 'pending' "
-            . 'AND `updatedAt` <= DATE_SUB(NOW(), INTERVAL ? MINUTE) ORDER BY `redirectID` LIMIT ?',
+            . 'AND `updatedAt` <= DATE_SUB(NOW(), INTERVAL ? MINUTE) ORDER BY `suspendedAt` IS NULL, `redirectID` LIMIT ?',
             'ii',
             [$staleMinutes, $batch]
         );
@@ -3026,10 +3027,20 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
         return $summary;
     }
 
+    $tidyGo2Options = $go2Options;
     foreach ($rows as $row) {
         $summary['looked']++;
         $redirectId = (int) $row['redirectID'];
         $shortCode  = (string) $row['shortCode'];
+
+        // 🚨 #212 round 23 L2: settling a SUSPENDED code points its link at
+        //    the neutral page - it is a takedown, so its calls use the share
+        //    of each minute kept for takedowns ("priority"), as the takedown
+        //    step's do. Every other code uses the scheduled jobs' share.
+        $go2Options = $tidyGo2Options;
+        if ($row['suspendedAt'] !== null) {
+            $go2Options['paceKind'] = 'priority';
+        }
 
         $lookup = go2mylinkLookupLink($shortCode, $go2Options);
         $action = dynamicQrTidyActionFor($lookup);
