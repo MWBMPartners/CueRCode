@@ -485,6 +485,12 @@ function getGraphAccessToken(): ?string
         return null;
     }
 
+    // ❓ Decision 0085: a copy that cannot tell which copy it is asks
+    //    Microsoft for nothing (it sends no email either: emailCopyRefusal()).
+    if (siteCopyOutsideCallRefusal('Microsoft') !== '') {
+        return null;
+    }
+
     // 📥 Fetch the three required app-registration credentials.
     $tenantID     = trim((string) getConfig('graph_tenant_id', ''));
     $clientID     = trim((string) getConfig('graph_client_id', ''));

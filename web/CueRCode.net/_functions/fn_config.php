@@ -272,7 +272,9 @@ function configStoredValueState(string $key): string
 
     // 🧪 #210 P3: on a test copy, the copy's own row (or "missing" for an
     //    'own' setting it has not set). Only the stored text's length matters.
-    if (siteCopyIsTest(siteCopyValuesCopy())) {
+    //    Decision 0085: a copy that cannot tell which copy it is has no 'own'
+    //    setting at all, so it answers "missing" for those too.
+    if (siteCopyValuesCopy() !== 'live') {
         $effective = siteCopySettingEffective($key, $row);
         if ($effective['source'] !== 'live') {
             if ($effective['row'] === null) {

@@ -36,6 +36,12 @@
  *   J. The REAL /admin/settings/ page as alpha (child process, CUERCODE_DEV_SITE_COPY=alpha):
  *      "this copy / live" lines, the "Use live value" button, the list of
  *      unset 'own' settings, read-only shared settings; the button works.
+ *   K-N. Round twenty-five and #210 part 2 (email only from live, stricter
+ *      limits, live's key counts with live, unset own settings are off).
+ *   O. Decision 0085: a copy that cannot tell which copy it is uses none of
+ *      live's own settings (email, keys, addresses, payment mode), asks no
+ *      outside service, refuses sign-in plainly, saves nothing, and shows a
+ *      signed-in Global Admin one red warning; live is unaffected.
  *
  * Exit codes: 0 every scenario passed | 1 a scenario failed | 2 refused.
  * ⚠️ SAFETY: it creates and DROPS a whole database and refuses to run unless
@@ -748,6 +754,48 @@ $svLiveG2 = svLive($svServer, 'go2mylink_api_base_url');
 svCheck('N', svAs('live', 'api_cors_allowed_origins', '*') === $svLiveCorsExpected && $svLiveG2 !== null && svAs('live', 'go2mylink_api_base_url', 'X') === (string) $svLiveG2['settingValue'], 'live reads its rows exactly as before');
 svCheck('N', svAs('live', 'no_such_setting_' . bin2hex(random_bytes(3)), 'DEFAULT') === 'DEFAULT', 'live still gets the caller\'s default for a setting it has no row for');
 svCheck('N', str_starts_with(buildAccountActionUrl('verify-email', 'tok'), rtrim((string) svLive($svServer, 'site_url')['settingValue'], '/') . '/verify-email'), 'live\'s emailed links as before');
+
+// ==============================================================================
+// O. Decision 0085: a copy that cannot tell which copy it is
+// ==============================================================================
+echo PHP_EOL . 'O. Decision 0085: an unsure copy uses no own setting and calls nothing' . PHP_EOL;
+siteCopyValuesPretend('live');
+clearConfigCache();
+$svLiveEmailWas = svLive($svServer, 'email_enabled');
+svCheck('O', adminSaveSetting(['key' => 'email_enabled'], '1', $svAdmin)['outcome'] === 'saved' && svAs('live', 'email_enabled') === true, 'live switches its email on');
+svCheck('O', svAs('unknown', 'email_enabled', true) === false, 'an unknown copy: email is off whatever live says or a caller defaults to');
+svCheck('O', svAs('unknown', 'go2mylink_api_key', 'X') === '' && svAs('live', 'go2mylink_api_key') === $svLiveKey, 'an unknown copy: live\'s Go2My.Link key is not used (live still reads it)');
+svCheck('O', svAs('unknown', 'site_url', 'https://cuercode.net') === '' && svAs('unknown', 'paypal_mode', 'live') === '', 'an unknown copy: no website address and no payment mode (never live\'s)');
+svCheck('O', svAs('unknown', 'email_from_name') === svAs('live', 'email_from_name'), 'an unknown copy: a following setting shows live\'s value');
+siteCopyValuesPretend('unknown');
+clearConfigCache();
+svCheck('O', configStoredValueState('go2mylink_api_key') === 'missing', 'an unknown copy: live\'s stored key counts as "not entered" there');
+$svUnknownGo2 = go2mylinkReadSettings(null, null, 'unknown');
+svCheck('O', $svUnknownGo2['problem'] === 'copy_unknown' && $svUnknownGo2['apiKey'] === '', 'an unknown copy: Go2My.Link is refused for the real reason, with no key in hand');
+svCheck('O', getGraphAccessToken() === null, 'an unknown copy: no Microsoft token is asked for');
+$svHcCalls = 0;
+$svHcUnknown = humanCheckVerifyRequest(['cf-turnstile-response' => 'tok'], [
+    'purpose' => 'login',
+    'transport' => static function (string $url, array $fields, int $timeout) use (&$svHcCalls): array {
+        $svHcCalls++;
+        return ['ok' => true, 'status' => 200, 'body' => '{"success":true}', 'error' => ''];
+    },
+]);
+svCheck('O', $svHcUnknown['ok'] === false && $svHcUnknown['reason'] === 'copy_unknown' && $svHcCalls === 0, 'an unknown copy: sign-in is refused plainly and no human-check provider is asked');
+siteCopyValuesPretend('unknown');
+clearConfigCache();
+svCheck('O', setConfig('email_from_name', 'From unknown') === false && svAs('live', 'email_from_name') !== 'From unknown', 'an unknown copy saves nothing');
+$svUnknownPage = svRenderPage($svDbName, 'unknown', $svBase);
+svCheck('O', $svUnknownPage['exit'] === 0 && str_contains($svUnknownPage['html'], 'id="site-copy-unknown-banner"') && str_contains($svUnknownPage['html'], 'takes no payments') && substr_count($svUnknownPage['html'], 'cannot tell which copy it is (live, alpha, beta or rc)') === 1, 'the real settings page on an unknown copy shows a Global Admin the red warning, once');
+$svLiveBanner = svRenderPage($svDbName, 'live', $svBase);
+svCheck('O', $svLiveBanner['exit'] === 0 && !str_contains($svLiveBanner['html'], 'site-copy-unknown-banner'), 'the live page has no such warning');
+siteCopyValuesPretend('live');
+clearConfigCache();
+$svEmailRestore = '0';
+if ($svLiveEmailWas !== null) {
+    $svEmailRestore = (string) $svLiveEmailWas['settingValue'];
+}
+adminSaveSetting(['key' => 'email_enabled'], $svEmailRestore, $svAdmin);
 
 // ==============================================================================
 // 🏁 Clean up and report

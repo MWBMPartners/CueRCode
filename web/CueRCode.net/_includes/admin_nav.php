@@ -87,6 +87,12 @@ $adminNavCopyNotice = '';
 if (function_exists('siteCopySaveRefusal')) {
     $adminNavCopyNotice = siteCopySaveRefusal();
 }
+// ❓ Decision 0085: the page header already shows a Global Admin the red
+//    "cannot tell which copy it is" banner (_includes/header.php), which
+//    says saving is off too, so it is not repeated here.
+if (isset($headerCopyUnknownNotice) && $headerCopyUnknownNotice !== '') {
+    $adminNavCopyNotice = '';
+}
 // 🧪 #210 P3: a test copy that cannot read its own settings shows live's
 //    (never live's keys or switches) and saves nothing: a red banner
 //    (Go2My.Link D-071). Otherwise a test copy's notice is only a warning:

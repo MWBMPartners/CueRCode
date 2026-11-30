@@ -66,7 +66,8 @@ assertEquals('activity_visitor_details_cleared_to', CUERCODE_VISITOR_DETAILS_MAR
 $svcLive = ['settingValue' => 'https://cuercode.net', 'settingType' => 'url', 'isSensitive' => 0, 'isEditable' => 1, 'updatedAt' => '2026-11-01 00:00:00'];
 $svcOwn  = ['site_url' => ['valueText' => 'https://alpha.cuercode.net', 'valueType' => 'string', 'isEncrypted' => 0, 'updatedAt' => '2026-11-30 00:00:00']];
 assertEquals(['source' => 'live', 'group' => 'own', 'row' => $svcLive], siteCopySettingResolve('site_url', $svcLive, 'live', $svcOwn), 'live uses the live row, even with test values around');
-assertEquals('live', siteCopySettingResolve('site_url', $svcLive, 'unknown', $svcOwn)['source'], 'an unknown copy shows live values');
+assertEquals(['source' => 'unset', 'group' => 'own', 'row' => null], siteCopySettingResolve('site_url', $svcLive, 'unknown', $svcOwn), 'decision 0085: an unknown copy uses none of live\'s own settings (nor any test copy\'s)');
+assertEquals('live', siteCopySettingResolve('email_from_name', ['settingValue' => 'CueRCode'], 'unknown', [])['source'], 'decision 0085: an unknown copy still shows live\'s following values');
 $svcResolved = siteCopySettingResolve('site_url', $svcLive, 'alpha', $svcOwn);
 assertEquals('copy', $svcResolved['source'], 'alpha uses its own value when it has one');
 assertEquals('https://alpha.cuercode.net', $svcResolved['row']['settingValue'], '... the value itself');

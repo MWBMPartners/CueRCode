@@ -35,8 +35,16 @@
  *
  * 🔒 THE LIVE COPY NEVER READS tblSiteCopyValues. Every function here answers
  *    straight away for live (and for a copy that cannot tell which copy it
- *    is, which shows live values and saves nothing - #210 P1), so the live
- *    site behaves exactly as before, with or without upgrade 0040.
+ *    is), so the live site behaves exactly as before, with or without
+ *    upgrade 0040.
+ *
+ * ❓ A COPY THAT CANNOT TELL WHICH COPY IT IS ('unknown', decision 0085)
+ *    shows live's 'follow', 'shared' and 'stricter' values, but uses NONE of
+ *    the 'own' group: its addresses, keys, payment mode and on/off switches
+ *    are all off, exactly as on a test copy that has not set them. So it
+ *    sends no email, takes no payments and calls no outside service (and
+ *    siteCopyOutsideCallRefusal() refuses every such call as well). It saves
+ *    nothing and runs no timed jobs (#210 P1).
  *
  * 🧱 When the table is missing (upgrade 0040 not applied) or cannot be read,
  *    a test site shows live's values for the 'follow' and 'shared' settings,
@@ -330,7 +338,8 @@ function siteCopyAuditKey(string $key, ?string $copy = null): string
 
 /**
  * 🔌 #210 part 2: does this copy use "off" for this setting instead of the
- *    caller's default? True on a test copy for an 'own' setting. A code
+ *    caller's default? True on a test copy, and on a copy that cannot tell
+ *    which copy it is (decision 0085), for an 'own' setting. A code
  *    default is live's (the production Go2My.Link address, the live short
  *    domain, the live website address, CORS "*" ...), and an 'own' setting is
  *    never borrowed from live, so on a test copy an own setting it has not
@@ -346,14 +355,17 @@ function siteCopySettingDefaultIsOff(string $key, ?string $copy = null): bool
         $copy = siteCopyValuesCopy();
     }
 
-    return siteCopyIsTest($copy) && siteCopySettingGroup($key) === 'own';
+    // ❓ Decision 0085: a copy that cannot tell which copy it is uses no
+    //    own setting either (only the live copy uses live's own settings).
+    return $copy !== 'live' && siteCopySettingGroup($key) === 'own';
 }
 
 /**
  * 🔌 #210 part 2: a live address the code falls back to when a setting is
- *    empty: the address itself on live (and on a copy that cannot tell which
- *    copy it is, which shows live's values), '' on a test copy - so no code
- *    default ever points a test copy at the production site or service.
+ *    empty: the address itself on live only; '' on a test copy and on a
+ *    copy that cannot tell which copy it is (decision 0085: it uses none of
+ *    live's own addresses) - so no code default ever points anything but the
+ *    live copy at the production site or service.
  *
  * @param string      $liveDefault The address live falls back to
  * @param string|null $copy        null = this copy
@@ -365,11 +377,40 @@ function siteCopyLiveFallback(string $liveDefault, ?string $copy = null): string
         $copy = siteCopyValuesCopy();
     }
 
-    if (siteCopyIsTest($copy)) {
+    if ($copy !== 'live') {
         return '';
     }
 
     return $liveDefault;
+}
+
+/**
+ * 🌐 Decision 0085: may this copy call an outside service (Go2My.Link,
+ *    Google, a human-check provider, a sign-in provider, PayPal, Microsoft)?
+ *    '' = yes; otherwise one plain sentence for the logs and admin screens.
+ *
+ *    Only a copy that cannot tell which copy it is is refused: it calls
+ *    nothing until its marker is fixed. (Its 'own' settings - every key and
+ *    address - are already off, see siteCopySettingDefaultIsOff(); this is
+ *    the second lock, checked by every function that opens a connection.
+ *    tests/test_site_copy_unknown.php fails when a function in _functions/
+ *    opens one without asking here, so a future payment call cannot forget.)
+ *
+ * @param string      $service The service, as people say it ("Go2My.Link", "Microsoft"...)
+ * @param string|null $copy    null = this copy
+ * @return string
+ */
+function siteCopyOutsideCallRefusal(string $service, ?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+
+    if (siteCopyIsKnown($copy)) {
+        return '';
+    }
+
+    return 'Nothing was sent to ' . $service . ', because ' . siteCopyUnknownAdvice();
 }
 
 // ==============================================================================
@@ -577,7 +618,10 @@ function siteCopyValuesBanner(): string
  * 🧠 The row a copy uses for one setting. PURE: the live row and this copy's
  *    rows are handed in.
  *
- *   live and unknown copies → the live row ('live');
+ *   live                    → the live row ('live');
+ *   unknown copy, 'own'     → nothing ('unset': decision 0085, none of
+ *                             live's addresses, keys or switches);
+ *   unknown copy, any other → the live row ('live');
  *   'shared'                → the live row ('live');
  *   payment mode            → practice money ('forced');
  *   this copy has a value   → its value ('copy'): encrypted when it says so;
@@ -594,6 +638,11 @@ function siteCopyValuesBanner(): string
 function siteCopySettingResolve(string $key, ?array $liveRow, string $copy, array $copyRows): array
 {
     $group = siteCopySettingGroup($key);
+
+    // ❓ Decision 0085: an unknown copy uses no 'own' setting (never live's).
+    if ($copy !== 'live' && !siteCopyIsTest($copy) && $group === 'own') {
+        return ['source' => 'unset', 'group' => $group, 'row' => null];
+    }
 
     if (!siteCopyIsTest($copy) || $group === 'shared') {
         return ['source' => 'live', 'group' => $group, 'row' => $liveRow];
@@ -668,8 +717,9 @@ function siteCopySettingResolve(string $key, ?array $liveRow, string $copy, arra
 
 /**
  * 🔁 siteCopySettingResolve() for the copy this request runs as, with its
- *    rows read once per request. On live and unknown copies it returns the
- *    live row at once, without reading anything.
+ *    rows read once per request. On live it returns the live row at once;
+ *    an unknown copy reads nothing either (its 'own' settings are unset,
+ *    decision 0085).
  *
  * @param string                    $key
  * @param array<string, mixed>|null $liveRow
@@ -678,8 +728,11 @@ function siteCopySettingResolve(string $key, ?array $liveRow, string $copy, arra
 function siteCopySettingEffective(string $key, ?array $liveRow): array
 {
     $copy = siteCopyValuesCopy();
-    if (!siteCopyIsTest($copy)) {
+    if ($copy === 'live') {
         return ['source' => 'live', 'group' => siteCopySettingGroup($key), 'row' => $liveRow];
+    }
+    if (!siteCopyIsTest($copy)) {
+        return siteCopySettingResolve($key, $liveRow, $copy, []);
     }
 
     return siteCopySettingResolve($key, $liveRow, $copy, siteCopyValuesLoad()['rows']);

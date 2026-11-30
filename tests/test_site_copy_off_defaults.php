@@ -37,7 +37,8 @@ foreach (['go2mylink_api_base_url', 'go2mylink_api_key', 'dynamic_redirect_base_
     assertFalse(siteCopySettingDefaultIsOff($offKey, 'live'), 'on live ' . $offKey . ' keeps its code default, as before');
 }
 assertFalse(siteCopySettingDefaultIsOff('email_from_name', 'beta'), 'a following setting still follows live on a test copy');
-assertFalse(siteCopySettingDefaultIsOff('go2mylink_api_base_url', 'unknown'), 'an unknown copy shows live\'s values (its rules are with the owner)');
+assertTrue(siteCopySettingDefaultIsOff('go2mylink_api_base_url', 'unknown'), 'decision 0085: an unknown copy uses no own setting (never live\'s address)');
+assertFalse(siteCopySettingDefaultIsOff('email_from_name', 'unknown'), 'decision 0085: an unknown copy still follows live for a following setting');
 
 // 🔌 (What "off" is for each type - configOffValue() - is checked with the
 //    real getConfig() in section N of site_copy_values_real_mysql.php: loading
@@ -45,7 +46,7 @@ assertFalse(siteCopySettingDefaultIsOff('go2mylink_api_base_url', 'unknown'), 'a
 
 // 🔌 A live address code falls back to
 assertEquals('https://cuercode.net', siteCopyLiveFallback('https://cuercode.net', 'live'), 'live falls back to its address as before');
-assertEquals('https://cuercode.net', siteCopyLiveFallback('https://cuercode.net', 'unknown'), 'an unknown copy (live values) as before');
+assertEquals('', siteCopyLiveFallback('https://cuercode.net', 'unknown'), 'decision 0085: an unknown copy never falls back to a live address');
 foreach (['alpha', 'beta', 'rc'] as $offCopy) {
     assertEquals('', siteCopyLiveFallback('https://cuercode.net', $offCopy), $offCopy . ' never falls back to a live address');
 }

@@ -658,7 +658,34 @@ function humanCheckIsOn(#[\SensitiveParameter] ?array $settings = null): bool
         $settings = humanCheckReadSettings();
     }
 
+    // ❓ Decision 0085: on a copy that cannot tell which copy it is, the
+    //    check counts as on (and cannot be done) unless switched off.
+    if (humanCheckCopyUnknownRefuses((string) $settings['choice'])) {
+        return true;
+    }
+
     return humanCheckPlan($settings)['state'] !== 'off';
+}
+
+/**
+ * ❓ Decision 0085: does this copy refuse the protected forms because it
+ *    cannot tell which copy it is? True on such a copy unless the human
+ *    check is switched off ('none', the same setting on every copy). Its
+ *    provider keys are 'own' settings it does not use, and it calls no
+ *    outside service, so without this the check would simply be "off" and
+ *    every form would go through unchecked.
+ *
+ * @param string      $choice The bot_protection_provider setting
+ * @param string|null $copy   null = this copy
+ * @return bool
+ */
+function humanCheckCopyUnknownRefuses(string $choice, ?string $copy = null): bool
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+
+    return !siteCopyIsKnown($copy) && strtolower(trim($choice)) !== 'none';
 }
 
 // ==============================================================================
@@ -941,7 +968,7 @@ function humanCheckProbeOutcome(array $reply): string
 /**
  * 📦 The result every caller gets, with its plain message. PURE.
  *
- * @param string $reason   off | passed | outage_signin | missing_token | failed | wrong_host | expired_or_reused | unavailable | misconfigured | rate_limited | store_unavailable
+ * @param string $reason   off | passed | outage_signin | missing_token | failed | wrong_host | expired_or_reused | unavailable | misconfigured | rate_limited | store_unavailable | copy_unknown
  * @param string $provider The provider key ('' when off)
  * @return array{ok: bool, reason: string, provider: string, message: string, httpCode: int, errorCode: string}
  */
@@ -984,6 +1011,17 @@ function humanCheckResult(string $reason, string $provider): array
             'message'   => 'Too many tries from your connection in the last hour. Please wait a while and try again.',
             'httpCode'  => 429,
             'errorCode' => 'RATE_LIMIT_EXCEEDED',
+        ]);
+    }
+
+    if ($reason === 'copy_unknown') {
+        // ❓ Decision 0085: this copy of the site cannot tell which copy it
+        //    is, so it calls no human-check provider. The form is refused, in
+        //    words a visitor can act on (the cause is for the admins).
+        return array_merge($result, [
+            'message'   => 'Signing in, creating an account and the other forms that need the human check are paused on this site just now, because of a set-up problem on our side. Nothing you typed was used. Please try again later.',
+            'httpCode'  => 503,
+            'errorCode' => 'HUMAN_CHECK_UNAVAILABLE',
         ]);
     }
 
@@ -1039,6 +1077,13 @@ function humanCheckCurlFaultIsOurs(int $errno): bool
  */
 function humanCheckHttpPost(string $url, #[\SensitiveParameter] array $fields, int $timeout): array
 {
+    // ❓ Decision 0085: a copy that cannot tell which copy it is calls no
+    //    provider. Reported as a fault on OUR side, so it is refused and can
+    //    never count as "the provider is down" (decision 0037's let-through).
+    if (siteCopyOutsideCallRefusal('the human-check provider') !== '') {
+        return ['ok' => false, 'status' => 0, 'body' => '', 'error' => 'refused: this copy of the site cannot tell which copy it is (decision 0085)', 'fault' => 'ours'];
+    }
+
     if (!function_exists('curl_init')) {
         return ['ok' => false, 'status' => 0, 'body' => '', 'error' => 'the curl extension is not installed', 'fault' => 'ours'];
     }
@@ -1173,6 +1218,16 @@ function humanCheckVerifyRequest(#[\SensitiveParameter] array $input, array $opt
 
     $settings = humanCheckReadSettings($configGetter, $storedState);
     $plan     = humanCheckPlan($settings);
+
+    // ❓ Decision 0085: a copy that cannot tell which copy it is has none of
+    //    the providers' keys and calls none of them, so the check cannot be
+    //    done. Refused (never "off"), unless the check is deliberately
+    //    switched off for every copy ('none').
+    if (humanCheckCopyUnknownRefuses((string) $settings['choice'])) {
+        $deps = humanCheckDependencies($settings, $options);
+        humanCheckLogBounded($deps, 'log:copy_unknown', 'error', 'Human check: the protected forms are refused, because this copy of the site cannot tell which copy it is (decision 0085)', siteCopyUnknownAdvice());
+        return humanCheckResult('copy_unknown', '');
+    }
 
     if ($plan['state'] === 'off') {
         return humanCheckResult('off', '');
@@ -1980,13 +2035,22 @@ function humanCheckLogBounded(array $deps, string $key, string $severity, string
 // ==============================================================================
 
 /**
- * ✉️ Did the visitor press the "confirm by email instead" button (0038)? PURE.
+ * ✉️ Did the visitor press the "confirm by email instead" button (0038)?
+ *    (Pure apart from asking which copy this is, decision 0085.)
  *
  * @param array<string, mixed> $post $_POST
  * @return bool
  */
 function humanCheckEmailRouteChosen(array $post): bool
 {
+    // ❓ Decision 0085: a copy that cannot tell which copy it is sends no
+    //    email, so the email route would only promise a link that never
+    //    comes. The form goes to humanCheckVerifyRequest() instead, which
+    //    refuses it plainly ('copy_unknown').
+    if (!siteCopyIsKnown(siteCopyValuesCopy())) {
+        return false;
+    }
+
     return isset($post[CUERCODE_HUMAN_CHECK_EMAIL_ROUTE_FIELD]) && $post[CUERCODE_HUMAN_CHECK_EMAIL_ROUTE_FIELD] === '1';
 }
 

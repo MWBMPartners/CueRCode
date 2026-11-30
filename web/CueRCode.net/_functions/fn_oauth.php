@@ -101,6 +101,12 @@ if (basename($scriptFilename) === basename(__FILE__)) {
 //    so "Download my data" can tell a complete download from a partial one.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
 
+// ❓ Decision 0085: siteCopyOutsideCallRefusal() - a copy of the site that
+//    cannot tell which copy it is calls no sign-in provider (and, through
+//    fn_human_check.php and fn_go2mylink.php, which load this file, no other
+//    outside service). Pure on loading.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+
 // ==============================================================================
 // 🔧 Constants
 // ==============================================================================
@@ -592,6 +598,13 @@ function ssoProviderIsUsable(string $provider): bool
         return false;
     }
 
+    // ❓ Decision 0085: a copy that cannot tell which copy it is offers no
+    //    sign-in provider (its client ids are 'own' settings it does not
+    //    use, and it calls no outside service): no buttons are shown.
+    if (siteCopyOutsideCallRefusal(ssoProviderDisplayName($provider)) !== '') {
+        return false;
+    }
+
     $config = ssoProviderConfig($provider);
 
     if (!$config['valid'] || !$config['enabled']) {
@@ -678,6 +691,11 @@ function oauthApplyCurlSafety(\CurlHandle $curlHandle): bool
  */
 function oauthHttpGetJson(string $url): ?array
 {
+    // ❓ Decision 0085: nothing is fetched on a copy that cannot tell which copy it is.
+    if (siteCopyOutsideCallRefusal('the sign-in provider') !== '') {
+        return null;
+    }
+
     $curlHandle = curl_init();
 
     if ($curlHandle === false) {
@@ -873,6 +891,11 @@ function oauthExchangeCodeForTokens(
         'code_verifier' => $codeVerifier,
     ]);
 
+    // ❓ Decision 0085: nothing is sent on a copy that cannot tell which copy it is.
+    if (siteCopyOutsideCallRefusal('the sign-in provider') !== '') {
+        return null;
+    }
+
     $curlHandle = curl_init();
 
     if ($curlHandle === false) {
@@ -949,6 +972,11 @@ function oauthExchangeCodeForTokens(
  */
 function oauthFetchUserInfo(string $userinfoEndpoint, string $accessToken): ?array
 {
+    // ❓ Decision 0085: nothing is fetched on a copy that cannot tell which copy it is.
+    if (siteCopyOutsideCallRefusal('the sign-in provider') !== '') {
+        return null;
+    }
+
     $curlHandle = curl_init();
 
     if ($curlHandle === false) {

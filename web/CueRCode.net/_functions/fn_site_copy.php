@@ -14,8 +14,12 @@
  *
  *   'live', 'alpha', 'beta', 'rc'  - a copy that knows what it is;
  *   'unknown'                      - it cannot tell, so it acts as safely as
- *                                    it can: it shows the live values, runs
- *                                    no timed jobs and saves no settings.
+ *                                    it can (decision 0085): it shows pages
+ *                                    with live's values, but uses none of
+ *                                    live's own addresses, keys or switches,
+ *                                    sends no email, takes no payments,
+ *                                    calls no outside service, runs no
+ *                                    timed jobs and saves no settings.
  *
  * 🧭 HOW THE ANSWER IS WORKED OUT (in this order):
  *   1. The copy's folder name. Each copy is uploaded into a folder named after
@@ -391,12 +395,17 @@ function siteCopySaveRefusal(?string $copy = null): string
 /**
  * 📣 What to do when a copy cannot tell which copy it is, in plain words. It
  *    names CUERCODE_SITE_COPY=live because cron emails and older notes use it.
+ *    It is shown in red on every admin page (and to a signed-in Global Admin
+ *    at the top of every page, _includes/header.php), in cron emails and in
+ *    the logs.
  *
  * @return string
  */
 function siteCopyUnknownAdvice(): string
 {
-    return 'this copy of the site cannot tell which copy it is (live, alpha, beta or rc), so it saves no settings and runs no timed jobs. '
+    return 'this copy of the site cannot tell which copy it is (live, alpha, beta or rc), so it saves no settings, runs no timed jobs, sends no email, '
+        . 'takes no payments and calls no outside service (Go2My.Link, Google, the human check, sign-in providers, PayPal, Microsoft), '
+        . 'and the forms that need the human check (signing in, signing up, password reset, abuse reports) are refused unless the human check is switched off (decision 0085). '
         . 'Its folder on the server must be named live, alpha, beta or rc (or hold a .cuercode-copy file naming the copy). '
         . 'A cron line starting CUERCODE_SITE_COPY=live (or alpha, beta, rc), and a define(\'CUERCODE_SITE_COPY\', ...) line in the copy\'s '
         . 'credentials file (_auth_keys/auth_creds.php), must each name that same copy, or be left out. See docs/INSTALL.md, section 1.';

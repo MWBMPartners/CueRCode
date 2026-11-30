@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - A copy that cannot tell which copy it is sends and takes nothing (#210, decision 0085, 2026-11-30)
+
+- **No outside service, no payments, no email:** a copy of the site whose folder name or `.cuercode-copy` marker is missing or wrong still shows its pages, but now uses none of the settings each copy must have of its own (addresses, keys for outside services, payment mode, the email and dynamic-code switches, saved tokens) - not even live's - and every function that opens a connection to Go2My.Link, Google, a human-check provider, a sign-in provider or Microsoft refuses first (`siteCopyOutsideCallRefusal()`). A new check fails if any function in `_functions/` opens a connection without asking, so a future PayPal call cannot forget. Before, such a copy used live's keys and addresses.
+- **Signing in and the other protected forms fail closed, plainly:** without its keys the human check would have been "off", letting every form through unchecked. On such a copy the forms that need it (signing in, signing up, password reset, a new confirmation link, abuse reports, and the same API calls) are refused with "paused ... because of a set-up problem on our side" (503), the "confirm by email" route is not offered (no email is sent), and sign-in buttons for outside providers are hidden. If the human check is switched off for every copy ("none"), the forms work as on live.
+- **A red warning for administrators:** a signed-in Global Admin sees why at the top of every page (once on admin pages); visitors never see it.
+- **The live copy with a correct marker is unchanged.**
+- Tests: `tests/test_site_copy_unknown.php` and section O of `tests/integration/site_copy_values_real_mysql.php` (both fail on the code before).
+
 ### Fixed - On a test site an unset setting of its own is off, never live's default (#210 part 2, 2026-11-30)
 
 - **No code default points a test site at the live site or a live service:** on a test site, a setting it must have its own value for (decision 0083: addresses, keys, switches, allowed API origins, trusted forwarding servers, debug, saved tokens) that is not set is now **off** - empty text, 0, false or an empty list - instead of the default written in the code, which is live's. Before, a test site with only a Go2My.Link key entered would have used the production Go2My.Link address, and the API's allowed origins defaulted to "*" in one place. Whole setting groups list such a setting as empty too, and a read that fails gives "off".

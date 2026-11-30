@@ -249,6 +249,17 @@ if ($headerCurrentUser !== null && isset($headerCurrentUser['roleID']) && $heade
         $headerShowAdminLink = true;
     }
 }
+
+// ==============================================================================
+// ❓ Decision 0085: a copy that cannot tell which copy it is shows its pages,
+//    but sends no email, takes no payments and calls no outside service. A
+//    signed-in Global Admin sees why, in red, at the top of every page (the
+//    admin pages say it too, _includes/admin_nav.php). Visitors never do.
+// ==============================================================================
+$headerCopyUnknownNotice = '';
+if ($headerShowAdminLink && function_exists('siteCopyCurrent') && !siteCopyIsKnown(siteCopyCurrent())) {
+    $headerCopyUnknownNotice = 'This copy of the site is running in safe mode: ' . siteCopyUnknownAdvice();
+}
 ?>
 <!DOCTYPE html>
 <html lang="en-GB" data-bs-theme="auto">
@@ -551,3 +562,11 @@ if ($headerCurrentUser !== null && isset($headerCurrentUser['roleID']) && $heade
          📄 Main Content Container
          ==================================================================== */ ?>
     <main id="main-content">
+    <?php if ($headerCopyUnknownNotice !== '') { ?>
+    <div class="container mt-3">
+        <div class="alert alert-danger" role="alert" id="site-copy-unknown-banner">
+            <i class="fa-solid fa-triangle-exclamation me-1" aria-hidden="true"></i>
+            <?php echo htmlspecialchars($headerCopyUnknownNotice, ENT_QUOTES, 'UTF-8'); ?>
+        </div>
+    </div>
+    <?php } ?>

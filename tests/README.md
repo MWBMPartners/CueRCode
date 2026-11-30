@@ -76,6 +76,8 @@ each script and how to run one on its own.
 
 ## Test copies: unset own settings are off, round-twenty-five fixes (#210)
 
+`tests/test_site_copy_unknown.php` (no database) proves decision 0085: a copy that cannot tell which copy it is uses no 'own' setting (never live's), every function in `_functions/` that opens a connection asks `siteCopyOutsideCallRefusal()` first, the human check refuses plainly instead of being "off" (unless switched off for every copy) and asks no provider, the Go2My.Link / Web Risk transport sends nothing, and live is unchanged; section O of `tests/integration/site_copy_values_real_mysql.php` proves it through the real `getConfig()` and the real settings page (the red warning, shown once). Both failed on the commit before.
+
 `tests/test_site_copy_off_defaults.php` (no database) proves that on a test copy an unset own setting is off rather than the code's (live's) default, and that account links, sign-in callbacks and printed short addresses never fall back to a live address there; section N of `tests/integration/site_copy_values_real_mysql.php` proves it through the real `getConfig()`, `getConfigGroup()` and `go2mylinkReadSettings()`, and that live reads exactly as before. `tests/test_round25_review_fixes.php` (no database) and sections G and J to M of the same script prove the round-twenty-five fixes: no email from a test copy, the stricter limit, no actions on real members, Enter on the settings page, live's Go2My.Link key sharing live's count, and key checks. Each failed on the commit before its fix.
 
 ## Round-twenty-four fixes (#214)

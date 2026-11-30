@@ -630,13 +630,16 @@ function go2mylinkReadSettings(?callable $configGetter = null, ?callable $stored
     $shortLinkBase = rtrim(trim(humanCheckText($configGetter('dynamic_redirect_base_url', CUERCODE_GO2MYLINK_DEFAULT_SHORT_LINK_BASE))), '/');
 
     $problem = '';
-    if ($key['unreadable']) {
+    if (!siteCopyIsKnown($siteCopy)) {
+        // 🏷️ #210 P1: a copy that cannot tell which copy it is sends nothing.
+        //    Checked FIRST (decision 0085): such a copy has none of its own
+        //    address or key, and the admin should be told the real reason,
+        //    not "not set up".
+        $problem = 'copy_unknown';
+    } elseif ($key['unreadable']) {
         $problem = 'key_unreadable';
     } elseif ($key['value'] === '' || $apiBaseUrl === '' || go2mylinkHostOf($shortLinkBase) === '') {
         $problem = 'not_configured';
-    } elseif (!siteCopyIsKnown($siteCopy)) {
-        // 🏷️ #210 P1: a copy that cannot tell which copy it is sends nothing.
-        $problem = 'copy_unknown';
     } elseif (
         go2mylinkHostOf($shortLinkBase) === CUERCODE_GO2MYLINK_LIVE_SHORT_HOST
         && siteCopyIsTest($siteCopy)
@@ -928,6 +931,13 @@ function go2mylinkBuildRequest(#[\SensitiveParameter] array $settings, string $m
 function go2mylinkHttpTransport(#[\SensitiveParameter] array $request, int $timeout, string $caFile = ''): array
 {
     $failed = ['ok' => false, 'status' => 0, 'body' => '', 'retryAfter' => 0, 'errno' => 2, 'error' => '', 'tooLarge' => false, 'sent' => false];
+
+    // ❓ Decision 0085: a copy that cannot tell which copy it is sends
+    //    nothing - to Go2My.Link, or to Google's Web Risk (which uses this
+    //    transport too). Nothing was sent, as for a failed start.
+    if (siteCopyOutsideCallRefusal('Go2My.Link or Google') !== '') {
+        return $failed;
+    }
 
     if (!function_exists('curl_init')) {
         return $failed;

@@ -185,7 +185,14 @@ copy of `web/` on the server, and all of them share the live database.
   test copy.
 
 **An unmarked developer checkout** (folder `web`, no marker) is **unknown**:
-it shows the live values, saves nothing and runs no jobs. To work locally,
+it shows live's values except the 'own' group (decision 0085: no addresses,
+keys, payment mode or switches, not even live's), saves nothing, runs no
+jobs, sends no email, calls no outside service (`siteCopyOutsideCallRefusal()`
+in every function that opens a connection; `tests/test_site_copy_unknown.php`
+fails if one does not ask) and refuses the forms that need the human check
+(`humanCheckCopyUnknownRefuses()`), unless the check is switched off for
+every copy. A signed-in Global Admin sees a red banner on every page
+(`_includes/header.php`). To work locally,
 either set `CUERCODE_DEV_SITE_COPY=live` (or `alpha`, ...) in the shell that
 runs PHP's command line or `php -S` (it is ignored anywhere else, and ignored
 whenever a folder name or marker exists, so it can never change a copy on the
