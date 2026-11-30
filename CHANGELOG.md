@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Bulk file upload:** a file with no ending and a four-letter name (such as "list") was taken for JSON, and a three-letter one for CSV. The file type now follows the real ending.
 - The offline cache moved to v7, so old copies of these scripts are not served beside the new pages.
 - Tests: new `tests/test_scanner_alerts.php` (failed on the code before the fix) and `tests/lib/node_runner.php` (the shared "run a script under Node.js" step).
+- **Real-database test (MariaDB job):** two "a stack trace hides the secret" checks in `tests/integration/admin_settings_real_mysql.php` looked for the word `SensitiveParameterValue`, which only appears when PHP keeps call arguments in traces. GitHub's PHP set-up uses a production php.ini (`zend.exception_ignore_args=On`, no arguments at all), so they failed there while passing locally. The secret was hidden either way; the checks now run under both settings and also check that the two functions carry the `#[\SensitiveParameter]` mark (reproduced on PHP 8.4 with a production php.ini and MariaDB 10.6: the old checks fail, the new ones pass).
 
 ### Fixed - Round-fourteen check findings: one address however it is spelt, replacements checked first, decision 0061 (#196, 2026-11-29)
 

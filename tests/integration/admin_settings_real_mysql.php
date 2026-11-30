@@ -440,6 +440,35 @@ function asFoundInLogs(\mysqli $asDb, string $asNeedle, string $asErrorLogPath):
 }
 
 /**
+ * 🧵 The stack trace (and message) of whatever $asAction throws, made with
+ *    PHP's zend.exception_ignore_args set to $asIgnoreArgs ('0' or '1');
+ *    '' when nothing is thrown. The setting is put back afterwards.
+ *
+ * Why (#162): a production-style php.ini (GitHub's setup-php uses one) has
+ * zend.exception_ignore_args=On, so traces carry no arguments at all, while
+ * a development php.ini keeps them. The secret must be hidden under BOTH, so
+ * each check runs under both settings instead of whatever the machine has.
+ *
+ * @param string   $asIgnoreArgs '0' (arguments kept) or '1' (arguments dropped)
+ * @param callable $asAction     The call expected to throw
+ * @return string
+ */
+function asTraceUnder(string $asIgnoreArgs, callable $asAction): string
+{
+    $asBefore = ini_get('zend.exception_ignore_args');
+    ini_set('zend.exception_ignore_args', $asIgnoreArgs);
+    $asTrace = '';
+    try {
+        $asAction();
+    } catch (\Throwable $asThrown) {
+        $asTrace = $asThrown->getTraceAsString() . PHP_EOL . $asThrown->getMessage();
+    } finally {
+        ini_set('zend.exception_ignore_args', $asBefore === false ? '0' : (string) $asBefore);
+    }
+    return $asTrace;
+}
+
+/**
  * 🖼️ Run the REAL /admin/settings/ page in a child process.
  *
  * @return array{exit: int, out: string, err: string, html: string, state: array}
@@ -1087,15 +1116,20 @@ asCheck('I', asCount($asServer, 'SELECT COUNT(*) FROM `tblAdminAuditLog`') === $
 asCheck('I', asCount($asServer, "SELECT COUNT(*) FROM `tblErrorLog` WHERE CONCAT_WS(' ', COALESCE(`errorTitle`, ''), COALESCE(`errorDetail`, '')) LIKE '%forced failure%'") >= 1, 'the failure WAS logged (so the "no secret" check below is meaningful)');
 asCheck('I', asFoundInLogs($asServer, $asSecrets['trigger'], $asErrorLogPath) === [], 'the typed secret is in no log table and not in the PHP error log');
 
-// 🧵 An exception whose stack trace carries the arguments.
-$asTrace = '';
-try {
+// 🧵 An exception whose stack trace could carry the arguments. #162: run
+//    under BOTH values of zend.exception_ignore_args (a production php.ini
+//    drops all arguments from traces, a development one keeps them), so the
+//    check proves the protection whatever php.ini this machine has.
+asCheck('I', (new \ReflectionFunction('encryptValue'))->getParameters()[0]->getAttributes(\SensitiveParameter::class) !== [], 'encryptValue() marks the value it encrypts #[\\SensitiveParameter]');
+asCheck('I', (new \ReflectionFunction('setConfig'))->getParameters()[1]->getAttributes(\SensitiveParameter::class) !== [], 'setConfig() marks the value it saves #[\\SensitiveParameter]');
+$asEncryptBadKey = static function () use ($asSecrets): void {
     encryptValue($asSecrets['exception'], null, str_repeat('s', 300));
-} catch (\Throwable $asThrown) {
-    $asTrace = $asThrown->getTraceAsString() . $asThrown->getMessage();
-}
-asCheck('I', $asTrace !== '', 'set-up: encryptValue() with a bad key throws');
-asCheck('I', !str_contains($asTrace, $asSecrets['exception']) && str_contains($asTrace, 'SensitiveParameterValue'), 'the stack trace hides the secret (#[\\SensitiveParameter])');
+};
+$asTraceKept    = asTraceUnder('0', $asEncryptBadKey);
+$asTraceDropped = asTraceUnder('1', $asEncryptBadKey);
+asCheck('I', $asTraceKept !== '' && $asTraceDropped !== '', 'set-up: encryptValue() with a bad key throws (with trace arguments kept and dropped)');
+asCheck('I', !str_contains($asTraceKept, $asSecrets['exception']) && str_contains($asTraceKept, 'SensitiveParameterValue'), 'trace arguments KEPT (development php.ini): the stack trace shows the secret only as SensitiveParameterValue');
+asCheck('I', !str_contains($asTraceDropped, $asSecrets['exception']) && str_contains($asTraceDropped, 'encryptValue()'), 'trace arguments DROPPED (production php.ini): the stack trace names the call with no arguments and no secret');
 $asTrace = '';
 try {
     adminSaveSetting(['key' => 'graph_client_secret'], new \stdClass(), $asAdmin);
@@ -1103,13 +1137,13 @@ try {
     $asTrace = $asThrown->getTraceAsString();
 }
 asCheck('I', $asTrace === '', 'an object instead of text is refused without throwing');
-$asTrace = '';
-try {
+$asSetConfigObject = static function (): void {
     setConfig('graph_client_secret', new \stdClass());
-} catch (\Throwable $asThrown) {
-    $asTrace = $asThrown->getTraceAsString();
-}
-asCheck('I', $asTrace !== '' && str_contains($asTrace, 'SensitiveParameterValue'), 'an uncaught error inside setConfig() shows the value only as SensitiveParameterValue');
+};
+$asTraceKept    = asTraceUnder('0', $asSetConfigObject);
+$asTraceDropped = asTraceUnder('1', $asSetConfigObject);
+asCheck('I', $asTraceKept !== '' && str_contains($asTraceKept, 'SensitiveParameterValue') && !str_contains($asTraceKept, 'stdClass)'), 'trace arguments KEPT: an uncaught error inside setConfig() shows the value only as SensitiveParameterValue');
+asCheck('I', $asTraceDropped !== '' && str_contains($asTraceDropped, 'setConfig()'), 'trace arguments DROPPED: the same error names setConfig() with no arguments at all');
 
 // ==============================================================================
 // J. The REAL page (child process, forged signed-in session)
