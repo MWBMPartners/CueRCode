@@ -120,9 +120,12 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # 🔑 Round 22 M4: the GitHub token is not left in the checkout.
+          persist-credentials: false
 
       - name: Set up PHP ${{ matrix.php }}
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@b604ade2a87db23f8871b7182e69ec5e75effb45 # v2
         with:
           php-version: ${{ matrix.php }}
           coverage: none
@@ -169,9 +172,12 @@ jobs:
     steps:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # 🔑 Round 22 M4: the GitHub token is not left in the checkout.
+          persist-credentials: false
 
       - name: Set up PHP ${{ matrix.php }}
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@b604ade2a87db23f8871b7182e69ec5e75effb45 # v2
         with:
           php-version: ${{ matrix.php }}
           extensions: gd, mbstring, zip, fileinfo, bcmath
@@ -219,10 +225,12 @@ jobs:
       - name: Checkout code (full history)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # 🔑 Round 22 M4: the GitHub token is not left in the checkout.
+          persist-credentials: false
           fetch-depth: 0
 
       - name: Set up PHP 8.4
-        uses: shivammathur/setup-php@v2
+        uses: shivammathur/setup-php@b604ade2a87db23f8871b7182e69ec5e75effb45 # v2
         with:
           php-version: '8.4'
           extensions: gd, mbstring, zip, fileinfo, bcmath, mysqli, intl, curl
@@ -252,8 +260,15 @@ jobs:
     timeout-minutes: 30
 
     steps:
-      - name: Checkout code
+      # 📜 Full history: the upload dates each unchanged file by the commit
+      #    that last changed it, so files the server already has are not
+      #    sent again (round 22 L1).
+      - name: Checkout code (full history)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # 🔑 Round 22 M4: the GitHub token is not left in the checkout.
+          persist-credentials: false
+          fetch-depth: 0
 
       # =======================================================================
       # 🔢 Build information into infoAppVer.php (the runner's copy only)
@@ -284,29 +299,47 @@ jobs:
       # Never anything under assets/vendor/ (third-party, already minified; the
       # Swagger UI copy is promised to be the unmodified pinned release). A
       # file a tool cannot minify is uploaded as it is, with a warning.
-      - name: Install minification tools
-        run: npm install -g terser clean-css-cli html-minifier-terser
+      #
+      # 🧱 Round 22 M4: this job later holds the SSH key, so the minifiers
+      #    (code fetched from npm) never run on this machine. They run in a
+      #    throwaway container that sees ONLY the web folder, gets no secret
+      #    and no token, and is deleted when it ends. Exact versions are
+      #    pinned and npm runs no install scripts.
+      - name: Minify files before upload (in a throwaway container)
+        env:
+          MINIFY_TOOLS: 'terser@5.36.0 clean-css-cli@5.6.3 html-minifier-terser@7.2.0'
+        run: |
+          set -euo pipefail
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e MINIFY_TOOLS \
+            -v "${PWD}/web/CueRCode.net/public_html:/site" \
+            node:22-bookworm-slim bash -c "$(cat << 'INNER'
+          set -uo pipefail
+          # shellcheck disable=SC2086  # the list of tools is meant to split
+          npm install --prefix /tmp/tools --no-save --ignore-scripts --no-audit --no-fund ${MINIFY_TOOLS} > /dev/null || exit 1
+          BIN=/tmp/tools/node_modules/.bin
+          while IFS= read -r -d '' file; do
+            echo "Minifying JS: ${file#/site/}"
+            "${BIN}/terser" "${file}" --compress --mangle --output "${file}" 2> /dev/null || echo "::warning::could not minify ${file#/site/}"
+          done < <(find /site -name '*.js' -type f -not -path '*/assets/vendor/*' -print0)
+          while IFS= read -r -d '' file; do
+            echo "Minifying CSS: ${file#/site/}"
+            "${BIN}/cleancss" -o "${file}" "${file}" 2> /dev/null || echo "::warning::could not minify ${file#/site/}"
+          done < <(find /site -name '*.css' -type f -not -path '*/assets/vendor/*' -print0)
+          while IFS= read -r -d '' file; do
+            echo "Minifying HTML: ${file#/site/}"
+            "${BIN}/html-minifier-terser" --collapse-whitespace --remove-comments --minify-css true --minify-js true -o "${file}" "${file}" 2> /dev/null || echo "::warning::could not minify ${file#/site/}"
+          done < <(find /site \( -name '*.html' -o -name '*.htm' \) -type f -not -path '*/assets/vendor/*' -print0)
+          INNER
+          )"
 
-      - name: Minify files before upload
+      # XML needs no outside tool: sed only, on this machine.
+      - name: Minify XML before upload
         run: |
           set -uo pipefail
-          SITE="web/CueRCode.net/public_html"
-          while IFS= read -r -d '' file; do
-            echo "Minifying JS: ${file}"
-            terser "${file}" --compress --mangle --output "${file}" 2> /dev/null || echo "::warning::could not minify ${file}"
-          done < <(find "${SITE}" -name '*.js' -type f -not -path '*/assets/vendor/*' -print0)
-          while IFS= read -r -d '' file; do
-            echo "Minifying CSS: ${file}"
-            cleancss -o "${file}" "${file}" 2> /dev/null || echo "::warning::could not minify ${file}"
-          done < <(find "${SITE}" -name '*.css' -type f -not -path '*/assets/vendor/*' -print0)
-          while IFS= read -r -d '' file; do
-            echo "Minifying HTML: ${file}"
-            html-minifier-terser --collapse-whitespace --remove-comments --minify-css true --minify-js true -o "${file}" "${file}" 2> /dev/null || echo "::warning::could not minify ${file}"
-          done < <(find "${SITE}" \( -name '*.html' -o -name '*.htm' \) -type f -not -path '*/assets/vendor/*' -print0)
           while IFS= read -r -d '' file; do
             echo "Minifying XML: ${file}"
             sed -i 's/>[[:space:]]*</></g' "${file}" || echo "::warning::could not minify ${file}"
-          done < <(find "${SITE}" -name '*.xml' -type f -not -path '*/assets/vendor/*' -print0)
+          done < <(find web/CueRCode.net/public_html -name '*.xml' -type f -not -path '*/assets/vendor/*' -print0)
 
       - name: Install lftp
         run: sudo apt-get update && sudo apt-get install -y lftp

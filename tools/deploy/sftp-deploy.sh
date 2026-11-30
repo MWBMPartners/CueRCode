@@ -35,9 +35,18 @@
 #     certificate folder .well-known, or a server's own .user.ini.
 #   * Remove anything outside the code folders in OWNED_FOLDERS, or mirror a
 #     code folder whose source is missing or empty.
+#   * Upload from a checkout that is missing any file git knows about, or
+#     upload a file git does not know about (only tracked files are staged).
+#   * Upload a symlink or any other special file (a symlink in the
+#     repository could publish credentials or reopen a test copy, round 22 M1).
+#   * Write into a copy folder that is a symlink, holds a symlink, or whose
+#     .cuercode-copy names another copy (round 22 M3).
+#   * Remove a site-ownership check file a search engine asked for, or
+#     anything whose name starts with keep-on-server (round 22 L8).
 #   * Leave a test copy open: alpha, beta and rc are locked to everyone (deny
 #     all) and marked "noindex", until testers are let in by a tick on their
-#     account (decision 0077, a later package).
+#     account (decision 0077, a later package). A .htaccess file below the
+#     web folder may hold no access line except a plain refusal (round 22 M2).
 #   * Upload the installer anywhere but alpha before alpha is installed
 #     (decision 0082). Everywhere else, and on alpha after the install, the
 #     installer folder is removed by the upload.
@@ -51,6 +60,11 @@
 #   SFTP_HOST, SFTP_USER, SFTP_SERVICE_PATH, SFTP_KNOWN_HOSTS   required
 #   SFTP_PORT                                                   optional (22)
 #   SFTP_KEY or SFTP_PASSWORD                                   one is required
+#
+# Changed files replace the old ones in one step (written under a temporary
+# name, then renamed), so a visitor never meets a missing or half-written file,
+# and a file whose size and last-commit time match the server's is not sent
+# again (round 22 L1).
 #
 # Exit code 0: done (or the dry run listed what it would do). Anything else:
 # stopped, with one "::error::" line saying why.
@@ -120,6 +134,12 @@ EXCLUDES=(
     '(^|/)\.user\.ini$'
     # The old per-branch public folders, kept in the repository only
     '^CueRCode\.net/public_html_'
+    # 🔎 Site-ownership check files that search engines and other services ask
+    #    an owner to put in the web folder, and anything the owner names
+    #    keep-on-server* (round 22 L8). Matched both from web/ (step 1) and
+    #    from inside public_html (step 2, which is where removal happens).
+    '^(CueRCode\.net/public_html/)?(google[0-9a-f]+\.html|BingSiteAuth\.xml|yandex_[0-9a-f]+\.html|pinterest-[0-9a-f]+\.html|\.dh-diag)$'
+    '(^|/)keep-on-server[^/]*(/|$)'
 )
 
 # ✅ Exceptions to EXCLUDES (lftp: the last match wins, so they come after).
@@ -247,37 +267,154 @@ if [[ -z "${KEY//[[:space:]]/}" ]]; then
     esac
 fi
 
-# -----------------------------------------------------------------------------
-# 📦 The source must be complete before anything is sent: an empty or missing
-#    code folder must never be mirrored with removal switched on.
-# -----------------------------------------------------------------------------
-for folder in "${OWNED_FOLDERS[@]}"; do
-    if [[ ! -d "web/${folder}" ]]; then
-        fail "web/${folder} is not in the checkout. Nothing was uploaded or removed."
-    fi
-    if [[ -z "$(find "web/${folder}" -type f ! -name .gitkeep -print -quit)" ]]; then
-        fail "web/${folder} holds no files. Nothing was uploaded or removed."
-    fi
-done
-
-# 🚪 A test copy stays shut only if no folder below the web folder grants
-#    access again (a sub-folder's own "Require" lines replace the parent's).
-#    Only lines that are not comments count.
-if [[ "${COPY}" != "live" ]]; then
-    GRANTS="$(find "web/CueRCode.net/public_html" -name .htaccess -type f -exec grep -lEi '^[[:space:]]*(Require[[:space:]]+(all[[:space:]]+granted|valid-user|user|group|ip|host|env|expr)|Allow[[:space:]]+from|Satisfy[[:space:]]+any)' {} + || true)"
-    if [[ -n "${GRANTS}" ]]; then
-        fail "A .htaccess file under web/CueRCode.net/public_html lets visitors in, which would reopen the locked ${COPY} test copy: ${GRANTS//$'\n'/, }. Nothing was uploaded."
-    fi
-fi
-
-for tool in lftp ssh ssh-keygen; do
+for tool in lftp ssh ssh-keygen git tar perl awk; do
     if ! command -v "${tool}" > /dev/null 2>&1; then
         fail "The program ${tool} is not installed here. Nothing was uploaded."
     fi
 done
 
-WORK="$(mktemp -d)"
+# 📁 A private working folder. Its path is written into lftp's and ssh's
+#    command text, so it must hold only plain characters: it is always made
+#    under /tmp, whatever TMPDIR says (round 22 L7).
+WORK="$(mktemp -d /tmp/cuercode-deploy.XXXXXXXX)"
 trap 'rm -rf "${WORK}"' EXIT
+if [[ ! "${WORK}" =~ ^/[A-Za-z0-9._/-]+$ ]]; then
+    fail "The private working folder (${WORK}) has unexpected characters. Nothing was uploaded."
+fi
+
+# -----------------------------------------------------------------------------
+# 📦 Stage EXACTLY the files git knows about, as they are in this checkout
+#    (round 22 L7). A file git knows about that is missing here means a
+#    partial checkout, which must never be mirrored with removal switched on;
+#    a file git does not know about (a developer's own test page, say) is
+#    never uploaded. The build steps' own edits (build information,
+#    minifying) are kept, because the content is read from the checkout.
+# -----------------------------------------------------------------------------
+REPO="$(pwd)"
+
+# 🧰 git, told this folder is safe (the checkout may belong to another user)
+#    and never to take a lock (the checkout may be read-only).
+git_here()
+{
+    git -c safe.directory="${REPO}" -c core.quotePath=false --no-optional-locks "$@"
+}
+
+if [[ "$(git_here rev-parse --is-inside-work-tree 2> /dev/null || true)" != "true" ]]; then
+    fail "This folder is not a git checkout, so it cannot be shown to be complete. Nothing was uploaded or removed."
+fi
+
+if git_here ls-files -t -- web | grep -q '^S '; then
+    fail "This is a partial (sparse) checkout: some of web/ is not here. Nothing was uploaded or removed."
+fi
+
+MISSING_COUNT=0
+MISSING_SOME=""
+while IFS= read -r -d '' path; do
+    if [[ ! -e "${path}" && ! -L "${path}" ]]; then
+        MISSING_COUNT=$((MISSING_COUNT + 1))
+        if [[ "${MISSING_COUNT}" -le 5 ]]; then
+            MISSING_SOME="${MISSING_SOME} ${path}"
+        fi
+    fi
+done < <(git_here ls-files -z -- web)
+if [[ "${MISSING_COUNT}" -ne 0 ]]; then
+    fail "${MISSING_COUNT} file(s) git knows about are missing from this checkout, for example:${MISSING_SOME}. A partial checkout is never uploaded. Nothing was uploaded or removed."
+fi
+
+mkdir -p "${WORK}/tree"
+if ! git_here ls-files -z -- web | tar --null -T - -cf - | tar -xf - -C "${WORK}/tree"; then
+    fail "Could not copy the checkout's files into the staging folder. Nothing was uploaded or removed."
+fi
+STAGE="${WORK}/tree/web"
+
+# 🔗 Only plain files and folders are uploaded (round 22 M1). A symlink would
+#    be uploaded AS a symlink: one pointing at _auth_keys/auth_creds.php would
+#    publish live credentials, and one pointing at an open folder would reopen
+#    a locked test copy.
+SPECIAL="$(cd "${STAGE}" && find . ! -type f ! -type d -print | sed 's#^\./#web/#' | head -n 10)"
+if [[ -n "${SPECIAL}" ]]; then
+    fail "The checkout holds symlinks or other special files, which are never uploaded: ${SPECIAL//$'\n'/, }. Nothing was uploaded or removed."
+fi
+
+# 📁 The old per-branch public folders stay in the repository only.
+find "${STAGE}/CueRCode.net" -mindepth 1 -maxdepth 1 -type d -name 'public_html_*' -exec rm -rf {} +
+
+# 📦 An empty or missing code folder must never be mirrored with removal on.
+for folder in "${OWNED_FOLDERS[@]}"; do
+    if [[ ! -d "${STAGE}/${folder}" ]]; then
+        fail "web/${folder} is not in the checkout. Nothing was uploaded or removed."
+    fi
+    if [[ -z "$(find "${STAGE}/${folder}" -type f ! -name .gitkeep -print -quit)" ]]; then
+        fail "web/${folder} holds no files. Nothing was uploaded or removed."
+    fi
+done
+
+# 🚪 A test copy stays shut only if no .htaccess below its web folder has an
+#    access line of its own (a sub-folder's access lines replace the
+#    parent's lock). Round 22 M2: looking for "granting" lines missed
+#    "Require method", lines split with a backslash, <RequireAny> blocks and
+#    more, so the rule is the other way round: after joining split lines,
+#    the ONLY access lines allowed are plain refusals - "Require all denied",
+#    and the old Apache 2.2 pair "Order allow,deny" and "Deny from all".
+#    Anything else that controls access (Require, Allow, Deny, Order,
+#    Satisfy, Auth..., <Require...>, <Limit...>) stops the upload.
+# shellcheck disable=SC2016  # an awk program: its $ signs are awk's, not the shell's
+HTACCESS_CHECK='
+FNR == 1 { held = "" }
+{
+    line = $0
+    sub(/\r$/, "", line)
+    if (held != "") { line = held " " line; held = "" }
+    if (line ~ /\\$/) { held = substr(line, 1, length(line) - 1); next }
+    sub(/^[ \t]+/, "", line)
+    if (line == "" || line ~ /^#/) { next }
+    low = tolower(line)
+    gsub(/[ \t]+/, " ", low)
+    sub(/ $/, "", low)
+    if (low ~ /^<?\/?(require|requireall|requireany|requirenone|allow|deny|order|satisfy|auth[a-z]*|limit|limitexcept)( |>|$)/) {
+        if (low == "require all denied" || low == "deny from all" || low == "order allow,deny") { next }
+        print FILENAME ": " line
+    }
+}
+END { if (held != "") { print FILENAME ": a split line runs off the end of the file" } }'
+if [[ "${COPY}" != "live" ]]; then
+    OPENERS="$(find "${STAGE}/CueRCode.net/public_html" -name .htaccess -type f -exec awk "${HTACCESS_CHECK}" {} + | sed "s#^${STAGE}/#web/#" | head -n 10)"
+    if [[ -n "${OPENERS}" ]]; then
+        fail "A .htaccess file under web/CueRCode.net/public_html has an access line that is not a plain refusal, so it could let visitors into the locked ${COPY} test copy: ${OPENERS//$'\n'/ | }. Only 'Require all denied' (or 'Order allow,deny' and 'Deny from all') may appear. Nothing was uploaded."
+    fi
+fi
+
+# 🕰️ Round 22 L1: lftp re-sends a file only when its size or time differs
+#    from the server's copy (and keeps the time it sends). A fresh checkout
+#    dates every file "now", so every file would be sent every time. Each
+#    file git has not seen changed in this checkout is therefore dated by the
+#    last commit that changed it. A file changed here (the build information,
+#    a minified file) keeps its own time, so it is always sent. If the
+#    history cannot be read, every file keeps its own time and is sent, which
+#    is slower but never wrong.
+if git_here diff --name-only HEAD -- web > "${WORK}/changed" 2> /dev/null \
+    && git_here log --no-renames --format='@@when@@%ct' --name-only -- web 2> /dev/null \
+        | awk '/^@@when@@/ { when = substr($0, 9); next } NF > 0 && !($0 in seen) { seen[$0] = 1; print when "\t" $0 }' > "${WORK}/times"; then
+    perl -e '
+        my %changed;
+        open(my $c, "<", $ARGV[0]) or exit 0;
+        while (my $line = <$c>) { chomp $line; $changed{$line} = 1; }
+        close($c);
+        open(my $t, "<", $ARGV[1]) or exit 0;
+        while (my $line = <$t>) {
+            chomp $line;
+            my ($when, $path) = split(/\t/, $line, 2);
+            next if (!defined $path || $changed{$path});
+            my $relative = $path;
+            $relative =~ s{^web/}{};
+            my $file = $ARGV[2] . "/" . $relative;
+            utime($when, $when, $file) if (-f $file && !-l $file);
+        }
+        close($t);
+    ' "${WORK}/changed" "${WORK}/times" "${STAGE}"
+else
+    echo "Note: the git history could not be read, so every file will be sent."
+fi
 
 printf '%s\n' "${KNOWN_HOSTS}" | tr -d '\r' > "${WORK}/known_hosts"
 
@@ -317,6 +454,10 @@ write_header()
         echo "set net:reconnect-interval-base 5"
         echo "set net:reconnect-interval-multiplier 1"
         echo "set sftp:auto-confirm no"
+        # 🔁 Round 22 L1: a changed file is written under a temporary name and
+        #    then renamed over the old one, so it is never missing or half
+        #    written while visitors use the site.
+        echo "set xfer:use-temp-file yes"
         echo "set sftp:connect-program \"${SSH_COMMAND}\""
         printf 'open -u "%s,%s" sftp://%s:%s\n' "${LOGIN}" "${LOGIN_PASSWORD}" "${HOST}" "${PORT}"
     } > "$1"
@@ -358,38 +499,95 @@ fi
 TARGET="${BASE}/${COPY}"
 
 # -----------------------------------------------------------------------------
-# 🧰 Installer (decision 0082): only alpha, and only until alpha is installed.
-#    Only the server saying "No such file" counts as "not installed"; any other
-#    failure stops the run, because guessing could put the installer back.
+# 🔗 Round 22 M3: the copy folder must really be this copy's own. If it is a
+#    symlink, holds a symlink, or its .cuercode-copy names another copy, an
+#    upload could write into ANOTHER copy (an alpha push overwriting live).
 # -----------------------------------------------------------------------------
-INSTALLER="no"
-if [[ "${COPY}" == "alpha" ]]; then
-    write_header "${WORK}/installed.lftp"
+# 📃 One line per entry in lftp's long listing; the path is the last field
+#    for a folder ("<path>/") or a file, and "<path> -> <target>" for a link.
+#    Depth 2 is the service folder and what is directly inside it (lftp
+#    counts the folder itself as depth 1; found by the Docker test).
+write_header "${WORK}/top.lftp"
+{
+    echo "find -l --maxdepth=2 \"${BASE}\""
+    echo "bye"
+} >> "${WORK}/top.lftp"
+if ! lftp -f "${WORK}/top.lftp" > "${WORK}/top.log" 2>&1; then
+    hide_login < "${WORK}/top.log"
+    fail "Could not list the service folder. Nothing was uploaded or removed."
+fi
+TARGET_STATE="$(awk -v p="${TARGET}" '
+    $1 ~ /^l/ && index($0, " " p " -> ") > 0 { print "link"; exit }
+    $1 ~ /^d/ && $NF == p "/" { print "folder"; exit }
+    $NF == p { print "other"; exit }
+' "${WORK}/top.log")"
+case "${TARGET_STATE}" in
+    link)  fail "The ${COPY} copy folder on the server is a symlink. An upload through it could write into another copy. Replace it with a real folder. Nothing was uploaded or removed." ;;
+    other) fail "The ${COPY} copy's name on the server is taken by something that is not a folder. Nothing was uploaded or removed." ;;
+esac
+
+if [[ "${TARGET_STATE}" == "folder" ]]; then
+    # 🏷️ The folder's marker must name this copy (no marker: a folder the
+    #    owner made and nothing has been uploaded to yet).
+    write_header "${WORK}/copymark.lftp"
     {
-        echo "get \"${TARGET}/CueRCode.net/_auth_keys/.installed.lock\" -o \"${WORK}/installed\""
+        echo "get \"${TARGET}/${COPY_MARKER_NAME}\" -o \"${WORK}/server_copy_marker\""
         echo "bye"
-    } >> "${WORK}/installed.lftp"
-    if LC_ALL=C lftp -f "${WORK}/installed.lftp" > "${WORK}/installed.log" 2>&1; then
-        INSTALLER="no"
-    elif grep -q 'No such file' "${WORK}/installed.log"; then
-        INSTALLER="yes"
-    else
-        hide_login < "${WORK}/installed.log"
-        fail "Could not tell whether the alpha copy is already installed (see the message above). Nothing was uploaded or removed."
+    } >> "${WORK}/copymark.lftp"
+    if LC_ALL=C lftp -f "${WORK}/copymark.lftp" > "${WORK}/copymark.log" 2>&1; then
+        SERVER_COPY="$(head -n 1 "${WORK}/server_copy_marker" | tr -d '[:space:]')"
+        if [[ "${SERVER_COPY}" != "${COPY}" ]]; then
+            fail "The ${COPY} copy folder on the server holds a ${COPY_MARKER_NAME} that does not say '${COPY}', so it may belong to another copy. Nothing was uploaded or removed."
+        fi
+    elif ! grep -q 'No such file' "${WORK}/copymark.log"; then
+        hide_login < "${WORK}/copymark.log"
+        fail "Could not read the ${COPY} copy's ${COPY_MARKER_NAME} (see the message above). Nothing was uploaded or removed."
+    fi
+
+    # 🔍 No symlink anywhere inside the copy (lftp's find does not follow them).
+    write_header "${WORK}/tree.lftp"
+    {
+        echo "find -l \"${TARGET}\""
+        echo "bye"
+    } >> "${WORK}/tree.lftp"
+    if ! lftp -f "${WORK}/tree.lftp" > "${WORK}/tree.log" 2>&1; then
+        hide_login < "${WORK}/tree.log"
+        fail "Could not list the ${COPY} copy folder on the server. Nothing was uploaded or removed."
+    fi
+    LINKS="$(awk '$1 ~ /^l/ { sub(/ -> .*$/, ""); print $NF }' "${WORK}/tree.log" | head -n 10)"
+    if [[ -n "${LINKS}" ]]; then
+        fail "The ${COPY} copy folder on the server holds symlinks, which an upload could follow into another copy: ${LINKS//$'\n'/, }. Remove them (the shared _uploads folder is found by the site itself, decision 0080). Nothing was uploaded or removed."
     fi
 fi
 
 # -----------------------------------------------------------------------------
-# 🏗️ Build what is uploaded, in a private staging folder (the checkout is left
-#    as it is).
+# 🧰 Installer (decision 0082): only alpha, and only until alpha is installed.
+#    Only the server saying "No such file" for BOTH lock places (the current
+#    one, and the older one inside install/) counts as "not installed"; any
+#    other failure stops the run, because guessing could put the installer
+#    back.
 # -----------------------------------------------------------------------------
-STAGE="${WORK}/stage"
-mkdir -p "${STAGE}"
-cp -R "web/." "${STAGE}/"
+INSTALLER="no"
+if [[ "${COPY}" == "alpha" ]]; then
+    INSTALLER="yes"
+    for lock in "_auth_keys/.installed.lock" "public_html/install/.installed.lock"; do
+        write_header "${WORK}/installed.lftp"
+        {
+            echo "get \"${TARGET}/CueRCode.net/${lock}\" -o \"${WORK}/installed\""
+            echo "bye"
+        } >> "${WORK}/installed.lftp"
+        if LC_ALL=C lftp -f "${WORK}/installed.lftp" > "${WORK}/installed.log" 2>&1; then
+            INSTALLER="no"
+        elif ! grep -q 'No such file' "${WORK}/installed.log"; then
+            hide_login < "${WORK}/installed.log"
+            fail "Could not tell whether the alpha copy is already installed (see the message above). Nothing was uploaded or removed."
+        fi
+    done
+fi
 
-# 📁 The old per-branch public folders stay in the repository only.
-find "${STAGE}/CueRCode.net" -mindepth 1 -maxdepth 1 -type d -name 'public_html_*' -exec rm -rf {} +
-
+# -----------------------------------------------------------------------------
+# 🏗️ Finish the staging folder (the checkout is left as it is).
+# -----------------------------------------------------------------------------
 if [[ "${INSTALLER}" != "yes" ]]; then
     # 🧹 No installer: leaving it out of the source makes the removal step
     #    below delete any installer folder on the server.
@@ -481,9 +679,15 @@ else
 fi
 
 echo ""
+# 🧾 Round 22 L2: changed files are now replaced by renaming, so this list
+#    holds only real removals (and, in a dry run, what would be removed).
 echo "===== REMOVALS (lines of the log above that remove something) ====="
-if ! grep -E '^(rm|rmdir) |^Removing old ' "${WORK}/deploy.log"; then
+REMOVALS="$(grep -cE '^(rm|rmdir) |^Removing old ' "${WORK}/deploy.log" || true)"
+if [[ "${REMOVALS}" -eq 0 ]]; then
     echo "(no removal lines found)"
+else
+    grep -E '^(rm|rmdir) |^Removing old ' "${WORK}/deploy.log"
+    echo "(${REMOVALS} removal line(s))"
 fi
 echo "===== END OF REMOVALS ====="
 

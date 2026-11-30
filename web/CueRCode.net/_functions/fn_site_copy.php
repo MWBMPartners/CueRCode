@@ -162,8 +162,10 @@ function siteCopyReadMarker(string $copyRoot): array
  *                   CUERCODE_SITE_COPY=live ...). Never read for a web page.
  *   'credentials' - the constant CUERCODE_SITE_COPY, if the credentials file
  *                   defines one.
- * A declaration that is not set is left out. Values are passed on as they
- * were written (trimmed); siteCopyWorkOut() decides whether they agree.
+ * A declaration that is not set is left out. Values are passed on trimmed
+ * and in lower case (round 22 L3: a cron line written CUERCODE_SITE_COPY=Live
+ * means the live copy, not "unknown"); siteCopyWorkOut() decides whether
+ * they agree.
  *
  * @param bool $commandLine True when PHP runs on the command line
  * @return array<string, string>
@@ -175,7 +177,7 @@ function siteCopyDeclarations(bool $commandLine): array
     if ($commandLine) {
         $fromCron = getenv('CUERCODE_SITE_COPY');
         if (is_string($fromCron) && trim($fromCron) !== '') {
-            $declared['cron'] = trim($fromCron);
+            $declared['cron'] = strtolower(trim($fromCron));
         }
     }
 
@@ -184,7 +186,7 @@ function siteCopyDeclarations(bool $commandLine): array
         if (is_string($fromCredentials)) {
             // 📭 An empty value counts as not set, the same as the cron line.
             if (trim($fromCredentials) !== '') {
-                $declared['credentials'] = trim($fromCredentials);
+                $declared['credentials'] = strtolower(trim($fromCredentials));
             }
         } else {
             // 🧱 A number, true/false or a list is never a copy name.
@@ -393,8 +395,9 @@ function siteCopySaveRefusal(?string $copy = null): string
 function siteCopyUnknownAdvice(): string
 {
     return 'this copy of the site cannot tell which copy it is (live, alpha, beta or rc), so it saves no settings and runs no timed jobs. '
-        . 'Its folder on the server must be named live, alpha, beta or rc (or hold a .cuercode-copy file naming the copy), '
-        . 'and a cron line starting CUERCODE_SITE_COPY=live (or alpha, beta, rc) must name that same copy. See docs/INSTALL.md, section 1.';
+        . 'Its folder on the server must be named live, alpha, beta or rc (or hold a .cuercode-copy file naming the copy). '
+        . 'A cron line starting CUERCODE_SITE_COPY=live (or alpha, beta, rc), and a define(\'CUERCODE_SITE_COPY\', ...) line in the copy\'s '
+        . 'credentials file (_auth_keys/auth_creds.php), must each name that same copy, or be left out. See docs/INSTALL.md, section 1.';
 }
 
 /**

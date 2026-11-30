@@ -27,6 +27,15 @@
  *       run with each wrong setting and must stop, saying why, before any
  *       connection. (A real SFTP server and Apache: test-sftp-deploy.sh.)
  *
+ *   R22 Round twenty-two's upload findings: every checkout drops the GitHub
+ *       token and every action is pinned to a commit (M4); the minifiers,
+ *       fetched from npm, run only in a throwaway container with pinned
+ *       versions and no install scripts, never on the machine that holds
+ *       the SSH key (M4); the script's own .htaccess rule (run here with
+ *       awk) refuses every access line but a plain refusal (M2); and the
+ *       script carries its symlink, checkout and replace-in-one-step guards
+ *       (M1, M3, L1, L7, L8; each proved for real by test-sftp-deploy.sh).
+ *
  *   NO DATABASE IS OPENED. Nothing connects anywhere.
  *
  * @package     CueRCode
@@ -35,6 +44,7 @@
  * @version     1.0.0
  * @since       2026-11-30 (#210 P0)
  * @since       2026-11-30 (#210 P2) - one copy per branch, the upload script
+ * @since       2026-11-30 (#210 round 22) - the upload's review findings
  * @see         .github/workflows/deploy.yml
  * @see         .claude/plans/test-copies-plan.md
  */
@@ -249,4 +259,110 @@ foreach ($dcRefusals as $dcLabel => [$dcEnv, $dcMessage]) {
 $dcHarness = (string) file_get_contents(CUERCODE_TEST_REPO_ROOT . 'tools' . DIRECTORY_SEPARATOR . 'deploy' . DIRECTORY_SEPARATOR . 'test-sftp-deploy.sh');
 foreach (['== A. Wrong settings', '== B. A manual run is a dry run', '== C. The live copy: server-owned files survive, stale code goes', '== D. Alpha: locked', '== F. An empty source folder', '== G. Visitors: test copies locked'] as $dcSection) {
     assertContains($dcSection, $dcHarness, 'P2 Docker proof covers: ' . $dcSection);
+}
+
+// ==============================================================================
+// ✅ Round 22 M4: the job that holds the SSH key runs no unpinned outside code
+// ==============================================================================
+assertEquals(substr_count($dcDeployText, 'uses: actions/checkout@'), substr_count($dcDeployText, "persist-credentials: false\n"), 'M4: every checkout in deploy.yml leaves no GitHub token behind');
+assertEquals(0, preg_match('/^\s+(?:-\s+)?uses:\s+[^@\s]+@(?![0-9a-f]{40}\b)/m', $dcDeployText), 'M4: every action in deploy.yml is pinned to a full commit');
+assertFalse(str_contains($dcDeployText, 'npm install -g'), 'M4: nothing is installed from npm onto the machine itself');
+assertEquals(1, substr_count($dcDeployText, 'npm install '), 'M4: npm is used in exactly one place...');
+assertEquals(1, preg_match('/docker run --rm [^\n]*\\\\\n\s+-v "\$\{PWD\}\/web\/CueRCode\.net\/public_html:\/site" \\\\\n\s+node:22-bookworm-slim bash -c "\$\(cat << \'INNER\'\n(?:.*\n)*?\s*npm install --prefix \/tmp\/tools --no-save --ignore-scripts /', $dcDeployText), 'M4: ...inside a throwaway container that sees only the web folder, with no install scripts');
+assertEquals(1, preg_match("/MINIFY_TOOLS: 'terser@\\d+\\.\\d+\\.\\d+ clean-css-cli@\\d+\\.\\d+\\.\\d+ html-minifier-terser@\\d+\\.\\d+\\.\\d+'/", $dcDeployText), 'M4: the minifiers are pinned to exact versions');
+$dcMinifyStep = '';
+if (preg_match('/- name: Minify files before upload.*?(?=\n      - name: )/s', $dcDeployJob, $dcMatch) === 1) {
+    $dcMinifyStep = $dcMatch[0];
+}
+assertTrue($dcMinifyStep !== '' && !str_contains($dcMinifyStep, 'secrets.') && !str_contains($dcMinifyStep, 'GITHUB_TOKEN'), 'M4: the container gets no secret and no token');
+
+// ==============================================================================
+// ✅ Round 22 M2: the script's own .htaccess rule, run with awk
+// ==============================================================================
+$dcAwk = '';
+if (preg_match("/^HTACCESS_CHECK='\n(.*?)'\$/ms", $dcScript, $dcMatch) === 1) {
+    $dcAwk = $dcMatch[1];
+}
+assertTrue($dcAwk !== '', 'M2: the .htaccess rule is found in the script');
+
+/**
+ * 🚪 Run the script's .htaccess rule on one file's text; returns what it
+ *    reports ('' = only plain refusals, so the upload would go ahead).
+ *
+ * @param string $awkProgram The rule from sftp-deploy.sh
+ * @param string $text       The .htaccess text
+ * @return string
+ */
+function deployCopiesHtaccessReport(string $awkProgram, string $text): string
+{
+    $file = (string) tempnam(sys_get_temp_dir(), 'cuer-htaccess-');
+    file_put_contents($file, $text);
+    $pipes   = [];
+    $process = proc_open(['awk', $awkProgram, $file], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+    $out     = '';
+    if (is_resource($process)) {
+        fclose($pipes[0]);
+        $out = (string) stream_get_contents($pipes[1]) . (string) stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($process);
+    }
+    unlink($file);
+    return trim($out);
+}
+
+$dcOpeners = [
+    'Require all granted'               => "Require all granted\n",
+    'Require method (round 22)'         => "Require method GET POST\n",
+    'lower case, extra spaces'          => "  require    all   granted  \n",
+    'a line split with a backslash'     => "Require all \\\ngranted\n",
+    'a <RequireAny> block'              => "<RequireAny>\n  Require all denied\n  Require ip 192.0.2.1\n</RequireAny>\n",
+    'Require not'                       => "Require not ip 192.0.2.1\n",
+    'Satisfy any'                       => "Satisfy Any\n",
+    'AuthType'                          => "AuthType Basic\n",
+    'AuthMerging'                       => "AuthMerging Or\n",
+    'a <Limit> block'                   => "<Limit GET>\nRequire all denied\n</Limit>\n",
+    'a <LimitExcept> block'             => "<LimitExcept POST>\nRequire all denied\n</LimitExcept>\n",
+    'Order deny,allow'                  => "Order deny,allow\n",
+    'Allow from'                        => "Allow from all\n",
+    'Windows line endings'              => "Require all granted\r\n",
+    'a split line at the end'           => "Require all \\",
+];
+foreach ($dcOpeners as $dcLabel => $dcText) {
+    assertTrue(deployCopiesHtaccessReport($dcAwk, $dcText) !== '', 'M2: the upload is stopped by ' . $dcLabel);
+}
+$dcShut = [
+    'no access lines at all'            => "RewriteEngine On\nHeader set X-Test 1\nLimitRequestBody 1000\n",
+    'Require all denied'                => "Require all denied\n",
+    'odd spacing and case'              => "\t REQUIRE   all   DENIED \n",
+    'the old 2.2 refusal pair'          => "<IfModule !mod_authz_core.c>\n    Order allow,deny\n    Deny from all\n</IfModule>\n",
+    'a comment mentioning granted'      => "# Require all granted would reopen it\nRequire all denied\n",
+];
+foreach ($dcShut as $dcLabel => $dcText) {
+    assertEquals('', deployCopiesHtaccessReport($dcAwk, $dcText), 'M2: allowed: ' . $dcLabel);
+}
+assertEquals('', deployCopiesHtaccessReport($dcAwk, (string) file_get_contents(CUERCODE_TEST_REPO_ROOT . 'web/CueRCode.net/public_html/install/.htaccess')), 'M2: the installer folder\'s own .htaccess passes');
+
+// ==============================================================================
+// ✅ Round 22 M1, M3, L1, L2, L7, L8: the guards are in the script
+//    (each is proved for real against an SFTP server by test-sftp-deploy.sh)
+// ==============================================================================
+foreach ([
+    'find . ! -type f ! -type d -print'          => 'M1: symlinks and special files in the staged files stop the upload',
+    'copy folder on the server is a symlink'     => 'M3: a copy folder that is a symlink stops the upload',
+    'does not say \'${COPY}\''                   => 'M3: a copy folder marked for another copy stops the upload',
+    'echo "find -l \"${TARGET}\""'               => 'M3: the copy folder is searched for symlinks before writing',
+    'echo "set xfer:use-temp-file yes"'          => 'L1: changed files are written under a temporary name, then renamed',
+    'utime($when, $when, $file)'                 => 'L1: unchanged files carry their last commit\'s time, so they are not sent again',
+    'git_here ls-files -z -- web'                => 'L7: only files git knows about are staged',
+    'missing from this checkout'                 => 'L7: a partial checkout stops the upload',
+    'mktemp -d /tmp/cuercode-deploy.XXXXXXXX'    => 'L7: the working folder never has spaces in its path',
+    'keep-on-server'                             => 'L8: the owner can keep server-only files in public_html',
+    'google[0-9a-f]+\\.html'                     => 'L8: search engines\' site check files are kept',
+    'public_html/install/.installed.lock'        => 'the older installer lock place also counts as installed',
+] as $dcNeedle => $dcWhat) {
+    assertContains($dcNeedle, $dcScript, $dcWhat);
+}
+foreach (['== F2. Only a complete checkout', '== F3. Any .htaccess access line', '== I. A copy folder that is not its own'] as $dcSection) {
+    assertContains($dcSection, $dcHarness, 'Round 22 Docker proof covers: ' . $dcSection);
 }

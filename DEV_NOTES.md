@@ -187,6 +187,39 @@ is already set, so the tests behave as before.
   `.htaccess`; the owner opens `install/` to one internet address for the one
   run (docs/INSTALL.md, section 3).
 
+### The upload after round twenty-two (#210)
+
+- **Staging is from git, not from the folder:** `git ls-files web` is copied
+  with tar (content read from the checkout, so the build steps' edits stay).
+  A tracked file missing from disk, a sparse checkout or a folder that is not
+  a git checkout stops the run (L7); untracked files never go. Anything in the
+  stage that is not a plain file or folder (a symlink) stops the run (M1).
+- **The `.htaccess` rule is a whitelist** (`HTACCESS_CHECK`, an awk program):
+  split lines are joined, comments skipped, and any line whose first word is
+  an access directive (Require*, Allow, Deny, Order, Satisfy, Auth*, Limit*)
+  must be `require all denied`, `deny from all` or `order allow,deny`, case
+  and spacing aside (M2). `tests/test_deploy_copies.php` runs the same
+  program with awk on 21 texts.
+- **Before writing, the server is checked:** `find -l --maxdepth=2` of the
+  service folder (lftp counts the folder itself as depth 1) must show the copy
+  as a real folder or nothing; its `.cuercode-copy`, if present, must name
+  this copy; `find -l` of the copy must list no symlink (lftp's find does not
+  follow them) (M3). So the shared `_uploads` must be found by the
+  application, never through a symlink in a copy.
+- **Replacing files:** `set xfer:use-temp-file yes` makes lftp write a changed
+  file under a temporary name and rename it over the old one (proved in
+  Docker: the inode changes, no "Removing old file" line). lftp keeps file
+  times, and skips a file whose size and time match, so the stage dates each
+  file git sees unchanged by its last commit (`git log --name-only`, once, then
+  perl `utime`); changed files keep their own time and are always sent. The
+  deploy checkout uses `fetch-depth: 0` for this (L1, L2).
+- **The minifiers** (npm) run in `docker run --rm node:22-bookworm-slim` with
+  only `public_html` mounted, pinned versions and `--ignore-scripts`, so code
+  from npm never shares the machine with the SSH key in a later step (M4).
+- `make_repo` in the Docker harness builds throwaway git repositories for the
+  bad-checkout cases; section I proves a symlinked or wrongly marked copy
+  folder is never written to.
+
 ---
 
 ## 📏 Coding Standards & Conventions

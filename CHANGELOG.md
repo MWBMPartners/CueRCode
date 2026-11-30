@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-twenty-two check findings in the multi-copy upload (#210, 2026-11-30)
+
+- **M1 - symlinks are never uploaded:** the upload now stages only the files git knows about and stops if any is a symlink or other special file (one pointing at `auth_creds.php` would have published live credentials).
+- **M2 - a test copy cannot be reopened by a sub-folder `.htaccess`:** the old check looked for "granting" lines and missed `Require method`, split lines, `<RequireAny>` blocks and more. Now, after joining split lines, the only access lines allowed are plain refusals (`Require all denied`, or the old `Order allow,deny` and `Deny from all`).
+- **M3 - an upload never writes into another copy:** before writing, the upload refuses a copy folder that is a symlink, holds a symlink anywhere inside, or whose `.cuercode-copy` names another copy (the Docker test showed a beta push through a symlink locking the live copy).
+- **M4 - nothing fetched from npm runs on the machine holding the SSH key:** the minifiers run in a throwaway container that sees only the web folder, at pinned versions with no install scripts; every checkout drops the GitHub token (`persist-credentials: false`); `setup-php` is pinned to a commit in `deploy.yml`.
+- **L1, L2:** changed files are written under a temporary name and renamed over the old ones (never removed first), files the server already has are not sent again (each unchanged file carries its last commit's time; the deploy checkout now has full history), and the removals list holds only real removals, with a count.
+- **L3, L4:** a cron line `CUERCODE_SITE_COPY=Live` (any capitals) names the live copy; the "unknown copy" message names the credentials file's `CUERCODE_SITE_COPY` line too.
+- **L7:** a checkout missing any file git knows about (or a sparse one, or a folder that is not a git checkout) is refused; untracked files are never uploaded; the private working folder is always under `/tmp`, so a `TMPDIR` with spaces cannot break it.
+- **L8:** search engines' site check files (`google….html`, `BingSiteAuth.xml`, `yandex_….html`, `pinterest-….html`) and anything named `keep-on-server…` in `public_html` are never removed. The older installer lock place (`install/.installed.lock`) also counts as installed.
+- **L9:** `docs/INSTALL.md` section 1 now covers the deploy key, checking the server's fingerprint, the first-time order, that a run by hand uses the branch's own copy of the workflow (so a "dry run" on a branch still holding the old file proves nothing), and the "403 Forbidden" check of each test address.
+- Tests: `tests/test_deploy_copies.php` (M4 workflow checks; the script's real `.htaccess` rule run with awk on 21 cases), `tests/test_site_copy.php` (L3, L4), and `tools/deploy/test-sftp-deploy.sh` sections C, D, F2, F3 and I against a throwaway SFTP server and Apache.
+
 ### Fixed - Round-twenty-one check findings: takedowns first, long pauses, and smaller faults (#212, 2026-11-30)
 
 - **H1 - takedowns always get through:** a takedown (a suspended code pointed at the "not available" page, whoever suspended it) now uses calls of each minute that nobody else may use: **Of those, calls a minute kept for takedowns** (new Global Admin setting, 5 of the 50 by default; members may use 45, the scheduled jobs 25). Before, members could use the whole minute and a takedown waited. The every-minute email job sends waiting takedowns **first**, before settling codes and every other step. **Scan totals a member may update an hour** (new setting, 50 by default) limits "Update scan totals", which used to make up to 25 calls a press with no limit per member; past it the member is told in plain words (`SCAN_TOTALS_HOUR_USED`). New upgrade `0026_scan_total_refreshes_per_member` keeps each member's count per hour (rows go after two days, and with the account).

@@ -22,7 +22,13 @@
 # folder) survive; stale code is removed only from the code folders; an empty
 # source folder is never mirrored; the installer reaches alpha only until it
 # is installed; the test copies are locked and the live copy is not; password
-# sign-in works too.
+# sign-in works too. Round 22 (#210): symlinks are never uploaded (M1); a
+# .htaccess access line other than a plain refusal stops a test-copy upload
+# (M2); a copy folder that is a symlink, holds one, or is marked for another
+# copy is never written to (M3); a partial checkout, or a folder that is not a
+# git checkout, is refused and untracked files are never sent (L7); unchanged
+# files are not sent again and changed ones are replaced, never removed first
+# (L1, L2); server-only check files in public_html survive (L8).
 #
 # Run from anywhere:  bash tools/deploy/test-sftp-deploy.sh
 # Exit code 0 = every check passed.
@@ -131,13 +137,24 @@ content_is()
     [[ "$(on_server "cat '$1'")" == "$2" ]]
 }
 
+# 🧪 A throwaway git repository in the client, /tmp/<name>: web/ and tools/
+#    copied from this one, then the command in $2 run inside it before the
+#    commit and the one in $3 after it (so $3 can leave the checkout
+#    different from the commit).
+make_repo()
+{
+    docker exec "${CLIENT}" bash -c "set -e; rm -rf '/tmp/$1'; mkdir -p '/tmp/$1'; cp -R /repo/web /repo/tools '/tmp/$1/'; cd '/tmp/$1'; ${2:-true}; git init -q; git add -A; git commit -q -m snapshot; ${3:-true}"
+}
+
 echo "== Setting up ${TAG} (Docker) =="
 docker network create "${NET}" > /dev/null
 docker volume create "${VOL}" > /dev/null
 
 # 💻 The client: lftp, ssh, and a throwaway key pair.
-docker run -d --name "${CLIENT}" --network "${NET}" -v "${ROOT}:/repo:ro" ubuntu:24.04 sleep infinity > /dev/null
-docker exec "${CLIENT}" bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq > /dev/null && apt-get install -y -qq lftp openssh-client curl > /dev/null && ssh-keygen -q -t ed25519 -N "" -f /root/deploykey && ssh-keygen -q -t ed25519 -N "" -f /root/otherkey'
+#    Its /tmp is held in memory (the throwaway repositories and the script's
+#    staging folder live there).
+docker run -d --name "${CLIENT}" --network "${NET}" --memory 2g --tmpfs /tmp:size=1500m -v "${ROOT}:/repo:ro" ubuntu:24.04 sleep infinity > /dev/null
+docker exec "${CLIENT}" bash -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -qq > /dev/null && apt-get install -y -qq lftp openssh-client curl git > /dev/null && ssh-keygen -q -t ed25519 -N "" -f /root/deploykey && ssh-keygen -q -t ed25519 -N "" -f /root/otherkey && git config --global user.email harness@example.invalid && git config --global user.name Harness && git config --global init.defaultBranch trunk'
 PUBKEY="$(docker exec "${CLIENT}" cat /root/deploykey.pub)"
 
 # 🗄️ The SFTP server, with the user's home on the shared volume.
@@ -236,6 +253,8 @@ on_server "
     printf '<?php // stale\n' > \"\$L/CueRCode.net/public_html/stale-page.php\"
     printf '<?php // old installer\n' > \"\$L/CueRCode.net/public_html/install/index.php\"
     printf 'server note\n' > \"\$L/_includes/server-note.txt\"
+    printf 'google-site-verification: google1234abcd.html\n' > \"\$L/CueRCode.net/public_html/google1234abcd.html\"
+    printf 'owner notes\n' > \"\$L/CueRCode.net/public_html/keep-on-server-notes.txt\"
     chown -R deployer:deployer '${SVC}'
 "
 run_deploy refs/heads/main push ""
@@ -257,6 +276,8 @@ check "the service folder's password file survives" content_is "${SVC}/.htpasswd
 check "the shared picture folder survives" content_is "${SVC}/_uploads/shared.png" "shared picture"
 check "the service marker survives" content_is "${SVC}/.cuercode-service-folder" "cuercode-service-folder"
 check "a file outside the code folders survives" content_is "${L}/_includes/server-note.txt" "server note"
+check "a search engine's site check file in public_html survives (L8)" exists "${L}/CueRCode.net/public_html/google1234abcd.html"
+check "a keep-on-server file in public_html survives (L8)" content_is "${L}/CueRCode.net/public_html/keep-on-server-notes.txt" "owner notes"
 check "stale code in _functions is removed" missing "${L}/CueRCode.net/_functions/fn_stale.php"
 check "a stale page in public_html is removed" missing "${L}/CueRCode.net/public_html/stale-page.php"
 check "the installer is removed from live (decision 0082)" missing "${L}/CueRCode.net/public_html/install"
@@ -272,6 +293,18 @@ check "a file the repository marks executable stays readable (robots.txt 755)" [
 check "uploaded folders are readable by the web server (755: $(on_server "stat -c %a '${L}/CueRCode.net/public_html/assets'"))" [ "$(on_server "stat -c %a '${L}/CueRCode.net/public_html/assets'")" == "755" ]
 check "the copy marker is readable (644)" [ "$(on_server "stat -c %a '${L}/.cuercode-copy'")" == "644" ]
 FILES_BEFORE="$(on_server "find '${L}/CueRCode.net/_functions' -type f | wc -l")"
+INDEX_INODE="$(on_server "stat -c %i '${L}/CueRCode.net/public_html/index.php'")"
+run_deploy refs/heads/main push ""
+check "the same commit again: finished" [ "${LAST_EXIT}" -eq 0 ]
+check "...and sent no file again (L1)" out_lacks "Transferring file"
+check "...and removed nothing" out_has "(no removal lines found)"
+check "...and left the files in place (index.php is the same file)" [ "$(on_server "stat -c %i '${L}/CueRCode.net/public_html/index.php'")" == "${INDEX_INODE}" ]
+make_repo repo-changed "printf '\\n<?php // changed by the harness\\n' >> web/CueRCode.net/public_html/terms.php"
+run_deploy refs/heads/main push "" "REPO=/tmp/repo-changed"
+check "a changed file: finished (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
+check "...the server has the new content" on_server "grep -q 'changed by the harness' '${L}/CueRCode.net/public_html/terms.php'"
+check "...and it was replaced, never removed first (L1, L2)" out_lacks "Removing old file \`terms.php'"
+check "...and the removals list holds no replaced file (L2)" out_has "(no removal lines found)"
 
 echo ""
 echo "== D. Alpha: locked; the installer only until alpha is installed =="
@@ -285,7 +318,10 @@ check "alpha's robots.txt disallows everything" on_server "grep -qx 'Disallow: /
 check "alpha gets the installer before it is installed" exists "${A}/CueRCode.net/public_html/install/index.php"
 check "...still behind its own deny-all .htaccess" exists "${A}/CueRCode.net/public_html/install/.htaccess"
 check "the live copy was not touched by alpha" content_is "${L}/.cuercode-copy" "live"
-on_server "printf '' > '${A}/CueRCode.net/_auth_keys/.installed.lock' && chown deployer:deployer '${A}/CueRCode.net/_auth_keys/.installed.lock'"
+on_server "printf '' > '${A}/CueRCode.net/public_html/install/.installed.lock' && chown deployer:deployer '${A}/CueRCode.net/public_html/install/.installed.lock'"
+run_deploy refs/heads/alpha workflow_dispatch ""
+check "alpha with only the OLDER installer lock (dry run): the installer is left out" out_has "Installer: left out"
+on_server "rm -f '${A}/CueRCode.net/public_html/install/.installed.lock' && printf '' > '${A}/CueRCode.net/_auth_keys/.installed.lock' && chown deployer:deployer '${A}/CueRCode.net/_auth_keys/.installed.lock'"
 run_deploy refs/heads/alpha push ""
 check "alpha again after the install: finished" [ "${LAST_EXIT}" -eq 0 ]
 check "...the installer is removed" missing "${A}/CueRCode.net/public_html/install"
@@ -306,14 +342,52 @@ check "rc is locked" on_server "grep -q 'Require all denied' '${SVC}/rc/CueRCode
 
 echo ""
 echo "== F. An empty source folder is never mirrored =="
-docker exec "${CLIENT}" bash -c 'rm -rf /tmp/repo-empty && mkdir -p /tmp/repo-empty && cp -R /repo/web /repo/tools /tmp/repo-empty/ && find /tmp/repo-empty/web/CueRCode.net/_functions -type f ! -name .gitkeep -delete'
+make_repo repo-empty "find web/CueRCode.net/_functions -type f ! -name .gitkeep -delete"
 run_deploy refs/heads/main push "" "REPO=/tmp/repo-empty"
 check "empty _functions in the source: stopped" [ "${LAST_EXIT}" -ne 0 ]
-check "...and says it holds no files" out_has "holds no files"
+check "...and names the folder (empty, or gone from git)" out_has "web/CueRCode.net/_functions"
 check "...and the server's _functions is untouched" [ "$(on_server "find '${L}/CueRCode.net/_functions' -type f | wc -l")" == "${FILES_BEFORE}" ]
-docker exec "${CLIENT}" bash -c 'rm -rf /tmp/repo-open && mkdir -p /tmp/repo-open && cp -R /repo/web /repo/tools /tmp/repo-open/ && printf "Require all granted\n" > /tmp/repo-open/web/CueRCode.net/public_html/admin/.htaccess'
-run_deploy refs/heads/alpha push "" "REPO=/tmp/repo-open"
-check "a sub-folder .htaccess that would reopen a test copy: stopped" out_has "lets visitors in"
+
+echo ""
+echo "== F2. Only a complete checkout, only tracked plain files (L7, M1) =="
+make_repo repo-partial "" "rm web/CueRCode.net/_functions/fn_site_copy.php"
+run_deploy refs/heads/main push "" "REPO=/tmp/repo-partial"
+check "a file git knows about is missing (partial checkout): stopped" out_has "missing from this checkout"
+check "...and the server's copy of it is kept" exists "${L}/CueRCode.net/_functions/fn_site_copy.php"
+docker exec "${CLIENT}" bash -c 'rm -rf /tmp/repo-nogit && mkdir -p /tmp/repo-nogit && cp -R /repo/web /repo/tools /tmp/repo-nogit/'
+run_deploy refs/heads/main push "" "REPO=/tmp/repo-nogit"
+check "a folder that is not a git checkout: stopped" out_has "is not a git checkout"
+make_repo repo-untracked "" "printf 'untracked' > web/CueRCode.net/public_html/untracked-page.php"
+run_deploy refs/heads/main push "" "REPO=/tmp/repo-untracked" "TMPDIR=/tmp/a folder with spaces"
+check "an untracked file, and a TMPDIR with spaces: finished (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
+check "...and the untracked file was not uploaded" missing "${L}/CueRCode.net/public_html/untracked-page.php"
+make_repo repo-link "ln -s ../_auth_keys/auth_creds.php web/CueRCode.net/public_html/creds.php"
+run_deploy refs/heads/main push "" "REPO=/tmp/repo-link"
+check "a committed symlink to the credentials: stopped" out_has "holds symlinks or other special files"
+check "...and it was not uploaded" missing "${L}/CueRCode.net/public_html/creds.php"
+
+echo ""
+echo "== F3. Any .htaccess access line but a plain refusal stops a test copy (M2) =="
+# 🚪 htaccess_case "what" < the text: commits it as public_html/admin/.htaccess
+#    in a throwaway repository and tries to upload alpha from it.
+htaccess_case()
+{
+    docker exec -i "${CLIENT}" bash -c 'cat > /tmp/htaccess-case'
+    make_repo repo-open "cp /tmp/htaccess-case web/CueRCode.net/public_html/admin/.htaccess"
+    run_deploy refs/heads/alpha push "" "REPO=/tmp/repo-open"
+    check "a sub-folder .htaccess with $1: stopped" out_has "could let visitors into the locked alpha test copy"
+}
+printf 'Require all granted\n' | htaccess_case "Require all granted"
+printf 'require   method GET POST\n' | htaccess_case "Require method (any case, extra spaces)"
+printf 'Require all \\\ngranted\n' | htaccess_case "a line split with a backslash"
+printf '<RequireAny>\n  Require all denied\n  Require ip 192.0.2.1\n</RequireAny>\n' | htaccess_case "a <RequireAny> block"
+printf 'Satisfy Any\n' | htaccess_case "Satisfy any"
+printf 'AuthType Basic\nAuthName test\n' | htaccess_case "an AuthType line"
+printf '<Limit GET>\nRequire all denied\n</Limit>\n' | htaccess_case "a <Limit> block"
+printf 'Order deny,allow\n' | htaccess_case "Order deny,allow"
+make_repo repo-shut "mkdir -p web/CueRCode.net/public_html/closed && printf 'Require   all   denied\n# Require all granted, only a comment\n' > web/CueRCode.net/public_html/closed/.htaccess"
+run_deploy refs/heads/alpha push "" "REPO=/tmp/repo-shut"
+check "a sub-folder that only refuses (plus a comment): allowed (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
 
 echo ""
 echo "== G. Visitors: test copies locked, live open (real Apache) =="
@@ -337,6 +411,28 @@ run_deploy refs/heads/main push "" "SFTP_KEY=" "SFTP_PASSWORD=Pw-throwaway-210"
 check "password sign-in upload: finished (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
 check "...and put back a missing file" exists "${L}/CueRCode.net/public_html/index.php"
 check "the password never appears in the output" out_lacks "Pw-throwaway-210"
+
+echo ""
+echo "== I. A copy folder that is not its own is never written to (M3) =="
+on_server "rm -rf '${SVC}/beta' && ln -s '${SVC}/live' '${SVC}/beta' && chown -h deployer:deployer '${SVC}/beta'"
+run_deploy refs/heads/beta push ""
+check "beta's folder is a symlink to live: stopped" out_has "copy folder on the server is a symlink"
+check "...live is still marked live" content_is "${L}/.cuercode-copy" "live"
+check "...and live did not get the test copy lock" on_server "! grep -q 'TEST COPY LOCK' '${L}/CueRCode.net/public_html/.htaccess'"
+on_server "rm -f '${SVC}/beta'"
+on_server "printf 'live\n' > '${A}/.cuercode-copy'"
+run_deploy refs/heads/alpha push ""
+check "alpha's folder marked as live: stopped" out_has "does not say 'alpha'"
+on_server "printf 'alpha\n' > '${A}/.cuercode-copy' && rm -rf '${A}/CueRCode.net/_includes' && ln -s '${L}/CueRCode.net/_includes' '${A}/CueRCode.net/_includes' && chown -h deployer:deployer '${A}/CueRCode.net/_includes'"
+# 🔢 Every file's inode: a rewrite (written under a temporary name, then
+#    renamed) gives a file a new one.
+LIVE_INC="$(on_server "find '${L}/CueRCode.net/_includes' -type f -printf '%i %p\\n' | sort | md5sum")"
+run_deploy refs/heads/alpha push ""
+check "a symlink inside alpha pointing into live: stopped" out_has "holds symlinks"
+check "...and nothing in live's _includes was rewritten" [ "$(on_server "find '${L}/CueRCode.net/_includes' -type f -printf '%i %p\\n' | sort | md5sum")" == "${LIVE_INC}" ]
+on_server "rm -f '${A}/CueRCode.net/_includes'"
+run_deploy refs/heads/alpha push ""
+check "with the symlink gone, alpha uploads again (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
 
 echo ""
 echo "== Result: ${PASSED} passed, ${FAILED} failed =="

@@ -104,6 +104,14 @@ $scDeclared = siteCopyDeclarations(true);
 assertTrue(isset($scDeclared['cron']) && $scDeclared['cron'] === 'alpha', '...and is read on the command line');
 putenv('CUERCODE_SITE_COPY=   ');
 assertTrue(!isset(siteCopyDeclarations(true)['cron']), 'an empty cron variable counts as not set');
+// 🔤 Round 22 L3: a cron line written in capitals still names the copy.
+putenv('CUERCODE_SITE_COPY= Live ');
+$scDeclared = siteCopyDeclarations(true);
+assertTrue(isset($scDeclared['cron']) && $scDeclared['cron'] === 'live', 'L3: CUERCODE_SITE_COPY=Live is read as live');
+assertEquals(['copy' => 'live', 'reason' => 'folder'], siteCopyWorkOut($scFolder('live', null), $scDeclared), 'L3: ...so the live copy is not turned into "unknown" by it');
+// 📣 Round 22 L4: the advice for an unknown copy names every place to check.
+assertContains('_auth_keys/auth_creds.php', siteCopyUnknownAdvice(), 'L4: the unknown-copy advice names the credentials file');
+assertContains('CUERCODE_SITE_COPY=live', siteCopyUnknownAdvice(), 'L4: ...and the cron line');
 if ($scCronBefore === false) {
     putenv('CUERCODE_SITE_COPY');
 } else {
