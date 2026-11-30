@@ -164,7 +164,7 @@ if (!defined('CUERCODE_URL_REPUTATION_MAX_CACHE_SECONDS')) {
     define('CUERCODE_URL_REPUTATION_MAX_CACHE_SECONDS', 86400);
 }
 
-/** @var int Most unexpired answers from before upgrade 0020 compared one by one (#196 M2; they all run out within a day). */
+/** @var int Rows read at a time when older answers are compared one by one or given a fingerprint (#196 M2; #203 I1: every row is read, a batch at a time). */
 if (!defined('CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN')) {
     define('CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN', 500);
 }
@@ -1003,6 +1003,124 @@ function urlReputationCanonicalFingerprint(string $url): string
 }
 
 /**
+ * 🔎 Has upgrade 0022 added tblLinkSafetyHits.pageHash (#203 L1)?
+ *    Remembered once it has. Before it, answers are found by their canonical
+ *    or exact fingerprint, as before.
+ *
+ * @param bool $forget True to ask again (tests, after an upgrade)
+ * @return bool
+ */
+function urlReputationHitsPageReady(bool $forget = false): bool
+{
+    static $ready = false;
+
+    if ($forget) {
+        $ready = false;
+    }
+    if ($ready) {
+        return true;
+    }
+    if (!urlReputationHitsCanonicalReady($forget)) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` = ?',
+            'ss',
+            ['tblLinkSafetyHits', 'pageHash']
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    $ready = (is_array($row) && (int) $row['found'] === 1);
+
+    return $ready;
+}
+
+/**
+ * 🚩 The fingerprint of an address's "same harmful page" form (#203 L1),
+ *    from fn_redirects.php (loaded here at call time; loading it is pure).
+ *
+ * @param string $url
+ * @return string
+ */
+function urlReputationPageFingerprint(string $url): string
+{
+    if (!function_exists('dynamicQrHarmfulPageFingerprint')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_redirects.php';
+    }
+
+    return dynamicQrHarmfulPageFingerprint($url);
+}
+
+/**
+ * 🧩 #203 L1, I1, I2: fill in the "same harmful page" fingerprint of answers
+ *    recorded before upgrade 0022 (an upgrade can only run SQL, and the form
+ *    is worked out here). Only the rows a question needs:
+ *      'unexpired' - every answer not yet run out (before an address is
+ *                    looked up: at most a day's worth, Google's answers are
+ *                    kept for a day at most);
+ *      'member'    - one member's answers within the failed-link window
+ *                    (before they are counted, so one address recorded
+ *                    under two fingerprints counts once).
+ *    In batches of CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN until none is
+ *    left (each row is filled once, so this ends; it stops early if a
+ *    batch fills nothing). Throws on a database problem.
+ *
+ * @param string $scope      'unexpired' or 'member'
+ * @param int    $userId     'member': the member
+ * @param int    $windowDays 'member': the failed-link window
+ * @return int Rows filled
+ */
+function urlReputationFillPageHashes(string $scope, int $userId = 0, int $windowDays = 0): int
+{
+    if (!urlReputationHitsPageReady()) {
+        return 0;
+    }
+
+    $filled = 0;
+    while (true) {
+        if ($scope === 'member') {
+            $stmt = dbQuery(
+                'SELECT `hitID`, `destinationURL` FROM `tblLinkSafetyHits` WHERE `pageHash` IS NULL AND `userID` = ? AND `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) ORDER BY `hitID` LIMIT ?',
+                'iii',
+                [$userId, $windowDays, CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN]
+            );
+        } else {
+            $stmt = dbQuery(
+                'SELECT `hitID`, `destinationURL` FROM `tblLinkSafetyHits` WHERE `pageHash` IS NULL AND `expiresAt` > UTC_TIMESTAMP() ORDER BY `hitID` LIMIT ?',
+                'i',
+                [CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN]
+            );
+        }
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+
+        $thisBatch = 0;
+        foreach ($rows as $row) {
+            $update = dbQuery(
+                'UPDATE `tblLinkSafetyHits` SET `pageHash` = ? WHERE `hitID` = ? AND `pageHash` IS NULL',
+                'si',
+                [urlReputationPageFingerprint((string) $row['destinationURL']), (int) $row['hitID']]
+            );
+            $thisBatch += (int) $update->affected_rows;
+            $update->close();
+        }
+        $filled += $thisBatch;
+
+        if (count($rows) < CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN || $thisBatch === 0) {
+            break;
+        }
+    }
+
+    return $filled;
+}
+
+/**
  * 📋 Write one "unsafe" answer.
  *
  * @param string   $url
@@ -1036,7 +1154,17 @@ function urlReputationRecordHit(string $url, array $verdict, string $occasion, ?
 
     // 🧬 #196 M2: from upgrade 0020, the canonical fingerprint too, so any
     //    spelling of the same page finds this answer again.
-    if (urlReputationHitsCanonicalReady()) {
+    if (urlReputationHitsPageReady()) {
+        // 🚩 #203 L1: from upgrade 0022, the "same harmful page" fingerprint too.
+        $values[] = urlReputationCanonicalFingerprint($url);
+        $values[] = urlReputationPageFingerprint($url);
+        $stmt = dbQuery(
+            'INSERT INTO `tblLinkSafetyHits` (`urlHash`, `destinationURL`, `provider`, `threatTypes`, `occasion`, `redirectID`, `userID`, `expiresAt`, `canonicalHash`, `pageHash`, `createdAt`) '
+            . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, UTC_TIMESTAMP())',
+            'sssssiisss',
+            $values
+        );
+    } elseif (urlReputationHitsCanonicalReady()) {
         $values[] = urlReputationCanonicalFingerprint($url);
         $stmt = dbQuery(
             'INSERT INTO `tblLinkSafetyHits` (`urlHash`, `destinationURL`, `provider`, `threatTypes`, `occasion`, `redirectID`, `userID`, `expiresAt`, `canonicalHash`, `createdAt`) '
@@ -1069,6 +1197,11 @@ function urlReputationRecordHit(string $url, array $verdict, string $occasion, ?
  *    answers are kept for a day at most here), so none is missed. Before
  *    upgrade 0020, the exact text only, as before.
  *
+ *    #203 L1: from upgrade 0022, by the looser "same harmful page" form
+ *    (dynamicQrHarmfulPageAddress(): also "//login" for "/login" and the
+ *    long spelling of an IPv6 address); older answers are given that
+ *    fingerprint first (urlReputationFillPageHashes()).
+ *
  * @param string $url
  * @return array{provider: string, threatTypes: array<int, string>, expiresAt: int}|null
  */
@@ -1079,7 +1212,25 @@ function urlReputationCachedHit(string $url): ?array
     }
 
     try {
-        if (urlReputationHitsCanonicalReady()) {
+        if (urlReputationHitsPageReady()) {
+            // 🚩 #203 L1, I1: older answers get their "same harmful page"
+            //    fingerprint first (all of them, however many), then ONE
+            //    look-up finds any spelling; a row that could not be filled
+            //    is still found by its canonical or exact fingerprint.
+            try {
+                urlReputationFillPageHashes('unexpired');
+            } catch (\Throwable $fillError) {
+                if (function_exists('logError')) {
+                    logError('warning', 'Older harmful answers could not be given their page fingerprint; they are still found by their other fingerprints', get_class($fillError));
+                }
+            }
+            $stmt = dbQuery(
+                'SELECT `provider`, `threatTypes`, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), `expiresAt`) AS `secondsLeft` FROM `tblLinkSafetyHits` '
+                . 'WHERE (`pageHash` = ? OR (`pageHash` IS NULL AND (`canonicalHash` = ? OR `urlHash` = ?))) AND `expiresAt` > UTC_TIMESTAMP() ORDER BY `expiresAt` DESC LIMIT 1',
+                'sss',
+                [urlReputationPageFingerprint($url), urlReputationCanonicalFingerprint($url), hash('sha256', $url)]
+            );
+        } elseif (urlReputationHitsCanonicalReady()) {
             $stmt = dbQuery(
                 'SELECT `provider`, `threatTypes`, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), `expiresAt`) AS `secondsLeft` FROM `tblLinkSafetyHits` '
                 . 'WHERE (`canonicalHash` = ? OR (`canonicalHash` IS NULL AND `urlHash` = ?)) AND `expiresAt` > UTC_TIMESTAMP() ORDER BY `expiresAt` DESC LIMIT 1',
@@ -1096,7 +1247,7 @@ function urlReputationCachedHit(string $url): ?array
         }
         $row = $stmt->get_result()->fetch_assoc();
         $stmt->close();
-        if (!is_array($row) && urlReputationHitsCanonicalReady()) {
+        if (!is_array($row) && urlReputationHitsCanonicalReady() && !urlReputationHitsPageReady()) {
             $row = urlReputationOlderHitFor($url);
         }
     } catch (\Throwable $e) {
@@ -1118,34 +1269,42 @@ function urlReputationCachedHit(string $url): ?array
 /**
  * 🕰️ #196 M2: an unexpired answer recorded BEFORE upgrade 0020 (no
  *    canonical fingerprint) about another spelling of the same address, or
- *    null. Only rows not yet run out are read (at most a day's worth, and
- *    at most CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN of them), and each is
- *    compared in its canonical form here. Once the last of them runs out
- *    this finds nothing more. Throws on a database problem (the caller
- *    catches it).
+ *    null. Only rows not yet run out are read (at most a day's worth; #203
+ *    I1: all of them, CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN at a time), and
+ *    each is compared in its canonical form here. Used only before upgrade
+ *    0022 (after it, urlReputationFillPageHashes() gives such rows their
+ *    fingerprint instead). Once the last of them runs out this finds
+ *    nothing more. Throws on a database problem (the caller catches it).
  *
  * @param string $url
  * @return array{provider: string, threatTypes: string, secondsLeft: int}|null
  */
 function urlReputationOlderHitFor(string $url): ?array
 {
-    $stmt = dbQuery(
-        'SELECT `destinationURL`, `provider`, `threatTypes`, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), `expiresAt`) AS `secondsLeft` FROM `tblLinkSafetyHits` '
-        . 'WHERE `canonicalHash` IS NULL AND `expiresAt` > UTC_TIMESTAMP() ORDER BY `expiresAt` DESC LIMIT ?',
-        'i',
-        [CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN]
-    );
-    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
-    $stmt->close();
-
+    // 📚 #203 I1: every such row, a batch at a time (it stopped at the
+    //    newest 500 before, so an older answer behind them was missed).
     $wanted = urlReputationCanonicalFingerprint($url);
-    foreach ($rows as $row) {
-        if ($row['destinationURL'] !== null && urlReputationCanonicalFingerprint((string) $row['destinationURL']) === $wanted) {
-            return $row;
+    $after  = 0;
+    while (true) {
+        $stmt = dbQuery(
+            'SELECT `hitID`, `destinationURL`, `provider`, `threatTypes`, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), `expiresAt`) AS `secondsLeft` FROM `tblLinkSafetyHits` '
+            . 'WHERE `canonicalHash` IS NULL AND `expiresAt` > UTC_TIMESTAMP() AND `hitID` > ? ORDER BY `hitID` LIMIT ?',
+            'ii',
+            [$after, CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN]
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+
+        foreach ($rows as $row) {
+            $after = (int) $row['hitID'];
+            if ($row['destinationURL'] !== null && urlReputationCanonicalFingerprint((string) $row['destinationURL']) === $wanted) {
+                return $row;
+            }
+        }
+        if (count($rows) < CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN) {
+            return null;
         }
     }
-
-    return null;
 }
 
 /**

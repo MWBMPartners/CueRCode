@@ -1020,8 +1020,19 @@ function linkTrustFailureCount(int $userId, int $windowDays, ?string $countAfter
 
     // 🧬 #196 M2: from upgrade 0020 one address spelt several ways counts
     //    once (its canonical fingerprint; older rows by their exact text).
+    //    #203 L1, I2: from upgrade 0022 by the "same harmful page"
+    //    fingerprint, which this member's older rows in the window are given
+    //    first - so one address recorded before and after an upgrade (two
+    //    different fingerprints) still counts once.
     $distinctSql = '`urlHash`';
-    if (urlReputationHitsCanonicalReady()) {
+    if (function_exists('urlReputationHitsPageReady') && urlReputationHitsPageReady()) {
+        try {
+            urlReputationFillPageHashes('member', $userId, $windowDays);
+        } catch (\Throwable $e) {
+            return null;
+        }
+        $distinctSql = 'COALESCE(`pageHash`, `canonicalHash`, `urlHash`)';
+    } elseif (urlReputationHitsCanonicalReady()) {
         $distinctSql = 'COALESCE(`canonicalHash`, `urlHash`)';
     }
 
@@ -2155,7 +2166,9 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
             // 🧬 #196 M2: "replaced" means a DIFFERENT address in its
             //    canonical form - the same page spelt another way ("/page/",
             //    ":443", "#part", "%61", "/./") is still the harmful one.
-            $replaced = ($current !== '' && !dynamicQrSameAddress($current, $destination) && !dynamicQrRowIsSuspended($fresh));
+            //    #203 L1: in the looser "same harmful page" form, so "//page"
+            //    and the long spelling of an IPv6 address are too.
+            $replaced = ($current !== '' && !dynamicQrSameHarmfulPage($current, $destination) && !dynamicQrRowIsSuspended($fresh));
             if ($replaced && urlReputationCachedHit($current) === null) {
                 // 🛡️ #196 M3: the newer address is never just assumed safe.
                 //    One that has not passed its own check is checked NOW.
@@ -2610,10 +2623,11 @@ function linkReviewFlagsForgetOld(int $keepDays): ?int
 
 /**
  * 🔎 #196 M2: this code's entries still waiting for their check whose
- *    address is the SAME address as $destination in its canonical form
- *    (dynamicQrSameAddress()), live ones ($wentLive true) or not. A code has
- *    only a few waiting entries, so they are read and compared here. Throws
- *    on a database problem.
+ *    address is the SAME page as $destination - #203 L1: in the looser
+ *    "same harmful page" form (dynamicQrSameHarmfulPage()), as its callers
+ *    ask about a harmful address or the address replacing it - live ones
+ *    ($wentLive true) or not. A code has only a few waiting entries, so
+ *    they are read and compared here. Throws on a database problem.
  *
  * @param int    $redirectId
  * @param string $destination
@@ -2637,7 +2651,7 @@ function linkCheckWaitingEntriesTo(int $redirectId, string $destination, bool $w
 
     $same = [];
     foreach ($rows as $entry) {
-        if (dynamicQrSameAddress((string) $entry['destinationURL'], $destination)) {
+        if (dynamicQrSameHarmfulPage((string) $entry['destinationURL'], $destination)) {
             $same[] = $entry;
         }
     }

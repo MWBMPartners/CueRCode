@@ -1121,6 +1121,187 @@ function dynamicQrSameAddress(string $urlA, string $urlB): bool
 }
 
 // ------------------------------------------------------------------------
+// 🚩 Round sixteen, L1 (#203): a LOOSER form for "is this the same harmful page?"
+// ------------------------------------------------------------------------
+
+/**
+ * 🚩 The form two destinations are compared in when the question is "is this
+ *    the same HARMFUL page?" - the record of harmful answers
+ *    (tblLinkSafetyHits.pageHash, upgrade 0022), "was the harmful address
+ *    replaced?" (decision 0056), the waiting changes to a harmful address,
+ *    and the failed-link count. LOOSER than dynamicQrCanonicalAddress(),
+ *    which stays the form for the undo limit (decision 0059), where a looser
+ *    form would wrongly call a real change an undo. NEVER sent anywhere:
+ *    Go2My.Link always gets the member's own spelling. PURE.
+ *
+ *    On top of the canonical form, the spellings a web server or Google's
+ *    own matching treats as one page are merged - the looser the form, the
+ *    more spellings of a harmful page are caught (the safe direction):
+ *      - repeated slashes in the path are one ("//login" is "/login": most
+ *        web servers merge them, and Google's matching does);
+ *      - an IPv6 website address in one standard spelling (RFC 5952: lower
+ *        case, no leading zeros, the longest run of zero groups as "::"),
+ *        so "[2606:4700:0:0:0:0:0:1111]" is "[2606:4700::1111]";
+ *      - %XX codes in the path decoded completely (also %2F and codes of
+ *        codes such as %252F), as Google decodes an address before it
+ *        matches it, then written again in one fixed way.
+ *    The query (after "?") is kept as in the canonical form (decision
+ *    0063), and so are the scheme and the port. Something that cannot be
+ *    read as an address is compared exactly as it is.
+ *
+ * @param string $url A destination
+ * @return string
+ */
+function dynamicQrHarmfulPageAddress(string $url): string
+{
+    $canonical = dynamicQrCanonicalAddress($url);
+    $parts     = parse_url($canonical);
+    if (!is_array($parts) || !isset($parts['scheme'], $parts['host'])) {
+        return $canonical;
+    }
+
+    // 🌐 An IPv6 website address in its one standard spelling.
+    $host = $parts['host'];
+    if (str_starts_with($host, '[') && str_ends_with($host, ']')) {
+        $standard = dynamicQrStandardIpv6(substr($host, 1, -1));
+        if ($standard !== '') {
+            $host = '[' . $standard . ']';
+        }
+    }
+
+    $port = '';
+    if (isset($parts['port'])) {
+        $port = ':' . (int) $parts['port'];
+    }
+
+    // 🧭 The path: %XX decoded completely (at most 5 rounds, enough for any
+    //    honest address), repeated slashes merged, "." and ".." resolved again
+    //    (decoding may have made new ones), the trailing slash left out as in
+    //    the canonical form, then written again: every byte that is not a
+    //    plain visible character, and "%", "#" and "?", as a %XX code.
+    $path = '/';
+    if (isset($parts['path']) && $parts['path'] !== '') {
+        $path = $parts['path'];
+    }
+    for ($round = 0; $round < 5; $round++) {
+        $decoded = rawurldecode($path);
+        if ($decoded === $path) {
+            break;
+        }
+        $path = $decoded;
+    }
+    $path = (string) preg_replace('#/{2,}#', '/', '/' . ltrim($path, '/'));
+    $path = (string) preg_replace('#/{2,}#', '/', dynamicQrRemoveDotSegments($path));
+    if ($path !== '/') {
+        $path = rtrim($path, '/');
+        if ($path === '') {
+            $path = '/';
+        }
+    }
+    $written = preg_replace_callback(
+        '/[^\x21-\x7E]|[%#?]/',
+        static function (array $match): string {
+            return '%' . strtoupper(bin2hex($match[0]));
+        },
+        $path
+    );
+    if (is_string($written)) {
+        $path = $written;
+    }
+
+    $query = '';
+    if (isset($parts['query']) && $parts['query'] !== '') {
+        $query = '?' . $parts['query'];
+    }
+
+    return strtolower($parts['scheme']) . '://' . $host . $port . $path . $query;
+}
+
+/**
+ * 🌐 An IPv6 address in its one standard spelling (RFC 5952 section 4):
+ *    lower-case hex, no leading zeros in a group, and the LONGEST run of two
+ *    or more zero groups (the first, when two are as long) written "::".
+ *    Worked out here from the 16 bytes, so it is the same on every system.
+ *    PURE.
+ *
+ * @param string $address Without brackets
+ * @return string '' when it is not an IPv6 address
+ */
+function dynamicQrStandardIpv6(string $address): string
+{
+    if (filter_var($address, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) === false) {
+        return '';
+    }
+    $packed = inet_pton($address);
+    if (!is_string($packed) || strlen($packed) !== 16) {
+        return '';
+    }
+    $groups = unpack('n8', $packed);
+    if (!is_array($groups)) {
+        return '';
+    }
+    $groups = array_values($groups);
+
+    // 🔎 The longest run of zero groups (two or more).
+    $bestStart = -1;
+    $bestLength = 0;
+    $runStart = -1;
+    for ($index = 0; $index <= 8; $index++) {
+        if ($index < 8 && $groups[$index] === 0) {
+            if ($runStart === -1) {
+                $runStart = $index;
+            }
+            continue;
+        }
+        if ($runStart !== -1) {
+            $length = $index - $runStart;
+            if ($length >= 2 && $length > $bestLength) {
+                $bestStart  = $runStart;
+                $bestLength = $length;
+            }
+            $runStart = -1;
+        }
+    }
+
+    $hex = array_map(static function (int $group): string {
+        return dechex($group);
+    }, $groups);
+    if ($bestStart === -1) {
+        return implode(':', $hex);
+    }
+
+    $before = implode(':', array_slice($hex, 0, $bestStart));
+    $after  = implode(':', array_slice($hex, $bestStart + $bestLength));
+
+    return $before . '::' . $after;
+}
+
+/**
+ * 🔐 The fingerprint of a destination's "same harmful page" form (SHA-256,
+ *    64 hex characters): tblLinkSafetyHits.pageHash (upgrade 0022). PURE.
+ *
+ * @param string $url
+ * @return string
+ */
+function dynamicQrHarmfulPageFingerprint(string $url): string
+{
+    return hash('sha256', dynamicQrHarmfulPageAddress($url));
+}
+
+/**
+ * 🟰 Are two destinations the same harmful page
+ *    (dynamicQrHarmfulPageAddress())? PURE.
+ *
+ * @param string $urlA
+ * @param string $urlB
+ * @return bool
+ */
+function dynamicQrSameHarmfulPage(string $urlA, string $urlB): bool
+{
+    return dynamicQrHarmfulPageAddress($urlA) === dynamicQrHarmfulPageAddress($urlB);
+}
+
+// ------------------------------------------------------------------------
 // 🔐 redirectIsWritableBy() - The single ownership predicate for tblQRRedirects
 // ------------------------------------------------------------------------
 

@@ -62,6 +62,9 @@
  *      most N more links live first a day; every go-live-first link is
  *      counted (own checks first), exact at the same moment, given back when
  *      nothing went live, on its own day, untouched by queue retries
+ *   Z6 #203 L1, I1, I2: "//login" and a long IPv6 spelling are the same
+ *      harmful page (record, replaced?, failed links); the undo limit keeps
+ *      its strict form; older answers are never missed
  *   U  decision 0059: one undo a code a day; the third undo within 30 days
  *      starts a 7-day cooling-off (switch-off, suspension, lift and deletion
  *      still act; a Global Admin can end it early); a queued undo counts;
@@ -1914,6 +1917,69 @@ $lcOut = createDynamicRedirectForOwner($lcQin, 'https://example.com/z5-qin-none'
 lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202, 'set to 0: past her own checks, her new code waits');
 lcSetting('link_check_allowance_trusted_per_day', '100');
 lcSetting('link_trust_extra_live_per_day', '20');
+
+// ==============================================================================
+// Z6. Round sixteen, L1, I1, I2 (#203): the looser "same harmful page" form -
+//     a doubled slash and the long spelling of an IPv6 address are the same
+//     harmful page for the record of harmful answers, "was it replaced?" and
+//     the failed-link count; the undo limit keeps its strict form; Go2My.Link
+//     still gets the member's spelling; older answers are never missed
+// ==============================================================================
+echo PHP_EOL . 'Z6. The same harmful page under looser spellings (#203 L1, I1, I2)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcExec('DELETE FROM `tblLinkSafetyHits`');
+$GLOBALS['lcRisk']['listed'] = [];
+lcCheck(function_exists('urlReputationHitsPageReady') && urlReputationHitsPageReady(true) === true, 'upgrade 0022: the record of harmful answers has its "same harmful page" fingerprint column');
+$lcZeb = lcUser('zeb');
+lcSetUsage(0, 0);
+
+// 🗄️ The record of harmful answers.
+urlReputationRecordHit('https://z6-cache.example/login', ['provider' => 'webrisk', 'threatTypes' => ['SOCIAL_ENGINEERING'], 'expiresAt' => time() + 600], 'create', null, null);
+urlReputationRecordHit('https://[2606:4700::1111]/z6', ['provider' => 'webrisk', 'threatTypes' => ['MALWARE'], 'expiresAt' => time() + 600], 'create', null, null);
+$GLOBALS['lcRisk']['requests'] = 0;
+$lcZ6Slash = createDynamicRedirectForOwner($lcZeb, 'https://z6-cache.example//login', lcOptions());
+$lcZ6Ipv6  = createDynamicRedirectForOwner($lcZeb, 'https://[2606:4700:0:0:0:0:0:1111]/z6', lcOptions());
+lcCheck(!$lcZ6Slash['ok'] && $lcZ6Slash['errorCode'] === 'DESTINATION_UNSAFE' && !$lcZ6Ipv6['ok'] && $lcZ6Ipv6['errorCode'] === 'DESTINATION_UNSAFE' && $GLOBALS['lcRisk']['requests'] === 0, 'a page on record as harmful is refused from the record when spelt "//login" or with the long spelling of its IPv6 address (422, no check spent)');
+
+// 🚩 "Was the harmful address replaced?" - not by another spelling of it.
+$lcZelda = lcUser('zelda');
+adminLinkTrustChange($lcAdminRow, $lcZelda, 'grant', 'Test: #203 L1');
+lcSetUsage(10, 0);
+$lcZ6 = (int) createDynamicRedirectForOwner($lcZelda, 'https://z6-bad.example/login', lcOptions())['row']['redirectID'];
+lcSetUsage(10, 0);
+dynamicQrChangeForOwner($lcZelda, (string) lcCode($lcZ6)['redirectUUID'], ['destination_url' => 'https://z6-bad.example//login'], lcOptions());
+lcCheck(lcRemote(lcCode($lcZ6)) === 'https://z6-bad.example//login' && count(lcQueue($lcZ6)) === 2, 'setup: a trusted member\'s code went live at z6-bad/login, then "changed" to z6-bad//login (both live first; Go2My.Link has her own spelling)');
+$GLOBALS['lcRisk']['listed'] = ['https://z6-bad.example/login'];
+$lcFlagsBefore = (int) lcRows('SELECT COUNT(*) AS `c` FROM `tblLinkReviewFlags`')[0]['c'];
+lcSetUsage(0, 0);
+linkCheckProcessQueue(lcOptions(['batch' => 1]));
+lcCheck(lcCode($lcZ6)['suspendedAt'] !== null && (int) lcRows('SELECT COUNT(*) AS `c` FROM `tblLinkReviewFlags`')[0]['c'] === $lcFlagsBefore, 'the first is found harmful: the code is SUSPENDED - "//login" is the same harmful page, not a replacement');
+$GLOBALS['lcRisk']['listed'] = [];
+
+// ↩️ The undo limit keeps its strict form.
+lcSetUsage(0, 0);
+$lcZ6u = (int) createDynamicRedirectForOwner($lcZeb, 'https://example.com/z6u-a', lcOptions())['row']['redirectID'];
+$lcZ6uUuid = (string) lcCode($lcZ6u)['redirectUUID'];
+dynamicQrChangeForOwner($lcZeb, $lcZ6uUuid, ['destination_url' => 'https://example.com/z6u-b'], lcOptions());
+$lcOut = dynamicQrChangeForOwner($lcZeb, $lcZ6uUuid, ['destination_url' => 'https://example.com//z6u-a'], lcOptions());
+$lcZ6uHistory = lcRows('SELECT `isUndo` FROM `tblDynamicCodeChangeHistory` WHERE `redirectID` = ? ORDER BY `historyID`', 'i', [$lcZ6u]);
+lcCheck($lcOut['ok'] && (int) $lcZ6uHistory[count($lcZ6uHistory) - 1]['isUndo'] === 0 && lcRemote(lcCode($lcZ6u)) === 'https://example.com//z6u-a', 'the undo limit keeps the stricter form: changing to "//z6u-a" is not counted as going back to "/z6u-a", and Go2My.Link gets "//z6u-a" as typed');
+
+// 📚 I1: an older answer behind 600 others is still found.
+$lcOldUrl = 'https://z6-old.example/p';
+lcExec('INSERT INTO `tblLinkSafetyHits` (`urlHash`, `destinationURL`, `provider`, `threatTypes`, `occasion`, `expiresAt`, `createdAt`) VALUES (?, ?, \'webrisk\', \'MALWARE\', \'create\', DATE_ADD(UTC_TIMESTAMP(), INTERVAL 1 HOUR), UTC_TIMESTAMP())', 'ss', [hash('sha256', $lcOldUrl), $lcOldUrl]);
+for ($lcI = 0; $lcI < 600; $lcI++) {
+    $lcDecoy = 'https://z6-decoy-' . $lcI . '.example/p';
+    lcExec('INSERT INTO `tblLinkSafetyHits` (`urlHash`, `destinationURL`, `provider`, `threatTypes`, `occasion`, `expiresAt`, `createdAt`) VALUES (?, ?, \'webrisk\', \'MALWARE\', \'create\', DATE_ADD(UTC_TIMESTAMP(), INTERVAL 2 HOUR), UTC_TIMESTAMP())', 'ss', [hash('sha256', $lcDecoy), $lcDecoy]);
+}
+lcCheck(urlReputationCachedHit('https://z6-old.example/p/') !== null, 'I1: an answer recorded before the newer fingerprints, behind 600 others that run out later, is still found under another spelling (the scan stopped at 500)');
+lcCheck((int) lcRows('SELECT COUNT(*) AS `c` FROM `tblLinkSafetyHits` WHERE `pageHash` IS NULL')[0]['c'] === 0, '...and every older unexpired answer now has its page fingerprint, so the next look-up is one indexed query');
+
+// 🧮 I2: one address recorded before and after an upgrade counts once.
+lcExec('INSERT INTO `tblLinkSafetyHits` (`urlHash`, `destinationURL`, `provider`, `threatTypes`, `occasion`, `userID`, `expiresAt`, `createdAt`) VALUES (?, ?, \'webrisk\', \'MALWARE\', \'create\', ?, DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY), DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 DAY))', 'ssi', [hash('sha256', 'https://z6-fail.example/a'), 'https://z6-fail.example/a', $lcZeb]);
+urlReputationRecordHit('https://z6-fail.example/a/', ['provider' => 'webrisk', 'threatTypes' => ['MALWARE'], 'expiresAt' => time() + 600], 'change', null, $lcZeb);
+urlReputationRecordHit('https://z6-fail.example//a', ['provider' => 'webrisk', 'threatTypes' => ['MALWARE'], 'expiresAt' => time() + 600], 'change', null, $lcZeb);
+lcCheck(linkTrustFailureCount($lcZeb, 30, null) === 1, 'I2: one harmful address recorded before an upgrade (exact fingerprint only, already run out) and twice after it, spelt "/a/" and "//a", is ONE failed link');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

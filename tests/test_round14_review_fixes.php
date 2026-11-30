@@ -135,9 +135,9 @@ $r14Changes = r14Source('_functions/fn_dynamic_qr_changes.php');
 assertTrue(substr_count($r14Changes, 'dynamicQrAddressFingerprint((string) ') === 2 && str_contains($r14Changes, '`leftAddressHash` IN (?, ?)') && !str_contains($r14Changes, "hash('sha256', (string) \$row['destinationURL'])"), 'M2: the undo history is written and searched by the canonical fingerprint (and by the exact one, for rows written before #196)');
 assertTrue(str_contains($r14Changes, "!dynamicQrSameAddress((string) \$plan['newDestination'], \$currentDestination)"), 'M2: a new spelling of the address the code uses NOW is never an undo');
 $r14Links = r14Source('_functions/fn_link_checks.php');
-assertTrue(str_contains($r14Links, '!dynamicQrSameAddress($current, $destination)') && !str_contains($r14Links, '$current !== $destination'), 'M2: "was the harmful address replaced?" compares canonical forms');
+assertTrue(str_contains($r14Links, '!dynamicQrSameHarmfulPage($current, $destination)') && !str_contains($r14Links, '$current !== $destination'), 'M2: "was the harmful address replaced?" compares canonical forms (#203 L1: the looser "same harmful page" form, built on it)');
 assertTrue(str_contains($r14Links, 'function linkCheckWaitingEntriesTo(') && !str_contains($r14Links, "`wentLive` = 0 AND `destinationURL` = ?") && !str_contains($r14Links, "`wentLive` = 1 AND `destinationURL` = ?"), 'M2: the waiting list is matched by canonical form (no exact-text look-ups left)');
-assertTrue(str_contains($r14Links, "COALESCE(`canonicalHash`, `urlHash`)"), 'M2: one address spelt several ways counts as ONE failed link');
+assertTrue(str_contains($r14Links, "COALESCE(`canonicalHash`, `urlHash`)") && str_contains($r14Links, "COALESCE(`pageHash`, `canonicalHash`, `urlHash`)"), 'M2: one address spelt several ways counts as ONE failed link (#203: by the page fingerprint from upgrade 0022)');
 $r14Risk = r14Source('_functions/fn_url_reputation.php');
 assertTrue(str_contains($r14Risk, '(`canonicalHash` = ? OR (`canonicalHash` IS NULL AND `urlHash` = ?))') && str_contains($r14Risk, 'function urlReputationOlderHitFor('), 'M2: a harmful answer is found again under any spelling, older answers too');
 
