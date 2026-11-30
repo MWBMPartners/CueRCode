@@ -113,7 +113,10 @@ $dsUploadAgain = dynamicQrStyleCustomization(dynamicQrStyleEncode($dsUpload['sty
 assertTrue($dsUploadAgain['styled'] && str_starts_with((string) $dsUploadAgain['customization']['logo'], 'data:image/png;base64,'), '...also when read back for a later picture');
 $dsDirect = dynamicQrStyleCheck(['logo' => dsPngDataUri(32)], 'png');
 assertTrue($dsDirect['ok'] && $dsDirect['style']['logo'] === 'upload', 'a picture sent as the logo itself (the API allows it) is kept the same way');
-$dsHuge = dynamicQrStyleCheck(['logo' => 'upload', 'logo_data' => dsPngDataUri(4100)], 'png');
+// 🧠 #206 (older finding): this used a 4100-pixel picture, which alone needs
+//    about 64 MB to make and ran out of memory on PHP 8.4 with GD built in
+//    (128 MB). The limit is now 2000 (decision 0068), so 2100 is over it.
+$dsHuge = dynamicQrStyleCheck(['logo' => 'upload', 'logo_data' => dsPngDataUri(2100)], 'png');
 assertTrue(!$dsHuge['ok'] && $dsHuge['errorCode'] === 'LOGO_TOO_LARGE', 'a picture over the generator\'s size limit is refused before any place is taken (decision 0068: LOGO_TOO_LARGE, plain words)');
 $dsOverDefault = dynamicQrStyleCheck(['logo' => 'upload', 'logo_data' => dsPngDataUri(2001)], 'png');
 assertTrue(!$dsOverDefault['ok'] && $dsOverDefault['errorCode'] === 'LOGO_TOO_LARGE' && str_contains((string) $dsOverDefault['message'], '2001 x 2001 pixels'), 'decision 0068: 2001 pixels is over the default limit of 2000, and the message says how big the picture is');
