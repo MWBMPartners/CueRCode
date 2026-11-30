@@ -15,14 +15,15 @@ Owner (2026-11-27): work autonomously until the **first version** can be launche
 - Owner decisions 0023-0039 recorded 2026-11-27. First-launch plan: `.claude/plans/first-launch-plan.md`; dynamic QR issues #164-#172; later second link checker #173.
 - **Not verified anywhere:** real browser pass; DreamHost; real Microsoft mail; real human-check providers; HTTPS/HSTS; MySQL 8.4 for the newest scenarios.
 
-### In flight (watched, this session) — 2026-11-30 late night
-**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): `0d3e173` sent (round twenty-four: safe with upload and dynamic codes off). Do not mark it ready or merge it; the owner does. Never create `SFTP_ENABLED`; `CUERCODE_DEPLOY_ENABLED` stays off until #210 is finished and #214 M1, M4 are fixed.
-Local, not yet sent: `6e5ea15` (decision 0084, no shrinking).
-1. **Opus builder in flight** in this folder: #210 package B (per-copy settings). Do not edit its files while it runs.
+### In flight (watched, this session) — 2026-11-30 night
+**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): GitHub at `0d3e173`; 14 checks pass, 2 test jobs fail on one over-tight memory test, fixed locally in `f10318f`. Do not mark it ready or merge it; the owner does. Never create `SFTP_ENABLED`; `CUERCODE_DEPLOY_ENABLED` stays off until #210 is finished and #214 M1, M4 are fixed.
+Local, not yet sent: `6e5ea15`, `f10318f`, `8316379` (#210 package B part 1).
+1. **Opus check in flight** (round twenty-five) of `0d3e173..8316379`.
+2. **Opus builder in flight** in this folder: #214, no production defaults on test copies, rest of #210 package B (plans, prices, limits). Do not edit its files while it runs.
 
 ### Next (order)
-1. Check the builder's commits → send.
-2. Build #210 packages C-G (see the builder brief in `.claude/plans/test-copies-plan.md` and decisions 0071-0084), with #214 → check → send.
+1. Send `8316379` if round twenty-five passes → check the builder's commits → send.
+2. #210 packages C-G (jobs by copy, email to testers, upgrade rules, tester access, documents) → check → send.
 3. Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → tell the owner #202 is ready for their merge.
 - Go2My.Link needs: its issues #358-#363.
 - Disk free space swung between 13 GB and 55 GB on 2026-11-30 (other work on the machine). Stopped containers not restarted by us: `g2ml-local-web`, `g2ml-local-mysql`, `g2ml-m337-db`; three empty reviewer containers `r18rv-*` remain.
