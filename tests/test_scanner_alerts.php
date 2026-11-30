@@ -171,7 +171,7 @@ out.inherited = runHuman({ 'data-provider': 'constructor', 'data-sitekey': 'k' }
 function runHead(attrs) {
   let listener = null;
   const document = {
-    body: null, head: { appendChild: () => {} }, documentElement: { setAttribute: () => {} },
+    body: null, head: { appendChild: () => {} }, documentElement: { setAttribute: () => {}, classList: { add: () => {} } },
     createElement: () => ({ style: {}, setAttribute: () => {} }),
     addEventListener: (type, fn) => { if (type === 'error') { listener = fn; } }
   };

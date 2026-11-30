@@ -1296,8 +1296,11 @@ function noScriptGeneratorRawCustomization(array $post, ?string $uploadBytes, in
         $raw['logo_data'] = 'data:' . $mime . ';base64,' . base64_encode($uploadBytes);
         $raw['logo_mime'] = $mime;
     } elseif (isset($post['logo']) && is_string($post['logo']) && ctype_digit(trim($post['logo']))) {
-        // 📌 Only a site logo's number is taken from this form.
+        // 📌 A site logo's number (the list, or the script's choice).
         $raw['logo'] = (int) trim($post['logo']);
+    } elseif (isset($post['logo']) && is_string($post['logo']) && preg_match('/^emoji:[0-9a-f]{2,8}(-[0-9a-f]{2,8}){0,9}$/', trim($post['logo'])) === 1) {
+        // 🙂 An emoji the script chose (the form was sent with JavaScript on).
+        $raw['logo'] = trim($post['logo']);
     }
 
     return ['raw' => $raw, 'error' => null];

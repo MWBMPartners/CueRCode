@@ -15,6 +15,8 @@
  *   3. Apply the saved colourblind palette (FG-023).
  *   4. Show the default avatar if a profile picture cannot be loaded (this
  *      replaces an onerror="" attribute, which the admin policy refuses).
+ *   5. Mark the page "cuercode-js" (#198), so the stylesheet can show the
+ *      no-JavaScript versions of controls only when scripts do not run.
  *
  * Must stay a plain (blocking) script: no "defer" or "async".
  *
@@ -25,6 +27,11 @@
  * @since       2026-11-28 (#154)
  * @see         https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Security-Policy/script-src
  */
+
+/* ✅ #198: scripts run, so the page can tell "with JavaScript" from
+   "without". cuercode.css shows the no-JavaScript versions of controls
+   (html:not(.cuercode-js) ...) only when this class is missing. */
+document.documentElement.classList.add('cuercode-js');
 
 /* 🔄 Bootstrap CSS CDN fallback to local copy */
 (function () {

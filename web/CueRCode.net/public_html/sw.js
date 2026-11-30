@@ -60,8 +60,10 @@
  * checking its Cache-Control header is deleted (third Codex review).
  * v7: the head, human-check and generator scripts changed together with the
  * pages that use them (#162: pages now name the avatar stand-in and the
- * human-check provider instead of giving addresses), so the older cached
- * copies must not be served beside the new pages.
+ * human-check provider instead of giving addresses; #198: the head script
+ * marks pages that run scripts and the stylesheet shows the no-JavaScript
+ * generator controls), so the older cached copies must not be served
+ * beside the new pages.
  * @type {string}
  */
 var CACHE_VERSION = 'cuercode-v7';

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - The generator works without JavaScript (#198, 2026-11-30)
+
+- Without JavaScript the generator used to send only the address: format, colours, logo, frame and every other option were ignored, the option tabs could not be opened, and a note wrongly said the emoji buttons worked. Now every option control belongs to the form and is sent and checked exactly as `POST /generate` checks it (#197 L2); the tabs' options are shown one after another; the picture-button pickers (pattern, corner markers, frame, site logos) become plain lists and the two sliders number boxes; the page has its own **Make my QR code** button, a download link under the result, and the Accessible QR contrast and print-size advice with the result.
+- The page says plainly what still needs JavaScript: the other code types (a web-address code can be made), emoji logos and the live preview.
+- The head script marks pages where scripts run (`cuercode-js`), and the stylesheet shows the no-JavaScript versions only without that mark. With JavaScript on the page is unchanged.
+- The page offered logos up to 5 MB, but anything over 2 MB was dropped without a word; it now offers the real limit (2 MB), with or without JavaScript.
+- Checked in headless Chrome with scripts off and on at 320, 375, 768, 1024, 1366 and 1920 pixels, light and dark (no sideways scrolling; every option shown and sent; styled, framed, PDF, JPEG, logo, upload and Accessible QR codes made without JavaScript). Tests: new `tests/test_generator_no_script.php` (26 of its checks failed on the page before).
+
 ### Fixed - Round-fifteen check findings: large PDFs, the data download, PDF descriptions, the no-JavaScript checks, PATCH layouts (#197, 2026-11-30)
 
 - **M1:** large PDFs with a logo, a frame or a see-through background ran out of memory under a 128 MB limit and left a temporary file behind. The picture inside such a PDF is now drawn at most 2,000 pixels wide and enlarged to the size asked for, FPDF reads it from memory (no temporary file), and any temporary logo file is deleted even when PHP stops part-way. Round or dotted modules no longer draw on a canvas ten times wider when that would be huge (a 1,500-pixel code with a long address needed about 1 GB). Tested at 128 MB on PHP 8.4 with GD built in (where GD's memory counts) and on PHP 8.5: a 4,000-pixel PDF with a 3,000-pixel logo, a frame, a see-through background and round modules. Not fixed, recorded for the owner: a 4,096-pixel logo cannot be loaded within 128 MB where GD's memory counts, and plain PNGs near 4,000 pixels use 110-160 MB there.

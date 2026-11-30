@@ -241,6 +241,11 @@ if (function_exists('getConfig')) {
 } else {
     $defaultMaxLogoSize = 5242880;
 }
+// 📏 #198: never offer more than the logo code accepts (2 MB,
+//    CUERCODE_LOGO_MAX_DECODED_BYTES): a larger picture was dropped without a word.
+if (defined('CUERCODE_LOGO_MAX_DECODED_BYTES') && $defaultMaxLogoSize > CUERCODE_LOGO_MAX_DECODED_BYTES) {
+    $defaultMaxLogoSize = CUERCODE_LOGO_MAX_DECODED_BYTES;
+}
 
 $defaults = [
     'size'           => $defaultSize,
@@ -263,6 +268,8 @@ $defaults = [
 // ==============================================================================
 
 $generatedResult = null;
+// ♿ #198: the Accessible QR checks for the no-JavaScript result (null when not used).
+$noScriptAccessibleMeta = null;
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['qr_type'])) {
     // 🛡️ Validate CSRF token
@@ -327,6 +334,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['qr_type'])) {
             } elseif (function_exists('generateQRCode')) {
                 // 🎯 Generate the QR code
                 $generatedResult = generateQRCode($postType, $inputData, $noScriptPrepared['customization']);
+                if (is_array($noScriptPrepared['accessibleMeta']) && isset($noScriptPrepared['accessibleMeta']['contrast_ratio'])) {
+                    $noScriptAccessibleMeta = $noScriptPrepared['accessibleMeta'];
+                }
             }
         }
     }
@@ -405,7 +415,15 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </h2>
                         </div>
                         <div class="card-body">
-                            <div class="qr-type-grid" id="qr-type-grid">
+                            <?php /* 🚫 #198: choosing a type redraws the content fields, which needs
+                                 JavaScript; without it the buttons are hidden and this says so. */ ?>
+                            <noscript>
+                                <p class="small mb-0" role="note">
+                                    Without JavaScript this page makes a <strong>web address (URL)</strong> code.
+                                    The other types need JavaScript, or use the <a href="/developers/">API</a>.
+                                </p>
+                            </noscript>
+                            <div class="qr-type-grid cuercode-needs-js" id="qr-type-grid">
                                 <?php foreach ($qrTypes as $type) { ?>
                                 <button type="button"
                                         class="qr-type-btn<?php if ($type['typeName'] === 'url') { echo ' active'; } ?>"
@@ -456,6 +474,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <form id="qr-form" method="POST" action="/" enctype="multipart/form-data">
                                 <?php if (function_exists('csrfField')) { echo csrfField(); } ?>
                                 <input type="hidden" name="qr_type" id="qr-type-input" value="url">
+                                <?php /* ☑️ #198: says the options below came with the form, so an unticked
+                                     box means "off" (noScriptGeneratorRawCustomization()). Every option
+                                     control below belongs to this form through form="qr-form". */ ?>
+                                <input type="hidden" name="generator_options" value="1">
 
                                 <?php /* 📌 Dynamic form fields container */ ?>
                                 <div id="qr-form-fields">
@@ -586,6 +608,16 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </ul>
                         </div>
                         <div class="card-body">
+                            <?php /* 🚫 #198: what works without JavaScript, said plainly. */ ?>
+                            <noscript>
+                                <div class="alert alert-info small" role="note">
+                                    <i class="fa-solid fa-circle-info me-1" aria-hidden="true"></i>
+                                    JavaScript is off, so there is no live preview. Every option below is used when you
+                                    press <strong>Make my QR code</strong>, except the emoji logos, which need JavaScript.
+                                    The contrast and print-size checks are shown with your code when you turn on
+                                    <strong>Accessible QR</strong>.
+                                </div>
+                            </noscript>
                             <div class="tab-content" id="customize-tab-content">
 
                                 <?php /* ============================================
@@ -599,10 +631,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         </label>
                                         <div class="input-group">
                                             <input type="color" class="form-control form-control-color"
-                                                   id="opt-fg-color" name="fg_color"
+                                                   id="opt-fg-color" name="fg_color" form="qr-form"
                                                    value="<?php echo htmlspecialchars($defaults['fg_color'], ENT_QUOTES, 'UTF-8'); ?>"
                                                    title="Choose foreground colour">
-                                            <input type="text" class="form-control color-hex-input"
+                                            <input type="text" class="form-control color-hex-input cuercode-needs-js"
                                                    id="opt-fg-color-hex" value="<?php echo htmlspecialchars($defaults['fg_color'], ENT_QUOTES, 'UTF-8'); ?>"
                                                    pattern="^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$"
                                                    maxlength="7" placeholder="#000000"
@@ -617,10 +649,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         </label>
                                         <div class="input-group">
                                             <input type="color" class="form-control form-control-color"
-                                                   id="opt-bg-color" name="bg_color"
+                                                   id="opt-bg-color" name="bg_color" form="qr-form"
                                                    value="<?php echo htmlspecialchars($defaults['bg_color'], ENT_QUOTES, 'UTF-8'); ?>"
                                                    title="Choose background colour">
-                                            <input type="text" class="form-control color-hex-input"
+                                            <input type="text" class="form-control color-hex-input cuercode-needs-js"
                                                    id="opt-bg-color-hex" value="<?php echo htmlspecialchars($defaults['bg_color'], ENT_QUOTES, 'UTF-8'); ?>"
                                                    pattern="^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$"
                                                    maxlength="7" placeholder="#ffffff"
@@ -634,12 +666,15 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                             <i class="fa-solid fa-vector-square me-1" aria-hidden="true"></i> Marker Colour
                                             <small class="text-body-secondary">(optional, uses foreground if empty)</small>
                                         </label>
+                                        <noscript>
+                                            <p class="form-text small mt-0">Left at its starting colour, the markers use the foreground colour.</p>
+                                        </noscript>
                                         <div class="input-group">
                                             <input type="color" class="form-control form-control-color"
-                                                   id="opt-marker-color" name="marker_color"
+                                                   id="opt-marker-color" name="marker_color" form="qr-form"
                                                    value="<?php echo htmlspecialchars($defaults['fg_color'], ENT_QUOTES, 'UTF-8'); ?>"
                                                    title="Choose marker colour">
-                                            <input type="text" class="form-control color-hex-input"
+                                            <input type="text" class="form-control color-hex-input cuercode-needs-js"
                                                    id="opt-marker-color-hex" value=""
                                                    pattern="^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$"
                                                    maxlength="7" placeholder="Same as foreground"
@@ -650,7 +685,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <?php /* Transparent Background Toggle */ ?>
                                     <div class="form-check form-switch mb-2">
                                         <input class="form-check-input" type="checkbox" role="switch"
-                                               id="opt-transparent" name="transparent_bg"
+                                               id="opt-transparent" name="transparent_bg" form="qr-form"
                                                <?php if ($defaults['transparent']) { echo 'checked'; } ?>>
                                         <label class="form-check-label" for="opt-transparent">
                                             Transparent Background
@@ -667,7 +702,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <span class="form-label d-block fw-semibold">
                                             <i class="fa-solid fa-border-all me-1" aria-hidden="true"></i> Module Pattern
                                         </span>
-                                        <div class="pattern-grid" id="pattern-grid">
+                                        <div class="pattern-grid cuercode-needs-js" id="pattern-grid">
                                             <button type="button" class="pattern-btn active" data-pattern="square" title="Square">
                                                 <svg viewBox="0 0 40 40" width="40" height="40" aria-hidden="true" focusable="false"><rect x="4" y="4" width="32" height="32" rx="0" fill="currentColor"/></svg>
                                                 <span>Square</span>
@@ -697,7 +732,21 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                             <i class="fa-solid fa-circle-info me-1" aria-hidden="true"></i>
                                             Diamond, Star, and Heart patterns are available for SVG output only.
                                         </small>
-                                        <input type="hidden" name="pattern" id="opt-pattern" value="<?php echo htmlspecialchars($defaults['pattern'], ENT_QUOTES, 'UTF-8'); ?>">
+                                        <input type="hidden" name="pattern" form="qr-form" id="opt-pattern" value="<?php echo htmlspecialchars($defaults['pattern'], ENT_QUOTES, 'UTF-8'); ?>">
+                                        <?php /* 🚫 #198: without JavaScript the buttons above do nothing, so a list
+                                             is offered instead. It comes AFTER the hidden field of the same
+                                             name, so its value is the one the server reads. */ ?>
+                                        <noscript>
+                                            <label for="opt-pattern-list" class="visually-hidden">Module pattern</label>
+                                            <select class="form-select" id="opt-pattern-list" name="pattern" form="qr-form">
+                                                <option value="square" selected>Square</option>
+                                                <option value="round">Round</option>
+                                                <option value="dot">Dot</option>
+                                                <option value="diamond">Diamond (SVG only)</option>
+                                                <option value="star">Star (SVG only)</option>
+                                                <option value="heart">Heart (SVG only)</option>
+                                            </select>
+                                        </noscript>
                                     </div>
 
                                     <?php /* Marker Border Shape */ ?>
@@ -705,7 +754,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <span class="form-label d-block fw-semibold">
                                             <i class="fa-solid fa-vector-square me-1" aria-hidden="true"></i> Marker Border
                                         </span>
-                                        <div class="marker-grid" id="marker-border-grid">
+                                        <div class="marker-grid cuercode-needs-js" id="marker-border-grid">
                                             <button type="button" class="marker-btn active" data-marker-border="square" title="Square">
                                                 <svg viewBox="0 0 50 50" width="40" height="40" aria-hidden="true" focusable="false">
                                                     <rect x="2" y="2" width="46" height="46" rx="0" fill="none" stroke="currentColor" stroke-width="6"/>
@@ -727,7 +776,16 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                                 </svg>
                                             </button>
                                         </div>
-                                        <input type="hidden" name="marker_border" id="opt-marker-border" value="<?php echo htmlspecialchars($defaults['marker_border'], ENT_QUOTES, 'UTF-8'); ?>">
+                                        <input type="hidden" name="marker_border" form="qr-form" id="opt-marker-border" value="<?php echo htmlspecialchars($defaults['marker_border'], ENT_QUOTES, 'UTF-8'); ?>">
+                                        <noscript>
+                                            <label for="opt-marker-border-list" class="visually-hidden">Marker border</label>
+                                            <select class="form-select" id="opt-marker-border-list" name="marker_border" form="qr-form">
+                                                <option value="square" selected>Square</option>
+                                                <option value="round">Rounded</option>
+                                                <option value="circle">Circle</option>
+                                                <option value="extra-rounded">Extra rounded</option>
+                                            </select>
+                                        </noscript>
                                     </div>
 
                                     <?php /* Marker Centre Shape */ ?>
@@ -735,7 +793,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <span class="form-label d-block fw-semibold">
                                             <i class="fa-solid fa-circle me-1" aria-hidden="true"></i> Marker Centre
                                         </span>
-                                        <div class="marker-grid" id="marker-center-grid">
+                                        <div class="marker-grid cuercode-needs-js" id="marker-center-grid">
                                             <button type="button" class="marker-btn active" data-marker-center="square" title="Square">
                                                 <svg viewBox="0 0 50 50" width="40" height="40" aria-hidden="true" focusable="false">
                                                     <rect x="12" y="12" width="26" height="26" rx="0" fill="currentColor"/>
@@ -757,7 +815,16 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                                 </svg>
                                             </button>
                                         </div>
-                                        <input type="hidden" name="marker_center" id="opt-marker-center" value="<?php echo htmlspecialchars($defaults['marker_center'], ENT_QUOTES, 'UTF-8'); ?>">
+                                        <input type="hidden" name="marker_center" form="qr-form" id="opt-marker-center" value="<?php echo htmlspecialchars($defaults['marker_center'], ENT_QUOTES, 'UTF-8'); ?>">
+                                        <noscript>
+                                            <label for="opt-marker-center-list" class="visually-hidden">Marker centre</label>
+                                            <select class="form-select" id="opt-marker-center-list" name="marker_center" form="qr-form">
+                                                <option value="square" selected>Square</option>
+                                                <option value="round">Round</option>
+                                                <option value="circle">Circle</option>
+                                                <option value="diamond">Diamond</option>
+                                            </select>
+                                        </noscript>
                                         <?php /* 🔳 #194: what the marker choices do, in plain words. */ ?>
                                         <p class="form-text small mt-2 mb-0" id="marker-shape-note">
                                             Corner marker shapes are used with round or dotted modules.
@@ -776,7 +843,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                             <i class="fa-solid fa-upload me-1" aria-hidden="true"></i> Upload Custom Logo
                                         </label>
                                         <input type="file" class="form-control" id="opt-logo-upload"
-                                               name="logo_upload" accept="image/png,image/jpeg,image/gif,image/svg+xml,image/webp">
+                                               name="logo_upload" form="qr-form" accept="image/png,image/jpeg,image/gif,image/svg+xml,image/webp">
                                         <small class="text-body-secondary">
                                             PNG, JPG, GIF, SVG, or WEBP. Max <?php echo number_format($defaults['max_logo_size'] / 1048576, 0); ?>MB.
                                         </small>
@@ -792,11 +859,21 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <?php /* Logo Size */ ?>
                                     <div class="mb-4">
                                         <label for="opt-logo-size" class="form-label">
-                                            Logo Size: <span id="logo-size-value"><?php echo $defaults['logo_size']; ?></span>%
+                                            Logo Size<span class="cuercode-needs-js">: <span id="logo-size-value"><?php echo $defaults['logo_size']; ?></span>%</span>
                                         </label>
-                                        <input type="range" class="form-range" id="opt-logo-size"
-                                               name="logo_size" min="5" max="40"
+                                        <input type="range" class="form-range cuercode-needs-js" id="opt-logo-size"
+                                               name="logo_size" form="qr-form" min="5" max="40"
                                                value="<?php echo $defaults['logo_size']; ?>" aria-describedby="logo-size-note">
+                                        <?php /* 🚫 #198: the slider's number follows it only with JavaScript, so a
+                                             number box (after the slider: its value is the one read) is offered. */ ?>
+                                        <noscript>
+                                            <div class="input-group">
+                                                <input type="number" class="form-control" id="opt-logo-size-number" name="logo_size" form="qr-form"
+                                                       min="5" max="40" step="1" value="<?php echo $defaults['logo_size']; ?>"
+                                                       aria-label="Logo size, as a percentage of the code's width" aria-describedby="logo-size-note">
+                                                <span class="input-group-text">%</span>
+                                            </div>
+                                        </noscript>
                                         <?php /* 🖼️ #194: large logos are drawn smaller, in plain words. */ ?>
                                         <p class="form-text small mt-1 mb-0" id="logo-size-note">
                                             <?php if (defined('CUERCODE_QR_LOGO_ADJUSTED_NOTE')) { echo htmlspecialchars(CUERCODE_QR_LOGO_ADJUSTED_NOTE, ENT_QUOTES, 'UTF-8'); } ?>
@@ -809,8 +886,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <i class="fa-solid fa-icons me-1" aria-hidden="true"></i> Or Choose a Predefined Logo
                                     </span>
 
+                                    <?php /* 📌 The chosen logo (a site logo's number, an emoji or "upload"), set
+                                         by the script. #198: it sits BEFORE the no-JavaScript list below,
+                                         which has the same name, so the list's value is the one read. */ ?>
+                                    <input type="hidden" name="logo" form="qr-form" id="opt-logo" value="">
+
                                     <?php /* Predefined Logo Grid */ ?>
-                                    <div class="logo-grid" id="predefined-logo-grid">
+                                    <div class="logo-grid cuercode-needs-js" id="predefined-logo-grid">
                                         <?php /* No Logo Option */ ?>
                                         <button type="button" class="logo-btn active" data-logo="" title="No Logo">
                                             <i class="fa-solid fa-ban fa-lg text-body-secondary" aria-hidden="true"></i>
@@ -829,6 +911,16 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         </button>
                                         <?php } ?>
                                     </div>
+                                    <noscript>
+                                        <label for="opt-logo-list" class="visually-hidden">Predefined logo</label>
+                                        <select class="form-select" id="opt-logo-list" name="logo" form="qr-form">
+                                            <option value="" selected>None</option>
+                                            <?php foreach ($predefinedLogos as $logo) { ?>
+                                            <option value="<?php echo (int) $logo['logoID']; ?>"><?php echo htmlspecialchars($logo['logoLabel'], ENT_QUOTES, 'UTF-8'); ?></option>
+                                            <?php } ?>
+                                        </select>
+                                        <p class="form-text small mb-0">An uploaded logo is used in place of one chosen here.</p>
+                                    </noscript>
 
                                     <?php /* ========================================
                                          🙂 Emoji Centre-Icon Picker (Issue #67)
@@ -845,19 +937,19 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <i class="fa-solid fa-face-smile me-1" aria-hidden="true"></i> Or Pick an Emoji
                                     </span>
 
-                                    <?php /* ⛔ No-JS fallback: every emoji button below is a REAL, working
-                                         button even without JavaScript (a standard form POST submits the
-                                         page-load value of #opt-logo) - search/category filtering is the
-                                         only JS-enhanced convenience, so this note simply explains that. */ ?>
+                                    <?php /* 🚫 #198: choosing an emoji needs JavaScript (the buttons only set a
+                                         hidden value from the script), so without it they are hidden and
+                                         this says so plainly. */ ?>
                                     <noscript>
                                         <div class="alert alert-info py-2 px-3 small" role="note">
                                             <i class="fa-solid fa-circle-info me-1" aria-hidden="true"></i>
-                                            Search and category filtering need JavaScript. Every emoji
-                                            below still works - scroll to find one, then submit the form.
+                                            Emoji logos need JavaScript. Without it you can upload your own logo
+                                            or choose one of the logos in the list above.
                                         </div>
                                     </noscript>
 
                                     <?php if (count($emojiIndex) > 0) { ?>
+                                    <div class="cuercode-needs-js">
                                     <div class="row g-2 mb-2">
                                         <div class="col-sm-7">
                                             <label for="emoji-search" class="visually-hidden">Search emoji by name or keyword</label>
@@ -917,9 +1009,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         licensed under
                                         <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">CC-BY&nbsp;4.0</a>.
                                     </p>
+                                    </div>
                                     <?php } ?>
 
-                                    <input type="hidden" name="logo" id="opt-logo" value="">
                                 </div>
 
                                 <?php /* ============================================
@@ -931,7 +1023,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <span class="form-label d-block fw-semibold">
                                             <i class="fa-solid fa-border-all me-1" aria-hidden="true"></i> Frame Style
                                         </span>
-                                        <div class="frame-grid" id="frame-grid">
+                                        <div class="frame-grid cuercode-needs-js" id="frame-grid">
                                             <button type="button" class="frame-btn active" data-frame="none" title="No Frame">
                                                 <div class="frame-preview frame-none">
                                                     <i class="fa-solid fa-ban" aria-hidden="true"></i>
@@ -979,28 +1071,41 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                                 <span>Pill</span>
                                             </button>
                                         </div>
-                                        <input type="hidden" name="frame_style" id="opt-frame-style" value="none">
+                                        <input type="hidden" name="frame_style" form="qr-form" id="opt-frame-style" value="none">
+                                        <noscript>
+                                            <label for="opt-frame-style-list" class="visually-hidden">Frame style</label>
+                                            <select class="form-select" id="opt-frame-style-list" name="frame_style" form="qr-form">
+                                                <option value="none" selected>None</option>
+                                                <option value="simple">Simple</option>
+                                                <option value="rounded">Rounded</option>
+                                                <option value="bottom-label">Bottom label</option>
+                                                <option value="top-label">Top label</option>
+                                                <option value="banner-bottom">Banner</option>
+                                                <option value="pill">Pill</option>
+                                            </select>
+                                            <p class="form-text small mb-0">The label text is used by the label, banner and pill frames.</p>
+                                        </noscript>
                                     </div>
 
                                     <?php /* Frame Label Text (shown when frame has label) */ ?>
-                                    <div class="mb-3" id="frame-label-group" style="display: none;">
+                                    <div class="mb-3 cuercode-js-starts-hidden" id="frame-label-group">
                                         <label for="opt-frame-label" class="form-label">
                                             <i class="fa-solid fa-tag me-1" aria-hidden="true"></i> Frame Label Text
                                         </label>
                                         <input type="text" class="form-control" id="opt-frame-label"
-                                               name="frame_label" placeholder="Scan Me!" maxlength="30">
+                                               name="frame_label" form="qr-form" placeholder="Scan Me!" maxlength="30">
                                     </div>
 
                                     <?php /* Frame Colour (shown when frame selected) */ ?>
-                                    <div class="mb-3" id="frame-color-group" style="display: none;">
+                                    <div class="mb-3 cuercode-js-starts-hidden" id="frame-color-group">
                                         <label for="opt-frame-color" class="form-label">
                                             <i class="fa-solid fa-palette me-1" aria-hidden="true"></i> Frame Colour
                                         </label>
                                         <div class="input-group">
                                             <input type="color" class="form-control form-control-color"
-                                                   id="opt-frame-color" name="frame_color" value="#2c7a7b"
+                                                   id="opt-frame-color" name="frame_color" form="qr-form" value="#2c7a7b"
                                                    title="Choose frame colour">
-                                            <input type="text" class="form-control color-hex-input"
+                                            <input type="text" class="form-control color-hex-input cuercode-needs-js"
                                                    id="opt-frame-color-hex" value="#2c7a7b"
                                                    pattern="^#([A-Fa-f0-9]{6}|[A-Fa-f0-9]{3})$"
                                                    maxlength="7" placeholder="#2c7a7b"
@@ -1018,7 +1123,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <label for="opt-format" class="form-label fw-semibold">
                                             <i class="fa-solid fa-file-image me-1" aria-hidden="true"></i> Output Format
                                         </label>
-                                        <select class="form-select" id="opt-format" name="output_format">
+                                        <select class="form-select" id="opt-format" name="output_format" form="qr-form">
                                             <option value="png" <?php if ($defaults['format'] === 'png') { echo 'selected'; } ?>>PNG - Best for web &amp; print</option>
                                             <option value="svg" <?php if ($defaults['format'] === 'svg') { echo 'selected'; } ?>>SVG - Scalable vector (best quality)</option>
                                             <option value="jpg" <?php if ($defaults['format'] === 'jpg') { echo 'selected'; } ?>>JPG - Compressed raster</option>
@@ -1039,10 +1144,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <label for="opt-pdf-layout" class="form-label fw-semibold">
                                             <i class="fa-solid fa-braille me-1" aria-hidden="true"></i> PDF Print Layout
                                         </label>
+                                        <noscript>
+                                            <p class="form-text small mt-0">Used only when the output format is PDF.</p>
+                                        </noscript>
                                         <?php /* 📱 #195: short option names, so the chosen one fits the box on
                                              a 320 px phone screen (the long ones ran past its edge); what
                                             each layout holds is said in the list below. */ ?>
-                                        <select class="form-select" id="opt-pdf-layout" name="pdf_layout" aria-describedby="pdf-layout-help">
+                                        <select class="form-select" id="opt-pdf-layout" name="pdf_layout" form="qr-form" aria-describedby="pdf-layout-help">
                                             <option value="standard" selected>Standard (as previewed)</option>
                                             <option value="accessible_caption">Accessible caption</option>
                                             <option value="tactile">Tactile frame</option>
@@ -1070,12 +1178,20 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <?php /* Output Size */ ?>
                                     <div class="mb-4">
                                         <label for="opt-size" class="form-label fw-semibold">
-                                            <i class="fa-solid fa-expand me-1" aria-hidden="true"></i> Output Size:
-                                            <span id="size-value"><?php echo $defaults['size']; ?></span>px
+                                            <i class="fa-solid fa-expand me-1" aria-hidden="true"></i> Output Size<span class="cuercode-needs-js">:
+                                            <span id="size-value"><?php echo $defaults['size']; ?></span>px</span>
                                         </label>
-                                        <input type="range" class="form-range" id="opt-size"
-                                               name="output_size" min="200" max="<?php echo $defaults['max_size']; ?>"
+                                        <input type="range" class="form-range cuercode-needs-js" id="opt-size"
+                                               name="output_size" form="qr-form" min="200" max="<?php echo $defaults['max_size']; ?>"
                                                step="100" value="<?php echo $defaults['size']; ?>">
+                                        <noscript>
+                                            <div class="input-group">
+                                                <input type="number" class="form-control" id="opt-size-number" name="output_size" form="qr-form"
+                                                       min="200" max="<?php echo $defaults['max_size']; ?>" step="100" value="<?php echo $defaults['size']; ?>"
+                                                       aria-label="Output size in pixels">
+                                                <span class="input-group-text">px</span>
+                                            </div>
+                                        </noscript>
                                         <div class="d-flex justify-content-between">
                                             <small class="text-body-secondary">200px</small>
                                             <small class="text-body-secondary"><?php echo number_format($defaults['max_size']); ?>px</small>
@@ -1088,19 +1204,19 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                             <i class="fa-solid fa-shield-halved me-1" aria-hidden="true"></i> Error Correction Level
                                         </span>
                                         <div class="btn-group w-100" role="group" aria-labelledby="ecc-level-label">
-                                            <input type="radio" class="btn-check" name="ecc_level" id="ecc-L" value="L" autocomplete="off"
+                                            <input type="radio" class="btn-check" name="ecc_level" form="qr-form" id="ecc-L" value="L" autocomplete="off"
                                                    <?php if ($defaults['ecc'] === 'L') { echo 'checked'; } ?>>
                                             <label class="btn btn-outline-secondary" for="ecc-L" title="7% recovery">L (7%)</label>
 
-                                            <input type="radio" class="btn-check" name="ecc_level" id="ecc-M" value="M" autocomplete="off"
+                                            <input type="radio" class="btn-check" name="ecc_level" form="qr-form" id="ecc-M" value="M" autocomplete="off"
                                                    <?php if ($defaults['ecc'] === 'M') { echo 'checked'; } ?>>
                                             <label class="btn btn-outline-secondary" for="ecc-M" title="15% recovery">M (15%)</label>
 
-                                            <input type="radio" class="btn-check" name="ecc_level" id="ecc-Q" value="Q" autocomplete="off"
+                                            <input type="radio" class="btn-check" name="ecc_level" form="qr-form" id="ecc-Q" value="Q" autocomplete="off"
                                                    <?php if ($defaults['ecc'] === 'Q') { echo 'checked'; } ?>>
                                             <label class="btn btn-outline-secondary" for="ecc-Q" title="25% recovery">Q (25%)</label>
 
-                                            <input type="radio" class="btn-check" name="ecc_level" id="ecc-H" value="H" autocomplete="off"
+                                            <input type="radio" class="btn-check" name="ecc_level" form="qr-form" id="ecc-H" value="H" autocomplete="off"
                                                    <?php if ($defaults['ecc'] === 'H') { echo 'checked'; } ?>>
                                             <label class="btn btn-outline-secondary" for="ecc-H" title="30% recovery - Best for logos">H (30%)</label>
                                         </div>
@@ -1112,7 +1228,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <?php /* Quiet Zone */ ?>
                                     <div class="form-check form-switch mb-4">
                                         <input class="form-check-input" type="checkbox" role="switch"
-                                               id="opt-quiet-zone" name="quiet_zone" checked>
+                                               id="opt-quiet-zone" name="quiet_zone" form="qr-form" checked>
                                         <label class="form-check-label" for="opt-quiet-zone">
                                             Include Quiet Zone (recommended for scanning)
                                         </label>
@@ -1123,7 +1239,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <label for="opt-version" class="form-label fw-semibold">
                                             <i class="fa-solid fa-table-cells me-1" aria-hidden="true"></i> QR Version
                                         </label>
-                                        <select class="form-select" id="opt-version" name="qr_version">
+                                        <select class="form-select" id="opt-version" name="qr_version" form="qr-form">
                                             <option value="auto" selected>Auto (fit to data)</option>
                                             <?php
                                             // 🔢 Versions 1-40 set a fixed module grid (modules = 4 * v + 17).
@@ -1151,7 +1267,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <div class="mb-2 p-3 border rounded" id="accessible-qr-panel">
                                         <div class="form-check form-switch mb-2">
                                             <input class="form-check-input" type="checkbox" role="switch"
-                                                   id="opt-accessible-preset" name="preset"
+                                                   id="opt-accessible-preset" name="preset" form="qr-form"
                                                    aria-describedby="accessible-preset-help">
                                             <label class="form-check-label fw-semibold" for="opt-accessible-preset">
                                                 <i class="fa-solid fa-universal-access me-1" aria-hidden="true"></i> Accessible QR
@@ -1168,7 +1284,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
 
                                         <?php /* 🎨 Live WCAG contrast read-out (always visible - useful even before enabling
                                              the toggle, mirrors the roadmap's "standalone" framing for the contrast check). */ ?>
-                                        <div class="mb-3">
+                                        <div class="mb-3 cuercode-needs-js">
                                             <span class="form-label d-block fw-semibold mb-1" id="contrast-readout-label">
                                                 <i class="fa-solid fa-circle-half-stroke me-1" aria-hidden="true"></i> Foreground/background contrast
                                             </span>
@@ -1184,10 +1300,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                             <label for="opt-scan-distance" class="form-label fw-semibold">
                                                 <i class="fa-solid fa-ruler me-1" aria-hidden="true"></i> Intended scan distance (cm)
                                             </label>
-                                            <input type="number" class="form-control" id="opt-scan-distance" name="scan_distance_cm"
+                                            <input type="number" class="form-control" id="opt-scan-distance" name="scan_distance_cm" form="qr-form"
                                                    min="1" max="10000" step="1" placeholder="e.g. 100"
                                                    aria-describedby="print-size-readout">
-                                            <small class="text-body-secondary mt-1 d-block" id="print-size-readout"
+                                            <small class="text-body-secondary mt-1 d-block cuercode-needs-js" id="print-size-readout"
                                                    role="status" aria-live="polite">
                                                 Enter a scan distance to see the recommended minimum print size.
                                             </small>
@@ -1216,7 +1332,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </div>
                         <div class="card-body text-center p-4">
                             <?php /* QR Preview Container */ ?>
-                            <div id="qr-preview-container" class="qr-preview-container" aria-live="polite" role="status">
+                            <?php if ($generatedResult === null) { ?>
+                            <noscript>
+                                <p class="text-body-secondary mb-0">
+                                    Fill in the form and press <strong>Make my QR code</strong>: your code appears here.
+                                </p>
+                            </noscript>
+                            <?php } ?>
+                            <div id="qr-preview-container" class="qr-preview-container cuercode-needs-js" aria-live="polite" role="status">
                                 <?php /* Placeholder (shown before generation) */ ?>
                                 <div id="qr-preview-placeholder">
                                     <i class="fa-solid fa-qrcode fa-5x text-body-secondary opacity-25" aria-hidden="true"></i>
@@ -1262,6 +1385,31 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <?php } else { ?>
                                 <img src="<?php echo htmlspecialchars($serverResultSrc, ENT_QUOTES, 'UTF-8'); ?>"
                                      alt="Generated QR Code" class="img-fluid" style="max-width: 300px;">
+                                <?php
+                                // 📥 #198: the Download button needs JavaScript; this link does not.
+                                $serverResultExtensions = ['image/png' => 'png', 'image/jpeg' => 'jpg', 'image/gif' => 'gif', 'image/webp' => 'webp', 'image/svg+xml' => 'svg'];
+                                $serverResultExtension  = 'png';
+                                if (isset($serverResultExtensions[$generatedResult['mimeType']])) {
+                                    $serverResultExtension = $serverResultExtensions[$generatedResult['mimeType']];
+                                }
+                                ?>
+                                <p class="mt-2 mb-0">
+                                    <a class="btn btn-outline-primary" href="<?php echo htmlspecialchars($serverResultSrc, ENT_QUOTES, 'UTF-8'); ?>" download="cuercode-qr.<?php echo htmlspecialchars($serverResultExtension, ENT_QUOTES, 'UTF-8'); ?>">
+                                        <i class="fa-solid fa-download me-1" aria-hidden="true"></i> Download the picture
+                                    </a>
+                                </p>
+                                <?php } ?>
+                                <?php /* ♿ #198: the Accessible QR checks, shown with the code (the live
+                                     read-outs need JavaScript). */ ?>
+                                <?php if ($noScriptAccessibleMeta !== null) { ?>
+                                <p class="small mt-2 mb-0">
+                                    Foreground/background contrast: <?php echo htmlspecialchars((string) $noScriptAccessibleMeta['contrast_ratio'], ENT_QUOTES, 'UTF-8'); ?>:1<?php if (isset($noScriptAccessibleMeta['contrast_level']) && $noScriptAccessibleMeta['contrast_level'] === 'warning') { echo htmlspecialchars(' - below the 4.5:1 WCAG AA level; a darker foreground or lighter background is easier to scan.', ENT_QUOTES, 'UTF-8'); } ?>
+                                </p>
+                                <?php if (isset($noScriptAccessibleMeta['recommended_print_size_mm']) && $noScriptAccessibleMeta['recommended_print_size_mm'] !== null) { ?>
+                                <p class="small mb-0">
+                                    Print it at least <?php echo htmlspecialchars((string) $noScriptAccessibleMeta['recommended_print_size_mm'], ENT_QUOTES, 'UTF-8'); ?> mm wide for that scan distance.
+                                </p>
+                                <?php } ?>
                                 <?php } ?>
                                 <?php if (isset($generatedResult['notes']) && is_array($generatedResult['notes'])) { ?>
                                 <?php foreach ($generatedResult['notes'] as $generatedNote) { ?>
@@ -1283,8 +1431,16 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php } ?>
                         </div>
                         <div class="card-footer bg-transparent">
+                            <?php /* 🚫 #198: without JavaScript the form is sent with this button. */ ?>
+                            <noscript>
+                                <div class="d-grid">
+                                    <button type="submit" form="qr-form" class="btn btn-primary btn-lg">
+                                        <i class="fa-solid fa-qrcode me-1" aria-hidden="true"></i> Make my QR code
+                                    </button>
+                                </div>
+                            </noscript>
                             <?php /* Download + Save Controls */ ?>
-                            <div class="d-grid gap-2">
+                            <div class="d-grid gap-2 cuercode-needs-js">
                                 <button type="button" class="btn btn-primary btn-lg" id="btn-download" disabled>
                                     <i class="fa-solid fa-download me-1" aria-hidden="true"></i> Download QR Code
                                 </button>
@@ -1314,7 +1470,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <a href="/pricing/" id="save-account-upgrade-link" class="btn btn-sm btn-outline-primary">See plans</a>
                                 </div>
                             </div>
-                            <div class="text-center mt-2">
+                            <div class="text-center mt-2 cuercode-needs-js">
                                 <small class="text-body-secondary">
                                     Format: <span id="download-format-label">PNG</span>
                                     &middot; Size: <span id="download-size-label"><?php echo htmlspecialchars($defaults['size'], ENT_QUOTES, 'UTF-8'); ?>px</span>

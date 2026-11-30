@@ -1759,3 +1759,38 @@ footer a:hover {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
 }
+
+/**
+ * 🚫 The generator without JavaScript (#198). cuercode-head.js marks the page
+ * "cuercode-js" when scripts run; when that mark is missing:
+ *   - the option tabs cannot switch, so every tab's options are shown one
+ *     after another and the tab row is hidden;
+ *   - controls that only work through a script (the picture-button pickers,
+ *     the live preview, the Download and Save buttons) are hidden - lists in
+ *     <noscript> take their place;
+ *   - the frame label and colour, which the script reveals for frames that
+ *     use them, and the PDF print layout box are simply shown.
+ */
+html:not(.cuercode-js) #customize-tabs,
+html:not(.cuercode-js) .cuercode-needs-js {
+    display: none !important;
+}
+
+html:not(.cuercode-js) #customize-tab-content > .tab-pane {
+    display: block;
+    opacity: 1;
+}
+
+html:not(.cuercode-js) #customize-tab-content > .tab-pane + .tab-pane {
+    margin-top: 1.5rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--bs-border-color);
+}
+
+html:not(.cuercode-js) #pdf-layout-panel {
+    display: block !important;
+}
+
+html.cuercode-js .cuercode-js-starts-hidden {
+    display: none;
+}
