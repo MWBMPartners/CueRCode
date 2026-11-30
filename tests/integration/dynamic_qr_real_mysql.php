@@ -836,18 +836,18 @@ dqCheck(!dynamicQrRowIsPrintable($dqWaiting), '...and neither may be printed');
 // 🧹 A pending row that Go2My.Link never made.
 dqExec("INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`) VALUES (?, 'NeverMd', 'pending', ?, 'https://example.com/never')", 'si', [dynamicQrNewUuid(), $dqDee]);
 dqFakeModes([]);
-$dqTidy = dynamicQrTidyPendingRows(dqOptions(['server' => ['CUERCODE_SITE_COPY' => 'live']]));
+$dqTidy = dynamicQrTidyPendingRows(dqOptions(['siteCopy' => 'live']));
 dqCheck($dqTidy['ok'] && $dqTidy['looked'] === 0 && dqFakeSeen() === [], 'codes waiting for less than 10 minutes are left alone');
 dqExec("UPDATE `tblQRRedirects` SET `updatedAt` = DATE_SUB(NOW(), INTERVAL 11 MINUTE) WHERE `syncState` = 'pending'");
-$dqTidy = dynamicQrTidyPendingRows(dqOptions(['server' => []]));
+$dqTidy = dynamicQrTidyPendingRows(dqOptions(['siteCopy' => 'unknown']));
 dqCheck($dqTidy['ok'] && $dqTidy['skipped'] === 'copy_unknown' && $dqTidy['waiting'] === 2 && dqFakeSeen() === [], '#181 Low 4: on the command line with no declared site copy, nothing is sent (copy_unknown)');
 dqCheck(str_contains(implode(' ', dynamicQrTidyLines($dqTidy)), 'CUERCODE_SITE_COPY=live'), '...and the cron output says how to declare it');
 dqFakeModes(['lookupDown']);
-$dqTidy = dynamicQrTidyPendingRows(dqOptions(['server' => ['CUERCODE_SITE_COPY' => 'live']]));
+$dqTidy = dynamicQrTidyPendingRows(dqOptions(['siteCopy' => 'live']));
 dqCheck($dqTidy['looked'] === 2 && $dqTidy['waiting'] === 2 && dqStates($dqDee)['pending'] === 2, 'the look-up still cannot answer: both stay pending (still counted)');
 dqExec("UPDATE `tblQRRedirects` SET `updatedAt` = DATE_SUB(NOW(), INTERVAL 11 MINUTE) WHERE `syncState` = 'pending'");
 dqFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
-$dqTidy = dynamicQrTidyPendingRows(dqOptions(['server' => ['CUERCODE_SITE_COPY' => 'live']]));
+$dqTidy = dynamicQrTidyPendingRows(dqOptions(['siteCopy' => 'live']));
 dqCheck($dqTidy['looked'] === 2 && $dqTidy['failed'] === 1 && $dqTidy['active'] === 1, 'settled: the one Go2My.Link never made is "failed", the one it made is "active" (' . json_encode($dqTidy) . ')');
 dqCheck(fetchRedirectRowByUuid((string) $dqWaiting['redirectUUID'])['syncState'] === 'active' && count(array_keys($GLOBALS['dqFake']['uuids'], (string) $dqWaiting['shortCode'], true)) === 1, '...without making a second link (the same code and QR id)');
 dqCheck(dynamicQrCountHeldCodes($dqDee) === 2, 'the code that was never made no longer counts');
@@ -861,7 +861,7 @@ $dqJoRow = fetchRedirectRowByUuid((string) $dqOut['extra']['redirect_uuid']);
 $GLOBALS['dqFake']['links'][strtolower((string) $dqJoRow['shortCode'])]['destination'] = 'https://someone-else.example/';
 dqExec("UPDATE `tblQRRedirects` SET `updatedAt` = DATE_SUB(NOW(), INTERVAL 11 MINUTE) WHERE `redirectID` = ?", 'i', [(int) $dqJoRow['redirectID']]);
 dqFakeModes(['lookupGivesUrl']);
-dynamicQrTidyPendingRows(dqOptions(['server' => ['CUERCODE_SITE_COPY' => 'live']]));
+dynamicQrTidyPendingRows(dqOptions(['siteCopy' => 'live']));
 $dqJoRow = fetchRedirectRowById((int) $dqJoRow['redirectID']);
 dqCheck($dqJoRow['syncState'] === 'unconfirmed' && $dqJoRow['lastSyncError'] === 'link_not_proven' && !in_array('PUT urls/' . $dqJoRow['shortCode'], dqFakeSeen(), true) && $GLOBALS['dqFake']['links'][strtolower((string) $dqJoRow['shortCode'])]['destination'] === 'https://someone-else.example/', 'Codex 3: a found link with no QR id in the look-up: held (link_not_proven), not claimed, and NOT changed on Go2My.Link (' . json_encode(dqFakeSeen()) . ')');
 dqCheck(str_contains(implode(' ', dynamicQrTidyLines($dqTidy)), '1 working') && !str_contains(implode(' ', dynamicQrTidyLines($dqTidy)), 'example.com'), 'the cron line gives counts only, never an address');
@@ -957,7 +957,7 @@ dqCheck(str_contains((string) json_encode($dqMonitor['sections']), 'OUT OF STEP'
 // 🔍 Round-nine Low 1: the address that may REALLY be live is re-checked daily.
 dqExec('UPDATE `tblQRRedirects` SET `safetyCheckedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 DAY) WHERE `redirectID` = ?', 'i', [(int) $dqC['redirectID']]);
 $dqAsked = [];
-$dqRecheckOpts = dqOptions(['server' => ['CUERCODE_SITE_COPY' => 'live'], 'commandLine' => true]);
+$dqRecheckOpts = dqOptions(['siteCopy' => 'live', 'commandLine' => true]);
 $dqRecheckOpts['linkSafety']['transport'] = static function (array $dqRequest, int $dqTimeout) use (&$dqAsked): array {
     if (preg_match('/[?&]uri=([^&]*)/', (string) $dqRequest['url'], $dqUriMatch) === 1) {
         $dqAsked[] = rawurldecode($dqUriMatch[1]);
@@ -1456,7 +1456,7 @@ function dqMakeCode(int $dqUserID, string $dqDestination, array $dqModes = []): 
 }
 
 $dqCron = static function (array $dqExtra = []): array {
-    return dynamicQrApplyErasureSwitchOffs(dqOptions(array_merge(['server' => ['CUERCODE_SITE_COPY' => 'live'], 'commandLine' => true], $dqExtra)));
+    return dynamicQrApplyErasureSwitchOffs(dqOptions(array_merge(['siteCopy' => 'live', 'commandLine' => true], $dqExtra)));
 };
 
 // 🧱 Quinn: two working codes, one suspended, one being set up, one held and not proved ours.
@@ -1506,7 +1506,7 @@ dqCheck(dqFakeSeen() === ['PUT urls/' . dqErasureRow($dqQa)['shortCode']] && (in
 
 // ⏱️ P4. The cron job without a declared site copy: nothing sent; the suspended code needs nothing sent.
 dqFakeModes([]);
-$dqStep = $dqCron(['server' => []]);
+$dqStep = $dqCron(['siteCopy' => 'unknown']);
 $dqLines = implode(' ', dynamicQrApplyErasureSwitchOffLines($dqStep));
 dqCheck($dqStep['ok'] && $dqStep['skipped'] === 'copy_unknown' && dqFakeSeen() === [] && $dqStep['waiting'] === 2 && $dqStep['stuck'] === 2 && str_contains($dqLines, 'CUERCODE_SITE_COPY=live'), 'P4: no declared copy: nothing sent, 2 waiting, 2 left for the tidy step or an admin, and the output says how to fix it');
 $dqRowC = dqErasureRow($dqQc);

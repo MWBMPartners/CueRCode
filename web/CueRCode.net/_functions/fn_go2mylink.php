@@ -124,6 +124,9 @@ if (!function_exists('humanCheckReadKey')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_human_check.php';
 }
 
+// 🏷️ #210 P1: siteCopyCurrent() - which copy of the site this is.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
+
 // ==============================================================================
 // 🔧 Constants
 // ==============================================================================
@@ -478,97 +481,11 @@ function go2mylinkEncodeDestination(string $url): string
     return $parts[1] . $parts[2] . $rest;
 }
 
-/**
- * 🏷️ Which copy of the site this is, as the owner declared it (round-six
- *    review, Low 4, #181): 'live', 'alpha', 'beta', or '' when undeclared or
- *    not one of those words. PURE apart from reading the environment.
- *
- * WHY A DECLARATION: alpha, beta and live share one upload of _functions/ and
- * _includes/, one _auth_keys/ file and the same seeded site_url, so a cron
- * (command-line) run shows no folder or address that tells the copies apart.
- * Each copy's cron job therefore says which copy it is, in this order:
- *   1. CUERCODE_SITE_COPY in $server (tests, or a web server's SetEnv);
- *   2. the environment variable CUERCODE_SITE_COPY (the cron line, for
- *      example: CUERCODE_SITE_COPY=alpha php .../process_email_queue.php);
- *   3. the constant CUERCODE_SITE_COPY (an auth_creds.php used by one copy only).
- * The cron tidy step refuses to call Go2My.Link when this is '' (it cannot
- * know it is not alpha or beta), see dynamicQrTidyPendingRows().
- *
- * @param array<string, mixed> $server $_SERVER (or a test's stand-in)
- * @return string
- */
-function go2mylinkSiteCopyMarker(array $server): string
-{
-    $declared = '';
-    if (isset($server['CUERCODE_SITE_COPY']) && is_string($server['CUERCODE_SITE_COPY'])) {
-        $declared = $server['CUERCODE_SITE_COPY'];
-    } else {
-        $fromEnvironment = getenv('CUERCODE_SITE_COPY');
-        if (is_string($fromEnvironment) && $fromEnvironment !== '') {
-            $declared = $fromEnvironment;
-        } elseif (defined('CUERCODE_SITE_COPY') && is_string(constant('CUERCODE_SITE_COPY'))) {
-            $declared = (string) constant('CUERCODE_SITE_COPY');
-        }
-    }
-
-    $declared = strtolower(trim($declared));
-    if (in_array($declared, ['live', 'alpha', 'beta'], true)) {
-        return $declared;
-    }
-
-    return '';
-}
-
-/**
- * 🧪 Is this an alpha or beta copy of the site (review L11, decision 0030)?
- *    'alpha', 'beta' or '' (the live copy, or not detectable). PURE apart
- *    from go2mylinkSiteCopyMarker() reading the environment.
- *
- * Signs, any one of which is enough:
- *   - the declared copy (go2mylinkSiteCopyMarker(), #181 Low 4) is alpha or
- *     beta - the only sign a command-line (cron) run is sure to have;
- *   - the web folder (DOCUMENT_ROOT or SCRIPT_FILENAME) is public_html_dev_alpha
- *     or public_html_dev_beta (also the older public_html_alpha / _beta, the
- *     same rule as infoAppVer.php);
- *   - the site address (site_url) or the Go2My.Link API address starts with
- *     "alpha." or "beta." (this also works on the command line, which has
- *     no web folder).
- * A copy that shows none of these cannot be told apart from the live one.
- *
- * @param array<string, mixed> $server     $_SERVER (or a test's stand-in)
- * @param string               $siteUrl    The site_url setting
- * @param string               $apiBaseUrl The Go2My.Link API address
- * @return string
- */
-function go2mylinkTestCopyName(array $server, string $siteUrl, string $apiBaseUrl): string
-{
-    $declared = go2mylinkSiteCopyMarker($server);
-    if ($declared === 'alpha' || $declared === 'beta') {
-        return $declared;
-    }
-
-    foreach (['DOCUMENT_ROOT', 'SCRIPT_FILENAME'] as $pathKey) {
-        if (!isset($server[$pathKey]) || !is_string($server[$pathKey])) {
-            continue;
-        }
-        foreach (['alpha', 'beta'] as $copy) {
-            if (str_contains($server[$pathKey], 'public_html_dev_' . $copy) || str_contains($server[$pathKey], 'public_html_' . $copy)) {
-                return $copy;
-            }
-        }
-    }
-
-    foreach ([$siteUrl, $apiBaseUrl] as $address) {
-        $host = go2mylinkHostOf($address);
-        foreach (['alpha', 'beta'] as $copy) {
-            if (str_starts_with($host, $copy . '.')) {
-                return $copy;
-            }
-        }
-    }
-
-    return '';
-}
+// 🏷️ #210 P1: the old guesses at which copy of the site this is
+//    (go2mylinkSiteCopyMarker() and go2mylinkTestCopyName(): a cron-line
+//    variable, "public_html_dev_alpha" in the web folder, or an "alpha." site
+//    address) are replaced by siteCopyCurrent() in fn_site_copy.php, which
+//    reads the copy's own folder name or marker file and never the request.
 
 /**
  * ⚙️ Read the Go2My.Link settings (Global Admin settings, /admin/settings/).
@@ -580,20 +497,21 @@ function go2mylinkTestCopyName(array $server, string $siteUrl, string $apiBaseUr
  *   dynamic_redirect_base_url - the short-link address printed in codes
  *                               (https://QRmy.Link; alpha: https://alpha.QRmy.Link)
  *
- * An alpha or beta copy (go2mylinkTestCopyName()) whose short-link address
+ * A test copy (alpha, beta or rc, siteCopyIsTest()) whose short-link address
  * is the live QRmy.Link is refused with 'test_copy_live_domain', so nothing
- * is sent (review L11, decision 0030).
+ * is sent (review L11, decision 0030). A copy that cannot tell which copy it
+ * is (#210 P1) is refused with 'copy_unknown': it sends nothing at all.
  *
- * @param callable|null             $configGetter Stand-in for getConfig() (tests); null = the site's
- * @param callable|null             $storedState  Stand-in for configStoredValueState() (tests); null = the site's
- * @param array<string, mixed>|null $server       Stand-in for $_SERVER (tests); null = the real one
+ * @param callable|null $configGetter Stand-in for getConfig() (tests); null = the site's
+ * @param callable|null $storedState  Stand-in for configStoredValueState() (tests); null = the site's
+ * @param string|null   $siteCopy     Which copy this is (tests); null = siteCopyCurrent()
  * @return array{apiBaseUrl: string, apiKey: string, keyUnreadable: bool, timeout: int, shortLinkBase: string, problem: string}
- *         problem: '' (ready), 'not_configured', 'key_unreadable' or 'test_copy_live_domain'
+ *         problem: '' (ready), 'not_configured', 'key_unreadable', 'copy_unknown' or 'test_copy_live_domain'
  */
-function go2mylinkReadSettings(?callable $configGetter = null, ?callable $storedState = null, ?array $server = null): array
+function go2mylinkReadSettings(?callable $configGetter = null, ?callable $storedState = null, ?string $siteCopy = null): array
 {
-    if ($server === null) {
-        $server = $_SERVER;
+    if ($siteCopy === null) {
+        $siteCopy = siteCopyCurrent();
     }
     if ($configGetter === null) {
         $configGetter = 'humanCheckSiteConfig';
@@ -622,9 +540,12 @@ function go2mylinkReadSettings(?callable $configGetter = null, ?callable $stored
         $problem = 'key_unreadable';
     } elseif ($key['value'] === '' || $apiBaseUrl === '' || go2mylinkHostOf($shortLinkBase) === '') {
         $problem = 'not_configured';
+    } elseif (!siteCopyIsKnown($siteCopy)) {
+        // 🏷️ #210 P1: a copy that cannot tell which copy it is sends nothing.
+        $problem = 'copy_unknown';
     } elseif (
         go2mylinkHostOf($shortLinkBase) === CUERCODE_GO2MYLINK_LIVE_SHORT_HOST
-        && go2mylinkTestCopyName($server, trim(humanCheckText($configGetter('site_url', ''))), $apiBaseUrl) !== ''
+        && siteCopyIsTest($siteCopy)
     ) {
         // 🧪 Decision 0030: test codes are never printed on the live address.
         $problem = 'test_copy_live_domain';
@@ -704,7 +625,9 @@ function go2mylinkReasonFacts(string $reason): array
         'timeout'            => [CUERCODE_GO2MYLINK_MEMBER_UNREACHABLE, 'Go2My.Link did not answer in time, or the connection dropped part-way.', 503],
         'tls_failed'         => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link\'s security certificate could not be checked, so nothing was sent. Check the certificate on the API address.', 503],
         'bad_reply'          => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link gave an answer CueRCode did not expect or could not read (not the usual shape, broken, too large, or a redirect).', 502],
-        'test_copy_live_domain' => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'This is an alpha or beta copy of the site, but its short-link address is the live https://QRmy.Link. Test codes are never printed there (decision 0030), so nothing was sent to Go2My.Link. Set "Short-link address printed in dynamic codes" to https://alpha.QRmy.Link (or the beta address) on the settings page.', 503],
+        'test_copy_live_domain' => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'This is a test copy of the site (alpha, beta or release-candidate), but its short-link address is the live https://QRmy.Link. Test codes are never printed there (decision 0030), so nothing was sent to Go2My.Link. Set "Short-link address printed in dynamic codes" to https://alpha.QRmy.Link (or the beta address) on the settings page.', 503],
+        // 🏷️ #210 P1: siteCopyCurrent() answered 'unknown'.
+        'copy_unknown'       => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Nothing was sent to Go2My.Link because this copy of the site cannot tell which copy it is (live, alpha, beta or rc). Its folder on the server must be named after the copy, or hold a .cuercode-copy file naming it; see docs/INSTALL.md, section 1.', 503],
         'wrong_short_domain' => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link made the link on a different short domain from the one this site prints in codes. The link exists on Go2My.Link, but it is not printed and is not tried again. Make the short-link address on the settings page the CueRCode organisation\'s default short domain on Go2My.Link (and verify that domain there), then deal with this code by hand.', 503],
         'domain_unconfirmed' => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link has a link with this code, but its look-up does not say which short domain the link is on, so CueRCode cannot confirm that the printed address would work. The code is held: it is not printed and is not tried again. Check the link on the Go2My.Link dashboard. (Go2My.Link has been asked to include the short address in its look-up: Go2My.Link issue #276.)', 503],
         'link_not_proven'    => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link has a link with this short code, but its look-up does not say which QR code it belongs to, so CueRCode cannot prove it made that link (it may be another link that happens to use the code). Nothing was claimed or changed on it; the code is held, not printed and not tried again. Check the link on the Go2My.Link dashboard. (Go2My.Link has been asked to include the QR id in its look-up: Go2My.Link issue #276.)', 503],

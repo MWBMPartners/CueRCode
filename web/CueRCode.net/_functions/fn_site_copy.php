@@ -1,0 +1,420 @@
+<?php
+/**
+ * ==============================================================================
+ * 🏷️ CueRCode - Which copy of the site is this? (#210 P1)
+ * ==============================================================================
+ *
+ * Path: _functions/fn_site_copy.php
+ *
+ * The live site and the test sites (alpha, beta and release-candidate "rc")
+ * are separate full copies of the program on the server, side by side in one
+ * service folder (decisions 0071 and 0081), and they share the live database
+ * (decision 0072). Anything that must behave differently on a test copy asks
+ * this file which copy it is running in. There are five answers:
+ *
+ *   'live', 'alpha', 'beta', 'rc'  - a copy that knows what it is;
+ *   'unknown'                      - it cannot tell, so it acts as safely as
+ *                                    it can: it shows the live values, runs
+ *                                    no timed jobs and saves no settings.
+ *
+ * 🧭 HOW THE ANSWER IS WORKED OUT (in this order):
+ *   1. The copy's folder name. Each copy is uploaded into a folder named after
+ *      it (<service folder>/live/, /alpha/, /beta/, /rc/), and this file sits
+ *      at <copy>/CueRCode.net/_functions/, so the copy folder is two levels up.
+ *   2. Otherwise the marker file <copy>/.cuercode-copy, whose first line is the
+ *      copy's name. The upload writes it into every copy, so it also helps if a
+ *      copy folder is ever renamed.
+ *   3. Otherwise (a developer's own checkout, whose folder is called "web"),
+ *      the environment variable CUERCODE_DEV_SITE_COPY, but ONLY for PHP's
+ *      command line and its built-in development web server (php -S). The
+ *      test runners set it to 'live'. DreamHost never runs PHP that way for a
+ *      web page, so it can never decide a server copy's identity.
+ *   Nothing found means 'unknown'.
+ *
+ * 🔍 CROSS-CHECKS that turn any answer into 'unknown':
+ *   - the folder name and the marker file name different copies;
+ *   - the marker file exists but does not hold a copy name;
+ *   - a cron line starts with CUERCODE_SITE_COPY=<copy> (command line only)
+ *     naming a different copy, or something that is not a copy name;
+ *   - the credentials file (_auth_keys/auth_creds.php) defines the constant
+ *     CUERCODE_SITE_COPY naming a different copy, or not a copy name.
+ *   Both declarations are optional. Where present they catch a cron line or a
+ *   credentials file pointed at the wrong copy.
+ *
+ * 🚫 NEVER FROM THE REQUEST: no part of a web request (headers, address,
+ *    host name, query) is ever read. A visitor must not be able to choose
+ *    which copy the code believes it is.
+ *
+ * 🧪 Tests call siteCopyWorkOut() with a throwaway folder and their own
+ *    declarations, and pass 'siteCopy' to the functions that ask.
+ *
+ * @package     CueRCode
+ * @subpackage  Core
+ * @copyright   2025–2026 MWBM Partners Ltd
+ * @version     1.0.0
+ * @since       2026-11-30 (#210 P1)
+ * @see         .claude/plans/test-copies-plan.md
+ * @see         docs/decisions/0071-alpha-and-beta-get-full-separate-program-copies.md
+ * @see         docs/decisions/0072-test-copies-share-the-live-database.md
+ * @see         docs/decisions/0073-test-sites-keep-own-values-as-go2my-link-does.md
+ * @see         tools/deploy/sftp-deploy.sh - writes the marker file
+ */
+
+// ==============================================================================
+// 🚫 Direct access protection - the same pattern as every other _functions file
+// ==============================================================================
+if (isset($_SERVER['SCRIPT_FILENAME'])) {
+    $scriptFilename = $_SERVER['SCRIPT_FILENAME'];
+} else {
+    $scriptFilename = '';
+}
+if (basename($scriptFilename) === basename(__FILE__)) {
+    header('HTTP/1.1 403 Forbidden');
+    exit('Access denied.');
+}
+
+// ==============================================================================
+// 📌 Constants
+// ==============================================================================
+
+/** 🏷️ The answer when a copy cannot tell which copy it is. */
+if (!defined('CUERCODE_SITE_COPY_UNKNOWN')) {
+    define('CUERCODE_SITE_COPY_UNKNOWN', 'unknown');
+}
+
+/** 📄 The marker file's name, in the copy folder (written by the upload). */
+if (!defined('CUERCODE_SITE_COPY_MARKER_FILE')) {
+    define('CUERCODE_SITE_COPY_MARKER_FILE', '.cuercode-copy');
+}
+
+/** 📏 The most of the marker file that is ever read (it holds one short word). */
+if (!defined('CUERCODE_SITE_COPY_MARKER_MAX_BYTES')) {
+    define('CUERCODE_SITE_COPY_MARKER_MAX_BYTES', 64);
+}
+
+/**
+ * 📋 Every copy name (also the folder names on the server).
+ *
+ * @return array<int, string>
+ */
+function siteCopyNames(): array
+{
+    return ['live', 'alpha', 'beta', 'rc'];
+}
+
+/**
+ * ✅ Is this text exactly one of the copy names? (Lower case, no spaces: the
+ *    folders and the marker are written by the upload in exactly that form.)
+ *
+ * @param string $name The text to check
+ * @return bool
+ */
+function siteCopyNameIsValid(string $name): bool
+{
+    return in_array($name, siteCopyNames(), true);
+}
+
+/**
+ * 📄 Read the marker file in a copy folder. Only the first line counts, with
+ *    spaces and line endings around it removed.
+ *
+ * @param string $copyRoot The copy folder (with or without a trailing separator)
+ * @return array{state: string, name: string} state: 'absent' (no file),
+ *         'valid' (name is a copy name) or 'invalid' (unreadable or not a copy name)
+ */
+function siteCopyReadMarker(string $copyRoot): array
+{
+    $path = rtrim($copyRoot, '/\\') . DIRECTORY_SEPARATOR . CUERCODE_SITE_COPY_MARKER_FILE;
+
+    // 🔍 A missing file is the normal case in a developer's checkout.
+    if (!file_exists($path)) {
+        return ['state' => 'absent', 'name' => ''];
+    }
+
+    // 🧱 A folder or anything else that is not a readable file is a mistake.
+    if (!is_file($path) || !is_readable($path)) {
+        return ['state' => 'invalid', 'name' => ''];
+    }
+
+    $text = @file_get_contents($path, false, null, 0, CUERCODE_SITE_COPY_MARKER_MAX_BYTES);
+    if (!is_string($text)) {
+        return ['state' => 'invalid', 'name' => ''];
+    }
+
+    $lines = preg_split('/\r\n|\r|\n/', $text);
+    $first = '';
+    if (is_array($lines) && isset($lines[0])) {
+        $first = trim($lines[0]);
+    }
+
+    if (siteCopyNameIsValid($first)) {
+        return ['state' => 'valid', 'name' => $first];
+    }
+
+    return ['state' => 'invalid', 'name' => ''];
+}
+
+/**
+ * 🧾 The optional declarations this run makes about its copy.
+ *
+ *   'cron'        - the environment variable CUERCODE_SITE_COPY, read ONLY on
+ *                   the command line (a cron line starting
+ *                   CUERCODE_SITE_COPY=live ...). Never read for a web page.
+ *   'credentials' - the constant CUERCODE_SITE_COPY, if the credentials file
+ *                   defines one.
+ * A declaration that is not set is left out. Values are passed on as they
+ * were written (trimmed); siteCopyWorkOut() decides whether they agree.
+ *
+ * @param bool $commandLine True when PHP runs on the command line
+ * @return array<string, string>
+ */
+function siteCopyDeclarations(bool $commandLine): array
+{
+    $declared = [];
+
+    if ($commandLine) {
+        $fromCron = getenv('CUERCODE_SITE_COPY');
+        if (is_string($fromCron) && trim($fromCron) !== '') {
+            $declared['cron'] = trim($fromCron);
+        }
+    }
+
+    if (defined('CUERCODE_SITE_COPY')) {
+        $fromCredentials = constant('CUERCODE_SITE_COPY');
+        if (is_string($fromCredentials)) {
+            // 📭 An empty value counts as not set, the same as the cron line.
+            if (trim($fromCredentials) !== '') {
+                $declared['credentials'] = trim($fromCredentials);
+            }
+        } else {
+            // 🧱 A number, true/false or a list is never a copy name.
+            $declared['credentials'] = '(not text)';
+        }
+    }
+
+    return $declared;
+}
+
+/**
+ * 🧠 Work out which copy a folder is. Reads only the marker file in
+ *    $copyRoot; everything else is handed in, so tests can try every case.
+ *
+ * @param string                $copyRoot     The copy folder (on the server <service>/<copy>/; in a checkout, web/)
+ * @param array<string, string> $declared     From siteCopyDeclarations()
+ * @param string                $devOverride  CUERCODE_DEV_SITE_COPY, or '' when not set or not allowed here
+ * @return array{copy: string, reason: string}
+ *         reason: 'folder', 'marker', 'developer' (how a known copy was found), or why it is
+ *         unknown: 'nothing', 'marker_not_a_copy', 'marker_disagrees', 'developer_not_a_copy',
+ *         'cron_disagrees', 'credentials_disagree'
+ */
+function siteCopyWorkOut(string $copyRoot, array $declared, string $devOverride = ''): array
+{
+    $unknown = static function (string $reason): array {
+        return ['copy' => CUERCODE_SITE_COPY_UNKNOWN, 'reason' => $reason];
+    };
+
+    $folderName = basename(rtrim($copyRoot, '/\\'));
+    $marker     = siteCopyReadMarker($copyRoot);
+
+    // 🧱 A marker that does not name a copy is a mistake, whatever else says.
+    if ($marker['state'] === 'invalid') {
+        return $unknown('marker_not_a_copy');
+    }
+
+    $copy   = '';
+    $reason = '';
+    if (siteCopyNameIsValid($folderName)) {
+        $copy   = $folderName;
+        $reason = 'folder';
+        // 🔍 The folder and the marker must agree.
+        if ($marker['state'] === 'valid' && $marker['name'] !== $folderName) {
+            return $unknown('marker_disagrees');
+        }
+    } elseif ($marker['state'] === 'valid') {
+        $copy   = $marker['name'];
+        $reason = 'marker';
+    } elseif ($devOverride !== '') {
+        if (!siteCopyNameIsValid($devOverride)) {
+            return $unknown('developer_not_a_copy');
+        }
+        $copy   = $devOverride;
+        $reason = 'developer';
+    } else {
+        return $unknown('nothing');
+    }
+
+    // 🔍 Each optional declaration must name the same copy.
+    $words = ['cron' => 'cron_disagrees', 'credentials' => 'credentials_disagree'];
+    foreach ($words as $source => $disagreement) {
+        if (isset($declared[$source]) && $declared[$source] !== $copy) {
+            return $unknown($disagreement);
+        }
+    }
+
+    return ['copy' => $copy, 'reason' => $reason];
+}
+
+/**
+ * 🏷️ This copy's identity and how it was found, worked out once per run.
+ *
+ * @return array{copy: string, reason: string}
+ */
+function siteCopyDetails(): array
+{
+    static $details = null;
+
+    if (is_array($details)) {
+        return $details;
+    }
+
+    // 🖥️ The command line (cron jobs, scripts, tests) and PHP's own
+    //    development web server are the only places the developer variable
+    //    is read. DreamHost runs web pages through FastCGI, never these.
+    $sapi        = PHP_SAPI;
+    $commandLine = ($sapi === 'cli');
+    $devOverride = '';
+    if ($sapi === 'cli' || $sapi === 'cli-server') {
+        $fromDeveloper = getenv('CUERCODE_DEV_SITE_COPY');
+        if (is_string($fromDeveloper)) {
+            $devOverride = trim($fromDeveloper);
+        }
+    }
+
+    // 📂 This file is <copy>/CueRCode.net/_functions/fn_site_copy.php.
+    $details = siteCopyWorkOut(dirname(__DIR__, 2), siteCopyDeclarations($commandLine), $devOverride);
+
+    return $details;
+}
+
+/**
+ * 🏷️ This copy: 'live', 'alpha', 'beta', 'rc' or 'unknown'.
+ *
+ * @return string
+ */
+function siteCopyCurrent(): string
+{
+    return siteCopyDetails()['copy'];
+}
+
+/**
+ * ✅ Does this copy know what it is?
+ *
+ * @param string $copy From siteCopyCurrent() (or a test's value)
+ * @return bool
+ */
+function siteCopyIsKnown(string $copy): bool
+{
+    return siteCopyNameIsValid($copy);
+}
+
+/**
+ * 🧪 Is this one of the test copies (alpha, beta or release-candidate)?
+ *
+ * @param string $copy From siteCopyCurrent() (or a test's value)
+ * @return bool
+ */
+function siteCopyIsTest(string $copy): bool
+{
+    return in_array($copy, ['alpha', 'beta', 'rc'], true);
+}
+
+/**
+ * ⏱️ May this copy run timed jobs (the cron jobs and the email sending at the
+ *    end of a page)? Only the live copy, for now: the copies share one
+ *    database, and until each job acts only on its own copy's rows (#210 P5)
+ *    a test copy's job would re-check, suspend, delete and email about LIVE
+ *    data. An unknown copy never runs one.
+ *
+ * @param string $copy From siteCopyCurrent() (or a test's value)
+ * @return bool
+ */
+function siteCopyMayRunJobs(string $copy): bool
+{
+    return ($copy === 'live');
+}
+
+/**
+ * ⏱️ Why a timed job may not run on this copy: '' = it may, otherwise one
+ *    plain sentence for the cron email (see siteCopyMayRunJobs()).
+ *
+ * @param string $copy From siteCopyCurrent() (or a test's value)
+ * @return string
+ */
+function siteCopyJobRefusal(string $copy): string
+{
+    if (siteCopyMayRunJobs($copy)) {
+        return '';
+    }
+
+    if (!siteCopyIsKnown($copy)) {
+        return 'Nothing was run, because ' . siteCopyUnknownAdvice();
+    }
+
+    return 'Nothing was run, because this is the ' . siteCopyLabel($copy) . ' test copy. Timed jobs run only on the live copy for now: '
+        . 'the copies share the live database, so a test copy\'s job would act on live data (#210). Remove this cron job, or point it at the live copy.';
+}
+
+/**
+ * 💾 May this copy save settings, plans, prices and people's limits? '' = yes,
+ *    otherwise the plain reason to show.
+ *
+ *   - An unknown copy never saves (it cannot tell whose values it would write).
+ *   - A test copy does not save either, for now: they share the live
+ *     database, and decision 0073 rules out a test site changing live
+ *     settings, plans or limits. Test sites get their own values in #210 P3.
+ *
+ * @param string|null $copy From siteCopyCurrent(); null = this copy
+ * @return string
+ */
+function siteCopySaveRefusal(?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = siteCopyCurrent();
+    }
+
+    if (!siteCopyIsKnown($copy)) {
+        return 'Saving is switched off here: ' . siteCopyUnknownAdvice();
+    }
+
+    if (siteCopyIsTest($copy)) {
+        return 'Saving is switched off here: this is the ' . siteCopyLabel($copy) . ' test site, which shares the live database. '
+            . 'Until test sites keep their own settings, change settings, plans, prices and limits on the live site.';
+    }
+
+    return '';
+}
+
+/**
+ * 📣 What to do when a copy cannot tell which copy it is, in plain words. It
+ *    names CUERCODE_SITE_COPY=live because cron emails and older notes use it.
+ *
+ * @return string
+ */
+function siteCopyUnknownAdvice(): string
+{
+    return 'this copy of the site cannot tell which copy it is (live, alpha, beta or rc), so it saves no settings and runs no timed jobs. '
+        . 'Its folder on the server must be named live, alpha, beta or rc (or hold a .cuercode-copy file naming the copy), '
+        . 'and a cron line starting CUERCODE_SITE_COPY=live (or alpha, beta, rc) must name that same copy. See docs/INSTALL.md, section 1.';
+}
+
+/**
+ * 🔤 A copy's name as people say it.
+ *
+ * @param string $copy A copy name or 'unknown'
+ * @return string
+ */
+function siteCopyLabel(string $copy): string
+{
+    $labels = [
+        'live'  => 'live',
+        'alpha' => 'alpha',
+        'beta'  => 'beta',
+        'rc'    => 'release-candidate',
+    ];
+
+    if (isset($labels[$copy])) {
+        return $labels[$copy];
+    }
+
+    return 'unknown';
+}

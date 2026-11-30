@@ -30,8 +30,8 @@
  *   so a mail program does not turn them into links. Owners are named by
  *   account number only, never by email address.
  *
- *   Go2My.Link is only called when the cron line declares the copy of the
- *   site (CUERCODE_SITE_COPY); otherwise the email says the comparison was
+ *   Go2My.Link is only called when this copy of the site knows which copy
+ *   it is (siteCopyCurrent(), #210 P1); otherwise the email says the comparison was
  *   skipped and why.
  *
  *   #209 Medium: the comparison is done A FEW CODES AT A TIME - at most
@@ -239,7 +239,7 @@ function dynamicQrCompareSettings(?callable $configGetter = null): array
  *    at once when the calls to Go2My.Link this minute are used up ("paced").
  *    The email job runs it every minute; the daily job once, before its email.
  *
- * @param array<string, mixed> $options 'go2mylink', 'server', 'commandLine' (tests), 'cap' (codes this run), 'timeBudget' (seconds)
+ * @param array<string, mixed> $options 'go2mylink', 'siteCopy' (tests), 'cap' (codes this run), 'timeBudget' (seconds)
  * @return array{ok: bool, skipped: string, compared: int, notCompared: int, stoppedEarly: bool, reason: string,
  *               differences: array<int, array<string, mixed>>, totals: array<int, array<string, mixed>>, resent: int,
  *               paced: bool, timeUp: bool, dayDone: bool}
@@ -430,7 +430,7 @@ function dynamicQrCompareLines(array $summary): array
         return $answer;
     }
     if ($summary['skipped'] === 'copy_unknown') {
-        $answer['problems'][] = 'Go2My.Link comparison: NOT run, because this run did not say which copy of the site it is. Add CUERCODE_SITE_COPY=live (or alpha, or beta) in front of the cron command.';
+        $answer['problems'][] = 'Go2My.Link comparison: NOT run, because ' . siteCopyUnknownAdvice();
         return $answer;
     }
     if ($summary['skipped'] !== '' && $summary['skipped'] !== 'upgrade_waiting') {
@@ -502,14 +502,14 @@ function dynamicQrMonitorTrim(array $lines): array
  *    review, Info 3, #183): a test copy's email goes to the same abuse
  *    mailbox by default, so it must never look like live's. PURE.
  *
- * @param string $siteCopy go2mylinkSiteCopyMarker(): live, alpha, beta, or '' when not declared
+ * @param string $siteCopy siteCopyCurrent(): live, alpha, beta, rc, or 'unknown' (#210 P1)
  * @param int    $now      Unix time
  * @return string
  */
 function dynamicQrMonitorSubject(string $siteCopy, int $now): string
 {
-    $copyWords = 'copy NOT declared';
-    if (in_array($siteCopy, ['live', 'alpha', 'beta'], true)) {
+    $copyWords = 'copy NOT known';
+    if (siteCopyIsKnown($siteCopy)) {
         $copyWords = $siteCopy . ' copy';
     }
 
@@ -725,7 +725,7 @@ function dynamicQrMonitorReport(array $runs): array
         $ok = false;
         $lines[] = 'The comparison could not read the codes (see the error log).';
     } elseif ($compare['skipped'] === 'copy_unknown') {
-        $lines[] = 'NOT compared: the cron line does not say which copy of the site it is. Add CUERCODE_SITE_COPY=live (or alpha, or beta) in front of it.';
+        $lines[] = 'NOT compared, because ' . siteCopyUnknownAdvice();
     } elseif ($compare['skipped'] !== '' && $compare['skipped'] !== 'upgrade_waiting') {
         $lines[] = 'NOT compared: Go2My.Link is not ready (' . $compare['skipped'] . ').';
     } elseif (!dynamicQrUpgrade0024Ready()) {
@@ -765,7 +765,7 @@ function dynamicQrMonitorReport(array $runs): array
                 $lines[] = $resent . ' suspended code(s) were pointed elsewhere on Go2My.Link: their takedown is being sent again.';
             }
             if ($compared === 0 && (int) $tally[0]['total'] > 0) {
-                $lines[] = 'No code was compared in the last 24 hours: check that the email job (every minute) runs with CUERCODE_SITE_COPY in front of it, and that Go2My.Link is set up.';
+                $lines[] = 'No code was compared in the last 24 hours: check that the email job (every minute) runs on the live copy, and that Go2My.Link is set up.';
             }
         }
         if ($compare['stoppedEarly'] === true) {
@@ -798,13 +798,13 @@ function dynamicQrMonitorReport(array $runs): array
 
     $intro = ['What happened to dynamic QR codes in the last 24 hours. This email is sent every day, even when nothing happened: if it stops arriving, the daily job is not running.'];
     if (isset($runs['copy']) && $runs['copy'] === 'copy_unknown') {
-        $intro[] = 'WARNING: the cron line does not declare CUERCODE_SITE_COPY, so nothing was sent to Google or Go2My.Link today.';
+        $intro[] = 'WARNING: nothing was sent to Google or Go2My.Link today, because ' . siteCopyUnknownAdvice();
     }
     if (!$ok) {
         $intro[] = 'Part of this report could not be read from the database (see the error log).';
     }
 
-    $siteCopy = go2mylinkSiteCopyMarker($_SERVER);
+    $siteCopy = siteCopyCurrent();
     if (isset($runs['siteCopy']) && is_string($runs['siteCopy'])) {
         $siteCopy = $runs['siteCopy'];
     }

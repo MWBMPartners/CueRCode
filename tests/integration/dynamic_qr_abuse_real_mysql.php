@@ -239,7 +239,7 @@ function daOptions(array $daExtra = []): array
                 $GLOBALS['daLogged'][] = $daLine;
             },
         ],
-        'server'      => ['CUERCODE_SITE_COPY' => 'live'],
+        'siteCopy'    => 'live',
         'commandLine' => true,
     ], $daExtra);
 }
@@ -633,7 +633,7 @@ $GLOBALS['daRisk']['listed'][] = 'https://example.com/menu-2';
 $GLOBALS['daRisk']['requests'] = 0;
 $GLOBALS['daGo2']['requests']  = [];
 
-$daNoCopy = dynamicQrRecheckSafety(daOptions(['server' => ['CUERCODE_SITE_COPY' => '']]));
+$daNoCopy = dynamicQrRecheckSafety(daOptions(['siteCopy' => 'unknown']));
 daCheck($daNoCopy['ok'] && $daNoCopy['skipped'] === 'copy_unknown' && $daNoCopy['left'] >= 2 && $GLOBALS['daRisk']['requests'] === 0 && $GLOBALS['daGo2']['requests'] === [], 'a cron run that does not declare its site copy: nothing sent to Google or Go2My.Link (#181), and it says how many are due');
 daCheck(str_contains(implode(' ', dynamicQrRecheckLines($daNoCopy)), 'CUERCODE_SITE_COPY'), '...and tells the owner how to fix the cron line');
 $daNoKey = dynamicQrRecheckSafety(daOptions(['linkSafety' => ['settings' => ['providers' => ['webrisk' => ['key' => '', 'unreadable' => false]]]]]));
@@ -711,7 +711,7 @@ $daRowE = daCode($daCodeE);
 daCheck($daSuspendE['ok'] && $daSuspendE['applied'] === 'failed' && $daRowE['suspendedAt'] !== null && $daRowE['suspensionAppliedAt'] === null && daRemote($daRowE) === 'https://bob-e.example/', 'Go2My.Link unreachable: suspended HERE at once (the owner can change nothing), Go2My.Link not told yet, so it waits');
 $GLOBALS['daGo2']['modes'] = [];
 $GLOBALS['daGo2']['requests'] = [];
-$daPending = dynamicQrApplyPendingSuspensions(daOptions(['server' => ['CUERCODE_SITE_COPY' => '']]));
+$daPending = dynamicQrApplyPendingSuspensions(daOptions(['siteCopy' => 'unknown']));
 daCheck($daPending['ok'] && $daPending['skipped'] === 'copy_unknown' && $daPending['waiting'] === 1 && $GLOBALS['daGo2']['requests'] === [], 'the cron step without a declared site copy: nothing sent (#181), 1 waiting, and it says so');
 $daPending = dynamicQrApplyPendingSuspensions(daOptions());
 $daRowE = daCode($daCodeE);
@@ -1134,7 +1134,7 @@ $GLOBALS['daGo2']['links'][strtolower((string) $daRowL2['shortCode'])]['clicks']
 daCheck(daCode((int) $daRowL2['redirectID'])['suspensionAppliedAt'] !== null, 'setup: the L2 takedown was confirmed before Go2My.Link drifted');
 
 $GLOBALS['daGo2']['requests'] = [];
-$daNoCopyL = dynamicQrCompareWithGo2MyLink(daOptions(['server' => ['CUERCODE_SITE_COPY' => '']]));
+$daNoCopyL = dynamicQrCompareWithGo2MyLink(daOptions(['siteCopy' => 'unknown']));
 daCheck($daNoCopyL['ok'] && $daNoCopyL['skipped'] === 'copy_unknown' && $GLOBALS['daGo2']['requests'] === [], 'without a declared site copy nothing is sent to Go2My.Link');
 // ⏳ #209: a run compares 10 codes by default (the email job runs it every
 //    minute); this script has made more, so one run here may take them all.

@@ -93,6 +93,11 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_log_mask.php';
 //    own (the tests and the cron runner do that). require_once does nothing twice.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
 
+// 🏷️ #210 P1: siteCopyCurrent() and siteCopyMayRunJobs() - which copy of the
+//    site this is, and whether it may run timed jobs. Loaded here for the same
+//    reason (the cron runner loads this file before the start-up code).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
+
 // ==============================================================================
 // 🔧 Constants
 // ==============================================================================
@@ -4957,6 +4962,13 @@ function maybeProcessEmailQueueOnShutdown(): void
         // 🛡️ Fail-open: a settings lookup failure must never stop a normal
         // request from completing, and must never register a hook we cannot
         // be sure is correctly switched on.
+        return;
+    }
+
+    // 🏷️ #210 P1: sending is a timed job, and only the live copy runs those
+    //    (siteCopyMayRunJobs()): a test copy shares the live email queue, and
+    //    a copy that cannot tell which copy it is runs nothing.
+    if (!siteCopyMayRunJobs(siteCopyCurrent())) {
         return;
     }
 

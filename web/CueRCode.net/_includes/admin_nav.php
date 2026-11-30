@@ -79,7 +79,21 @@ if ($adminNavHere !== '' && $adminNavActive !== 'reauth' && function_exists('adm
         $adminNavLinks['reauth'][1] = '/admin/reauth/?next=' . rawurlencode($adminNavHere);
     }
 }
+
+// 🏷️ #210 P1: a red notice on every admin page when this copy of the site
+//    may not save (it cannot tell which copy it is, or it is a test copy
+//    sharing the live database), so nobody fills in a form for nothing.
+$adminNavCopyNotice = '';
+if (function_exists('siteCopySaveRefusal')) {
+    $adminNavCopyNotice = siteCopySaveRefusal();
+}
 ?>
+<?php if ($adminNavCopyNotice !== '') { ?>
+<div class="alert alert-danger" role="alert">
+    <i class="fa-solid fa-triangle-exclamation" aria-hidden="true"></i>
+    <?php echo htmlspecialchars($adminNavCopyNotice, ENT_QUOTES, 'UTF-8'); ?>
+</div>
+<?php } ?>
 <nav aria-label="Admin sections" class="mb-4 mb-lg-0">
     <div class="list-group">
         <?php foreach ($adminNavLinks as $adminNavKey => $adminNavLink) {

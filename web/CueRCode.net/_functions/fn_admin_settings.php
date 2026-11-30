@@ -77,6 +77,9 @@ if (basename($adminSettingsScriptFilename) === basename(__FILE__)) {
 
 // 📦 The admin functions this file builds on (audit helpers, HTML helpers).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
+// 🏷️ #210 P1: siteCopyCurrent() and siteCopySaveRefusal() - which copy of the
+//    site this is, and whether it may save settings.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 
 // 📏 The sizes of the "emailed link" limits live in ONE place (fn_auth.php), so
 //    this editor and the code that enforces them cannot disagree. The site's
@@ -2110,13 +2113,13 @@ function adminSettingsGo2MyLinkKeyMustBeRetyped(#[\SensitiveParameter] array $ch
  *
  *    Round-ten review, Low 2 (#186): a provider in use with its PUBLISHED
  *    test keys (they pass every token) is not a real check either, so it is
- *    refused too - except on an alpha or beta copy (decision 0030: test codes
+ *    refused too - except on a test copy (alpha, beta or rc; decision 0030: test codes
  *    there), where testing with test keys is expected. Wherever test keys
  *    are used, a pass made with them never counts towards an automatic
  *    suspension (abuseReportPassUsedTestKey()).
  *
  * @param array  $settings From humanCheckReadSettings()
- * @param string $testCopy go2mylinkTestCopyName(): 'alpha', 'beta' or '' (the live copy, or not known)
+ * @param string $testCopy 'alpha', 'beta', 'rc' (a test copy, siteCopyIsTest()) or '' (live, or not known)
  * @return string '' when fine, otherwise the message for the switch
  */
 function adminSettingsHumanCheckSwitchProblem(#[\SensitiveParameter] array $settings, string $testCopy = ''): string
@@ -2126,7 +2129,7 @@ function adminSettingsHumanCheckSwitchProblem(#[\SensitiveParameter] array $sett
         return 'Dynamic codes need the human check (decision 0048): set up a provider and its keys under "Human check (bot protection)" on this page first, so that only reports from real people can suspend a code. Then switch dynamic codes on.';
     }
 
-    if ($testCopy === 'alpha' || $testCopy === 'beta') {
+    if (siteCopyIsTest($testCopy)) {
         return '';
     }
 
@@ -2343,9 +2346,12 @@ function adminSettingsDynamicSwitchOnProblem(): string
 
     // 🤖 Decision 0048 (#183 Medium 7): reports suspend a code automatically
     //    only when people passed the human check, so it must be on first.
-    //    #186 Low 2: published test keys count as no check, except on an
-    //    alpha or beta copy.
-    $testCopy = go2mylinkTestCopyName($_SERVER, humanCheckText(humanCheckSiteConfig('site_url', '')), humanCheckText(humanCheckSiteConfig('go2mylink_api_base_url', '')));
+    //    #186 Low 2: published test keys count as no check, except on a
+    //    test copy (#210 P1: siteCopyCurrent(), the copy's own folder or marker).
+    $testCopy = '';
+    if (siteCopyIsTest(siteCopyCurrent())) {
+        $testCopy = siteCopyCurrent();
+    }
     $humanCheckProblem = adminSettingsHumanCheckSwitchProblem(humanCheckReadSettings(), $testCopy);
     if ($humanCheckProblem !== '') {
         return $humanCheckProblem;
@@ -2763,6 +2769,13 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
         $key = $spec['key'];
     }
 
+    // 🏷️ 0. #210 P1: a copy that cannot tell which copy it is, or a test
+    //       copy (it shares the live database; decision 0073), saves nothing.
+    $copyRefusal = siteCopySaveRefusal();
+    if ($copyRefusal !== '') {
+        return $refuse($copyRefusal);
+    }
+
     // 🔒 1. Locked keys: never, whatever the request says.
     if ($key === '' || adminSettingsKeyIsLocked($key)) {
         return $refuse('That setting is locked and cannot be changed here.');
@@ -2986,6 +2999,12 @@ function adminSettingsSaveSection(array $admin, string $sectionId, string $poste
 {
     if ($changes === []) {
         return ['ok' => true, 'saved' => 0, 'stale' => false, 'message' => ''];
+    }
+
+    // 🏷️ #210 P1: an unknown copy, or a test copy, saves nothing (siteCopySaveRefusal()).
+    $copyRefusal = siteCopySaveRefusal();
+    if ($copyRefusal !== '') {
+        return ['ok' => false, 'saved' => 0, 'stale' => false, 'message' => $copyRefusal];
     }
 
     $sectionKeys = array_keys(adminSettingsFieldsForSection($sectionId));

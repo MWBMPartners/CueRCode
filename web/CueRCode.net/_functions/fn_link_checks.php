@@ -1811,8 +1811,8 @@ function linkCheckTellOwner(array $row, string $subject, array $lines): void
  *    queue, the ones already live first, then the oldest, at most 25 a run,
  *    within today's share of the cap. One run at a time (a lock per
  *    database), so running it twice at once is safe. It only calls Google or
- *    Go2My.Link when a command-line run declares its copy of the site
- *    (CUERCODE_SITE_COPY, #181). For each:
+ *    Go2My.Link when this copy of the site knows which copy it is
+ *    (siteCopyCurrent(), #210 P1). For each:
  *
  *   - today's destination rules first (a destination no longer allowed is
  *     refused, never checked);
@@ -1831,7 +1831,7 @@ function linkCheckTellOwner(array $row, string $subject, array $lines): void
  *     refused the same way; one that went live is left (as the daily
  *     re-check does) and counted.
  *
- * @param array<string, mixed> $options 'linkSafety', 'go2mylink', 'server', 'commandLine', 'batch' (tests)
+ * @param array<string, mixed> $options 'linkSafety', 'go2mylink', 'siteCopy', 'batch' (tests)
  * @return array{ok: bool, skipped: string, looked: int, applied: int, safe: int, unsafe: int, refused: int, cancelled: int, waiting: int, left: int, reason: string}
  */
 function linkCheckProcessQueue(#[\SensitiveParameter] array $options = []): array
@@ -3007,7 +3007,7 @@ function linkCheckProcessQueueLines(array $summary): array
         return ['CueRCode link checks: the waiting checks could not be read (database problem, see the error log).'];
     }
     if ($summary['skipped'] === 'copy_unknown') {
-        return ['CueRCode link checks: ' . (int) $summary['left'] . ' destination(s) are waiting for their link-safety check and were NOT checked, because this run did not say which copy of the site it is. Add CUERCODE_SITE_COPY=live (or alpha, or beta) in front of the cron command.'];
+        return ['CueRCode link checks: ' . (int) $summary['left'] . ' destination(s) are waiting for their link-safety check and were NOT checked, because ' . siteCopyUnknownAdvice()];
     }
     if ($summary['skipped'] !== '' && $summary['skipped'] !== 'upgrade_waiting' && $summary['skipped'] !== 'busy') {
         return ['CueRCode link checks: ' . (int) $summary['left'] . ' destination(s) waiting were not checked (Go2My.Link: ' . $summary['skipped'] . ').'];

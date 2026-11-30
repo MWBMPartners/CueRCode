@@ -98,6 +98,8 @@ if (basename($adminPlansScriptFilename) === basename(__FILE__)) {
 //    validators (web-address and hidden-character checks are reused, never
 //    copied), the money helpers and the two fallback plan-key constants.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
+// 🏷️ #210 P1: siteCopySaveRefusal() - may this copy of the site save?
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin_settings.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_money.php';
 // 🗓️ The live price-list rules shared with the public page (review finding F6).
@@ -2084,6 +2086,13 @@ function adminPlansInTransaction(callable $work): array
 
     if (!function_exists('getDB') || !function_exists('dbQuery')) {
         return $notSaved;
+    }
+
+    // 🏷️ #210 P1: every plan and price save comes through here. An unknown
+    //    copy, or a test copy (shared live database, decision 0073), saves nothing.
+    $copyRefusal = siteCopySaveRefusal();
+    if ($copyRefusal !== '') {
+        return adminPlansResult(false, $copyRefusal);
     }
 
     // 🧾 No change without its audit row (plan §6.7).

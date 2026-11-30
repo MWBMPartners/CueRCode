@@ -264,7 +264,7 @@ function fxOptions(array $fxExtra = []): array
                 return null;
             },
         ],
-        'server'      => ['CUERCODE_SITE_COPY' => 'live'],
+        'siteCopy'    => 'live',
         'commandLine' => true,
     ], $fxExtra);
 }
@@ -812,7 +812,7 @@ $fxRun4 = dynamicQrCompareWithGo2MyLink(fxOptions(['go2mylink' => ['pace' => tru
 $fxStill = go2mylinkLookupLink('NoSuchC', fxPaced('member', $fxSmall));
 fxCheck($fxRun4['compared'] === 3 && $fxRun4['paced'] === true && $fxStill['reason'] === 'not_found', 'D7: paced, the comparison stops after the jobs\' 3 calls of the minute, and a member still gets through');
 // 📊 D8. The daily email reports the last 24 hours, from what each code kept.
-$fxReport = dynamicQrMonitorReport(['recheck' => dynamicQrRecheckSafety(fxOptions(['commandLine' => true, 'server' => ['CUERCODE_SITE_COPY' => '']])), 'compare' => $fxRun3, 'copy' => '']);
+$fxReport = dynamicQrMonitorReport(['recheck' => dynamicQrRecheckSafety(fxOptions(['commandLine' => true, 'siteCopy' => 'unknown'])), 'compare' => $fxRun3, 'copy' => '']);
 $fxText = json_encode($fxReport);
 fxCheck(str_contains($fxText, 'in the last 24 hours (a few each minute') && str_contains($fxText, $fxDanCode) && str_contains($fxText, 'elsewhere[.]example'), 'D8: the email lists the difference found by an earlier run and how many were compared in 24 hours');
 fxExec('UPDATE `tblQRRedirects` SET `monitorComparedAt` = NULL');
@@ -843,7 +843,7 @@ fxCheck($fxOut['ok'] === false && $fxOut['errorCode'] === 'DYNAMIC_CODES_LIMIT_R
 $fxIvyCode = (int) fxRows('SELECT `redirectID` FROM `tblQRRedirects` WHERE `ownerUserID` = ? ORDER BY `redirectID` LIMIT 1', 'i', [$fxIvy])[0]['redirectID'];
 dynamicQrSuspend($fxIvyCode, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: suspended this morning', fxOptions(['notify' => false]));
 $fxLift = dynamicQrRestore($fxIvyCode, $fxAdmin, 'Test: a mistake, lifted', fxOptions());
-$fxText = json_encode(dynamicQrMonitorReport(['recheck' => dynamicQrRecheckSafety(fxOptions(['server' => ['CUERCODE_SITE_COPY' => '']])), 'compare' => dynamicQrCompareWithGo2MyLink(fxOptions(['server' => ['CUERCODE_SITE_COPY' => '']])), 'copy' => '']));
+$fxText = json_encode(dynamicQrMonitorReport(['recheck' => dynamicQrRecheckSafety(fxOptions(['siteCopy' => 'unknown'])), 'compare' => dynamicQrCompareWithGo2MyLink(fxOptions(['siteCopy' => 'unknown'])), 'copy' => '']));
 $fxIvyShort = (string) fxCode($fxIvyCode)['shortCode'];
 fxCheck($fxLift['ok'] === true && fxCode($fxIvyCode)['suspendedAt'] === null && str_contains($fxText, 'Suspensions in the last 24 hours (1)') && str_contains($fxText, 'since lifted') && str_contains($fxText, 'suspension LIFTED by fx-admin@'), 'L7: suspended and lifted the same day: the email still lists the suspension, "since lifted", and the lift');
 

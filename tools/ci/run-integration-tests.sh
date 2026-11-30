@@ -46,6 +46,12 @@ export CUERCODE_IT_DB_PORT="${CUERCODE_IT_DB_PORT:-3306}"
 export CUERCODE_IT_DB_USER="${CUERCODE_IT_DB_USER:-root}"
 export CUERCODE_IT_DB_PASS="${CUERCODE_IT_DB_PASS:-}"
 export CUERCODE_IT_REQUIRE_ALL=1
+# 🏷️ #210 P1: a checkout is not a copy on the server ("web" is not a copy
+#    name and it has no .cuercode-copy file), so it would count as "unknown"
+#    and refuse to save or run jobs. The scripts, and the web servers they
+#    start, act as the live copy (fn_site_copy.php reads this only on the
+#    command line and PHP's own development server).
+export CUERCODE_DEV_SITE_COPY="${CUERCODE_DEV_SITE_COPY:-live}"
 
 GUARD="tools/ci/integration_db_guard.php"
 

@@ -15,6 +15,12 @@
 #    the server and must never be committed: a committed lock would switch the
 #    installer off on a brand-new server before anything was installed.
 **/_auth_keys/.installed.lock
+# 🏷️ #210: which copy of the site a folder is (live, alpha, beta, rc). The
+#    upload writes it into each copy on the server; a developer may make one
+#    in their own checkout. Never committed: a committed marker would tell
+#    every checkout and every copy it was the same copy.
+**/.cuercode-copy
+**/.cuercode-service-folder
 
 # ==============================================================================
 # 📦 Third-party libraries ARE committed (decision 0011, #113)

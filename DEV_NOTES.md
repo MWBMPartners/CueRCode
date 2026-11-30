@@ -86,6 +86,63 @@ delete stale branches).
 
 ---
 
+## 🧪 Separate copies of the site: live, alpha, beta and rc (#210, 2026-11-30)
+
+Decisions 0071, 0072, 0079-0083; plan `.claude/plans/test-copies-plan.md`.
+Each copy (live, alpha, beta, release-candidate "rc") is a whole separate
+copy of `web/` on the server, and all of them share the live database.
+
+### The upload's switch (P0)
+
+- The upload is armed only by the **repository variable
+  `CUERCODE_DEPLOY_ENABLED`**. **Never create `SFTP_ENABLED`**: the older
+  `deploy.yml` still on `main`, `beta`, `alpha` and `release-candidate` reads
+  it and would upload alpha's code into the folders the live site runs from.
+- The SFTP secrets live in the **GitHub Environment `sftp-deploy`** only.
+  Older copies of the workflow have no `environment:` line, so they can never
+  read them. Only the upload job reads secrets (`tests/test_deploy_copies.php`).
+
+### Which copy is this? (P1, `_functions/fn_site_copy.php`)
+
+- `siteCopyCurrent()` answers `live`, `alpha`, `beta`, `rc` or `unknown`:
+  from the copy folder's name (two levels above `_functions/`), else from the
+  `.cuercode-copy` marker file in that folder (first line). A marker that is
+  not a copy name, a marker naming another copy, a cron line's
+  `CUERCODE_SITE_COPY` (command line only) naming another copy, or a
+  credentials-file constant `CUERCODE_SITE_COPY` naming another copy, all
+  give `unknown`; so does finding nothing. **Nothing from the request is ever
+  read** (no headers, no host name, no address).
+- **Unknown** saves nothing (settings, plans, prices, people's limits), runs
+  no timed jobs, and sends nothing to Go2My.Link (`copy_unknown`). Admin pages
+  show a red notice saying why.
+- **Test copies** (alpha, beta, rc) also save none of those and run no timed
+  jobs **for now**: they share the live database, and decision 0073 rules out
+  a test site changing live settings, plans or limits. Per-copy settings come
+  in P3 and copy-aware jobs in P5; the two rules live in
+  `siteCopySaveRefusal()` and `siteCopyMayRunJobs()`.
+- The cron jobs (`process_email_queue.php`, `dynamic_qr_daily.php`) stop
+  before the start-up code on any copy but live, with exit code 1 and one
+  plain sentence. `--help` and bad options still answer first.
+- The old guesses are gone: `go2mylinkSiteCopyMarker()` (cron variable alone),
+  `go2mylinkTestCopyName()` (`public_html_dev_alpha` in the web folder, an
+  `alpha.` site address) and the folder test in `public_html/infoAppVer.php`
+  (whose "Alpha"/"Beta"/"Release Candidate" label now follows the copy).
+- Functions that call out take a `'siteCopy'` option in tests (it replaced
+  the old `'server'` option); `go2mylinkReadSettings()` takes the copy as its
+  third argument.
+
+**An unmarked developer checkout** (folder `web`, no marker) is **unknown**:
+it shows the live values, saves nothing and runs no jobs. To work locally,
+either set `CUERCODE_DEV_SITE_COPY=live` (or `alpha`, ...) in the shell that
+runs PHP's command line or `php -S` (it is ignored anywhere else, and ignored
+whenever a folder name or marker exists, so it can never change a copy on the
+server), or create `web/.cuercode-copy` holding the copy name (it is never
+committed: `.gitignore`). `tests/bootstrap.php` and
+`tools/ci/run-integration-tests.sh` set `CUERCODE_DEV_SITE_COPY=live` unless it
+is already set, so the tests behave as before.
+
+---
+
 ## 📏 Coding Standards & Conventions
 
 ### 🐘 PHP

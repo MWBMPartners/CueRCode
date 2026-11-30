@@ -193,6 +193,21 @@ if (!defined('ENCRYPTION_SALT')) {
 }
 
 // ==============================================================================
+// 🏷️ Step 3b (#210 P1): this checkout acts as the LIVE copy for the tests
+// ==============================================================================
+// A developer's checkout has no copy folder name (it is "web") and no marker
+// file, so fn_site_copy.php would answer "unknown" and refuse to save or run
+// jobs. CUERCODE_DEV_SITE_COPY is honoured only on the command line and PHP's
+// own development server, and only when the folder and marker say nothing,
+// so it can never change a copy on the server. Set here (unless the person
+// running the tests chose another copy) so the tests behave as they did
+// before; tests of the rules themselves pass their own copy instead.
+// ==============================================================================
+if (getenv('CUERCODE_DEV_SITE_COPY') === false) {
+    putenv('CUERCODE_DEV_SITE_COPY=live');
+}
+
+// ==============================================================================
 // 🔒 Step 4: Encryption Cipher Constants
 // ==============================================================================
 // fn_encryption.php self-defines these (guarded by defined() checks), but we

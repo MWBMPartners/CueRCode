@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Separate test copies, part 2: each copy knows which copy it is (#210 P1, 2026-11-30)
+
+- **New `_functions/fn_site_copy.php`:** `siteCopyCurrent()` answers live, alpha, beta, rc or unknown, from the copy's own folder name, else its `.cuercode-copy` file. A marker that is not a copy name, or a cron line or credentials file naming a different copy, means unknown; so does finding nothing. Nothing from a web request is ever read.
+- **Unknown saves nothing and runs nothing:** settings, plans, prices and people's limits are refused, the cron jobs stop with exit code 1 and a plain sentence, the page-end email sending does not start, and nothing is sent to Go2My.Link (`copy_unknown`). Admin pages show a red notice.
+- **Test copies save nothing and run no jobs yet:** they share the live database (decision 0073); their own settings and copy-aware jobs come in later parts.
+- **The old guesses are gone:** the web-folder name (`public_html_dev_alpha`), the `alpha.` site address and the cron variable on its own. `CUERCODE_SITE_COPY=live` on a cron line is now optional and must match the copy. The version label ("Alpha", "Beta", "Release Candidate") follows the copy.
+- **Developer checkouts** are unknown unless `CUERCODE_DEV_SITE_COPY` (command line and `php -S` only) or a `web/.cuercode-copy` file says otherwise; the test runners set it to live.
+- Tests: new `tests/test_site_copy.php`; the Go2My.Link, takedown, monitor and admin-settings tests and four real-database scripts pass the copy as `siteCopy`.
+
 ### Changed - Separate test copies, part 1: the upload's new safety switch (#210 P0, 2026-11-30)
 
 - **New switch `CUERCODE_DEPLOY_ENABLED`:** the upload workflow is armed only by this repository variable. The old `SFTP_ENABLED` must never be created: the older copies of the workflow on `main`, `beta`, `alpha` and `release-candidate` read it and would upload alpha's code into the folders the live site runs from.

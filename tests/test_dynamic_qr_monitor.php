@@ -72,6 +72,7 @@ assertFalse(str_contains($moReport, '`o`.`email`') || str_contains($moReport, 'o
 $moNow = gmmktime(6, 0, 0, 11, 29, 2026);
 assertEquals('CueRCode daily dynamic-code report - alpha copy (29 Nov 2026)', dynamicQrMonitorSubject('alpha', $moNow), 'the daily email\'s subject names the alpha copy');
 assertEquals('CueRCode daily dynamic-code report - live copy (29 Nov 2026)', dynamicQrMonitorSubject('live', $moNow), '...and the live one');
-assertEquals('CueRCode daily dynamic-code report - copy NOT declared (29 Nov 2026)', dynamicQrMonitorSubject('', $moNow), '...and says so when the cron line does not declare it');
+assertEquals('CueRCode daily dynamic-code report - copy NOT known (29 Nov 2026)', dynamicQrMonitorSubject('unknown', $moNow), '...and says so when the copy cannot tell which copy it is (#210 P1)');
+assertEquals('CueRCode daily dynamic-code report - rc copy (29 Nov 2026)', dynamicQrMonitorSubject('rc', $moNow), '...and names the release-candidate copy (#210 P1)');
 assertContains("dynamicQrMonitorSubject(\$siteCopy, time())", $moSource, 'the report uses it');
 assertContains("\$due('log:dynamic_qr_daily_email', CUERCODE_MONITOR_EMAIL_GAP_SECONDS)", $moSource, 'the once-a-day rule uses the shared bounded record (one statement, so two runs cannot both send)');

@@ -1355,12 +1355,12 @@ function dynamicQrApplyErasureSwitchOffLocked(int $redirectId, #[\SensitiveParam
  *    "switch off"). At most 25 a run, the longest-due first. Codes still being
  *    set up, and held codes not proved ours, are not picked (they cannot
  *    move on by themselves, so they never block the others); they are counted.
- *    Go2My.Link is only called when a command-line run declares its copy of
- *    the site (CUERCODE_SITE_COPY, #181) and Go2My.Link is set up; codes that
+ *    Go2My.Link is only called when this copy of the site knows which copy
+ *    it is (siteCopyCurrent(), #210 P1) and Go2My.Link is set up; codes that
  *    need no call are still switched off here.
  *
  * @param array<string, mixed> $options 'userId' (only this owner's codes), 'batch', 'stopAtFirstFailure' (bool), 'timeBudget' (seconds, #190),
- *                                      'go2mylink', 'server', 'commandLine' (tests)
+ *                                      'go2mylink', 'siteCopy' (tests)
  * @return array{ok: bool, skipped: string, looked: int, off: int, waiting: int, admin: int, failed: int, stuck: int}
  *         stuck: due codes left for the tidy step or an admin
  */
@@ -1556,7 +1556,7 @@ function dynamicQrApplyErasureSwitchOffLines(array $summary): array
 
     $lines = [];
     if ($summary['skipped'] === 'copy_unknown' && ($summary['waiting'] > 0 || $summary['failed'] > 0)) {
-        $lines[] = 'CueRCode deleted accounts: ' . (int) $summary['waiting'] . ' code(s) still send people to their destinations and were NOT switched off, because this run did not say which copy of the site it is. Add CUERCODE_SITE_COPY=live (or alpha, or beta) in front of the cron command.';
+        $lines[] = 'CueRCode deleted accounts: ' . (int) $summary['waiting'] . ' code(s) still send people to their destinations and were NOT switched off, because ' . siteCopyUnknownAdvice();
     } elseif ($summary['skipped'] !== '' && $summary['skipped'] !== 'upgrade_waiting' && ($summary['waiting'] > 0 || $summary['failed'] > 0)) {
         $lines[] = 'CueRCode deleted accounts: ' . (int) $summary['waiting'] . ' code(s) were not switched off on Go2My.Link (' . $summary['skipped'] . ').';
     }
