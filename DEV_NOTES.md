@@ -144,8 +144,8 @@ is already set, so the tests behave as before.
 ### The upload: one full copy per branch (P2, `tools/deploy/sftp-deploy.sh`)
 
 - `deploy.yml` keeps the three gate jobs (PHP checks, unit tests, real-database
-  tests; decisions 0025 and 0040), then injects the build information, minifies
-  the site's own JS/CSS/HTML/XML and runs the script. Every check and the upload
+  tests; decisions 0025 and 0040), then injects the build information and runs the script. Nothing is minified
+  or otherwise rewritten (decision 0084): the server gets exactly the tested files. Every check and the upload
   are in the script so it can be run and tested outside GitHub.
 - **Layout:** `SFTP_SERVICE_PATH` is a folder used only by CueRCode, holding
   `.cuercode-service-folder` (line `cuercode-service-folder`), the shared
@@ -213,9 +213,10 @@ is already set, so the tests behave as before.
   file git sees unchanged by its last commit (`git log --name-only`, once, then
   perl `utime`); changed files keep their own time and are always sent. The
   deploy checkout uses `fetch-depth: 0` for this (L1, L2).
-- **The minifiers** (npm) run in `docker run --rm node:22-bookworm-slim` with
-  only `public_html` mounted, pinned versions and `--ignore-scripts`, so code
-  from npm never shares the machine with the SSH key in a later step (M4).
+- **No minifying (decision 0084, superseding the shrinking step kept in
+  `71a138c`):** no outside tool (npm or any other) runs in the upload job, and
+  no file is rewritten except the build-information lines.
+  `tests/test_deploy_copies.php` fails if a file-rewriting step comes back.
 - `make_repo` in the Docker harness builds throwaway git repositories for the
   bad-checkout cases; section I proves a symlinked or wrongly marked copy
   folder is never written to.
@@ -2125,10 +2126,7 @@ If a visit is not over HTTPS they send the visitor to the same address on `https
 
 ### Pre-Upload Processing
 
-- 🗜️ JavaScript minified via `terser`
-- 🗜️ CSS minified via `clean-css-cli`
-- 🗜️ HTML minified via `html-minifier-terser`
-- 🗜️ XML whitespace stripped
+- 🚫 Nothing is minified or rewritten (decision 0084); only the build information is filled in
 - 📄 `.DS_Store`, `.gitkeep`, `.gitignore`, `README.md`, `CHANGELOG.md`, `DEV_NOTES.md` excluded from upload
 
 ### Workflow Location

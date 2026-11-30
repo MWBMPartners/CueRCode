@@ -28,10 +28,10 @@
  *       connection. (A real SFTP server and Apache: test-sftp-deploy.sh.)
  *
  *   R22 Round twenty-two's upload findings: every checkout drops the GitHub
- *       token and every action is pinned to a commit (M4); the minifiers,
- *       fetched from npm, run only in a throwaway container with pinned
- *       versions and no install scripts, never on the machine that holds
- *       the SSH key (M4); the script's own .htaccess rule (run here with
+ *       token and every action is pinned to a commit (M4); decision 0084:
+ *       nothing is minified or rewritten before upload and no outside tool
+ *       runs in the upload job (only the build information is filled in);
+ *       the script's own .htaccess rule (run here with
  *       awk) refuses every access line but a plain refusal (M2); and the
  *       script carries its symlink, checkout and replace-in-one-step guards
  *       (M1, M3, L1, L7, L8; each proved for real by test-sftp-deploy.sh).
@@ -266,15 +266,25 @@ foreach (['== A. Wrong settings', '== B. A manual run is a dry run', '== C. The 
 // ==============================================================================
 assertEquals(substr_count($dcDeployText, 'uses: actions/checkout@'), substr_count($dcDeployText, "persist-credentials: false\n"), 'M4: every checkout in deploy.yml leaves no GitHub token behind');
 assertEquals(0, preg_match('/^\s+(?:-\s+)?uses:\s+[^@\s]+@(?![0-9a-f]{40}\b)/m', $dcDeployText), 'M4: every action in deploy.yml is pinned to a full commit');
-assertFalse(str_contains($dcDeployText, 'npm install -g'), 'M4: nothing is installed from npm onto the machine itself');
-assertEquals(1, substr_count($dcDeployText, 'npm install '), 'M4: npm is used in exactly one place...');
-assertEquals(1, preg_match('/docker run --rm [^\n]*\\\\\n\s+-v "\$\{PWD\}\/web\/CueRCode\.net\/public_html:\/site" \\\\\n\s+node:22-bookworm-slim bash -c "\$\(cat << \'INNER\'\n(?:.*\n)*?\s*npm install --prefix \/tmp\/tools --no-save --ignore-scripts /', $dcDeployText), 'M4: ...inside a throwaway container that sees only the web folder, with no install scripts');
-assertEquals(1, preg_match("/MINIFY_TOOLS: 'terser@\\d+\\.\\d+\\.\\d+ clean-css-cli@\\d+\\.\\d+\\.\\d+ html-minifier-terser@\\d+\\.\\d+\\.\\d+'/", $dcDeployText), 'M4: the minifiers are pinned to exact versions');
-$dcMinifyStep = '';
-if (preg_match('/- name: Minify files before upload.*?(?=\n      - name: )/s', $dcDeployJob, $dcMatch) === 1) {
-    $dcMinifyStep = $dcMatch[0];
+// ==============================================================================
+// ✅ Decision 0084: no file is shrunk or otherwise rewritten before upload
+// ==============================================================================
+// The files on the server must be exactly the tested ones, and no outside
+// tool may run in the job that later holds the SSH key. The ONLY in-place
+// edit allowed is the build information in infoAppVer.php. This fails if a
+// minifying (or any other file-rewriting) step comes back.
+foreach (['npm ', 'npx ', 'node:', 'docker run', 'terser', 'cleancss', 'clean-css', 'html-minifier', 'uglify', 'esbuild', 'MINIFY', 'Minify'] as $dcTool) {
+    assertFalse(str_contains($dcDeployText, $dcTool), 'Decision 0084: deploy.yml has no "' . trim($dcTool) . '" (no file is minified or rewritten before upload)');
 }
-assertTrue($dcMinifyStep !== '' && !str_contains($dcMinifyStep, 'secrets.') && !str_contains($dcMinifyStep, 'GITHUB_TOKEN'), 'M4: the container gets no secret and no token');
+$dcInPlace = [];
+preg_match_all('/^.*\b(?:sed|perl|awk|gawk|ruby|python3?)\b[^\n]*\s-(?:i|pi|pie)\b.*$/m', $dcDeployText, $dcInPlace);
+$dcEdits = $dcInPlace[0];
+assertEquals(4, count($dcEdits), 'Decision 0084: exactly the four build-information lines edit a file in place');
+foreach ($dcEdits as $dcEdit) {
+    assertTrue(str_contains($dcEdit, '"${VERFILE}"') && str_contains($dcEdit, '// @build-info: '), 'Decision 0084: an in-place edit only fills in a build-information line: ' . trim($dcEdit));
+}
+assertEquals(1, substr_count($dcDeployText, 'VERFILE="web/CueRCode.net/public_html/infoAppVer.php"'), 'Decision 0084: the one file edited in place is infoAppVer.php');
+assertFalse(str_contains($dcDeployText, '> "${file}"') || str_contains($dcDeployText, '-o "${file}"') || str_contains($dcDeployText, '--output "${file}"'), 'Decision 0084: no step writes a file back over itself');
 
 // ==============================================================================
 // ✅ Round 22 M2: the script's own .htaccess rule, run with awk

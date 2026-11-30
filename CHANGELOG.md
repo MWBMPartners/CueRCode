@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Files are no longer shrunk before upload (#210, decision 0084, 2026-11-30)
+
+- **The upload sends exactly the tested files:** the minify steps are gone from `.github/workflows/deploy.yml` (the throwaway `node:22-bookworm-slim` container with terser, clean-css-cli and html-minifier-terser, and the XML whitespace step). No outside tool runs in the upload job, and the only file edited before upload is `infoAppVer.php` (its build-information lines). The checkouts still drop the GitHub token (`persist-credentials: false`) and every action is still pinned to a commit.
+- Test: `tests/test_deploy_copies.php` now fails if a minifier, npm, a container or any other file-rewriting step returns to the workflow, or if any in-place edit other than the four build-information lines appears (12 checks fail on the old workflow).
+
 ### Fixed - Round-twenty-three check findings (#212, 2026-11-30)
 
 - **M1 - a tiny crafted picture can no longer take gigabytes of memory:** an animated WebP logo of under 100 bytes whose first frame said 10 x 10 while the picture inside said 16383 x 16383 made the server reserve about 3 GB while drawing its first frame (reachable from the public preview). The picture inside a frame must now name exactly the frame's size within the logo limits before it is opened (`qrPictureHeaderFits()`), and the drawing's own logo loader checks every raster file's header the same way before opening it (site logos, emoji and kept uploads, not only fresh uploads). Test: `tests/test_round23_review_fixes.php` builds the crafted files and opens them in a fresh PHP with the site's 128 MB limit (the old code's process grew to 3,411 MB).

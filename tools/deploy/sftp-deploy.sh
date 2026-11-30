@@ -287,8 +287,9 @@ fi
 #    (round 22 L7). A file git knows about that is missing here means a
 #    partial checkout, which must never be mirrored with removal switched on;
 #    a file git does not know about (a developer's own test page, say) is
-#    never uploaded. The build steps' own edits (build information,
-#    minifying) are kept, because the content is read from the checkout.
+#    never uploaded. The build step's own edit (the build information) is
+#    kept, because the content is read from the checkout. Nothing else is
+#    rewritten before upload (decision 0084: no minifying).
 # -----------------------------------------------------------------------------
 REPO="$(pwd)"
 
@@ -388,8 +389,8 @@ fi
 #    from the server's copy (and keeps the time it sends). A fresh checkout
 #    dates every file "now", so every file would be sent every time. Each
 #    file git has not seen changed in this checkout is therefore dated by the
-#    last commit that changed it. A file changed here (the build information,
-#    a minified file) keeps its own time, so it is always sent. If the
+#    last commit that changed it. A file changed here (the build information)
+#    keeps its own time, so it is always sent. If the
 #    history cannot be read, every file keeps its own time and is sent, which
 #    is slower but never wrong.
 if git_here diff --name-only HEAD -- web > "${WORK}/changed" 2> /dev/null \

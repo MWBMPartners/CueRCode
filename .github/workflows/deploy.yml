@@ -293,53 +293,10 @@ jobs:
           sed -i "s|= null; // @build-info: commit-url|= \"${REPO_URL}/commit/${COMMIT_SHA}\"; // @build-info: commit-url|" "${VERFILE}"
           echo "Build info: ${SHORT_SHA} @ ${COMMIT_DATE}"
 
-      # =======================================================================
-      # 🗜️ Minify the site's own JS, CSS, HTML and XML (the runner's copy only)
-      # =======================================================================
-      # Never anything under assets/vendor/ (third-party, already minified; the
-      # Swagger UI copy is promised to be the unmodified pinned release). A
-      # file a tool cannot minify is uploaded as it is, with a warning.
-      #
-      # 🧱 Round 22 M4: this job later holds the SSH key, so the minifiers
-      #    (code fetched from npm) never run on this machine. They run in a
-      #    throwaway container that sees ONLY the web folder, gets no secret
-      #    and no token, and is deleted when it ends. Exact versions are
-      #    pinned and npm runs no install scripts.
-      - name: Minify files before upload (in a throwaway container)
-        env:
-          MINIFY_TOOLS: 'terser@5.36.0 clean-css-cli@5.6.3 html-minifier-terser@7.2.0'
-        run: |
-          set -euo pipefail
-          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e MINIFY_TOOLS \
-            -v "${PWD}/web/CueRCode.net/public_html:/site" \
-            node:22-bookworm-slim bash -c "$(cat << 'INNER'
-          set -uo pipefail
-          # shellcheck disable=SC2086  # the list of tools is meant to split
-          npm install --prefix /tmp/tools --no-save --ignore-scripts --no-audit --no-fund ${MINIFY_TOOLS} > /dev/null || exit 1
-          BIN=/tmp/tools/node_modules/.bin
-          while IFS= read -r -d '' file; do
-            echo "Minifying JS: ${file#/site/}"
-            "${BIN}/terser" "${file}" --compress --mangle --output "${file}" 2> /dev/null || echo "::warning::could not minify ${file#/site/}"
-          done < <(find /site -name '*.js' -type f -not -path '*/assets/vendor/*' -print0)
-          while IFS= read -r -d '' file; do
-            echo "Minifying CSS: ${file#/site/}"
-            "${BIN}/cleancss" -o "${file}" "${file}" 2> /dev/null || echo "::warning::could not minify ${file#/site/}"
-          done < <(find /site -name '*.css' -type f -not -path '*/assets/vendor/*' -print0)
-          while IFS= read -r -d '' file; do
-            echo "Minifying HTML: ${file#/site/}"
-            "${BIN}/html-minifier-terser" --collapse-whitespace --remove-comments --minify-css true --minify-js true -o "${file}" "${file}" 2> /dev/null || echo "::warning::could not minify ${file#/site/}"
-          done < <(find /site \( -name '*.html' -o -name '*.htm' \) -type f -not -path '*/assets/vendor/*' -print0)
-          INNER
-          )"
-
-      # XML needs no outside tool: sed only, on this machine.
-      - name: Minify XML before upload
-        run: |
-          set -uo pipefail
-          while IFS= read -r -d '' file; do
-            echo "Minifying XML: ${file}"
-            sed -i 's/>[[:space:]]*</></g' "${file}" || echo "::warning::could not minify ${file}"
-          done < <(find web/CueRCode.net/public_html -name '*.xml' -type f -not -path '*/assets/vendor/*' -print0)
+      # 🚫 Decision 0084: no file is shrunk (minified) or otherwise rewritten
+      #    before upload. The files on the server are exactly the ones the
+      #    tests ran on, and no outside tool runs in this job. Only the
+      #    build-information lines above are filled in.
 
       - name: Install lftp
         run: sudo apt-get update && sudo apt-get install -y lftp
