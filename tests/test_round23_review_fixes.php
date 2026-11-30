@@ -176,7 +176,10 @@ assertEquals('LOGO_NOT_USABLE', $r23Result['refusal'] ?? null, 'M1: ...and the p
 assertTrue(($r23Result['stillOpens'] ?? true) === false, 'M1: a still WebP whose outer header hides a 16383 x 16383 picture does not open');
 assertTrue(($r23Result['loadAnimated'] ?? false) === true && ($r23Result['loadStill'] ?? false) === true, 'M1: the drawing\'s own loader opens neither crafted WebP file');
 assertTrue(($r23Result['loadPng'] ?? false) === true, 'M1: the drawing\'s loader never opens a PNG whose header is over the logo limits');
-assertTrue(isset($r23Result['processMb']) && (int) $r23Result['processMb'] < 200, 'M1: the whole PHP process stayed small (' . ($r23Result['processMb'] ?? '?') . ' MB; the old code asked for about 2 GB)');
+// 📏 The limit is on the WHOLE process, whose ordinary size differs by system
+//    (about 207 MB on GitHub's Linux PHP, much less on a Mac). 600 MB leaves
+//    room for that and still catches the fault, which took 1.7 to 3.4 GB.
+assertTrue(isset($r23Result['processMb']) && (int) $r23Result['processMb'] < 600, 'M1: the whole PHP process stayed small (' . ($r23Result['processMb'] ?? '?') . ' MB; the old code asked for about 2 GB)');
 
 // ✅ An honest picture still passes the header check, and the check is used
 //    before every opening in the logo code.
