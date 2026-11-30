@@ -222,20 +222,9 @@ function authenticateAPIRequest(): array
         if (validateCSRFToken($csrfToken)) {
             $result['authenticated'] = true;
             $result['method']        = 'csrf';
-            if (function_exists('getConfig')) {
-                $csrfPerMin = (int) getConfig('api_rate_limit_csrf_per_min', 30);
-            } else {
-                $csrfPerMin = 30;
-            }
-            if (function_exists('getConfig')) {
-                $csrfPerDay = (int) getConfig('api_rate_limit_csrf_per_day', 1000);
-            } else {
-                $csrfPerDay = 1000;
-            }
-            $result['rateLimits']    = [
-                'perMin' => $csrfPerMin,
-                'perDay' => $csrfPerDay,
-            ];
+            // 📏 #206 M3: the same limits as the website's no-JavaScript
+            //    generator form, read in ONE place.
+            $result['rateLimits']    = apiCsrfRateLimits();
 
             return $result;
         }
@@ -547,6 +536,77 @@ function validateAPIKey(string $apiKey): array
     }
 
     return $result;
+}
+
+// ==============================================================================
+// 📏 apiCsrfRateLimits() - the website's own limits (#206 M3)
+// ==============================================================================
+
+/**
+ * 📏 The limits for requests the website's own pages make for a visitor:
+ *    the generator's script calls to the programming interface (signed with
+ *    the page's CSRF token) AND the no-JavaScript generator form (#206 M3),
+ *    so a visitor gets the same allowance with or without JavaScript.
+ *
+ * Settings api_rate_limit_csrf_per_min (30) and api_rate_limit_csrf_per_day
+ * (1000). Like the anonymous limits they are stored settings with these
+ * defaults, not yet on the /admin/settings/ screen.
+ *
+ * @return array{perMin: int, perDay: int}
+ */
+function apiCsrfRateLimits(): array
+{
+    if (function_exists('getConfig')) {
+        $perMin = (int) getConfig('api_rate_limit_csrf_per_min', 30);
+        $perDay = (int) getConfig('api_rate_limit_csrf_per_day', 1000);
+    } else {
+        $perMin = 30;
+        $perDay = 1000;
+    }
+
+    return [
+        'perMin' => $perMin,
+        'perDay' => $perDay,
+    ];
+}
+
+// ==============================================================================
+// 🚦 generatorFormRateCheck() - the no-JavaScript generator's limit (#206 M3)
+// ==============================================================================
+
+/**
+ * 🚦 May this visitor make another code with the no-JavaScript generator
+ *    form? (#206 M3: before this the form had no limit at all - the check
+ *    made 60 large PDFs in 24 seconds.)
+ *
+ * The SAME count and the SAME limits as the generator's script calls
+ * (checkRateLimit() on the visitor's address, apiCsrfRateLimits()), so
+ * switching JavaScript off gives no extra allowance. An allowed request is
+ * written to the same log (route 'generate-form'), so it counts against the
+ * script calls too. Fails open when the database cannot be asked, exactly
+ * like the programming interface.
+ *
+ * @param string $clientIP The visitor's address (getClientIP())
+ * @return array{allowed: bool, retryAfter: int} retryAfter in seconds (0 when allowed)
+ * @see checkRateLimit(), recordAPIRequest()
+ */
+function generatorFormRateCheck(string $clientIP): array
+{
+    $check = checkRateLimit(null, $clientIP, apiCsrfRateLimits());
+
+    if (!$check['allowed']) {
+        return [
+            'allowed'    => false,
+            'retryAfter' => (int) $check['retryAfter'],
+        ];
+    }
+
+    recordAPIRequest(null, $clientIP, 'generate-form');
+
+    return [
+        'allowed'    => true,
+        'retryAfter' => 0,
+    ];
 }
 
 // ==============================================================================

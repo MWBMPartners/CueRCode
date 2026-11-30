@@ -322,10 +322,21 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST['qr_type'])) {
             }
         }
 
+        // 🚦 #206 M3: the same allowance as the generator's script calls
+        //    (per minute and per day, per visitor address), counted in the
+        //    same log - turning JavaScript off gives no extra codes.
+        //    (fn_api_auth.php loads getClientIP() itself.)
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_auth.php';
+        $noScriptRate = generatorFormRateCheck(getClientIP());
+
         // 🧰 #198 / #197 L2: every option on the form, mapped to the API's
         //    names and checked by exactly the same steps as POST /generate.
         $noScriptForm = noScriptGeneratorRawCustomization($_POST, $noScriptUploadBytes, $noScriptUploadError, (string) $defaults['fg_color']);
-        if ($noScriptForm['error'] !== null) {
+        if (!$noScriptRate['allowed']) {
+            http_response_code(429);
+            header('Retry-After: ' . (int) $noScriptRate['retryAfter']);
+            $generatedResult = ['success' => false, 'error' => 'You have made a lot of codes in a short time. Please wait a little and try again.'];
+        } elseif ($noScriptForm['error'] !== null) {
             $generatedResult = ['success' => false, 'error' => $noScriptForm['error']];
         } else {
             $noScriptPrepared = qrPrepareCustomization($noScriptForm['raw']);
