@@ -122,7 +122,7 @@ function runPhpSnippet(string $snippet): string
 
     // 💾 Write the program to a unique temp file.
     // @see https://www.php.net/manual/en/function.tempnam.php
-    $tmpFile = tempnam(sys_get_temp_dir(), 'cuercode_test_') . '.php';
+    $tmpFile = testTempPath('cuercode_test_', '.php');
     file_put_contents($tmpFile, $program);
 
     // ▶️ Spawn the child PHP process using the SAME interpreter as the runner.

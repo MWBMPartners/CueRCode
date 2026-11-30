@@ -42,6 +42,13 @@
  *       note (the one about the widest drawn logo had been pushed away from it
  *       by a new block). Checked in every site code file.
  *
+ *   Older findings from the same list:
+ *     - an XML data download is named ".xml", not ".json";
+ *     - changing the QR version refreshes the preview;
+ *     - the tests leave no files in the temporary folder (tempnam()'s empty
+ *       file and the test session's file used to stay behind, about twenty
+ *       a run): checked by running a sample of the tests that did.
+ *
  *   NO DATABASE IS OPENED.
  *
  * @package     CueRCode
@@ -343,3 +350,38 @@ assertTrue(count($r17CodeFiles) > 40, 'L3 sanity: the site code files were found
 assertEquals([], $r17Orphans, 'L3: no one-line note is cut off from what it describes by another note');
 $r17Options = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_qr_options.php');
 assertContains("/** @var int The widest a centre logo is drawn, in per cent of the code's width (#194, measured). */\nif (!defined('CUERCODE_QR_LOGO_MAX_DRAWN_PCT')) {", $r17Options, 'L3: the widest-logo note sits directly above its setting');
+
+// ==============================================================================
+// Older findings
+// ==============================================================================
+
+// 📄 An XML data download is named .xml.
+$r17Account = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php');
+assertContains("if (\$exportAsXml) {\n            header('Content-Disposition: attachment; filename=\"cuercode-data-export.xml\"');", $r17Account, 'older: an XML data download is saved as cuercode-data-export.xml (it was named .json)');
+
+// 🔄 Choosing a QR version refreshes the preview.
+$r17Generator = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'js' . DIRECTORY_SEPARATOR . 'cuercode-generator.js');
+assertTrue(preg_match("/\\\$\\('#opt-version'\\)\\.on\\('change', function \\(\\) \\{\\s*triggerPreview\\(\\);\\s*\\}\\);/", $r17Generator) === 1, 'older: changing the QR version asks for a new preview');
+
+// 🧹 Tests leave nothing in the temporary folder: run, in a separate PHP with
+//    its OWN empty temporary folder, three test files that used to leave
+//    files (an empty tempnam() file each, and a session file).
+$r17TempFolder = testTempPath('cuercode_r17_dir_', '');
+@unlink($r17TempFolder);
+if (@mkdir($r17TempFolder, 0700)) {
+    $r17Runner = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(CUERCODE_TEST_REPO_ROOT . 'tests' . DIRECTORY_SEPARATOR . 'run.php');
+    $r17Left   = [];
+    foreach (['test_predefined_logo_png', 'test_php_runtime_guards', 'test_core'] as $r17Sample) {
+        shell_exec('TMPDIR=' . escapeshellarg($r17TempFolder . DIRECTORY_SEPARATOR) . ' NO_COLOR=1 ' . $r17Runner . ' --filter=' . escapeshellarg($r17Sample) . ' 2>&1');
+    }
+    foreach ((array) scandir($r17TempFolder) as $r17Entry) {
+        if ($r17Entry !== '.' && $r17Entry !== '..') {
+            $r17Left[] = (string) $r17Entry;
+            @unlink($r17TempFolder . DIRECTORY_SEPARATOR . $r17Entry);
+        }
+    }
+    @rmdir($r17TempFolder);
+    assertEquals([], $r17Left, 'older: the tests that used to leave temporary files (and a session file) leave none');
+} else {
+    assertTrue(false, 'older set-up: a private temporary folder could be made');
+}

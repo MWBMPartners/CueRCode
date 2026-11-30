@@ -115,7 +115,7 @@ assertMatches(
  */
 function runtimeGuardChild(string $program, string &$stderr = '', int &$exit = -1): string
 {
-    $tmpFile = tempnam(sys_get_temp_dir(), 'cuercode_guard_') . '.php';
+    $tmpFile = testTempPath('cuercode_guard_', '.php');
     file_put_contents($tmpFile, $program);
 
     $descriptors = [

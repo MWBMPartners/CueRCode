@@ -357,7 +357,7 @@ function authTestRunPhpSnippet(string $snippet): string
         . "requireFn('fn_auth.php');" . PHP_EOL
         . $snippet . PHP_EOL;
 
-    $tmpFile = tempnam(sys_get_temp_dir(), 'cuercode_auth_test_') . '.php';
+    $tmpFile = testTempPath('cuercode_auth_test_', '.php');
     file_put_contents($tmpFile, $program);
 
     $descriptors = [

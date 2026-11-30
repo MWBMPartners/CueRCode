@@ -301,3 +301,50 @@ function requireLibraryAutoloader(): bool
 
     return false;
 }
+
+// ==============================================================================
+// 🧹 Temporary files and the session: tests clean up after themselves (#206)
+// ==============================================================================
+
+/**
+ * 🧹 A new, unused temporary file path ending in $suffix (for example a
+ *    child script that must end in ".php"), with NOTHING left behind.
+ *
+ * tempnam() creates an empty file; the tests used to add ".php" to its name
+ * and delete only that, so every run left about twenty empty files in the
+ * temporary folder (thousands over time, #206). Here the empty file is
+ * RENAMED to the suffixed name, so deleting the returned path removes all
+ * of it.
+ *
+ * @param string $prefix File name prefix, for example 'cuercode_test_'
+ * @param string $suffix Ending, for example '.php' ('' for none)
+ * @return string Absolute path of an existing empty file
+ * @see https://www.php.net/manual/en/function.tempnam.php
+ */
+function testTempPath(string $prefix, string $suffix): string
+{
+    $base = tempnam(sys_get_temp_dir(), $prefix);
+    if ($base === false) {
+        throw new \RuntimeException('tests: no temporary file could be made');
+    }
+    if ($suffix === '') {
+        return $base;
+    }
+    if (!rename($base, $base . $suffix)) {
+        @unlink($base);
+        throw new \RuntimeException('tests: the temporary file could not be renamed');
+    }
+
+    return $base . $suffix;
+}
+
+// 🧹 A test that starts a PHP session (test_core.php, test_oauth.php) would
+//    leave a "sess_..." file in the temporary folder when the run ends. It is
+//    deleted at shutdown instead (shutdown functions run before PHP writes
+//    the session).
+register_shutdown_function(static function (): void {
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        $_SESSION = [];
+        session_destroy();
+    }
+});

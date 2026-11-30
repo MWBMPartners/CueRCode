@@ -599,7 +599,7 @@ function oauthTestRunPhpSnippet(string $snippet): string
         . 'require ' . var_export($bootstrapPath, true) . ';' . PHP_EOL
         . $snippet . PHP_EOL;
 
-    $tmpFile = tempnam(sys_get_temp_dir(), 'cuercode_oauth_test_') . '.php';
+    $tmpFile = testTempPath('cuercode_oauth_test_', '.php');
     file_put_contents($tmpFile, $program);
 
     $descriptors = [
