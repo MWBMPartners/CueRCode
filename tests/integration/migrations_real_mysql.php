@@ -585,6 +585,12 @@ function itLaterUpgrades(): array
         '0021_trusted_extra_live_first_links' => ['steps' => 1, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => ['tblLinkCheckMemberUsage' => ['extraLiveFirst']]],
         // 🚩 #203 L1: a column and its index on tblLinkSafetyHits.
         '0022_link_safety_hits_page_fingerprint' => ['steps' => 2, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => ['tblLinkSafetyHits' => ['pageHash', 'idx_safety_hit_page']]],
+        // 🧑‍🔧 #209: what an admin's last look-up of a held code found.
+        '0023_held_dynamic_codes_checks'      => ['steps' => 2, 'redirectPieces' => ['heldCheckedAt', 'heldCheckResult'], 'tables' => []],
+        // ⏳ #209: the shared count of calls to Go2My.Link, and what each comparison found.
+        '0024_go2mylink_pacing_and_comparison' => ['steps' => 3, 'redirectPieces' => ['monitorDifference', 'monitorRemoteURL'], 'tables' => ['tblGo2MyLinkCalls']],
+        // 📊 #209 M2: the first day a windowed scan total counts from.
+        '0025_scan_total_window'              => ['steps' => 1, 'redirectPieces' => ['scanTotalSince'], 'tables' => []],
     ];
 }
 
