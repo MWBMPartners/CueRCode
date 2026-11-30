@@ -16,6 +16,11 @@
  *       setting must be classified, and actions on real members' codes,
  *       reports and trust are refused on a test site (decision 0078).
  *       (Real database: section L of site_copy_values_real_mysql.php.)
+ *   L1  Enter on the test settings page presses a hidden save button,
+ *       never "Use live value" (the rendered page: section J).
+ *   L3  A test copy using live's Go2My.Link address and key shares live's
+ *       pacing count, so it honours live's minute, day and wait.
+ *   Info A test copy stores only lower-case setting keys.
  *
  * NO DATABASE IS OPENED. Nothing connects anywhere.
  *
@@ -30,6 +35,7 @@
 requireFn('fn_site_copy_values.php');
 requireFn('fn_email.php');
 requireFn('fn_admin_settings.php');
+requireFn('fn_go2mylink.php');
 
 // ==============================================================================
 // ✉️ M1: only the live copy queues or sends email
@@ -110,3 +116,26 @@ assertEquals(3, substr_count($r25Abuse, 'siteCopyMemberActionRefusal()'), 'M2: f
 assertEquals(2, substr_count($r25Links, '$memberRefusal = siteCopyMemberActionRefusal();'), 'M2: trust and review flags refuse on a test site');
 assertContains('$memberRefusal = siteCopyMemberActionRefusal();', $r25Held, 'M2: the held-code actions refuse on a test site');
 assertContains('$memberRefusal = siteCopyMemberActionRefusal();', $r25Changes, 'M2: ending a cooling-off refuses on a test site');
+
+// ==============================================================================
+// ⏎ L1: Enter on the test settings page saves, never "Use live value"
+// ==============================================================================
+$r25Page = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . '..' . DIRECTORY_SEPARATOR . 'public_html' . DIRECTORY_SEPARATOR . 'admin' . DIRECTORY_SEPARATOR . 'settings' . DIRECTORY_SEPARATOR . 'index.php');
+$r25Hidden   = strpos($r25Page, '<button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">Save</button>');
+$r25Fieldset = strpos($r25Page, '<fieldset <?php if (!$settingsCanEdit) { ?>disabled<?php } ?>>');
+assertTrue($r25Hidden !== false && $r25Fieldset !== false && $r25Hidden < $r25Fieldset, 'L1: a hidden save button comes before every box (and so before any "Use live value" button)');
+
+// ==============================================================================
+// 🔑 L3: a test copy using live's Go2My.Link key shares live's count
+// ==============================================================================
+$r25Live = ['apiBaseUrl' => 'https://go2my.link/api/v1', 'apiKey' => 'g2ml_live_' . str_repeat('a', 40)];
+assertEquals('', go2mylinkPaceTag($r25Live, 'alpha', $r25Live), 'L3: alpha with live\'s address and key counts with live (honours live\'s wait)');
+assertEquals(16, strlen(go2mylinkPaceTag(['apiBaseUrl' => 'https://go2my.link/api/v1', 'apiKey' => 'g2ml_alpha_' . str_repeat('b', 40)], 'alpha', $r25Live)), 'L3: alpha with its own key keeps its own count');
+assertEquals(16, strlen(go2mylinkPaceTag(['apiBaseUrl' => 'https://test.go2my.link/api/v1', 'apiKey' => $r25Live['apiKey']], 'alpha', $r25Live)), 'L3: the same key on another Go2My.Link is another count');
+assertEquals('', go2mylinkPaceTag(['apiBaseUrl' => 'x', 'apiKey' => 'y'], 'live', ['apiBaseUrl' => '', 'apiKey' => '']), 'L3: live is counted as before');
+
+// ==============================================================================
+// 🔤 Info: a test copy stores only real-looking (lower-case) setting keys
+// ==============================================================================
+assertTrue(siteCopySettingKeyIsValid('site_url') && siteCopySettingKeyIsValid('sso_microsoft_jwks_cache'), 'Info: real keys are accepted');
+assertFalse(siteCopySettingKeyIsValid('SITE_URL') || siteCopySettingKeyIsValid('Site_Url') || siteCopySettingKeyIsValid('') || siteCopySettingKeyIsValid('site url') || siteCopySettingKeyIsValid(str_repeat('a', 101)), 'Info: capitals, spaces, empty and over-long keys are refused');

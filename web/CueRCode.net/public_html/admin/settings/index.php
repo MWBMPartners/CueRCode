@@ -390,6 +390,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <input type="hidden" name="settings_action" value="save_section">
                                 <input type="hidden" name="section" value="<?php echo adminEscape($settingsSectionKey); ?>">
                                 <input type="hidden" name="fp" value="<?php echo adminEscape($settingsFormFingerprint); ?>">
+                                <?php if ($settingsCanEdit && siteCopyIsTest(siteCopyValuesCopy())) { ?>
+                                <?php /* ⏎ #210 round 25 L1: pressing Enter in a box presses the form's FIRST submit button, which on a test site was a "Use live value" button. This hidden copy of the save button comes first, so Enter saves. */ ?>
+                                <button type="submit" class="visually-hidden" tabindex="-1" aria-hidden="true">Save</button>
+                                <?php } ?>
 
                                 <fieldset <?php if (!$settingsCanEdit) { ?>disabled<?php } ?>>
                                     <legend class="visually-hidden"><?php echo adminEscape($settingsSection['title']); ?> settings</legend>

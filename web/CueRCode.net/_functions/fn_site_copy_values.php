@@ -248,6 +248,21 @@ function siteCopyStricterPick(string $direction, ?string $live, ?string $own): s
 }
 
 /**
+ * 🔤 #210 round 25 Info: is this a setting key a test copy may store? Lower
+ *    case letters, digits and underscores only, as every real key is. The
+ *    database compares keys without regard to capitals, so "SITE_URL" would
+ *    stand in for site_url while the groups (exact text) would call it a
+ *    'follow' setting. PURE.
+ *
+ * @param string $key
+ * @return bool
+ */
+function siteCopySettingKeyIsValid(string $key): bool
+{
+    return preg_match('/^[a-z][a-z0-9_]{0,99}$/D', $key) === 1;
+}
+
+/**
  * 🗂️ Which group a setting is in: 'own', 'shared' or 'follow'. PURE.
  *
  * @param string $key Setting key
@@ -722,7 +737,7 @@ function siteCopySettingSaveRefusal(string $key = '', ?string $value = null, ?st
 function siteCopySettingWrite(string $key, #[\SensitiveParameter] ?string $storeValue, string $type, bool $encrypted): bool
 {
     $copy = siteCopyValuesCopy();
-    if (!siteCopyIsTest($copy) || $key === '' || strlen($key) > 255 || !function_exists('dbQuery')) {
+    if (!siteCopyIsTest($copy) || !siteCopySettingKeyIsValid($key) || !function_exists('dbQuery')) {
         return false;
     }
 
@@ -769,7 +784,7 @@ function siteCopySettingWrite(string $key, #[\SensitiveParameter] ?string $store
 function siteCopySettingRemove(string $key): bool
 {
     $copy = siteCopyValuesCopy();
-    if (!siteCopyIsTest($copy) || !function_exists('dbQuery')) {
+    if (!siteCopyIsTest($copy) || !siteCopySettingKeyIsValid($key) || !function_exists('dbQuery')) {
         return false;
     }
 

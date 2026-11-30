@@ -621,6 +621,20 @@ svCheck('J', str_contains($svPage['html'], 'id="copy-email_from_name"') && str_c
 svCheck('J', str_contains($svPage['html'], 'id="settings-copy-unset"') && str_contains($svPage['html'], '<li>Send emails</li>') && !str_contains($svPage['html'], $svAlphaKey), 'the unset own settings are listed; no key is on the page');
 svCheck('J', (bool) preg_match('/<fieldset disabled><div class="mb-4">[^<]*<label for="f-email_queue_retention_days"/', $svPage['html']), 'a shared setting is shown read-only');
 svCheck('J', str_contains($svPage['html'], 'Settings saved here apply to this test site only'), 'the admin notice says settings here apply to this test site only');
+// ⏎ Round 25 L1: Enter presses a form's FIRST submit button, which must be a
+//    plain save, never "Use live value".
+$svFirstButtons = [];
+if (preg_match_all('/<form method="POST" action="\/admin\/settings\/" novalidate data-admin-dirty-check>(.*?)<\/form>/s', $svPage['html'], $svForms) > 0) {
+    foreach ($svForms[1] as $svForm) {
+        if (preg_match('/<button type="submit"[^>]*>/', $svForm, $svFirst) === 1) {
+            $svFirstButtons[] = $svFirst[0];
+        }
+    }
+}
+$svUseLiveFirst = array_filter($svFirstButtons, static function (string $svButton): bool {
+    return str_contains($svButton, 'use_live');
+});
+svCheck('J', count($svFirstButtons) > 3 && $svUseLiveFirst === [], 'in every settings form the first submit button saves (Enter never presses "Use live value"; ' . count($svFirstButtons) . ' forms)');
 $svPost = ['csrf_token' => $svBase['csrf'], 'settings_action' => 'save_section', 'section' => 'email', 'use_live' => 'email_from_name'];
 $svUsed = svRenderPage($svDbName, 'alpha', array_merge($svBase, ['method' => 'POST', 'post' => $svPost]));
 svCheck('J', svCopyRow($svServer, 'alpha', 'email_from_name') === null && str_contains((string) json_encode($svUsed['state']), 'follows the live value again'), 'pressing "Use live value" on the page drops alpha\'s own value');
@@ -680,6 +694,21 @@ svCheck('L', $svSuspendAlpha['outcome'] === 'refused' && str_contains($svSuspend
 siteCopyValuesPretend('live');
 $svSuspendLive = dynamicQrSuspend(999999, ['type' => 'admin', 'admin' => $svAdmin], 'Test from live', ['notify' => false, 'applyNow' => false]);
 svCheck('L', $svSuspendLive['outcome'] !== 'refused' || !str_contains($svSuspendLive['message'], 'decision 0078'), 'on live the same suspension is not refused for being a test site (' . $svSuspendLive['outcome'] . ')');
+
+// ==============================================================================
+// M. Round 25 L3: a test copy using live's Go2My.Link key counts with live
+// ==============================================================================
+echo PHP_EOL . 'M. Round twenty-five: live\'s key, live\'s count' . PHP_EOL;
+$svLiveKey = 'g2ml_' . bin2hex(random_bytes(4)) . '_' . substr(bin2hex(random_bytes(22)), 0, 43);
+siteCopyValuesPretend('live');
+clearConfigCache();
+svCheck('M', adminSaveSetting(['key' => 'go2mylink_api_key'], $svLiveKey, $svAdmin)['outcome'] === 'saved', 'live saves its Go2My.Link key');
+siteCopyValuesPretend('alpha');
+$svLivePace = go2mylinkLivePaceSettings(true);
+svCheck('M', $svLivePace['apiKey'] === $svLiveKey && $svLivePace['apiBaseUrl'] !== '', 'a test copy can tell live\'s Go2My.Link address and key (shared database and encryption key)');
+svCheck('M', go2mylinkPaceTag(['apiBaseUrl' => $svLivePace['apiBaseUrl'], 'apiKey' => $svLiveKey], 'alpha') === '', 'alpha using live\'s address and key is counted with live (so live\'s wait holds it too)');
+svCheck('M', strlen(go2mylinkPaceTag(['apiBaseUrl' => $svLivePace['apiBaseUrl'], 'apiKey' => $svAlphaKey], 'alpha')) === 16, 'alpha with its own key keeps its own count');
+siteCopyValuesPretend('live');
 
 // ==============================================================================
 // 🏁 Clean up and report

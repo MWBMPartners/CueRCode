@@ -216,6 +216,13 @@ is already set, so the tests behave as before.
   `adminLinkTrustChange()`, `adminLinkReviewFlagClose()`,
   `adminDynamicCodeEndCoolingOff()` and `dynamicQrHeldRun()`. When test
   accounts exist, that function is where they are let through.
+- **Pacing (L3):** `go2mylinkPaceTag()` returns '' (live's count) for a test
+  copy whose address and key equal live's (`go2mylinkLivePaceSettings()`
+  reads and decrypts live's two rows, test copies only, once per request).
+- **Settings page (L1):** a visually hidden plain save button is the first
+  submit button of each section form on a test copy, so Enter saves.
+- **Keys (Info):** `siteCopySettingKeyIsValid()` (lower case, digits, `_`)
+  guards `siteCopySettingWrite()` and `siteCopySettingRemove()`.
 
 ### The upload: one full copy per branch (P2, `tools/deploy/sftp-deploy.sh`)
 

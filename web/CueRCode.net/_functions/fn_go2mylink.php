@@ -1154,16 +1154,19 @@ function go2mylinkSend(#[\SensitiveParameter] array $settings, string $method, s
 
 /**
  * 🔑 Whose pacing count a call belongs to: '' for the live copy (and a copy
- *    that cannot tell which it is, which sends nothing anyway); for a test
- *    copy the first 16 characters of a SHA-256 of its Go2My.Link address and
- *    key, so two copies with the same key share one count, as Go2My.Link
- *    does, and the key cannot be read back from it. PURE.
+ *    that cannot tell which it is, which sends nothing anyway), and for a
+ *    test copy using live's own address and key (round 25 L3); otherwise
+ *    the first 16 characters of a SHA-256 of the test copy's Go2My.Link
+ *    address and key, so two copies with the same key share one count, as
+ *    Go2My.Link does, and the key cannot be read back from it. Pure when
+ *    $liveSettings is handed in.
  *
- * @param array<string, mixed> $settings From go2mylinkReadSettings() (apiBaseUrl, apiKey)
- * @param string|null          $copy     null = this copy
+ * @param array<string, mixed> $settings     From go2mylinkReadSettings() (apiBaseUrl, apiKey)
+ * @param string|null          $copy         null = this copy
+ * @param array<string, mixed>|null $liveSettings Live's address and key (tests); null = read them
  * @return string
  */
-function go2mylinkPaceTag(#[\SensitiveParameter] array $settings, ?string $copy = null): string
+function go2mylinkPaceTag(#[\SensitiveParameter] array $settings, ?string $copy = null, #[\SensitiveParameter] ?array $liveSettings = null): string
 {
     if ($copy === null) {
         $copy = 'live';
@@ -1187,7 +1190,79 @@ function go2mylinkPaceTag(#[\SensitiveParameter] array $settings, ?string $copy 
         $key = $settings['apiKey'];
     }
 
+    // 🔑 #210 round 25 L3: a test copy using LIVE's Go2My.Link address and
+    //    key is the same key to Go2My.Link, so it shares live's count ('')
+    //    - it honours live's minute, day and "wait" (429) - instead of a
+    //    count of its own that Go2My.Link does not keep.
+    if ($liveSettings === null) {
+        $liveSettings = go2mylinkLivePaceSettings();
+    }
+    if (
+        $key !== ''
+        && isset($liveSettings['apiBaseUrl'], $liveSettings['apiKey'])
+        && $liveSettings['apiKey'] !== ''
+        && hash_equals((string) $liveSettings['apiKey'], $key)
+        && (string) $liveSettings['apiBaseUrl'] === $address
+    ) {
+        return '';
+    }
+
     return substr(hash('sha256', 'cuercode-go2mylink-pace' . "\n" . $address . "\n" . $key), 0, 16);
+}
+
+/**
+ * 🔑 #210 round 25 L3: LIVE's Go2My.Link address and key, read straight from
+ *    live's settings rows (every copy shares the database and the encryption
+ *    key), worked out the way go2mylinkReadSettings() does on live. Only a
+ *    test copy asks, once per request. Empty values when they cannot be read.
+ *
+ * @param bool $forget True to read again (tests, after live's settings change)
+ * @return array{apiBaseUrl: string, apiKey: string}
+ */
+function go2mylinkLivePaceSettings(bool $forget = false): array
+{
+    static $found = null;
+
+    if (is_array($found) && !$forget) {
+        return $found;
+    }
+
+    $found = ['apiBaseUrl' => '', 'apiKey' => ''];
+    if (!function_exists('dbQuery')) {
+        return $found;
+    }
+
+    $address = CUERCODE_GO2MYLINK_DEFAULT_API_URL;
+    $key     = '';
+    try {
+        $stmt = dbQuery(
+            'SELECT `settingKey`, `settingValue`, `isSensitive` FROM `tblSettings` WHERE `settingKey` IN (?, ?)',
+            'ss',
+            ['go2mylink_api_base_url', 'go2mylink_api_key']
+        );
+        $result = $stmt->get_result();
+        while ($row = $result->fetch_assoc()) {
+            $value = (string) $row['settingValue'];
+            if ((int) $row['isSensitive'] === 1 && $value !== '') {
+                if (!function_exists('decryptValue')) {
+                    continue;
+                }
+                $value = (string) decryptValue($value);
+            }
+            if ($row['settingKey'] === 'go2mylink_api_base_url') {
+                $address = $value;
+            } else {
+                $key = trim($value);
+            }
+        }
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return $found;
+    }
+
+    $found = ['apiBaseUrl' => go2mylinkNormaliseApiBaseUrl($address), 'apiKey' => $key];
+
+    return $found;
 }
 
 /**
