@@ -218,8 +218,10 @@ if (!defined('CUERCODE_HUMAN_CHECK_FORM_ENDPOINT')) {
  * 📋 The three providers, IN THE ORDER THEY ARE TRIED (decision 0024).
  *
  * scriptUrl ends with render=explicit&onload=cuercodeHumanCheckLoaded: our own
- * script (cuercode-human-check.js) defines that callback first and then loads
- * the provider's script, so the widget is drawn in the site's light or dark
+ * script (cuercode-human-check.js, which keeps an identical copy of these
+ * three addresses in PROVIDER_SCRIPTS - tests/test_scanner_alerts.php checks
+ * they match, #162) defines that callback first and then loads the
+ * provider's script, so the widget is drawn in the site's light or dark
  * colours and can be reset after each try (a token works only once).
  *
  * testSecrets and testSiteKeys are the providers' PUBLISHED test keys (read
@@ -2053,10 +2055,13 @@ function humanCheckEmailRouteWording(string $purpose): ?array
  * 🧱 The human-check box to put INSIDE a form, or '' when the check is off.
  *
  * Draws only an empty container with the first provider that is not
- * remembered as down (decision 0037), its public site key and script address,
- * and the other configured providers in data-fallbacks (our script moves to
- * the next one if a provider's script will not load, or the server answers
- * "could not be completed"). With JavaScript off the <noscript> part explains
+ * remembered as down (decision 0037) and its public site key, and the other
+ * configured providers in data-fallbacks (our script moves to the next one if
+ * a provider's script will not load, or the server answers "could not be
+ * completed"). The page names each provider but never a script address: the
+ * widget script keeps its own fixed copy of the three addresses, so nothing
+ * written into the page can make it load a script from elsewhere (#162).
+ * With JavaScript off the <noscript> part explains
  * why and, when $purpose is given, offers the email-confirmed route (0038).
  *
  * While the saved keys cannot be read ("broken", review M2) no provider is
@@ -2101,7 +2106,7 @@ function humanCheckWidgetHtml(#[\SensitiveParameter] ?array $settings = null, st
     $fallbacks = [];
     foreach (array_slice($ordered, 1) as $provider) {
         $facts       = humanCheckProviderFacts($settings, $provider);
-        $fallbacks[] = ['provider' => $facts['provider'], 'sitekey' => $facts['siteKey'], 'script' => $facts['scriptUrl']];
+        $fallbacks[] = ['provider' => $facts['provider'], 'sitekey' => $facts['siteKey']];
     }
 
     $names = [];
@@ -2113,8 +2118,7 @@ function humanCheckWidgetHtml(#[\SensitiveParameter] ?array $settings = null, st
         . '<p class="form-label mb-1" id="human-check-label">Human check</p>'
         . '<div class="cuercode-human-check" role="group" aria-labelledby="human-check-label"'
         . ' data-provider="' . humanCheckEscape($primary['provider']) . '"'
-        . ' data-sitekey="' . humanCheckEscape($primary['siteKey']) . '"'
-        . ' data-script="' . humanCheckEscape($primary['scriptUrl']) . '"';
+        . ' data-sitekey="' . humanCheckEscape($primary['siteKey']) . '"';
     if ($fallbacks !== []) {
         $html .= ' data-fallbacks="' . humanCheckEscape((string) json_encode($fallbacks, JSON_UNESCAPED_SLASHES)) . '"';
     }

@@ -125,18 +125,20 @@
     }
 }());
 
-/* 👤 A picture with data-cuercode-fallback-src shows that address instead if
-   it cannot be loaded. "error" does not bubble, so it is caught on the way
-   down (capture), which also covers pictures that appear later. */
+/* 👤 A picture marked data-cuercode-fallback="avatar" shows the default
+   avatar instead if it cannot be loaded. "error" does not bubble, so it is
+   caught on the way down (capture), which also covers pictures that appear
+   later. The page only NAMES the stand-in; its address is fixed here, so
+   nothing written into the page can choose what is loaded (#162: the code
+   scanner's "DOM text reinterpreted" alert). */
 document.addEventListener('error', function (event) {
     var image = event.target;
     if (!image || image.tagName !== 'IMG') {
         return;
     }
-    var fallback = image.getAttribute('data-cuercode-fallback-src');
-    if (fallback) {
+    if (image.getAttribute('data-cuercode-fallback') === 'avatar') {
         /* 🛑 Once only, so a broken fallback cannot loop */
-        image.removeAttribute('data-cuercode-fallback-src');
-        image.src = fallback;
+        image.removeAttribute('data-cuercode-fallback');
+        image.src = '/assets/img/branding/avatar-default.svg';
     }
 }, true);

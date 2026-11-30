@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - The four code-scanner alerts on the alpha pull request (#162, 2026-11-30)
+
+- **Human check:** the widget script loaded a provider's script from an address written in the page. The page now names only the provider; the script keeps its own fixed copy of the three addresses (checked against the server's list by a test), so nothing written into a page can make it load a script from elsewhere.
+- **Avatar:** a profile picture that fails to load showed a stand-in from an address written in the page. The page now says "avatar" and the address is fixed in the script (picture addresses cannot run code, so this was close to a false alarm, but it is now plainly safe).
+- **Bulk file upload:** a file with no ending and a four-letter name (such as "list") was taken for JSON, and a three-letter one for CSV. The file type now follows the real ending.
+- The offline cache moved to v7, so old copies of these scripts are not served beside the new pages.
+- Tests: new `tests/test_scanner_alerts.php` (failed on the code before the fix) and `tests/lib/node_runner.php` (the shared "run a script under Node.js" step).
+
 ### Fixed - Round-fourteen check findings: one address however it is spelt, replacements checked first, decision 0061 (#196, 2026-11-29)
 
 Dynamic codes stay switched off by default. Database upgrade **0020** adds one column (and its index) to the record of harmful answers.

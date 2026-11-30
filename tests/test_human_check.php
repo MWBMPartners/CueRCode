@@ -406,7 +406,7 @@ foreach ($hcFacts as $hcProvider => $hcFact) {
     assertContains('class="cuercode-human-check', $hcWidget, $hcFact['name'] . ' widget: the container is drawn');
     assertContains('data-provider="' . $hcProvider . '"', $hcWidget, $hcFact['name'] . ' widget: names its provider');
     assertContains('data-sitekey="site&quot;&lt;key&gt;&amp;' . $hcProvider . '"', $hcWidget, $hcFact['name'] . ' widget: the site key is escaped');
-    assertContains('data-script="' . htmlspecialchars($hcFact['scriptUrl'], ENT_QUOTES, 'UTF-8') . '"', $hcWidget, $hcFact['name'] . ' widget: the provider script address is given to our own script');
+    assertFalse(str_contains($hcWidget, 'data-script') || str_contains($hcWidget, '"script"') || str_contains($hcWidget, '&quot;script&quot;'), $hcFact['name'] . ' widget: the page names the provider but gives no script address (our script keeps its own fixed copy, #162)');
     assertContains('<noscript>', $hcWidget, $hcFact['name'] . ' widget: says what happens with JavaScript off');
     assertFalse(str_contains($hcWidget, 'PRIVATE-9f8e7d'), $hcFact['name'] . ' widget: the secret key is never on the page');
     assertFalse(str_contains($hcWidget, '<script'), $hcFact['name'] . ' widget: no script tag in the page (our script file loads the provider)');

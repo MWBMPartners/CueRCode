@@ -58,9 +58,13 @@
  * review, Medium 2).
  * v6: bumped so a precached copy that the old install step kept without
  * checking its Cache-Control header is deleted (third Codex review).
+ * v7: the head, human-check and generator scripts changed together with the
+ * pages that use them (#162: pages now name the avatar stand-in and the
+ * human-check provider instead of giving addresses), so the older cached
+ * copies must not be served beside the new pages.
  * @type {string}
  */
-var CACHE_VERSION = 'cuercode-v6';
+var CACHE_VERSION = 'cuercode-v7';
 
 /**
  * 📌 Static assets cache name.

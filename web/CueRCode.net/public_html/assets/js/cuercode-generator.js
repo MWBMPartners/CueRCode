@@ -1887,6 +1887,31 @@
     }
 
     /**
+     * 🏷️ The bulk input mode a file's name suggests: 'json' for a name ending
+     *    in .json, 'csv' for .csv (in any capitals), otherwise '' (leave the
+     *    mode as it is).
+     *
+     * #162: this used to compare lastIndexOf() with the name's length minus
+     * the ending's length. For a name with no such ending lastIndexOf() gives
+     * -1, so a four-letter name such as "list" counted as ".json" and a
+     * three-letter one as ".csv" (the code scanner's "incorrect suffix check").
+     * A pattern anchored to the end of the name has no such edge.
+     *
+     * @param {string} fileName
+     * @returns {string} 'json', 'csv' or ''
+     */
+    function bulkInputModeForFileName(fileName) {
+        var name = String(fileName || '');
+        if (/\.json$/i.test(name)) {
+            return 'json';
+        }
+        if (/\.csv$/i.test(name)) {
+            return 'csv';
+        }
+        return '';
+    }
+
+    /**
      * 📂 Read an uploaded file into the bulk textarea and auto-detect the mode.
      *
      * @param {Event} e - The file input change event
@@ -1898,13 +1923,11 @@
         }
 
         var file = input.files[0];
-        var name = (file.name || '').toLowerCase();
 
         /* 📌 Auto-select the input mode from the file extension. */
-        if (name.lastIndexOf('.json') === name.length - 5) {
-            $('#bulk-input-mode').val('json');
-        } else if (name.lastIndexOf('.csv') === name.length - 4) {
-            $('#bulk-input-mode').val('csv');
+        var detectedMode = bulkInputModeForFileName(file.name);
+        if (detectedMode !== '') {
+            $('#bulk-input-mode').val(detectedMode);
         }
 
         var reader = new FileReader();

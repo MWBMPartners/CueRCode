@@ -8,8 +8,7 @@
  * The server draws an empty box inside each protected form (only while the
  * check is on - see humanCheckWidgetHtml() in _functions/fn_human_check.php):
  *
- *   <div class="cuercode-human-check" data-provider="turnstile"
- *        data-sitekey="..." data-script="https://.../api.js?render=explicit&onload=cuercodeHumanCheckLoaded">
+ *   <div class="cuercode-human-check" data-provider="turnstile" data-sitekey="...">
  *
  * This file:
  *   1. defines window.cuercodeHumanCheckLoaded (the provider calls it once its
@@ -66,6 +65,32 @@
         'recaptcha': 'grecaptcha',
         'hcaptcha': 'hcaptcha'
     };
+
+    /**
+     * 📜 Each provider's script address, by the name the server uses (#162).
+     *
+     *    These are the ONLY addresses this file ever loads. The page names the
+     *    provider; it never gives an address, so nothing written into the page
+     *    can make this file load a script from somewhere else. They must match
+     *    scriptUrl in humanCheckProviders() (_functions/fn_human_check.php) -
+     *    tests/test_scanner_alerts.php checks that they do - and the site's
+     *    content security policy (public_html/.htaccess) allows exactly them.
+     */
+    var PROVIDER_SCRIPTS = {
+        'turnstile': 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit&onload=cuercodeHumanCheckLoaded',
+        'recaptcha': 'https://www.google.com/recaptcha/api.js?render=explicit&onload=cuercodeHumanCheckLoaded&hl=en-GB',
+        'hcaptcha': 'https://js.hcaptcha.com/1/api.js?render=explicit&onload=cuercodeHumanCheckLoaded&hl=en'
+    };
+
+    /**
+     * 🔎 Is this one of the three providers this file knows?
+     *
+     * @param {*} provider
+     * @returns {boolean}
+     */
+    function isKnownProvider(provider) {
+        return typeof provider === 'string' && Object.prototype.hasOwnProperty.call(PROVIDER_SCRIPTS, provider);
+    }
 
     /** 📦 Every widget box on the page. */
     var boxes = [];
@@ -242,20 +267,20 @@
             return false;
         }
         var next = list.shift();
-        if (!next || typeof next.provider !== 'string' || typeof next.script !== 'string' || next.script.indexOf('https://') !== 0) {
+        /* 🛑 A provider this file does not know is never tried (#162). */
+        if (!next || !isKnownProvider(next.provider)) {
             return false;
         }
         var i;
         for (i = 0; i < boxes.length; i++) {
             boxes[i].setAttribute('data-provider', next.provider);
             boxes[i].setAttribute('data-sitekey', String(next.sitekey || ''));
-            boxes[i].setAttribute('data-script', next.script);
             boxes[i].setAttribute('data-fallbacks', JSON.stringify(list));
             /* 🧹 The old provider's widget is removed before the next is drawn. */
             boxes[i].innerHTML = '';
             delete boxes[i].cuercodeWidgetId;
         }
-        loadScript(next.script);
+        loadScript(next.provider);
         return true;
     }
 
@@ -263,13 +288,19 @@
      * 📜 Add a provider's script to the page, moving on to the next provider
      *    if it fails to load or does not call back in time.
      *
-     * @param {string} source
+     * The address always comes from PROVIDER_SCRIPTS, never from the page
+     * (#162: the code scanner's "DOM text reinterpreted" alert).
+     *
+     * @param {string} provider A name isKnownProvider() accepts
      */
-    function loadScript(source) {
+    function loadScript(provider) {
+        if (!isKnownProvider(provider)) {
+            return;
+        }
         loadGeneration = loadGeneration + 1;
         var myGeneration = loadGeneration;
         var script = document.createElement('script');
-        script.src = source;
+        script.src = PROVIDER_SCRIPTS[provider];
         script.async = true;
         script.defer = true;
         script.onerror = function () {
@@ -326,7 +357,7 @@
      * 🚀 Find the boxes and load the provider's script once.
      */
     function start() {
-        var found = document.querySelectorAll('.cuercode-human-check[data-provider][data-script]');
+        var found = document.querySelectorAll('.cuercode-human-check[data-provider]');
         var i;
         for (i = 0; i < found.length; i++) {
             boxes.push(found[i]);
@@ -335,12 +366,8 @@
             return;
         }
 
-        // 📌 Every box on a page uses the same provider; the first one's address is used.
-        var source = boxes[0].getAttribute('data-script');
-        if (!source || source.indexOf('https://') !== 0) {
-            return;
-        }
-        loadScript(source);
+        // 📌 Every box on a page uses the same provider; the first one names it.
+        loadScript(boxes[0].getAttribute('data-provider'));
     }
 
     if (document.readyState === 'loading') {

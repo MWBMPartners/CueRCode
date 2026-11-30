@@ -48,21 +48,9 @@ assertTrue(preg_match('/window\.cuercodeHumanCheckLoaded = function \(\) \{\s*if
 // ==============================================================================
 // 🟢 Behaviour under Node.js
 // ==============================================================================
-$wjNode = '';
-foreach (['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node'] as $wjCandidate) {
-    if (is_executable($wjCandidate)) {
-        $wjNode = $wjCandidate;
-        break;
-    }
-}
-if ($wjNode === '' && function_exists('exec')) {
-    $wjFound = [];
-    exec('command -v node 2>/dev/null', $wjFound);
-    if (isset($wjFound[0]) && is_executable(trim($wjFound[0]))) {
-        $wjNode = trim($wjFound[0]);
-    }
-}
-if ($wjNode === '' || !function_exists('proc_open')) {
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATOR . 'node_runner.php';
+$wjNode = testNodeBinary();
+if ($wjNode === '') {
     assertTrue(true, 'NOTE: Node.js was not found, so the widget script behaviour checks were skipped here (they run where Node.js is installed, including GitHub\'s ubuntu-latest runners)');
     return;
 }
@@ -75,10 +63,10 @@ const source = fs.readFileSync(process.argv[2], 'utf8');
 let now = 0; let nextId = 1; const timers = new Map(); const appended = [];
 function makeBox() {
   const attrs = {
-    'data-provider': 'turnstile', 'data-sitekey': 'site-t', 'data-script': 'https://t.invalid/api.js',
+    'data-provider': 'turnstile', 'data-sitekey': 'site-t',
     'data-fallbacks': JSON.stringify([
-      { provider: 'recaptcha', sitekey: 'site-r', script: 'https://r.invalid/api.js' },
-      { provider: 'hcaptcha', sitekey: 'site-h', script: 'https://h.invalid/api.js' }
+      { provider: 'recaptcha', sitekey: 'site-r' },
+      { provider: 'hcaptcha', sitekey: 'site-h' }
     ])
   };
   return { innerHTML: '', getAttribute: (n) => (n in attrs ? attrs[n] : null), setAttribute: (n, v) => { attrs[n] = String(v); } };
@@ -127,24 +115,24 @@ out.inTime = run(({ window, advance, loadProvider }) => {
 console.log(JSON.stringify(out));
 JS;
 
-$wjHarnessFile = tempnam(sys_get_temp_dir(), 'cuercode_wj_') . '.js';
-file_put_contents($wjHarnessFile, $wjHarness);
-$wjPipes = [];
-$wjProcess = proc_open([$wjNode, $wjHarnessFile, $wjScript], [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $wjPipes);
-fclose($wjPipes[0]);
-$wjOut = (string) stream_get_contents($wjPipes[1]);
-$wjErr = (string) stream_get_contents($wjPipes[2]);
-fclose($wjPipes[1]);
-fclose($wjPipes[2]);
-$wjExit = proc_close($wjProcess);
-@unlink($wjHarnessFile);
+$wjRun = testRunNodeScript($wjNode, $wjHarness, [$wjScript]);
+$wjOut = $wjRun['out'];
+$wjErr = $wjRun['err'];
+$wjExit = $wjRun['exit'];
 
 $wjResult = json_decode(trim($wjOut), true);
 assertTrue($wjExit === 0 && is_array($wjResult), 'the widget script ran under Node.js (' . $wjExit . ' ' . trim($wjErr) . ')');
 if (is_array($wjResult)) {
     assertEquals('hcaptcha', $wjResult['late']['provider'] ?? null, 'Codex 2: Turnstile answered LATE, reCAPTCHA never answered: the third provider (hCaptcha) is still tried (' . json_encode($wjResult['late'] ?? null) . ')');
-    assertEquals(['https://t.invalid/api.js', 'https://r.invalid/api.js', 'https://h.invalid/api.js'], $wjResult['late']['scripts'] ?? null, 'Codex 2: ... each provider\'s script loaded once, in order');
+    // 📜 #162: the page gives no addresses; the script loads its own fixed
+    //    copies, which are the server's (humanCheckProviders()).
+    requireFn('fn_human_check.php');
+    $wjFacts     = humanCheckProviders();
+    $wjTurnstile = $wjFacts['turnstile']['scriptUrl'];
+    $wjRecaptcha = $wjFacts['recaptcha']['scriptUrl'];
+    $wjHcaptcha  = $wjFacts['hcaptcha']['scriptUrl'];
+    assertEquals([$wjTurnstile, $wjRecaptcha, $wjHcaptcha], $wjResult['late']['scripts'] ?? null, 'Codex 2: ... each provider\'s script loaded once, in order');
     assertEquals('recaptcha', $wjResult['lateError']['provider'] ?? null, 'Codex 2: a late "could not load" from Turnstile\'s script does not skip reCAPTCHA (' . json_encode($wjResult['lateError'] ?? null) . ')');
     assertEquals(1, $wjResult['lateError']['pendingTimers'] ?? null, 'Codex 2: ... and reCAPTCHA\'s own timer is still running');
-    assertEquals(['turnstile', ['https://t.invalid/api.js'], 0], [$wjResult['inTime']['provider'] ?? null, $wjResult['inTime']['scripts'] ?? null, $wjResult['inTime']['pendingTimers'] ?? null], 'the current provider answering in time stops its timer: drawn, nothing more loaded');
+    assertEquals(['turnstile', [$wjTurnstile], 0], [$wjResult['inTime']['provider'] ?? null, $wjResult['inTime']['scripts'] ?? null, $wjResult['inTime']['pendingTimers'] ?? null], 'the current provider answering in time stops its timer: drawn, nothing more loaded');
 }
