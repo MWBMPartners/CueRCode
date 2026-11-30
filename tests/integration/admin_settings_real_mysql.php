@@ -705,6 +705,16 @@ foreach (['billing_price_points_enabled', 'billing_discounts_enabled', 'billing_
 //    connection test has passed (no test has run in this script yet).
 $asResult = adminSaveSetting(['key' => 'dynamic_qr_enabled'], '1', $asAdmin);
 asCheck('D', $asResult['ok'] === false && $asResult['outcome'] === 'refused' && str_contains($asResult['message'], 'Test connection') && asSetting($asServer, 'dynamic_qr_enabled')['settingValue'] === '0', 'dynamic_qr_enabled: refused (no passing connection test) and unchanged');
+// 🧱 #212 round 23 L1: with an upgrade waiting, the switch is refused for
+//    that reason first (the newest upgrade's record is taken away, then put back).
+$asNewest = asRow($asServer, 'SELECT * FROM `tblSchemaMigrations` ORDER BY `migrationKey` DESC LIMIT 1');
+$asServer->query("DELETE FROM `tblSchemaMigrations` WHERE `migrationKey` = '" . $asServer->real_escape_string((string) $asNewest['migrationKey']) . "'");
+$asResult = adminSaveSetting(['key' => 'dynamic_qr_enabled'], '1', $asAdmin);
+$asInsert = $asServer->prepare('INSERT INTO `tblSchemaMigrations` (`migrationKey`, `checksum`, `appliedAt`, `appliedBy`, `durationMs`, `stepsRun`, `stepsSkipped`) VALUES (?, ?, ?, ?, ?, ?, ?)');
+$asInsert->bind_param('ssssiii', $asNewest['migrationKey'], $asNewest['checksum'], $asNewest['appliedAt'], $asNewest['appliedBy'], $asNewest['durationMs'], $asNewest['stepsRun'], $asNewest['stepsSkipped']);
+$asInsert->execute();
+$asInsert->close();
+asCheck('D', $asResult['ok'] === false && $asResult['outcome'] === 'refused' && str_contains($asResult['message'], 'database upgrade(s) are waiting') && asSetting($asServer, 'dynamic_qr_enabled')['settingValue'] === '0', 'round 23 L1: dynamic_qr_enabled is refused while a database upgrade waits (' . $asResult['message'] . ')');
 asCheck('D', asCount($asServer, 'SELECT COUNT(*) FROM `tblAdminAuditLog`') === $asAuditBefore, 'refused saves wrote no audit rows');
 
 // 🧪 A hand-made request for the prices section that also tries the locked switches.

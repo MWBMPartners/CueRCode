@@ -15,6 +15,10 @@
  *       is a separate library, GD's memory does not count against
  *       memory_limit, so only the process's own size shows it).
  *
+ *   L1  Dynamic codes cannot be switched on while a database upgrade waits
+ *       (adminSettingsDynamicUpgradeProblem(); the real switch is checked
+ *       on a real database in tests/integration/admin_settings_real_mysql.php).
+ *
  * NO DATABASE IS OPENED. Nothing connects anywhere.
  *
  * @package     CueRCode
@@ -27,6 +31,7 @@
 
 requireFn('fn_validation.php');
 requireFn('fn_qr_logo.php');
+requireFn('fn_admin_settings.php');
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATOR . 'child_php.php';
 
 // ==============================================================================
@@ -186,3 +191,13 @@ assertFalse(qrPictureHeaderFits('not a picture'), 'M1: something that is not a p
 $r23LogoSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_qr_logo.php');
 assertContains('if (!qrPictureHeaderFits($still, $width, $height)) {', $r23LogoSource, 'M1: the first-frame reader checks the frame picture\'s own header before opening it');
 assertContains('if (!is_string($headerBytes) || !qrPictureHeaderFits($headerBytes)) {', $r23LogoSource, 'M1: the drawing\'s loader checks every raster file\'s header before opening it');
+
+// ==============================================================================
+// 🧪 L1: the dynamic-codes switch and waiting upgrades
+// ==============================================================================
+assertEquals('', adminSettingsDynamicUpgradeProblem(['ok' => true, 'pending' => [], 'missingTables' => []]), 'L1: nothing waiting: the switch may go on (as far as upgrades go)');
+assertContains('2 database upgrade(s) are waiting', adminSettingsDynamicUpgradeProblem(['ok' => true, 'pending' => [['key' => '0027_x']], 'missingTables' => ['tblX']]), 'L1: an upgrade or a missing table waiting: refused, saying how many');
+assertContains('could not be read', adminSettingsDynamicUpgradeProblem(['ok' => false, 'pending' => [], 'missingTables' => []]), 'L1: the status could not be read: refused (fail closed)');
+$r23Switch = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_admin_settings.php');
+$r23SwitchFn = substr($r23Switch, (int) strpos($r23Switch, 'function adminSettingsDynamicSwitchOnProblem(): string'));
+assertTrue(strpos($r23SwitchFn, 'adminSettingsDynamicUpgradeProblem($overview)') !== false && strpos($r23SwitchFn, 'adminSettingsDynamicUpgradeProblem($overview)') < strpos($r23SwitchFn, 'tblAdminAuditLog'), 'L1: the switch-on check asks about upgrades first');

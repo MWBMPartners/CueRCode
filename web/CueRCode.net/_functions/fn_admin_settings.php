@@ -2317,6 +2317,33 @@ function adminSettingsDynamicSwitchDecision(?array $lastTest, int $changedSince,
 }
 
 /**
+ * 🧱 #212 round 23 L1: may dynamic codes be switched on, as far as the
+ *    database upgrades go? Only when the upgrade status could be read and
+ *    no upgrade (or table it makes) is waiting. PURE.
+ *
+ * @param array<string, mixed> $overview adminUpgradeOverview()'s answer (ok, pending, missingTables)
+ * @return string '' when allowed, otherwise the reason
+ */
+function adminSettingsDynamicUpgradeProblem(array $overview): string
+{
+    if (!isset($overview['ok']) || $overview['ok'] !== true) {
+        return 'The database upgrade status could not be read, so dynamic codes stay off. Open /admin/upgrades/ and try again.';
+    }
+
+    $waiting = 0;
+    foreach (['pending', 'missingTables'] as $part) {
+        if (isset($overview[$part]) && is_array($overview[$part])) {
+            $waiting += count($overview[$part]);
+        }
+    }
+    if ($waiting > 0) {
+        return 'Dynamic codes stay off while ' . $waiting . ' database upgrade(s) are waiting: apply them on /admin/upgrades/ first, then switch dynamic codes on.';
+    }
+
+    return '';
+}
+
+/**
  * 🔗 WP4c (#166): the switch-on check, read from the admin change log: the
  *    latest finished Go2My.Link connection test (by any admin; refused and
  *    "started" rows do not count) must have passed in the last hour, no
@@ -2332,6 +2359,17 @@ function adminSettingsDynamicSwitchOnProblem(): string
 {
     if (!function_exists('dbQuery')) {
         return 'The admin change log could not be read, so dynamic codes stay off.';
+    }
+
+    // 🧱 #212 round 23 L1: never switched on while a database upgrade waits
+    //    (the dynamic-code steps rely on every upgrade's tables and columns).
+    $overview = ['ok' => false, 'pending' => [], 'missingTables' => []];
+    if (function_exists('adminUpgradeOverview')) {
+        $overview = adminUpgradeOverview();
+    }
+    $upgradeProblem = adminSettingsDynamicUpgradeProblem($overview);
+    if ($upgradeProblem !== '') {
+        return $upgradeProblem;
     }
 
     try {
