@@ -66,6 +66,19 @@ $adminNavLinks = [
     'upgrades' => ['Database upgrades', '/admin/upgrades/', 'fa-solid fa-database'],
     'reauth'   => ['Confirm password',  '/admin/reauth/',   'fa-solid fa-key'],
 ];
+
+// 🔁 #209 L12: "Confirm password" brings the admin back to the page they
+//    were on (only an /admin/ path, adminSafeNextPath()), never to /admin/.
+$adminNavHere = '';
+if (isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI'])) {
+    $adminNavHere = (string) parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+}
+if ($adminNavHere !== '' && $adminNavActive !== 'reauth' && function_exists('adminSafeNextPath')) {
+    $adminNavHere = adminSafeNextPath($adminNavHere, '/admin/');
+    if ($adminNavHere !== '/admin/') {
+        $adminNavLinks['reauth'][1] = '/admin/reauth/?next=' . rawurlencode($adminNavHere);
+    }
+}
 ?>
 <nav aria-label="Admin sections" class="mb-4 mb-lg-0">
     <div class="list-group">

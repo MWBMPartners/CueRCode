@@ -2166,7 +2166,10 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
     if (isset($providers[$safety['provider']])) {
         $providerName = $providers[$safety['provider']]['name'];
     }
-    $suspend = static function () use ($redirectId, $providerName, $safety, $options): void {
+    $suspend = static function () use ($redirectId, $providerName, $safety, $options, $destination): void {
+        // 🛡️ #209 L3: the code's kept verdict says "unsafe" (it went live
+        //    as "unchecked"), only while it still has this destination.
+        dynamicQrNoteSafety($redirectId, 'unsafe', $destination);
         dynamicQrSuspend(
             $redirectId,
             ['type' => 'system', 'label' => 'link-safety check'],

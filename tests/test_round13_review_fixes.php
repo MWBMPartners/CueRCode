@@ -305,7 +305,7 @@ assertContains('qrPdfFromPicture($qrOutput, $pdfPageScale)', $r13PatchRender, 'M
 // L1. A create finished after its owner deleted the account is switched off
 // ==============================================================================
 $r13Redirects = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php');
-$r13Create    = substr($r13Redirects, (int) strpos($r13Redirects, 'function createDynamicRedirectForOwner('), 9000);
+$r13Create    = substr($r13Redirects, (int) strpos($r13Redirects, 'function createDynamicRedirectForOwner('), 11000);
 $r13MadeAt    = strpos($r13Create, '$made = dynamicQrCreateOnGo2MyLink(');
 $r13LateAt    = strpos($r13Create, "dynamicQrErasureStateOf((int) \$row['redirectID']) === 'due'");
 $r13OkAt      = strpos($r13Create, "'Dynamic QR code created successfully.'");

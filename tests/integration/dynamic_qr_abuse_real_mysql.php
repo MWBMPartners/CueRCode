@@ -578,22 +578,25 @@ daCheck(!$daOut['ok'] && $daOut['errorCode'] === 'INVALID_DESTINATION', 'a saved
 daSetting('dynamic_refused_link_hosts', CUERCODE_REDIRECT_DEFAULT_REFUSED_LINK_HOSTS);
 
 // 🚫 #183 Mediums 3 and 4: no working check, or an address Google refuses, is never let through.
-$daAmyCodes = static function () use ($daAmy): int {
-    return (int) daRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `ownerUserID` = ?', 'i', [$daAmy])[0]['c'];
+// 🧮 #209 L5: a member AT their limit is now refused before any check, so
+//    these four cases use Nora, a member with room.
+$daNora = daUser('nora');
+$daAmyCodes = static function () use ($daNora): int {
+    return (int) daRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `ownerUserID` = ?', 'i', [$daNora])[0]['c'];
 };
 $daAmyBefore = $daAmyCodes();
 $GLOBALS['daRisk']['requests'] = 0;
 $GLOBALS['daGo2']['requests']  = [];
 foreach (['no key saved' => ['key' => '', 'unreadable' => false], 'a key that cannot be read' => ['key' => '', 'unreadable' => true]] as $daNoCheckCase => $daNoCheckKey) {
-    $daOut = createDynamicRedirectForOwner($daAmy, 'https://example.com/no-check', daOptions(['linkSafety' => ['settings' => ['providers' => ['webrisk' => $daNoCheckKey]]]]));
+    $daOut = createDynamicRedirectForOwner($daNora, 'https://example.com/no-check', daOptions(['linkSafety' => ['settings' => ['providers' => ['webrisk' => $daNoCheckKey]]]]));
     daCheck(!$daOut['ok'] && $daOut['httpCode'] === 503 && $daOut['errorCode'] === 'LINK_SAFETY_UNAVAILABLE', $daNoCheckCase . ': the code is REFUSED (503 LINK_SAFETY_UNAVAILABLE; decision 0029 rules out running with no check)');
 }
 $GLOBALS['daRisk']['keyRefused'] = true;
-$daOut = createDynamicRedirectForOwner($daAmy, 'https://example.com/no-check', daOptions());
+$daOut = createDynamicRedirectForOwner($daNora, 'https://example.com/no-check', daOptions());
 $GLOBALS['daRisk']['keyRefused'] = false;
 daCheck(!$daOut['ok'] && $daOut['httpCode'] === 503 && $daOut['errorCode'] === 'LINK_SAFETY_UNAVAILABLE', 'a key Google refuses (billing stopped, API off): refused too, never let through');
 $GLOBALS['daRisk']['bad'] = ['https://example.com/odd-address'];
-$daOut = createDynamicRedirectForOwner($daAmy, 'https://example.com/odd-address', daOptions());
+$daOut = createDynamicRedirectForOwner($daNora, 'https://example.com/odd-address', daOptions());
 daCheck(!$daOut['ok'] && $daOut['httpCode'] === 422 && $daOut['errorCode'] === 'DESTINATION_NOT_CHECKABLE', 'an address Google answers 400 for: refused (422 DESTINATION_NOT_CHECKABLE), never "unchecked" for ever');
 daCheck($daAmyCodes() === $daAmyBefore && $GLOBALS['daGo2']['requests'] === [] && $GLOBALS['daRisk']['requests'] === 2, '...none of these four saved a code or reached Go2My.Link; only the two with a key asked Google');
 

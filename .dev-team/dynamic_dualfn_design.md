@@ -1,3 +1,5 @@
+> **RETIRED (2026-11-30, #209 L10): historical only - do not build from it.** Superseded by the Go2My.Link approach (decision 0027; `.claude/plans/first-launch-plan.md` WP4): CueRCode never serves its own `/r/{uuid}` route, and dual-function QR is not in the first version (decision 0032). Its abuse rules (section 2.6) were carried into WP4e-WP4g. Kept at this path because CHANGELOG, DEV_NOTES, README, FEATURES and LAUNCH_DECISIONS cite it.
+
 # CueRCode — Dynamic Redirect + Dual-Function QR: Design Spec
 
 > **Scope:** E1a redirect layer (#27 partial, FG-001, gate **G-007**), dual-function QR (#71 / ProjectEPass#18), scan analytics (#33 / E11 / gate **G-008**), tier gating, FG-006 posture.

@@ -688,6 +688,10 @@ function go2mylinkReasonFacts(string $reason): array
         'missing_permission' => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'The Go2My.Link API key is missing a permission CueRCode needs (qr:link, urls:read and urls:write).', 503],
         'link_limit'         => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link\'s link limit for the CueRCode organisation has been reached. Raise the organisation\'s limit on Go2My.Link.', 503],
         'forbidden'          => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link refused the request for a reason CueRCode does not recognise (status 403).', 503],
+        // 🆕 #209 M1: refusals Go2My.Link added after the first connection was built.
+        'plan_no_api'        => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'The Go2My.Link plan of the CueRCode organisation does not include API access (Go2My.Link #328). Move the organisation to a plan with API access on Go2My.Link.', 503],
+        'key_paused'         => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link has paused the API key until the Go2My.Link account that owns it sets a new password or confirms its email address. Do that on Go2My.Link; the key then works again.', 503],
+        'too_many_bad_keys'  => ['The link service is busy just now. Please try again in a few minutes.', 'Go2My.Link is refusing this server for a while after too many calls with a wrong or expired API key from its address. Check the key on the settings page.', 429],
         'not_found'          => ['That dynamic code could not be found on the link service.', 'Go2My.Link has no link with this code in the CueRCode organisation.', 404],
         'code_taken'         => ['That did not work just now. Please try again.', 'Go2My.Link already has a link with this short code, so a new code has to be chosen.', 409],
         'already_linked'     => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link already has a link for this QR code, under a short code CueRCode does not know. An admin needs to look at it before it is tried again.', 409],
@@ -1388,11 +1392,23 @@ function go2mylinkErrorMessageOf(string $body): string
  *    never shown or logged. PURE.
  *
  * @param string $remoteMessage
+ * @param string $remoteField   The error's field ('' when none)
  * @return string
  */
-function go2mylinkForbiddenReason(string $remoteMessage): string
+function go2mylinkForbiddenReason(string $remoteMessage, string $remoteField = ''): string
 {
     $lower = strtolower($remoteMessage);
+
+    // 🆕 #209 M1: a create refused for the link limit carries the field
+    //    destination_url (shorturl_create.php limitReached), whatever its
+    //    wording - the organisation's or one person's limit.
+    if ($remoteField === 'destination_url') {
+        return 'link_limit';
+    }
+    // 🆕 #209 M1: the plan does not include API access (Go2My.Link #328).
+    if (str_contains($lower, 'does not include api access')) {
+        return 'plan_no_api';
+    }
 
     if (str_contains($lower, 'integration is currently disabled')) {
         return 'integration_off';
@@ -1463,10 +1479,14 @@ function go2mylinkResultFromReply(array $reply, array $expected, bool $mayChange
         return go2mylinkFailure('bad_request', false, $extra);
     }
     if ($status === 401) {
+        // 🆕 #209 M1: a key paused by Go2My.Link says so (its #344, #350).
+        if (str_contains(strtolower($remoteMessage), 'api key is paused')) {
+            return go2mylinkFailure('key_paused', false, $extra);
+        }
         return go2mylinkFailure('auth_failed', false, $extra);
     }
     if ($status === 403) {
-        return go2mylinkFailure(go2mylinkForbiddenReason($remoteMessage), false, $extra);
+        return go2mylinkFailure(go2mylinkForbiddenReason($remoteMessage, $remoteField), false, $extra);
     }
     if ($status === 404) {
         return go2mylinkFailure('not_found', false, $extra);
@@ -1484,6 +1504,10 @@ function go2mylinkResultFromReply(array $reply, array $expected, bool $mayChange
     }
     if ($status === 429) {
         $extra['retryAfter'] = $reply['retryAfter'];
+        // 🆕 #209 M1: Go2My.Link's guard against wrong keys from one address.
+        if (str_contains(strtolower($remoteMessage), 'failed authentication attempts')) {
+            return go2mylinkFailure('too_many_bad_keys', false, $extra);
+        }
         return go2mylinkFailure('rate_limited', false, $extra);
     }
     if ($status === 503) {
@@ -1525,11 +1549,30 @@ function go2mylinkIsApiOffReply(array $decoded): bool
         return false;
     }
     $error = $decoded['error'];
-    if (!isset($error['code'], $error['message']) || $error['code'] !== 503 || $error['message'] !== CUERCODE_GO2MYLINK_API_OFF_MESSAGE) {
+    // 🆕 #209 M1: Go2My.Link now sends two more 503s before doing anything:
+    //    its plan check could not be read (api/v1/index.php step 8b), and a
+    //    create whose link-limit lock was busy (shorturl_create.php limitBusy).
+    if (!isset($error['code'], $error['message']) || $error['code'] !== 503 || !in_array($error['message'], go2mylinkNothingDoneMessages(), true)) {
         return false;
     }
 
     return !isset($error['field']);
+}
+
+/**
+ * 🚦 Go2My.Link's exact 503 wordings that it sends BEFORE doing anything
+ *    (read from its branch work/2026-11-27 on 2026-11-30; #209 M1). Only
+ *    these, in its own error envelope, prove nothing was done. PURE.
+ *
+ * @return array<int, string>
+ */
+function go2mylinkNothingDoneMessages(): array
+{
+    return [
+        CUERCODE_GO2MYLINK_API_OFF_MESSAGE,
+        'We could not check whether the plan includes API access. Please try again shortly.',
+        'The link was not created: other links were being saved at the same moment. Please try again.',
+    ];
 }
 
 /**
@@ -1542,7 +1585,8 @@ function go2mylinkIsApiOffReply(array $decoded): bool
  *    cannot be confirmed (review H1).
  *
  * @param array<string, mixed> $data
- * @return array{shortCode: string, destinationUrl: string, isActive: bool, clickCount: int, shortUrl: string, qrUuid: string}|null
+ * @return array{shortCode: string, destinationUrl: string, isActive: bool, clickCount: int, clickCountSince: string, shortUrl: string, qrUuid: string}|null
+ *         clickCountSince: '' = the count is all-time; otherwise the start (UTC) of the window it counts (#209 M2)
  */
 function go2mylinkLinkFromData(array $data): ?array
 {
@@ -1557,6 +1601,23 @@ function go2mylinkLinkFromData(array $data): ?array
     }
     if (!is_int($data['click_count']) || $data['click_count'] < 0) {
         return null;
+    }
+
+    // 📊 #209 M2: since Go2My.Link's #259 a plan may count clicks only within
+    //    a window: click_count_since is then the start of it ('Y-m-d H:i:s',
+    //    UTC) and click_count counts only from there (it can FALL as days
+    //    leave the window). null or absent = all-time. Anything else is not
+    //    this shape: never read as all-time.
+    $clickCountSince = '';
+    if (array_key_exists('click_count_since', $data) && $data['click_count_since'] !== null) {
+        if (!is_string($data['click_count_since'])) {
+            return null;
+        }
+        $parsedSince = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $data['click_count_since'], new \DateTimeZone('UTC'));
+        if ($parsedSince === false || $parsedSince->format('Y-m-d H:i:s') !== $data['click_count_since']) {
+            return null;
+        }
+        $clickCountSince = $data['click_count_since'];
     }
 
     $shortUrl = '';
@@ -1578,6 +1639,7 @@ function go2mylinkLinkFromData(array $data): ?array
         'destinationUrl' => $data['destination_url'],
         'isActive'       => $data['is_active'],
         'clickCount'     => $data['click_count'],
+        'clickCountSince' => $clickCountSince,
         'shortUrl'       => $shortUrl,
         'qrUuid'         => $qrUuid,
     ];
@@ -1778,7 +1840,7 @@ function go2mylinkLookupLink(string $shortCode, #[\SensitiveParameter] array $op
  *
  * @param string               $shortCode
  * @param array<string, mixed> $options
- * @return array Result; data on success: total
+ * @return array Result; data on success: total, since ('' = all-time; otherwise the start of the window counted, #209 M2)
  */
 function go2mylinkScanTotal(string $shortCode, #[\SensitiveParameter] array $options = []): array
 {
@@ -1787,7 +1849,8 @@ function go2mylinkScanTotal(string $shortCode, #[\SensitiveParameter] array $opt
         return $found;
     }
 
-    return go2mylinkSuccess(['total' => $found['data']['clickCount']], $found['httpStatus']);
+    // 📊 #209 M2: with the window it counts ('' = all-time).
+    return go2mylinkSuccess(['total' => $found['data']['clickCount'], 'since' => $found['data']['clickCountSince']], $found['httpStatus']);
 }
 
 /**

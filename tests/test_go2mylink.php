@@ -283,7 +283,7 @@ assertEquals('https://example.com/new', $g2Result['data']['destinationUrl'], 'ch
 $g2Seen = [];
 $g2Result = go2mylinkLookupLink('Ab3dE9x', $g2Opts($g2Script([$g2Reply(200, $g2Ok($g2Row))], $g2Seen)));
 assertTrue($g2Result['ok'] && $g2Seen[0]['method'] === 'GET' && $g2Seen[0]['url'] === 'https://go2my.link/api/v1/urls/Ab3dE9x' && $g2Seen[0]['body'] === null, 'look up: GET /api/v1/urls/{code} with no body');
-assertEquals(['shortCode' => 'Ab3dE9x', 'destinationUrl' => 'https://example.com/menu', 'isActive' => true, 'clickCount' => 12, 'shortUrl' => '', 'qrUuid' => ''], $g2Result['data'], 'look up: code, destination, switched on, scans; no short address and no QR id, because Go2My.Link\'s look-up does not send them (asked for on its issue #276)');
+assertEquals(['shortCode' => 'Ab3dE9x', 'destinationUrl' => 'https://example.com/menu', 'isActive' => true, 'clickCount' => 12, 'clickCountSince' => '', 'shortUrl' => '', 'qrUuid' => ''], $g2Result['data'], 'look up: code, destination, switched on, scans; no short address and no QR id, because Go2My.Link\'s look-up does not send them (asked for on its issue #276)');
 $g2Result = go2mylinkLookupLink('Ab3dE9x', $g2Opts($g2Script([$g2Reply(200, $g2Ok(array_merge($g2Row, ['short_url' => 'https://QRmy.Link/Ab3dE9x'])))], $g2Seen)));
 assertEquals('https://QRmy.Link/Ab3dE9x', $g2Result['data']['shortUrl'], 'look up: a short address in the reply (once Go2My.Link sends one) is passed on');
 

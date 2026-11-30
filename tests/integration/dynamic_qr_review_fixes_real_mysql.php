@@ -29,6 +29,10 @@
  *      place is taken; a held-back queued create waits again; the tidy
  *      step stops; the comparison runs a few at a time within the day's
  *      number and its time, and the daily email reports the last 24 hours
+ *   E  L5 (a create past the limit asks Google nothing), L7 (a suspension
+ *      lifted the same day is still in the daily email), M2 (a windowed
+ *      total is kept and shown "since"), L6 (a link switched off on
+ *      Go2My.Link is "Not working just now", and clears when back on)
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process.
@@ -376,6 +380,7 @@ require_once $fxSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
 require_once $fxSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_migrations.php';
 require_once $fxSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_held.php';
 require_once $fxSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_monitor.php';
+require_once $fxSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
 restore_error_handler();
 ini_set('display_errors', 'stderr');
 set_exception_handler(static function (\Throwable $fxError): void {
@@ -817,6 +822,71 @@ $fxTimed = dynamicQrCompareWithGo2MyLink(fxOptions(['timeBudget' => 1, 'go2mylin
 }]]));
 fxCheck($fxTimed['timeUp'] === true && $fxTimed['compared'] <= 3, 'D7: a run stops when its time is up (' . $fxTimed['compared'] . ' compared in a 1-second budget at 0.6 s each)');
 
+fxPaceReset();
+
+// ==============================================================================
+// E. The other findings on a real database (L5, L7, M2, L6)
+// ==============================================================================
+echo PHP_EOL . 'E. Spending no check at the limit, same-day lifts, windowed totals, links switched off on Go2My.Link' . PHP_EOL;
+fxPaceReset();
+fxFakeModes([]);
+// 🧮 L5: Ivy holds her 3 codes; a 4th is refused before Google is asked.
+$fxIvy = fxUser('ivy');
+for ($fxI = 0; $fxI < 3; $fxI++) {
+    createDynamicRedirectForOwner($fxIvy, 'https://example.com/ivy-' . $fxI, fxOptions());
+}
+$fxRiskBefore = $GLOBALS['fxRiskCalls'];
+$fxOut = createDynamicRedirectForOwner($fxIvy, 'https://example.com/ivy-4', fxOptions());
+fxCheck($fxOut['ok'] === false && $fxOut['errorCode'] === 'DYNAMIC_CODES_LIMIT_REACHED' && $GLOBALS['fxRiskCalls'] === $fxRiskBefore, 'L5: a create past the limit is refused (402) WITHOUT asking the link-safety service');
+
+// 🚫 L7: a code suspended and lifted the same day is still in the daily email.
+$fxIvyCode = (int) fxRows('SELECT `redirectID` FROM `tblQRRedirects` WHERE `ownerUserID` = ? ORDER BY `redirectID` LIMIT 1', 'i', [$fxIvy])[0]['redirectID'];
+dynamicQrSuspend($fxIvyCode, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: suspended this morning', fxOptions(['notify' => false]));
+$fxLift = dynamicQrRestore($fxIvyCode, $fxAdmin, 'Test: a mistake, lifted', fxOptions());
+$fxText = json_encode(dynamicQrMonitorReport(['recheck' => dynamicQrRecheckSafety(fxOptions(['server' => ['CUERCODE_SITE_COPY' => '']])), 'compare' => dynamicQrCompareWithGo2MyLink(fxOptions(['server' => ['CUERCODE_SITE_COPY' => '']])), 'copy' => '']));
+$fxIvyShort = (string) fxCode($fxIvyCode)['shortCode'];
+fxCheck($fxLift['ok'] === true && fxCode($fxIvyCode)['suspendedAt'] === null && str_contains($fxText, 'Suspensions in the last 24 hours (1)') && str_contains($fxText, 'since lifted') && str_contains($fxText, 'suspension LIFTED by fx-admin@'), 'L7: suspended and lifted the same day: the email still lists the suspension, "since lifted", and the lift');
+
+// 📊 M2: Go2My.Link counts only a window: the total says so.
+$GLOBALS['fxFake']['links'][strtolower($fxIvyShort)]['clicks'] = 7;
+$GLOBALS['fxFake']['links'][strtolower($fxIvyShort)]['since'] = '2026-11-01 00:00:00';
+fxExec('UPDATE `tblQRRedirects` SET `scanTotalAt` = NULL WHERE `ownerUserID` = ?', 'i', [$fxIvy]);
+fxFakeModes([]);
+$fxCount = dynamicQrRefreshScanTotals($fxIvy, fxOptions());
+$fxRow = fxCode($fxIvyCode);
+$fxListed = dynamicQrMemberListCodes($fxIvy, 20, 0);
+$fxShown = '';
+foreach ($fxListed as $fxItem) {
+    if ((int) $fxItem['redirectID'] === $fxIvyCode) {
+        $fxShown = dynamicQrMemberScanText($fxItem);
+    }
+}
+fxCheck($fxCount['counted'] === 3 && (int) $fxRow['scanTotal'] === 7 && $fxRow['scanTotalSince'] === '2026-11-01 00:00:00' && str_contains($fxShown, '7 scans since 1 Nov 2026') && !str_contains($fxShown, 'in total'), 'M2: a windowed total is kept with its first day and shown "since 1 Nov 2026", never "in total" (' . $fxShown . ')');
+$fxExport = dynamicQrMemberExportCodes($fxIvy);
+$fxSinceOut = '';
+foreach ($fxExport as $fxItem) {
+    if ($fxItem['short_code'] === $fxIvyShort) {
+        $fxSinceOut = (string) $fxItem['scan_total_since'];
+    }
+}
+fxCheck($fxSinceOut === '2026-11-01 00:00:00', 'M2: "Download my data" says which days the total counts');
+
+// 🔌 L6: the comparison finds the link switched off ON Go2My.Link: not "Working".
+$GLOBALS['fxFake']['links'][strtolower($fxIvyShort)]['active'] = false;
+fxExec('UPDATE `tblQRRedirects` SET `monitorComparedAt` = NULL WHERE `redirectID` = ?', 'i', [$fxIvyCode]);
+fxFakeModes([]);
+dynamicQrCompareWithGo2MyLink(fxOptions(['cap' => 500]));
+$fxState = '';
+foreach (dynamicQrMemberListCodes($fxIvy, 20, 0) as $fxItem) {
+    if ((int) $fxItem['redirectID'] === $fxIvyCode) {
+        $fxState = dynamicQrMemberStateFacts($fxItem, 'P.', 'abuse@cuercode.net')['label'];
+    }
+}
+fxCheck(fxCode($fxIvyCode)['monitorDifference'] === 'switched_off' && $fxState === 'Not working just now', 'L6: switched off on Go2My.Link: the member sees "Not working just now", not "Working"');
+$GLOBALS['fxFake']['links'][strtolower($fxIvyShort)]['active'] = true;
+fxExec('UPDATE `tblQRRedirects` SET `monitorComparedAt` = NULL WHERE `redirectID` = ?', 'i', [$fxIvyCode]);
+dynamicQrCompareWithGo2MyLink(fxOptions(['cap' => 500]));
+fxCheck(fxCode($fxIvyCode)['monitorDifference'] === null, 'L6: switched back on there: the next comparison clears it');
 fxPaceReset();
 
 // ==============================================================================

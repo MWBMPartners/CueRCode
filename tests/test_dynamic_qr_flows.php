@@ -438,14 +438,18 @@ assertContains("\$result['outcomeUnknown'] === true || \$attempt === CUERCODE_DY
 assertFalse(str_contains($dqCreate, 'errorResponse(') || str_contains($dqCreate, 'successResponse('), 'the create flow never calls a function that exits (its lock is always let go)');
 
 $dqReserve = $dqBody($dqCode, 'dynamicQrReserveRow');
+// 🧩 #209 L5: the feature and limit refusals are shared helpers (also used,
+//    without the lock, before the link-safety check spends anything).
 $dqInOrder($dqReserve, [
-    'feature'     => "featureEnabled('dynamic_qr'",
+    'feature'     => 'dynamicQrFeatureRefusal($ownerUserId)',
     'limit'       => "limitFor('dynamic_codes'",
     'count'       => 'dynamicQrCountHeldCodes(',
-    'decision'    => 'evaluateDynamicCodeQuota(',
+    'decision'    => 'dynamicQrLimitRefusal($held, $limit)',
     'pending row' => "\$state = 'pending';",
     'insert'      => 'INSERT INTO `tblQRRedirects`',
 ], 'reserve (under the lock)');
+assertContains("featureEnabled('dynamic_qr'", $dqBody($dqCode, 'dynamicQrFeatureRefusal'), 'the feature refusal asks the plan');
+assertContains('evaluateDynamicCodeQuota(', $dqBody($dqCode, 'dynamicQrLimitRefusal'), 'the limit refusal uses the quota rule');
 assertFalse(str_contains($dqReserve, 'go2mylink') && !str_contains($dqReserve, 'go2mylinkGenerateShortCode('), 'reserve: Go2My.Link is never called while the lock is held');
 assertEquals(1, substr_count($dqCode, 'dynamicQrReserveRow(') - substr_count($dqCode, 'function dynamicQrReserveRow('), 'the reserve step has one caller: the create flow, inside the lock');
 assertContains("`syncState` <> 'failed'", $dqBody($dqCode, 'dynamicQrCountHeldCodes'), 'count: every code counts except one Go2My.Link made nothing for');

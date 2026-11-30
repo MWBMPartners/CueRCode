@@ -359,7 +359,7 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
             $difference = dynamicQrRemoteDifference(dynamicQrExpectedRemote($row, dynamicQrUnavailablePageUrl($siteUrl, $shortCode)), $lookup['data']);
             $summary['totals'][] = ['row' => $row, 'total' => (int) $lookup['data']['clickCount']];
             // 📊 WP4d (#167): kept for "My dynamic codes" (decision 0033).
-            dynamicQrNoteScanTotal((int) $row['redirectID'], (int) $lookup['data']['clickCount']);
+            dynamicQrNoteScanTotal((int) $row['redirectID'], (int) $lookup['data']['clickCount'], (string) $lookup['data']['clickCountSince']);
         }
         $remote = null;
         if ($difference === 'Go2My.Link sends scans somewhere else') {
@@ -386,17 +386,6 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
     $summary['totals'] = array_slice($summary['totals'], 0, 10);
 
     return $summary;
-}
-
-/**
- * 🔎 Has upgrade 0024 (pacing, and what each comparison found) been applied?
- *
- * @param bool $forget
- * @return bool
- */
-function dynamicQrUpgrade0024Ready(bool $forget = false): bool
-{
-    return dynamicQrUpgradeColumnsReady('0024', ['monitorDifference', 'monitorRemoteURL'], $forget);
 }
 
 /**
@@ -578,21 +567,30 @@ function dynamicQrMonitorReport(array $runs): array
     $lines = [];
     $busiest = null;
     if (dynamicQrUpgrade0010Ready()) {
+        $sinceColumn = 'NULL AS `scanTotalSince`';
+        if (dynamicQrUpgrade0025Ready()) {
+            $sinceColumn = '`scanTotalSince`';
+        }
         $busiest = dynamicQrMonitorRows(
-            "SELECT `shortCode`, `ownerUserID`, `scanTotal` FROM `tblQRRedirects` WHERE `syncState` = 'active' AND `scanTotal` IS NOT NULL "
+            'SELECT `shortCode`, `ownerUserID`, `scanTotal`, ' . $sinceColumn . " FROM `tblQRRedirects` WHERE `syncState` = 'active' AND `scanTotal` IS NOT NULL "
             . 'ORDER BY `scanTotal` DESC, `redirectID` LIMIT 10'
         );
     }
     if ($busiest === null) {
         $busiest = [];
         foreach ($compare['totals'] as $item) {
-            $busiest[] = ['shortCode' => $item['row']['shortCode'], 'ownerUserID' => $item['row']['ownerUserID'], 'scanTotal' => $item['total']];
+            $busiest[] = ['shortCode' => $item['row']['shortCode'], 'ownerUserID' => $item['row']['ownerUserID'], 'scanTotal' => $item['total'], 'scanTotalSince' => null];
         }
     }
     foreach ($busiest as $item) {
-        $lines[] = dynamicQrPrintedAddress($item) . ' (account ' . (int) $item['ownerUserID'] . '): ' . number_format((int) $item['scanTotal']) . ' scans in all';
+        // 📊 #209 M2: a windowed total says which days it counts.
+        $span = ' scans in all';
+        if (isset($item['scanTotalSince']) && $item['scanTotalSince'] !== null && (string) $item['scanTotalSince'] !== '') {
+            $span = ' scans since ' . substr((string) $item['scanTotalSince'], 0, 10) . ' (Go2My.Link counts only that window)';
+        }
+        $lines[] = dynamicQrPrintedAddress($item) . ' (account ' . (int) $item['ownerUserID'] . '): ' . number_format((int) $item['scanTotal']) . $span;
     }
-    $sections[] = ['title' => 'Busiest codes (total scans on Go2My.Link)', 'lines' => $lines];
+    $sections[] = ['title' => 'Busiest codes (scans counted by Go2My.Link)', 'lines' => $lines];
 
     // 🛡️ 3. Link safety.
     $hits = dynamicQrMonitorRows(
@@ -659,29 +657,46 @@ function dynamicQrMonitorReport(array $runs): array
     }
     $sections[] = ['title' => 'Abuse reports in the last 24 hours', 'lines' => $lines];
 
-    // 🚫 5. Suspensions.
+    // 🚫 5. Suspensions. #209 L7: read from the admin change log, where
+    //    every suspension and lift is written, so one lifted the same day is
+    //    still reported (the code's own columns are cleared by the lift).
     $suspended = dynamicQrMonitorRows(
-        'SELECT `r`.`shortCode`, `r`.`ownerUserID`, `r`.`suspensionNote`, `r`.`suspendedByUserID`, `s`.`email` AS `byEmail` FROM `tblQRRedirects` AS `r` '
-        . 'LEFT JOIN `tblUsers` AS `s` ON `s`.`userID` = `r`.`suspendedByUserID` WHERE `r`.`suspendedAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) ORDER BY `r`.`suspendedAt`'
+        'SELECT `a`.`action`, `a`.`actorType`, `a`.`actorLabel`, `a`.`reason`, `r`.`shortCode`, `r`.`ownerUserID`, `r`.`suspendedAt` FROM `tblAdminAuditLog` AS `a` '
+        . 'LEFT JOIN `tblQRRedirects` AS `r` ON `r`.`redirectUUID` = `a`.`entityKey` '
+        . "WHERE `a`.`action` IN ('dynamic_code.suspend', 'dynamic_code.restore') AND `a`.`outcome` = 'success' AND `a`.`createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) "
+        . 'ORDER BY `a`.`auditID`'
     );
     $waiting = dynamicQrMonitorRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL');
     $lines = [];
+    $suspendedCount = 0;
     if ($suspended === null || $waiting === null) {
         $ok = false;
         $lines[] = 'Could not be read (see the error log).';
     } else {
         foreach ($suspended as $row) {
-            $by = 'automatically';
-            if ($row['byEmail'] !== null) {
-                $by = 'by ' . (string) $row['byEmail'];
+            if ($row['shortCode'] === null) {
+                continue;
             }
-            $lines[] = dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . '), ' . $by . ': ' . (string) $row['suspensionNote'];
+            if ((string) $row['action'] === 'dynamic_code.restore') {
+                $lines[] = dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . '): suspension LIFTED by ' . (string) $row['actorLabel'] . ': ' . (string) $row['reason'];
+                continue;
+            }
+            $suspendedCount++;
+            $by = 'automatically';
+            if ((string) $row['actorType'] === 'admin') {
+                $by = 'by ' . (string) $row['actorLabel'];
+            }
+            $still = '';
+            if ($row['suspendedAt'] === null) {
+                $still = ' (since lifted)';
+            }
+            $lines[] = dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . '), ' . $by . $still . ': ' . (string) $row['reason'];
         }
         if ((int) $waiting[0]['c'] > 0) {
             $lines[] = (int) $waiting[0]['c'] . ' suspended code(s) are NOT yet confirmed on Go2My.Link (the every-minute job keeps sending them; check its cron line and Go2My.Link).';
         }
     }
-    $sections[] = ['title' => 'Suspensions in the last 24 hours (' . count((array) $suspended) . ')', 'lines' => $lines];
+    $sections[] = ['title' => 'Suspensions in the last 24 hours (' . $suspendedCount . ')', 'lines' => $lines];
 
     // 🔍 6. Differences with Go2My.Link (L5).
     $lines = [];

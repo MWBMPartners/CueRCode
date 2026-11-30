@@ -6589,6 +6589,12 @@
                                                     "format": "date-time",
                                                     "nullable": true
                                                 },
+                                                "scan_total_since": {
+                                                    "type": "string",
+                                                    "format": "date-time",
+                                                    "nullable": true,
+                                                    "description": "null = scan_total counts every scan; otherwise the first day (UTC) it counts from, because the link service counts only a recent window for this code (it can then go down as older days leave the window)."
+                                                },
                                                 "account_deletion_choice": {
                                                     "type": "string",
                                                     "nullable": true,

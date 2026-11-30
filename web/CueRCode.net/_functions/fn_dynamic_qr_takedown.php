@@ -242,9 +242,10 @@ function dynamicQrSuspensionWhy(string $source, array $facts): string
  * @param string               $promise The takedown promise setting
  * @param string               $mailbox The abuse mailbox setting
  * @param array<int, string>   $twins   The owner's other working codes to the same website (#186 Info 1)
+ * @param bool                 $ownerTold #209 L4: whether the owner's notice was really queued
  * @return array{owner: array{subject: string, lines: array<int, string>}, abuse: array{subject: string, lines: array<int, string>}}
  */
-function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, string $by, string $promise, string $mailbox, array $twins = []): array
+function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, string $by, string $promise, string $mailbox, array $twins = [], bool $ownerTold = true): array
 {
     $ownerLines = [
         'Your dynamic QR code ' . $shortUrl . ' has been suspended. People who scan it now see a neutral page instead of your destination.',
@@ -259,8 +260,13 @@ function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, s
         'Dynamic code ' . $shortUrl . ' (account ' . (int) $row['ownerUserID'] . ', code id ' . (string) $row['redirectUUID'] . ') was suspended ' . $by . '.',
         'Why: ' . $why,
         'Destination (written so it is not a link - do not open it on an unprotected computer): ' . dynamicQrDefangUrl((string) $row['destinationURL']),
-        'The owner has been told. Only an admin can lift a suspension, with a written reason.',
     ];
+    // 🗣️ #209 L4: say the owner was told only when they really were.
+    if ($ownerTold) {
+        $abuseLines[] = 'The owner has been emailed. Only an admin can lift a suspension, with a written reason.';
+    } else {
+        $abuseLines[] = 'The owner was NOT emailed (their account has been deleted, or no email to them could be queued). Only an admin can lift a suspension, with a written reason.';
+    }
     // 👯 #186 Info 1: the same owner's other working codes to the same
     //    website are NOT suspended by this; an admin may want to look at them.
     if ($twins !== []) {
@@ -666,7 +672,11 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
             $twins = [];
         }
         $notices = dynamicQrSuspensionNotices($row, dynamicQrPrintedAddress($row), dynamicQrSuspensionWhy($source, $facts), $by, dynamicQrTakedownPromise(), $mailbox, $twins);
-        dynamicQrQueueNotice(dynamicQrAccountEmail($noticeOwnerId), $notices['owner']['subject'], $notices['owner']['lines']);
+        $ownerTold = dynamicQrQueueNotice(dynamicQrAccountEmail($noticeOwnerId), $notices['owner']['subject'], $notices['owner']['lines']);
+        if (!$ownerTold) {
+            // 🗣️ #209 L4: the abuse mailbox is told the owner was NOT emailed.
+            $notices = dynamicQrSuspensionNotices($row, dynamicQrPrintedAddress($row), dynamicQrSuspensionWhy($source, $facts), $by, dynamicQrTakedownPromise(), $mailbox, $twins, false);
+        }
         dynamicQrQueueNotice($mailbox, $notices['abuse']['subject'], $notices['abuse']['lines'], [], dynamicQrSitePage('/admin/'), 'Open the admin area');
     }
 

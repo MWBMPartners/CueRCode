@@ -253,7 +253,7 @@ assertContains('ALTER TABLE `tblQRRedirects` ADD COLUMN `erasureSwitchOffTriedAt
 
 // 🗣️ Low 3: the cron line points to where the stuck codes are really listed.
 $aeStuck = implode(' ', dynamicQrApplyErasureSwitchOffLines(['ok' => true, 'skipped' => '', 'looked' => 0, 'off' => 0, 'waiting' => 0, 'admin' => 0, 'failed' => 0, 'stuck' => 2]));
-assertContains('listed in the daily dynamic-codes email', $aeStuck, 'Low 3: the cron line says the stuck codes are listed in the daily email');
+assertContains('listed in the next daily dynamic-codes email', $aeStuck, 'Low 3 (#209 L1): the cron line says a stuck code is listed in the NEXT daily email once due an hour, and points at /admin/held-codes/');
 assertFalse(str_contains($aeStuck, '/admin/abuse/'), '...and no longer sends the admin to a screen that does not list them');
 $aeMonitor = $aeRead('_functions/fn_dynamic_qr_monitor.php');
 assertContains('$erasureSection = dynamicQrMonitorErasureSection();', aeFunctionBody($aeMonitor, 'dynamicQrMonitorReport'), 'Low 3: the daily email has the section');

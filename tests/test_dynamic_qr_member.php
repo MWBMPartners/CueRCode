@@ -133,7 +133,7 @@ $dmAction = substr($dmAction, 0, (int) strpos($dmAction, "\n}\n"));
 assertContains('createDynamicRedirectForOwner($userId, $destination, $options)', $dmAction, 'the page makes codes through the API\'s own create flow');
 assertContains('dynamicQrChangeForOwner($userId, $uuid, $body, $options)', $dmAction, 'the page changes and switches codes through the API\'s own change flow');
 assertFalse(str_contains($dmAction, 'UPDATE `tblQRRedirects`') || str_contains($dmAction, 'INSERT INTO'), 'the dispatcher never writes a code itself (so it can never skip a check the API makes)');
-assertEquals(4, substr_count($dmMember, 'UPDATE `tblQRRedirects`'), 'the only writes to codes in this file are the scan total and, for decision 0050, the deletion mark, the switch-off mark and the switch-off try time (#190)');
+assertEquals(5, substr_count($dmMember, 'UPDATE `tblQRRedirects`'), 'the only writes to codes in this file are the scan total (two forms: with its window after upgrade 0025, #209 M2, and without before it) and, for decision 0050, the deletion mark, the switch-off mark and the switch-off try time (#190)');
 $dmMemberCode = '';
 foreach (token_get_all($dmMember) as $dmToken) {
     if (is_array($dmToken) && in_array($dmToken[0], [T_COMMENT, T_DOC_COMMENT], true)) {
@@ -198,7 +198,7 @@ assertContains("if (\$generatorUser !== null) {\n    require_once CUERCODE_FUNCT
 $dmAccount = $dmRead('public_html/account/index.php');
 assertContains('if (dynamicQrMasterSwitchOn() || ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0)) {', $dmAccount, 'the account page links to the codes only when switched on or the member has some');
 $dmMonitor = $dmRead('_functions/fn_dynamic_qr_monitor.php');
-assertContains("dynamicQrNoteScanTotal((int) \$row['redirectID'], (int) \$lookup['data']['clickCount']);", $dmMonitor, 'the daily comparison keeps each total it reads');
+assertContains("dynamicQrNoteScanTotal((int) \$row['redirectID'], (int) \$lookup['data']['clickCount'], (string) \$lookup['data']['clickCountSince']);", $dmMonitor, 'the daily comparison keeps each total it reads, with the window it counts (#209 M2)');
 
 // ==============================================================================
 // 6. Upgrade 0010

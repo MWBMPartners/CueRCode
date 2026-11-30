@@ -1266,6 +1266,19 @@ function dynamicQrErrorMeansMissing(\Throwable $error): bool
 }
 
 /**
+ * 🔎 Has upgrade 0024 (#209: pacing, and what each comparison with
+ *    Go2My.Link found) been applied? Here, beside the other upgrade checks,
+ *    because the member page reads what the comparison found (#209 L6).
+ *
+ * @param bool $forget
+ * @return bool
+ */
+function dynamicQrUpgrade0024Ready(bool $forget = false): bool
+{
+    return dynamicQrUpgradeColumnsReady('0024', ['monitorDifference', 'monitorRemoteURL'], $forget);
+}
+
+/**
  * 🔎 Has upgrade 0011 (the deletion choice on each code, decision 0050) been
  *    applied? (Moved here from fn_dynamic_qr_member.php for #190.)
  *
@@ -1503,9 +1516,10 @@ function dynamicQrTakedownAfterOwnerRace(int $redirectId, #[\SensitiveParameter]
  * 👁️ A code as the API shows it to its owner. short_url is given only for a
  *    code Go2My.Link has confirmed (never for one that is waiting or held).
  *
- *   state: active | switched_off | suspended | not_ready (waiting for the
- *   tidy step) | held (an admin must look) | awaiting_check (a new code
- *   waiting for its link-safety check, #185) | failed
+ *   state: active | stopped_by_link_service (#209 L6: switched off on
+ *   Go2My.Link, found by the comparison) | switched_off | suspended |
+ *   not_ready (waiting for the tidy step) | held (an admin must look) |
+ *   awaiting_check (a new code waiting for its link-safety check, #185) | failed
  *
  *   pending_check (#185): null, or what is waiting for its link-safety check
  *   and has NOT gone live - {destination_url, change: create | change |
@@ -1542,6 +1556,10 @@ function dynamicQrPublicView(array $row, ?array $waiting = null, ?string $locked
         $state = 'suspended';
     } elseif ($syncState === 'unlinked' && $waiting !== null && $waiting['occasion'] === 'create') {
         $state = 'awaiting_check';
+    } elseif ($syncState === CUERCODE_DYNAMIC_QR_STATE_ACTIVE && (int) $row['isActive'] === 1 && isset($row['monitorDifference']) && $row['monitorDifference'] === 'switched_off') {
+        // 🔍 #209 L6: the last comparison found it switched off ON Go2My.Link,
+        //    so it is not "working", whatever CueRCode's own switch says.
+        $state = 'stopped_by_link_service';
     } elseif ($syncState === CUERCODE_DYNAMIC_QR_STATE_ACTIVE && (int) $row['isActive'] === 1) {
         $state = 'active';
     } elseif ($syncState === CUERCODE_DYNAMIC_QR_STATE_ACTIVE) {
@@ -1688,6 +1706,14 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
         return dynamicQrOutcome(false, $suspendedWebsite);
     }
 
+    // 🧮 #209 L5: a person already at their limit (or without the feature)
+    //    is refused BEFORE the link-safety check, so it spends no check. The
+    //    same checks run again under the lock (step 5), which stays the rule.
+    $early = dynamicQrLimitPreCheck($ownerUserId);
+    if ($early !== null) {
+        return $early;
+    }
+
     // 🛡️ 4. The link-safety hook (WP4e, #168): "unsafe" refuses, and so do no
     //    working check and an address it cannot check (#183). When it cannot
     //    be checked NOW (today's share of the cap is used up, or the provider
@@ -1814,6 +1840,79 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     $facts = dynamicQrServiceErrorFacts($result, 'create');
 
     return dynamicQrOutcome(false, $facts, ['redirect_uuid' => (string) $row['redirectUUID'], 'state' => $state], $facts['retryAfter']);
+}
+
+/**
+ * 🧮 #209 L5: the plan feature and the limit, checked WITHOUT the lock,
+ *    before a create spends a link-safety check. Null = it may go on (the
+ *    locked check in dynamicQrReserveRow() still decides); otherwise the
+ *    same refusal the locked check gives. A count that cannot be read goes
+ *    on (the locked check answers it).
+ *
+ * @param int $ownerUserId
+ * @return array|null Outcome (dynamicQrOutcome()) or null
+ */
+function dynamicQrLimitPreCheck(int $ownerUserId): ?array
+{
+    $featureRefusal = dynamicQrFeatureRefusal($ownerUserId);
+    if ($featureRefusal !== null) {
+        return $featureRefusal;
+    }
+    if (!function_exists('limitFor')) {
+        return null;
+    }
+    $held = dynamicQrCountHeldCodes($ownerUserId);
+    if ($held === null) {
+        return null;
+    }
+
+    return dynamicQrLimitRefusal($held, limitFor('dynamic_codes', $ownerUserId));
+}
+
+/**
+ * 🚫 The refusal for a person whose plan does not include dynamic codes, or null.
+ *
+ * @param int $ownerUserId
+ * @return array|null Outcome (dynamicQrOutcome()) or null
+ */
+function dynamicQrFeatureRefusal(int $ownerUserId): ?array
+{
+    if (function_exists('featureEnabled') && featureEnabled('dynamic_qr', $ownerUserId)) {
+        return null;
+    }
+
+    $upgrade = [];
+    if (function_exists('resolveUpgradeUrl')) {
+        $upgrade['upgrade_url'] = resolveUpgradeUrl();
+    }
+    $upgrade['feature'] = 'dynamic_qr';
+
+    return dynamicQrOutcome(false, ['httpCode' => 402, 'errorCode' => 'FEATURE_NOT_AVAILABLE', 'message' => 'Dynamic codes are not included in your plan.'], $upgrade);
+}
+
+/**
+ * 🚫 The refusal for a person who holds as many codes as their limit, or null.
+ *
+ * @param int $held  Codes that count (dynamicQrCountHeldCodes())
+ * @param int $limit limitFor('dynamic_codes')
+ * @return array|null Outcome (dynamicQrOutcome()) or null
+ */
+function dynamicQrLimitRefusal(int $held, int $limit): ?array
+{
+    $quota = evaluateDynamicCodeQuota($held, $limit);
+    if ($quota['allowed'] === true) {
+        return null;
+    }
+
+    $extra = ['plan_limit' => $limit];
+    if (function_exists('resolveUpgradeUrl')) {
+        $extra['upgrade_url'] = resolveUpgradeUrl();
+    }
+    if ($quota['reason'] === 'not_permitted') {
+        return dynamicQrOutcome(false, ['httpCode' => 402, 'errorCode' => 'FEATURE_NOT_AVAILABLE', 'message' => 'Dynamic codes are not included in your plan.'], $extra);
+    }
+
+    return dynamicQrOutcome(false, ['httpCode' => 402, 'errorCode' => 'DYNAMIC_CODES_LIMIT_REACHED', 'message' => 'You have reached your limit of ' . $limit . ' dynamic code(s). Switched-off codes still count. Change the destination of an existing code instead, or ask us for more.'], $extra);
 }
 
 /**
@@ -2004,13 +2103,9 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, ?string $def
         return dynamicQrOutcome(false, ['httpCode' => 403, 'errorCode' => 'EMAIL_NOT_CONFIRMED', 'message' => 'Dynamic codes need an active account with a confirmed email address. No dynamic code was made.']);
     }
 
-    if (!function_exists('featureEnabled') || !featureEnabled('dynamic_qr', $ownerUserId)) {
-        $upgrade = [];
-        if (function_exists('resolveUpgradeUrl')) {
-            $upgrade['upgrade_url'] = resolveUpgradeUrl();
-        }
-        $upgrade['feature'] = 'dynamic_qr';
-        return dynamicQrOutcome(false, ['httpCode' => 402, 'errorCode' => 'FEATURE_NOT_AVAILABLE', 'message' => 'Dynamic codes are not included in your plan.'], $upgrade);
+    $featureRefusal = dynamicQrFeatureRefusal($ownerUserId);
+    if ($featureRefusal !== null) {
+        return $featureRefusal;
     }
 
     $limit = 0;
@@ -2023,16 +2118,9 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, ?string $def
         return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'SERVICE_UNAVAILABLE', 'message' => 'The dynamic-code service is temporarily unavailable. Please try again later.']);
     }
 
-    $quota = evaluateDynamicCodeQuota($held, $limit);
-    if ($quota['allowed'] !== true) {
-        $extra = ['plan_limit' => $limit];
-        if (function_exists('resolveUpgradeUrl')) {
-            $extra['upgrade_url'] = resolveUpgradeUrl();
-        }
-        if ($quota['reason'] === 'not_permitted') {
-            return dynamicQrOutcome(false, ['httpCode' => 402, 'errorCode' => 'FEATURE_NOT_AVAILABLE', 'message' => 'Dynamic codes are not included in your plan.'], $extra);
-        }
-        return dynamicQrOutcome(false, ['httpCode' => 402, 'errorCode' => 'DYNAMIC_CODES_LIMIT_REACHED', 'message' => 'You have reached your limit of ' . $limit . ' dynamic code(s). Switched-off codes still count. Change the destination of an existing code instead, or ask us for more.'], $extra);
+    $limitRefusal = dynamicQrLimitRefusal($held, $limit);
+    if ($limitRefusal !== null) {
+        return $limitRefusal;
     }
 
     // 🚦 #193 L2: wait, or (a trusted member within their "live and

@@ -448,11 +448,11 @@ function validateRedirectDestination(string $url, array $opts = []): array
     //    and forgotten about).
     // ==================================================================
     if ($url === '') {
-        return $invalid('Destination URL is required.');
+        return $invalid('Type the web address people should be sent to.');
     }
 
     if (strlen($url) > CUERCODE_REDIRECT_DESTINATION_MAX_LEN) {
-        return $invalid('Destination URL exceeds the maximum length of ' . CUERCODE_REDIRECT_DESTINATION_MAX_LEN . ' characters.');
+        return $invalid('This web address is too long: at most ' . CUERCODE_REDIRECT_DESTINATION_MAX_LEN . ' characters.');
     }
 
     // 🔐 Control characters (incl. CR/LF) anywhere in the raw string - a
@@ -460,13 +460,13 @@ function validateRedirectDestination(string $url, array $opts = []): array
     // header is always built from the NORMALISED value this function
     // returns, never from raw caller input.
     if (preg_match('/[\x00-\x1F\x7F]/', $url) === 1) {
-        return $invalid('Destination URL contains control characters, which are not allowed.');
+        return $invalid('This web address contains hidden characters (such as a line break). Type or paste it again.');
     }
 
     $trimmedUrl = trim($url);
 
     if ($trimmedUrl === '') {
-        return $invalid('Destination URL is required.');
+        return $invalid('Type the web address people should be sent to.');
     }
 
     // ==================================================================
@@ -475,7 +475,7 @@ function validateRedirectDestination(string $url, array $opts = []): array
     $parts = parse_url($trimmedUrl);
 
     if ($parts === false || !isset($parts['scheme']) || !isset($parts['host']) || $parts['host'] === '') {
-        return $invalid('Destination URL could not be parsed - a scheme (https://) and host are required.');
+        return $invalid('This is not a full web address. Start it with https:// and the website name, for example https://example.com/page.');
     }
 
     $scheme = strtolower($parts['scheme']);
@@ -486,11 +486,12 @@ function validateRedirectDestination(string $url, array $opts = []): array
     }
 
     if (!in_array($scheme, $allowedSchemes, true)) {
-        $schemeNote = '';
+        $schemeNote = 'https://';
         if ($allowHttp) {
-            $schemeNote = ' (and http, per configuration)';
+            $schemeNote = 'https:// (or http://)';
         }
-        return $invalid('Destination scheme "' . $scheme . '" is not allowed. Only https is permitted' . $schemeNote . '.');
+        // 🗣️ #209 L11: plain words, no "scheme".
+        return $invalid('Only web addresses starting with ' . $schemeNote . ' can be used.');
     }
 
     // ==================================================================
@@ -498,7 +499,7 @@ function validateRedirectDestination(string $url, array $opts = []): array
     //    obfuscation technique.
     // ==================================================================
     if (isset($parts['user']) || isset($parts['pass'])) {
-        return $invalid('Destination URL must not contain embedded credentials (user:pass@host).');
+        return $invalid('This web address has a user name or password in it (something before an @ sign), which is not allowed: it is a common trick to hide where a link really goes.');
     }
 
     // ==================================================================
@@ -511,7 +512,7 @@ function validateRedirectDestination(string $url, array $opts = []): array
     // ==================================================================
     $authorityMatch = [];
     if (preg_match('~^[A-Za-z][A-Za-z0-9+.\-]*://([^/?#\\\\]*)~', $trimmedUrl, $authorityMatch) !== 1) {
-        return $invalid('Destination URL could not be parsed - a scheme (https://) and host are required.');
+        return $invalid('This is not a full web address. Start it with https:// and the website name, for example https://example.com/page.');
     }
     $authority = $authorityMatch[1];
 
@@ -576,7 +577,7 @@ function validateRedirectDestination(string $url, array $opts = []): array
     if (filter_var($hostForIpCheck, FILTER_VALIDATE_IP) !== false) {
         foreach (CUERCODE_REDIRECT_DISALLOWED_IP_RANGES as $disallowedRange) {
             if (cuercodeIpInCidr($hostForIpCheck, $disallowedRange)) {
-                return $invalid('Destination host resolves to a private, loopback, link-local, or reserved IP address, which is not allowed.');
+                return $invalid('This web address points at a private or reserved network address (one that only works inside a home, office or server), which is not allowed.');
             }
         }
 
@@ -600,7 +601,7 @@ function validateRedirectDestination(string $url, array $opts = []): array
                 $punycodeHost = idn_to_ascii($host, IDNA_DEFAULT, INTL_IDNA_VARIANT_UTS46);
 
                 if ($punycodeHost === false || $punycodeHost === '') {
-                    return $invalid('Destination host is not a valid internationalised domain name.');
+                    return $invalid('The website name in this address is not a valid name. Check the spelling and type it again.');
                 }
 
                 $host = $punycodeHost;
@@ -608,7 +609,7 @@ function validateRedirectDestination(string $url, array $opts = []): array
                 // 🔐 Fail-closed: no IDN support available on this host - a
                 // non-ASCII hostname is a homograph-phishing surface, so
                 // rejecting beats a half-working conversion.
-                return $invalid('Destination host contains non-ASCII characters, which are not supported on this server.');
+                return $invalid('Website names with letters outside the English alphabet cannot be checked on this server yet. Use the website\'s English-letter (xn--) name if it has one.');
             }
         }
     }
@@ -666,7 +667,7 @@ function validateRedirectDestination(string $url, array $opts = []): array
         $isSelfHost = ($host === $selfHostLower) || ($host === 'www.' . $selfHostLower);
 
         if ($isSelfHost && str_starts_with($path, '/r/')) {
-            return $invalid('Destination URL points back at this platform\'s own redirect layer, which would create a redirect loop.');
+            return $invalid('This web address points back at one of this site\'s own forwarding links, which would send people round in a circle.');
         }
     }
 
@@ -742,7 +743,7 @@ function validateRedirectDestination(string $url, array $opts = []): array
     }
 
     if (filter_var($normalized, FILTER_VALIDATE_URL) === false) {
-        return $invalid('Destination URL is not a well-formed URL.');
+        return $invalid('This is not a usable web address. Check it and type it again.');
     }
 
     // ==================================================================

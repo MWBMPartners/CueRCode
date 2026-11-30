@@ -163,6 +163,18 @@ function dynamicQrMemberListCodes(int $userId, int $limit, int $offset): ?array
     if (dynamicQrUpgrade0010Ready()) {
         $scanColumns = '`r`.`scanTotal`, `r`.`scanTotalAt`';
     }
+    // 📊 #209 M2: the first day a windowed total counts from.
+    if (dynamicQrUpgrade0025Ready()) {
+        $scanColumns .= ', `r`.`scanTotalSince`';
+    } else {
+        $scanColumns .= ', NULL AS `scanTotalSince`';
+    }
+    // 🔍 #209 L6: what the last comparison with Go2My.Link found.
+    if (dynamicQrUpgrade0024Ready()) {
+        $scanColumns .= ', `r`.`monitorDifference`';
+    } else {
+        $scanColumns .= ', NULL AS `monitorDifference`';
+    }
     // 🎨 Decision 0054: whether the code keeps a chosen style (upgrade 0015).
     if (dynamicQrUpgrade0015Ready()) {
         $scanColumns .= ', (`r`.`styleJSON` IS NOT NULL) AS `styled`';
@@ -252,10 +264,13 @@ function dynamicQrMemberExportCodesEach(int $userId, \ArrayObject $logos): \Gene
     //    #195 M2: the kept style is NOT read here: each can be about 2.7 MB,
     //    so it is read one code at a time below, and codes never made keep
     //    none (forgotten first).
-    $extra = ['NULL AS `scanTotal`', 'NULL AS `scanTotalAt`', 'NULL AS `erasureChoice`', 'NULL AS `erasureSwitchOffDueAt`', '0 AS `styled`'];
+    $extra = ['NULL AS `scanTotal`', 'NULL AS `scanTotalAt`', 'NULL AS `erasureChoice`', 'NULL AS `erasureSwitchOffDueAt`', '0 AS `styled`', 'NULL AS `scanTotalSince`'];
     if (dynamicQrUpgrade0010Ready()) {
         $extra[0] = '`scanTotal`';
         $extra[1] = '`scanTotalAt`';
+    }
+    if (dynamicQrUpgrade0025Ready()) {
+        $extra[5] = '`scanTotalSince`';
     }
     if (dynamicQrUpgrade0011Ready()) {
         $extra[2] = '`erasureChoice`';
@@ -310,6 +325,11 @@ function dynamicQrMemberExportCodesEach(int $userId, \ArrayObject $logos): \Gene
         $view['suspended_at']                 = $row['suspendedAt'];
         $view['scan_total']                   = $scanTotal;
         $view['scan_total_at']                = $row['scanTotalAt'];
+        // 📊 #209 M2: null = the total counts every scan; otherwise the first day (UTC) it counts from.
+        $view['scan_total_since']             = null;
+        if (isset($row['scanTotalSince'])) {
+            $view['scan_total_since'] = $row['scanTotalSince'];
+        }
         $view['account_deletion_choice']      = $row['erasureChoice'];
         $view['account_deletion_switch_off_at'] = $row['erasureSwitchOffDueAt'];
         // 🎨 Decision 0054: the style kept with the code (an uploaded logo
@@ -412,7 +432,7 @@ function dynamicQrMemberAvailability(int $userId): array
 /**
  * 🗣️ A code's state as the member is shown it. PURE.
  *
- *   state       - dynamicQrPublicView()'s word (active | switched_off | suspended | not_ready | held | awaiting_check | failed)
+ *   state       - dynamicQrPublicView()'s word (active | stopped_by_link_service | switched_off | suspended | not_ready | held | awaiting_check | failed)
  *   label       - a short name for the badge
  *   badge       - the Bootstrap badge class (colour is never the only sign: the label is always shown)
  *   explanation - what it means for people who scan it, and what the member can do
@@ -438,7 +458,14 @@ function dynamicQrMemberStateFacts(array $row, string $promise, string $mailbox,
         'mayPicture'  => false,
     ];
 
-    if ($view['state'] === 'active') {
+    if ($view['state'] === 'stopped_by_link_service') {
+        // 🔍 #209 L6: the daily comparison found the link switched off on Go2My.Link.
+        $facts['label']       = 'Not working just now';
+        $facts['badge']       = 'text-bg-warning';
+        $facts['explanation'] = 'The link service has switched this code off, so people who scan it do not reach your destination just now. Our team has been told. You cannot switch it back on from here; you can still change its destination, and pictures you have already printed will work again once the link service switches it back on.';
+        $facts['mayChange']   = true;
+        $facts['mayPicture']  = true;
+    } elseif ($view['state'] === 'active') {
         $facts['label']       = 'Working';
         $facts['badge']       = 'text-bg-success';
         $facts['explanation'] = 'People who scan it are sent to the destination below. You can change the destination at any time without reprinting.';
@@ -447,7 +474,8 @@ function dynamicQrMemberStateFacts(array $row, string $promise, string $mailbox,
     } elseif ($view['state'] === 'switched_off') {
         $facts['label']       = 'Switched off';
         $facts['badge']       = 'text-bg-secondary';
-        $facts['explanation'] = 'People who scan it see a page saying the code is not in use. Switch it back on whenever you like. It still counts towards your limit.';
+        // 🗣️ #209 L2: switching on is checked, and can wait or be refused.
+        $facts['explanation'] = 'People who scan it see a page saying the code is not in use. You can switch it back on here: its destination is checked for safety first (that can take a while when the checking service is busy), and switching on is not possible during a cooling-off or past the day\'s number of changes (you are told when). It still counts towards your limit.';
         $facts['mayChange']   = true;
     } elseif ($view['state'] === 'suspended') {
         $contact = 'contact us';
@@ -495,15 +523,39 @@ function dynamicQrMemberScanText(array $row, ?string $timezone = null): string
         $words = '1 scan';
     }
 
+    // 📊 #209 M2 (decision 0033 kept honestly): a total the link service
+    //    counts only within a window says so - "since <day>" - because it can
+    //    go down as old days leave the window. Only an all-time total is "in total".
+    $span = ' in total';
+    if (isset($row['scanTotalSince']) && is_string($row['scanTotalSince']) && $row['scanTotalSince'] !== '') {
+        $sinceDay = $row['scanTotalSince'];
+        $sinceDate = \DateTimeImmutable::createFromFormat('!Y-m-d H:i:s', $row['scanTotalSince'], new \DateTimeZone('UTC'));
+        if ($sinceDate !== false) {
+            $sinceDay = $sinceDate->format('j M Y');
+        }
+        $span = ' since ' . $sinceDay . ' (the link service counts only recent scans for this code)';
+    }
+
     $when = '';
     if (isset($row['scanTotalAt']) && is_string($row['scanTotalAt']) && function_exists('siteFormatDatabaseTime')) {
         $when = siteFormatDatabaseTime($row['scanTotalAt'], 'j M Y, H:i', $timezone);
     }
     if ($when === '') {
-        return $words . ' in total.';
+        return $words . $span . '.';
     }
 
-    return $words . ' in total, counted ' . $when . '.';
+    return $words . $span . ', counted ' . $when . '.';
+}
+
+/**
+ * 🔎 Has upgrade 0025 (the first day a kept scan total counts from, #209 M2) been applied?
+ *
+ * @param bool $forget
+ * @return bool
+ */
+function dynamicQrUpgrade0025Ready(bool $forget = false): bool
+{
+    return dynamicQrUpgradeColumnsReady('0025', ['scanTotalSince'], $forget);
 }
 
 // ==============================================================================
@@ -514,22 +566,44 @@ function dynamicQrMemberScanText(array $row, ?string $timezone = null): string
  * 📊 Keep the total Go2My.Link just gave for a code (best effort; before
  *    upgrade 0010 there is nowhere to keep it).
  *
- * @param int $redirectId
- * @param int $total
+ *    #209 M2: $since is the first day the total counts from when Go2My.Link
+ *    counts only a window ('' = all-time). Such a total is kept only with
+ *    its day (upgrade 0025); before that upgrade it is not kept at all, so
+ *    a falling total is never shown as an all-time one.
+ *
+ * @param int    $redirectId
+ * @param int    $total
+ * @param string $since ''  = all-time; otherwise 'Y-m-d H:i:s' (UTC)
  * @return void
  */
-function dynamicQrNoteScanTotal(int $redirectId, int $total): void
+function dynamicQrNoteScanTotal(int $redirectId, int $total, string $since = ''): void
 {
     if ($total < 0 || !dynamicQrUpgrade0010Ready()) {
         return;
     }
+    $windowReady = dynamicQrUpgrade0025Ready();
+    if ($since !== '' && !$windowReady) {
+        return;
+    }
 
     try {
-        $stmt = dbQuery(
-            'UPDATE `tblQRRedirects` SET `scanTotal` = ?, `scanTotalAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?',
-            'ii',
-            [$total, $redirectId]
-        );
+        if ($windowReady) {
+            $sinceValue = null;
+            if ($since !== '') {
+                $sinceValue = $since;
+            }
+            $stmt = dbQuery(
+                'UPDATE `tblQRRedirects` SET `scanTotal` = ?, `scanTotalAt` = UTC_TIMESTAMP(), `scanTotalSince` = ? WHERE `redirectID` = ?',
+                'isi',
+                [$total, $sinceValue, $redirectId]
+            );
+        } else {
+            $stmt = dbQuery(
+                'UPDATE `tblQRRedirects` SET `scanTotal` = ?, `scanTotalAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?',
+                'ii',
+                [$total, $redirectId]
+            );
+        }
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
@@ -601,7 +675,7 @@ function dynamicQrRefreshScanTotals(int $userId, #[\SensitiveParameter] array $o
             $summary['notCounted'] = count($rows) - $index;
             break;
         }
-        dynamicQrNoteScanTotal((int) $row['redirectID'], (int) $total['data']['total']);
+        dynamicQrNoteScanTotal((int) $row['redirectID'], (int) $total['data']['total'], (string) $total['data']['since']);
         $summary['counted']++;
     }
 
@@ -1491,8 +1565,9 @@ function dynamicQrApplyErasureSwitchOffLines(array $summary): array
             . (int) $summary['waiting'] . ' still waiting, ' . (int) $summary['admin'] . ' need an admin, ' . (int) $summary['failed'] . ' failed (tried again next run).';
     }
     if ($summary['stuck'] > 0) {
-        // 🗣️ #190 Low 3: they are listed in the daily email (not on /admin/abuse/).
-        $lines[] = 'CueRCode deleted accounts: ' . (int) $summary['stuck'] . ' code(s) due to be switched off are waiting for the tidy step or an admin (each is listed in the daily dynamic-codes email, under "Codes of deleted accounts still to switch off").';
+        // 🗣️ #190 Low 3, #209 L1: the daily email lists one only once it has
+        //    been due for an hour, so this says "once", never "is listed".
+        $lines[] = 'CueRCode deleted accounts: ' . (int) $summary['stuck'] . ' code(s) due to be switched off are waiting for the tidy step or an admin. Held codes are on /admin/held-codes/ now; any still due an hour after its time is also listed in the next daily dynamic-codes email, under "Codes of deleted accounts still to switch off".';
     }
 
     return $lines;
