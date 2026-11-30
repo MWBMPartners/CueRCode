@@ -464,7 +464,8 @@ function dynamicQrMemberStateFacts(array $row, string $promise, string $mailbox,
     } elseif ($view['state'] === 'held') {
         $facts['label']       = 'Waiting for our team';
         $facts['badge']       = 'text-bg-warning';
-        $facts['explanation'] = 'The link service holds this code, but we could not confirm it, so our team checks it by hand. It cannot be printed or changed until then, and it counts towards your limit.';
+        // 🧑‍🔧 #209: our team settles it on /admin/held-codes/ either way, and the member is emailed.
+        $facts['explanation'] = 'The link service holds this code, but we could not confirm it, so our team checks it by hand. Either it is confirmed (then it works and you can make its picture here) or it is marked as not made (then it no longer counts towards your limit and you can make a new one). We will email you either way. Until then it cannot be printed or changed, and it counts towards your limit.';
     } elseif ($view['state'] === 'awaiting_check') {
         // ⏳ #185: a new code waiting for its link-safety check.
         $facts['label']       = 'Waiting for its safety check';

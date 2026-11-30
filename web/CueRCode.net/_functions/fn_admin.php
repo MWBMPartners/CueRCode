@@ -594,6 +594,9 @@ function adminAuditActionNames(): array
         'link_trust.flag', 'link_trust.flag_review',
         // 🧊 Decision 0059 (#193): a Global Admin ends a code's cooling-off early.
         'dynamic_code.cooling_off_end',
+        // 🧑‍🔧 #209: a Global Admin looks a held code up again, confirms it
+        //    (only when the look-up proves it CueRCode's) or marks it not made.
+        'dynamic_code.held_check', 'dynamic_code.held_confirm', 'dynamic_code.held_not_made',
         'plan.create', 'plan.update', 'plan.update_reduction', 'plan.new_version', 'plan.retire', 'plan.restore', 'plan.delete',
         'price.create', 'price.update', 'price.retire', 'price.delete',
         'entitlement.update', 'apikeys.resync',

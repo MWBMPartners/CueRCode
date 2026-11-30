@@ -73,6 +73,10 @@ if (!function_exists('abuseReportCategories')) {
 if (!function_exists('dynamicQrNoteScanTotal')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
 }
+// 🧑‍🔧 #209: the codes held for an admin (listed until each is settled).
+if (!function_exists('dynamicQrHeldList')) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_held.php';
+}
 
 // ==============================================================================
 // 🔧 Constants
@@ -537,6 +541,17 @@ function dynamicQrMonitorReport(array $runs): array
     }
     $sections[] = ['title' => 'Differences between CueRCode and Go2My.Link', 'lines' => $lines];
 
+    // 🧑‍🔧 6b. #209: codes held for an admin, until each is settled on
+    //    /admin/held-codes/ (confirmed or marked as not made): a settled
+    //    code is no longer listed, so the email stops asking about it.
+    $heldSection = dynamicQrMonitorHeldSection();
+    if ($heldSection !== null) {
+        if ($heldSection['ok'] !== true) {
+            $ok = false;
+        }
+        $sections[] = ['title' => $heldSection['title'], 'lines' => $heldSection['lines']];
+    }
+
     // 🗑️ 7. Round-eleven review, Low 3 (#190): codes of deleted accounts
     //    whose switch-off is overdue (decision 0050) - above all the held
     //    ones not proved CueRCode's, which only a person can deal with.
@@ -567,6 +582,43 @@ function dynamicQrMonitorReport(array $runs): array
         'lines'    => $intro,
         'sections' => $sections,
     ];
+}
+
+/**
+ * 🧑‍🔧 The daily email's part about codes held for an admin (#209): each
+ *    held code, why, and where to deal with it. A code stops being listed
+ *    the moment it is confirmed or marked as not made on /admin/held-codes/,
+ *    so the email stops asking. Null when nothing is held.
+ *
+ * @return array{ok: bool, title: string, lines: array<int, string>}|null
+ */
+function dynamicQrMonitorHeldSection(): ?array
+{
+    $rows = dynamicQrHeldList();
+    if ($rows === null) {
+        return ['ok' => false, 'title' => 'Codes held for an admin', 'lines' => ['Could not be read (see the error log).']];
+    }
+    if ($rows === []) {
+        return null;
+    }
+
+    $count = dynamicQrHeldCount();
+    if ($count === null) {
+        $count = count($rows);
+    }
+
+    $lines = [];
+    foreach ($rows as $row) {
+        $why = (string) $row['lastSyncError'];
+        if ($why === '') {
+            $why = 'no reason recorded';
+        }
+        $lines[] = 'Code ' . (string) $row['shortCode'] . ' (account ' . (int) $row['ownerUserID'] . ', QR id ' . (string) $row['redirectUUID'] . ', made ' . (string) $row['createdAt'] . ' UTC): ' . $why . '.';
+    }
+    $lines = dynamicQrMonitorTrim($lines);
+    $lines[] = 'Each counts against its member until it is settled, and none is printed. Check again, confirm or mark as not made on /admin/held-codes/.';
+
+    return ['ok' => true, 'title' => 'Codes held for an admin (' . $count . ')', 'lines' => $lines];
 }
 
 /**
@@ -602,7 +654,7 @@ function dynamicQrMonitorErasureSection(): ?array
         $why  = 'Go2My.Link has not taken the switch-off yet (last reason: ' . $reason . '); it is tried again every minute.';
         $held = dynamicQrHeldLinkNote($row);
         if ($held !== '') {
-            $why = 'ACTION NEEDED: ' . $held . ' Then switch the link off on Go2My.Link: its owner has deleted their account.';
+            $why = 'ACTION NEEDED: ' . $held . ' Then switch the link off on Go2My.Link (its owner has deleted their account) and mark the code as not made on /admin/held-codes/.';
         } elseif ((string) $row['syncState'] === 'pending') {
             $why = 'Still being set up: the tidy step settles it first, then it is switched off.';
         }

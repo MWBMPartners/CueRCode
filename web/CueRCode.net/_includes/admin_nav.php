@@ -18,7 +18,7 @@
  *
  * Recognised $adminActive values: 'overview', 'settings', 'plans' (every page
  * under /admin/plans/, task 7n Phase 2), 'pricing-preview', 'limits',
- * 'abuse' (#169), 'trust' (#185), 'upgrades', 'reauth'. Anything else leaves every link inactive.
+ * 'abuse' (#169), 'held' (#209), 'trust' (#185), 'upgrades', 'reauth'. Anything else leaves every link inactive.
  *
  * @package     CueRCode
  * @subpackage  Admin
@@ -61,6 +61,7 @@ $adminNavLinks = [
     'pricing-preview' => ['Pricing page preview', '/admin/pricing-preview/', 'fa-solid fa-eye'],
     'limits'   => ['People\'s own limits', '/admin/limits/',  'fa-solid fa-user-gear'],
     'abuse'    => ['Abuse reports',     '/admin/abuse/',    'fa-solid fa-flag'],
+    'held'     => ['Held dynamic codes', '/admin/held-codes/', 'fa-solid fa-circle-question'],
     'trust'    => ['Trusted members',   '/admin/trust/',    'fa-solid fa-handshake'],
     'upgrades' => ['Database upgrades', '/admin/upgrades/', 'fa-solid fa-database'],
     'reauth'   => ['Confirm password',  '/admin/reauth/',   'fa-solid fa-key'],

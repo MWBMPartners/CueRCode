@@ -161,7 +161,9 @@ $aeQueued = aeFunctionBody($aeRead('_functions/fn_link_checks.php'), 'linkCheckA
 assertTrue(strpos($aeQueued, 'dynamicQrOwnerMayActNow($ownerId)') !== false && strpos($aeQueued, 'dynamicQrOwnerMayActNow($ownerId)') < strpos($aeQueued, "SET `syncState` = 'pending'"), 'a waiting new code is made only after its owner is read again under the lock');
 assertContains('`ownerErasedAt` IS NULL', $aeQueued, '...and the claim refuses a code that records a deletion');
 $aeTidy = aeFunctionBody($aeApi, 'dynamicQrTidyPendingRows');
-assertContains("\$erasure === 'due'", $aeTidy, 'the tidy step settles a departed owner\'s due code at the neutral page');
+// 🧩 #209: where a settled code points is worked out by dynamicQrSettleTargetFor(), shared with "Confirm it exists".
+assertContains('dynamicQrSettleTargetFor($row)', $aeTidy, 'the tidy step asks where a settled code must point');
+assertContains("\$erasure === 'due'", aeFunctionBody($aeApi, 'dynamicQrSettleTargetFor'), 'the tidy step settles a departed owner\'s due code at the neutral page');
 assertContains('dynamicQrTidyMarkOff($redirectId)', $aeTidy, '...and marks it switched off');
 $aeLift = aeFunctionBody($aeRead('_functions/fn_dynamic_qr_takedown.php'), 'dynamicQrRestoreLocked');
 assertContains("\$ownerGone    = (dynamicQrErasureStateOf(\$redirectId) === 'due');", $aeLift, 'a lift reads the owner\'s deletion record under the lock');

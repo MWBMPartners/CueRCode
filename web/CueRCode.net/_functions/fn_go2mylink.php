@@ -1551,76 +1551,10 @@ function go2mylinkCreateLinkSafely(array $link, #[\SensitiveParameter] array $op
     }
 
     $shortCode = (string) $link['shortCode'];
-    $settings  = go2mylinkSettingsFromOptions($options);
-
-    // 🧩 What a found link means (review H1, L1): only a switched-on link
-    //    on the CONFIRMED short domain, going to our destination, counts.
-    $recovered = static function (array $found) use ($link, $shortCode, $settings, $options): array {
-        $foundLink = $found['data'];
-        $held      = ['httpStatus' => $found['httpStatus'], 'remoteExists' => true, 'data' => ['shortCode' => $shortCode, 'remoteDestination' => $foundLink['destinationUrl']]];
-
-        $reason = '';
-        if ($foundLink['shortCode'] !== $shortCode) {
-            // 🔒 Round-six review, Low 1 (#181): Go2My.Link compares codes
-            //    without regard to capitals, so its look-up of "Ab3dE9x" can
-            //    answer ANOTHER link, "ab3de9x", that CueRCode did not make.
-            //    Only an exact match may be treated as ours; nothing is
-            //    changed on any other link. (Go2My.Link issue #276 is asked to
-            //    also return the QR id, which would prove it outright.)
-            $reason = 'code_mismatch';
-        } elseif ($foundLink['qrUuid'] === '' || strcasecmp($foundLink['qrUuid'], (string) $link['redirectUUID']) !== 0) {
-            // 🆔 Third Codex review (lead triage): a code that is unique HERE
-            //    can still exist on Go2My.Link for another link (made outside
-            //    CueRCode, or for a row this database no longer has). Only
-            //    the QR id in the look-up proves the link is ours, and
-            //    Go2My.Link's look-up does not return it yet (issue #276).
-            //    Until it does, a found link is HELD for review: never
-            //    claimed, never changed (no PUT), never printed.
-            $reason = 'link_not_proven';
-        } elseif ($foundLink['isActive'] !== true) {
-            $reason = 'link_switched_off';
-        } elseif ($foundLink['shortUrl'] === '') {
-            // 🚧 Go2My.Link's look-up does not give the short address today
-            //    (Go2My.Link issue #276), so the domain cannot be confirmed.
-            $reason = 'domain_unconfirmed';
-        } elseif (!go2mylinkShortUrlIsOurs($foundLink['shortUrl'], $foundLink['shortCode'], (string) $settings['shortLinkBase'])) {
-            $reason = 'wrong_short_domain';
-        }
-        if ($reason !== '') {
-            $notUsed = go2mylinkFailure($reason, false, $held);
-            go2mylinkLogFailure($options, 'create', $notUsed);
-            return $notUsed;
-        }
-
-        // ✏️ Pointing somewhere else: send our destination again; only a
-        //    confirmed change counts.
-        $resent = false;
-        if ($foundLink['destinationUrl'] !== $link['destinationUrl']) {
-            $change = go2mylinkUpdateDestination($foundLink['shortCode'], (string) $link['destinationUrl'], $options);
-            if (!$change['ok'] || $change['data']['destinationUrl'] !== $link['destinationUrl']) {
-                if ($change['ok']) {
-                    $change = go2mylinkFailure('bad_reply', true, ['httpStatus' => $change['httpStatus']]);
-                }
-                $change['remoteExists'] = true;
-                return $change;
-            }
-            $resent = true;
-        }
-
-        return go2mylinkSuccess([
-            'shortCode'          => $foundLink['shortCode'],
-            'shortUrl'           => $foundLink['shortUrl'],
-            'codeKept'           => true,
-            'recovered'          => true,
-            'remoteDestination'  => $foundLink['destinationUrl'],
-            'destinationMatches' => true,
-            'destinationResent'  => $resent,
-        ], $found['httpStatus']);
-    };
 
     $lookup = go2mylinkLookupLink($shortCode, $options);
     if ($lookup['ok']) {
-        return $recovered($lookup);
+        return go2mylinkSettleFoundLink($lookup, $link, $options);
     }
 
     if ($lookup['reason'] !== 'not_found') {
@@ -1664,10 +1598,140 @@ function go2mylinkCreateLinkSafely(array $link, #[\SensitiveParameter] array $op
     // ⏳ The first try landed after our look-up: look once more.
     $again = go2mylinkLookupLink($shortCode, $options);
     if ($again['ok']) {
-        return $recovered($again);
+        return go2mylinkSettleFoundLink($again, $link, $options);
     }
 
     return $second;
+}
+
+/**
+ * 🧩 Why a link Go2My.Link's look-up found under our short code may NOT be
+ *    treated as CueRCode's working link, or '' when it may (review H1 and
+ *    L1; shared by the safe create, the tidy step and the held-codes screen,
+ *    #209). PURE. In this order:
+ *
+ *   code_mismatch      - its code differs from ours in capitals (Go2My.Link
+ *                        compares codes without regard to capitals, so it may
+ *                        be another link CueRCode did not make);
+ *   link_not_proven    - the look-up does not give the QR id it was made for,
+ *                        or gives another one (true of every look-up today,
+ *                        Go2My.Link issue #276). $provedBefore skips this one
+ *                        test only: the code is EXACTLY ours and an earlier
+ *                        answer already proved the link ours by its QR id
+ *                        (a held reason in CUERCODE_DYNAMIC_QR_PROVED_HELD_REASONS);
+ *   link_switched_off  - it is switched off on Go2My.Link;
+ *   domain_unconfirmed - the look-up does not give its short address;
+ *   wrong_short_domain - its short address is not this site's short-link
+ *                        address plus the code.
+ *
+ * @param array<string, mixed> $foundLink     go2mylinkLookupLink()'s data
+ * @param string               $shortCode     The code CueRCode stored
+ * @param string               $redirectUuid  The QR id CueRCode sent (tblQRRedirects.redirectUUID)
+ * @param string               $shortLinkBase dynamic_redirect_base_url
+ * @param bool                 $provedBefore  True when an earlier answer proved it ours by its QR id
+ * @return string
+ */
+function go2mylinkFoundLinkProblem(array $foundLink, string $shortCode, string $redirectUuid, string $shortLinkBase, bool $provedBefore = false): string
+{
+    if (!isset($foundLink['shortCode']) || $foundLink['shortCode'] !== $shortCode) {
+        // 🔒 Round-six review, Low 1 (#181): only an exact match may be
+        //    treated as ours; nothing is changed on any other link.
+        return 'code_mismatch';
+    }
+
+    // 🆔 Third Codex review (lead triage): a code that is unique HERE can
+    //    still exist on Go2My.Link for another link (made outside CueRCode,
+    //    or for a row this database no longer has). Only the QR id proves
+    //    the link is ours. Until it is proved, a found link is HELD for
+    //    review: never claimed, never changed (no PUT), never printed.
+    $qrUuid = '';
+    if (isset($foundLink['qrUuid']) && is_string($foundLink['qrUuid'])) {
+        $qrUuid = $foundLink['qrUuid'];
+    }
+    $provedNow = ($qrUuid !== '' && $redirectUuid !== '' && strcasecmp($qrUuid, $redirectUuid) === 0);
+    if (!$provedNow && !$provedBefore) {
+        return 'link_not_proven';
+    }
+    if ($qrUuid !== '' && !$provedNow) {
+        // 🆔 The look-up names ANOTHER QR id: never ours, whatever was
+        //    believed before.
+        return 'link_not_proven';
+    }
+
+    if (!isset($foundLink['isActive']) || $foundLink['isActive'] !== true) {
+        return 'link_switched_off';
+    }
+
+    $shortUrl = '';
+    if (isset($foundLink['shortUrl']) && is_string($foundLink['shortUrl'])) {
+        $shortUrl = $foundLink['shortUrl'];
+    }
+    if ($shortUrl === '') {
+        // 🚧 Go2My.Link's look-up does not give the short address today
+        //    (Go2My.Link issue #276), so the domain cannot be confirmed.
+        return 'domain_unconfirmed';
+    }
+    if (!go2mylinkShortUrlIsOurs($shortUrl, $shortCode, $shortLinkBase)) {
+        return 'wrong_short_domain';
+    }
+
+    return '';
+}
+
+/**
+ * 🧩 Settle a link the look-up found under our short code (the safe
+ *    create's recovery, and an admin's "Confirm it exists", #209): a success
+ *    only when go2mylinkFoundLinkProblem() has nothing against it; then, if
+ *    it points somewhere other than $link['destinationUrl'], that address is
+ *    sent again (PUT: allowed only because the link is now proved ours) and
+ *    only a confirmed change counts. Otherwise a failure saying why, with
+ *    remoteExists = true (Go2My.Link holds a link under that code).
+ *
+ * @param array                $found   A successful go2mylinkLookupLink() result
+ * @param array<string, mixed> $link    redirectUUID, destinationUrl, shortCode
+ * @param array<string, mixed> $options 'settings', 'transport', ... and 'provedBefore' (bool, see go2mylinkFoundLinkProblem())
+ * @return array Result; data on success: shortCode, shortUrl, codeKept, recovered, remoteDestination, destinationMatches, destinationResent
+ */
+function go2mylinkSettleFoundLink(array $found, array $link, #[\SensitiveParameter] array $options): array
+{
+    $shortCode = (string) $link['shortCode'];
+    $settings  = go2mylinkSettingsFromOptions($options);
+    $foundLink = $found['data'];
+    $held      = ['httpStatus' => $found['httpStatus'], 'remoteExists' => true, 'data' => ['shortCode' => $shortCode, 'remoteDestination' => $foundLink['destinationUrl']]];
+
+    $provedBefore = (isset($options['provedBefore']) && $options['provedBefore'] === true);
+    $reason = go2mylinkFoundLinkProblem($foundLink, $shortCode, (string) $link['redirectUUID'], (string) $settings['shortLinkBase'], $provedBefore);
+    if ($reason !== '') {
+        $notUsed = go2mylinkFailure($reason, false, $held);
+        go2mylinkLogFailure($options, 'create', $notUsed);
+        return $notUsed;
+    }
+
+    // ✏️ Pointing somewhere else: send our destination again; only a
+    //    confirmed change counts.
+    $destination = go2mylinkEncodeDestination((string) $link['destinationUrl']);
+    $resent = false;
+    if ($foundLink['destinationUrl'] !== $destination) {
+        $change = go2mylinkUpdateDestination($foundLink['shortCode'], $destination, $options);
+        if (!$change['ok'] || $change['data']['destinationUrl'] !== $destination) {
+            if ($change['ok']) {
+                $change = go2mylinkFailure('bad_reply', true, ['httpStatus' => $change['httpStatus']]);
+            }
+            $change['remoteExists'] = true;
+            return $change;
+        }
+        $resent = true;
+    }
+
+    return go2mylinkSuccess([
+        'shortCode'          => $foundLink['shortCode'],
+        'shortUrl'           => $foundLink['shortUrl'],
+        'codeKept'           => true,
+        'recovered'          => true,
+        'remoteDestination'  => $foundLink['destinationUrl'],
+        'destinationMatches' => true,
+        'destinationResent'  => $resent,
+    ], $found['httpStatus']);
 }
 
 /**

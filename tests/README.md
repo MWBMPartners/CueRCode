@@ -66,6 +66,10 @@ for MariaDB `-e MARIADB_ALLOW_EMPTY_ROOT_PASSWORD=1 mariadb:10.6`), run the
 command above, then `docker stop cuercode-it-ci`. The sections below describe
 each script and how to run one on its own.
 
+## Whole-feature review fixes to dynamic QR (#209)
+
+`tests/test_held_codes.php` (no database) proves when a link found by Go2My.Link's look-up may be treated as CueRCode's (exact code, QR id now or proved before, switched on, the printed short address), that a lost create settles by itself once the look-up gives `short_url` and `qr_code_external_uuid` (Go2My.Link #276), the plain words, and the held-codes screen's shape (Global Admin only, fresh password, form token, "Confirm" offered only after a proving look-up). `tests/integration/dynamic_qr_review_fixes_real_mysql.php` (a throwaway database, a stand-in Go2My.Link in-process) proves on a real database: a held code is listed, counted and named in the daily email; "Check again now" only looks; "Confirm" is refused until a look-up proves the link and then works; "Mark as not made" frees the member's place, sends nothing to a link not proved CueRCode's and points a proved one at the neutral page first; the member is emailed; settled codes leave the daily email; and the real `/admin/held-codes/` page in a child process. Every check failed on 5ea7711.
+
 ## Picture formats capped at 3,000 pixels (#207, decision 0070)
 
 `tests/test_picture_size_cap.php` (no database) proves the Global Admin setting (default 3000, 500 to 4000), that PNG, JPEG, GIF and WebP above the cap are drawn at it with the plain note while SVG and PDF are not capped, that `generateQRCode()` draws a 4,000-pixel PNG request no wider than 3,000 with the note in its answer, the bulk manifest's note line (in a separate PHP), that a code is never drawn wider than asked (real module count; the estimate drew up to 3,485 for 3,000), and the page, script and API description. Section F of `tests/integration/logo_uploads_real_mysql.php` does it over real HTTP with 128 MB. The memory at 128 MB with GD built in was measured in Docker (see the #207 entry in `CHANGELOG.md`).

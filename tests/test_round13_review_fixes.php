@@ -362,7 +362,9 @@ foreach ([['pattern' => 'dot', 'size' => 150, 'logo' => 'upload', 'logo_data' =>
 // L6. The tidy step never switches a code off after a failed account read
 // ==============================================================================
 $r13TidyBody = substr($r13Redirects, (int) strpos($r13Redirects, 'function dynamicQrTidyPendingRows('), 9000);
-assertTrue(str_contains($r13TidyBody, "if (!\$account['readable']) {") && str_contains($r13TidyBody, "dynamicQrNoteSyncError(\$redirectId, 'account_unreadable');") && !str_contains($r13TidyBody, '!dynamicQrOwnerMayActNow($ownerId)'), 'L6: an account that could not be read leaves the code waiting (noted "account_unreadable"), never settled switched off (the real-database script proves it with an account that cannot read tblUsers)');
+// 🧩 #209: the account is read in dynamicQrSettleTargetFor(), whose "wait" word the tidy step notes.
+$r13TargetBody = substr($r13Redirects, (int) strpos($r13Redirects, 'function dynamicQrSettleTargetFor('), 3000);
+assertTrue(str_contains($r13TargetBody, "if (!\$account['readable']) {") && str_contains($r13TargetBody, "\$answer['wait'] = 'account_unreadable';") && str_contains($r13TidyBody, "dynamicQrNoteSyncError(\$redirectId, \$target['wait']);") && !str_contains($r13TidyBody . $r13TargetBody, '!dynamicQrOwnerMayActNow($ownerId)'), 'L6: an account that could not be read leaves the code waiting (noted "account_unreadable"), never settled switched off (the real-database script proves it with an account that cannot read tblUsers)');
 
 // ==============================================================================
 // I3, I4

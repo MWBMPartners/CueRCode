@@ -2935,44 +2935,15 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
             continue;
         }
 
-        // 🚫 #183 Low 4: a code suspended while still pending is settled
-        //    pointing at the neutral page, never at its destination (the
-        //    takedown step then confirms it). No usable page: wait.
-        //    Round-eleven review, Medium 1 (#190): the same for a code whose
-        //    owner has since deleted their account and whose time is up
-        //    (decision 0050; the deletion step then finishes it), or whose
-        //    owner may no longer make codes (account suspended, or its email
-        //    no longer confirmed): it is settled switched off, pointing at
-        //    the neutral page, and never goes live after the fact. A code
-        //    the departed member chose to keep working is settled as usual.
-        $settleTo = (string) $row['destinationURL'];
-        $offAfter = false;
-        $ownerId  = dynamicQrOwnerOf($row);
-        $erasure  = dynamicQrErasureStateOf($redirectId);
-        // 👤 #195 L6: an account that could not be READ is not an account
-        //    that may not act: the code waits for a later run, rather than
-        //    being settled switched off "by its owner" after a failed read.
-        $ownerMayAct = true;
-        if ($erasure === 'none' && $ownerId !== null) {
-            $account = dynamicQrReadAccount($ownerId);
-            if (!$account['readable']) {
-                dynamicQrNoteSyncError($redirectId, 'account_unreadable');
-                $summary['waiting']++;
-                continue;
-            }
-            $ownerMayAct = dynamicQrAccountMayChangeCodes($account['row']);
+        // 🎯 Where Go2My.Link must point once settled (dynamicQrSettleTargetFor()).
+        $target = dynamicQrSettleTargetFor($row);
+        if ($target['wait'] !== '') {
+            dynamicQrNoteSyncError($redirectId, $target['wait']);
+            $summary['waiting']++;
+            continue;
         }
-        if (!dynamicQrRowIsSuspended($row) && ($erasure === 'due' || !$ownerMayAct)) {
-            $offAfter = true;
-        }
-        if (dynamicQrRowIsSuspended($row) || $offAfter) {
-            $settleTo = dynamicQrUnavailablePageUrl((string) getConfig('site_url', ''), $shortCode);
-            if ($settleTo === '') {
-                dynamicQrNoteSyncError($redirectId, 'no_site_url');
-                $summary['waiting']++;
-                continue;
-            }
-        }
+        $settleTo = $target['target'];
+        $offAfter = $target['offAfter'];
 
         $result = go2mylinkCreateLinkSafely([
             'redirectID'     => $redirectId,
@@ -3008,6 +2979,56 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
     }
 
     return $summary;
+}
+
+/**
+ * 🎯 Where Go2My.Link must point a code that is being settled (the tidy
+ *    step, and an admin's "Confirm it exists" on /admin/held-codes/, #209):
+ *
+ *   - #183 Low 4: a SUSPENDED code points at the neutral page, never at its
+ *     destination (the takedown step then confirms it);
+ *   - round-eleven review, Medium 1 (#190): so does a code whose owner has
+ *     deleted their account and whose time is up (decision 0050), or whose
+ *     owner may no longer make codes (account suspended, or its email no
+ *     longer confirmed) - it is settled switched off (offAfter) and never
+ *     goes live after the fact; a code the departed member chose to keep
+ *     working is settled as usual;
+ *   - #195 L6: an account that could not be READ is not an account that may
+ *     not act: the code waits (wait = account_unreadable);
+ *   - no usable neutral page (site_url not https): wait = no_site_url;
+ *   - otherwise its own destination.
+ *
+ * @param array<string, mixed> $row A tblQRRedirects row (CUERCODE_DYNAMIC_ROW_COLUMNS)
+ * @return array{target: string, offAfter: bool, wait: string}
+ */
+function dynamicQrSettleTargetFor(array $row): array
+{
+    $redirectId = (int) $row['redirectID'];
+    $shortCode  = (string) $row['shortCode'];
+    $answer     = ['target' => (string) $row['destinationURL'], 'offAfter' => false, 'wait' => ''];
+
+    $ownerId = dynamicQrOwnerOf($row);
+    $erasure = dynamicQrErasureStateOf($redirectId);
+    $ownerMayAct = true;
+    if ($erasure === 'none' && $ownerId !== null) {
+        $account = dynamicQrReadAccount($ownerId);
+        if (!$account['readable']) {
+            $answer['wait'] = 'account_unreadable';
+            return $answer;
+        }
+        $ownerMayAct = dynamicQrAccountMayChangeCodes($account['row']);
+    }
+    if (!dynamicQrRowIsSuspended($row) && ($erasure === 'due' || !$ownerMayAct)) {
+        $answer['offAfter'] = true;
+    }
+    if (dynamicQrRowIsSuspended($row) || $answer['offAfter']) {
+        $answer['target'] = dynamicQrUnavailablePageUrl((string) getConfig('site_url', ''), $shortCode);
+        if ($answer['target'] === '') {
+            $answer['wait'] = 'no_site_url';
+        }
+    }
+
+    return $answer;
 }
 
 /**
