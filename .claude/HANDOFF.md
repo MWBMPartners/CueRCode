@@ -16,14 +16,14 @@ Owner (2026-11-27): work autonomously until the **first version** can be launche
 - **Not verified anywhere:** real browser pass; DreamHost; real Microsoft mail; real human-check providers; HTTPS/HSTS; MySQL 8.4 for the newest scenarios.
 
 ### In flight (watched, this session) — 2026-11-30 afternoon
-**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064) is at `1b85870` with **all 15 GitHub checks passing**. Do not mark it ready or merge it; the owner does.
-1. **Opus check in flight** (round nineteen) of `1b85870..c557d0d` (#206, #205) on an exported copy.
-2. **Opus builder in flight** in this folder: round-eighteen Lows 2 and 3 (#203). Do not edit its files while it runs.
+**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): `c557d0d` sent, checks running (monitor armed). Do not mark it ready or merge it; the owner does.
+1. **Opus whole-feature review in flight** (WP4j, #172) on an exported copy of `17244db`; it also checks `ef37be1`, `9ff8755`.
+2. **Opus builder in flight** in this folder: round-nineteen findings (#208) and decision 0070 (#207). Do not edit its files while it runs.
 
 ### Next (order)
-1. Send checked work → Opus builder: round-nineteen findings and decision 0070 (cap PNG-type pictures at 3,000, #207) → check → send.
-2. WP4j whole-feature review (#172) → Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → tell the owner #202 is ready for their merge.
-- The disk filled completely on 2026-11-30 at 12:22 and Docker stopped; it is running again. Check `df` before heavy runs. Stopped containers not restarted by us: `g2ml-local-web`, `g2ml-local-mysql`, `g2ml-m337-db`; three empty reviewer containers `r18rv-*` remain.
+1. Send checked commits → build the whole-feature review's findings → check → send.
+2. Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → tell the owner #202 is ready for their merge.
+- The disk filled completely on 2026-11-30 at 12:22; about 138 GB free by 14:13. Stopped containers not restarted by us: `g2ml-local-web`, `g2ml-local-mysql`, `g2ml-m337-db`; three empty reviewer containers `r18rv-*` remain.
 - Move finished review reports in `.claude/plans/` to `history/` with an outcome line.
 - Each server copy's cron lines must declare `CUERCODE_SITE_COPY` (docs/INSTALL.md).
 - Owner to add to Go2My.Link key scopes: `account:read`. Alpha database must never be a copy of live. Go2My.Link must return the short address and QR id from its look-up (its issue 276).
