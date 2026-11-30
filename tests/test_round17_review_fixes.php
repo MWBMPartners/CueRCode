@@ -37,6 +37,11 @@
  *       &amp;quot;); a QR library message ("code length overflow ...") is
  *       never shown, a plain reason is.
  *
+ *   L3  A one-line note about a setting sits directly above that setting:
+ *       no one-line doc-comment note is followed straight away by another
+ *       note (the one about the widest drawn logo had been pushed away from it
+ *       by a new block). Checked in every site code file.
+ *
  *   NO DATABASE IS OPENED.
  *
  * @package     CueRCode
@@ -313,3 +318,28 @@ assertContains("if (!\$csrfValid) {\n        // 🛡️ #206 L2", $r17Page, 'L2:
 assertContains("'The QR code maker is not available just now. Please try again later.'", $r17Page, 'L2: a missing generator gets a message');
 assertContains("\$generatedResult['error'] = \$noScriptVisitorError;", $r17Page, 'L2: a failed code shows the visitor\'s words, not the library\'s');
 assertContains("echo htmlspecialchars(\$generatedResult['error'], ENT_QUOTES, 'UTF-8');", $r17Page, 'L2: ...escaped once, where it is shown');
+
+// ==============================================================================
+// L3. A note sits above what it describes
+// ==============================================================================
+$r17Orphans = [];
+$r17CodeFiles = array_merge(
+    (array) glob(CUERCODE_SITE_ROOT . '_functions' . DIRECTORY_SEPARATOR . '*.php'),
+    (array) glob(CUERCODE_SITE_ROOT . '_includes' . DIRECTORY_SEPARATOR . '*.php')
+);
+foreach ($r17CodeFiles as $r17CodeFile) {
+    $r17Lines = file((string) $r17CodeFile, FILE_IGNORE_NEW_LINES);
+    if (!is_array($r17Lines)) {
+        continue;
+    }
+    for ($r17Line = 0; $r17Line < count($r17Lines) - 1; $r17Line++) {
+        // 📌 A whole one-line note ("/** ... */") with another note straight after it.
+        if (preg_match('/^\s*\/\*\*.*\*\/\s*$/', $r17Lines[$r17Line]) === 1 && preg_match('/^\s*\/\*\*/', $r17Lines[$r17Line + 1]) === 1) {
+            $r17Orphans[] = basename((string) $r17CodeFile) . ' line ' . ($r17Line + 1);
+        }
+    }
+}
+assertTrue(count($r17CodeFiles) > 40, 'L3 sanity: the site code files were found (' . count($r17CodeFiles) . ')');
+assertEquals([], $r17Orphans, 'L3: no one-line note is cut off from what it describes by another note');
+$r17Options = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_qr_options.php');
+assertContains("/** @var int The widest a centre logo is drawn, in per cent of the code's width (#194, measured). */\nif (!defined('CUERCODE_QR_LOGO_MAX_DRAWN_PCT')) {", $r17Options, 'L3: the widest-logo note sits directly above its setting');

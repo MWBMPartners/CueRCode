@@ -489,7 +489,6 @@ function buildQROptions(array $customization): QROptions
 // 🖼️ qrLogoDrawnSize() - the logo size actually drawn (#194)
 // ==============================================================================
 
-/** @var int The widest a centre logo is drawn, in per cent of the code's width (#194, measured). */
 /**
  * @var int The widest canvas (in pixels) the QR library may use to draw
  *          round or dotted modules more smoothly (#197 M1). A canvas this
@@ -522,6 +521,7 @@ function qrCircleUpscaleFits(int $scale, int $totalModules): bool
     return $upscaledSide <= CUERCODE_QR_UPSCALE_MAX_SIDE;
 }
 
+/** @var int The widest a centre logo is drawn, in per cent of the code's width (#194, measured). */
 if (!defined('CUERCODE_QR_LOGO_MAX_DRAWN_PCT')) {
     define('CUERCODE_QR_LOGO_MAX_DRAWN_PCT', 35);
 }
