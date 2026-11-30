@@ -14,6 +14,8 @@
  *       minutes (then gently), CueRCode keeps under a daily number with a
  *       share kept for takedowns, and the Global Admins are emailed about
  *       a long hold-up.
+ *   L2  An animated WebP logo is drawn from its first frame (it was refused
+ *       as damaged although the documents say "first frame").
  *
  * The database parts are proved by section F of
  * tests/integration/dynamic_qr_review_fixes_real_mysql.php.
@@ -27,6 +29,9 @@
 
 requireFn('fn_dynamic_qr_monitor.php');
 requireFn('fn_dynamic_qr_member.php');
+requireLibraryAutoloader();
+requireFn('fn_api_generate.php');
+loadQRGenerationFunctions();
 
 $r21Getter = static function (array $r21Values): callable {
     return static function (string $r21Key, mixed $r21Default) use ($r21Values): mixed {
@@ -91,3 +96,60 @@ assertTrue($r21At('dynamicQrGo2MyLinkPauseAlert()') !== PHP_INT_MAX, 'M1: the ev
 foreach (['CUERCODE_SETTING_GO2MYLINK_PER_DAY', 'CUERCODE_SETTING_GO2MYLINK_PRIORITY_PER_DAY', 'CUERCODE_SETTING_GO2MYLINK_TAKEDOWN_MAX_WAIT', 'CUERCODE_SETTING_GO2MYLINK_PAUSE_ALERT'] as $r21Key) {
     assertContains("'key' => " . $r21Key . ',', $r21Settings, 'M1: a Global Admin can set ' . $r21Key);
 }
+
+// ==============================================================================
+// ✅ L2: an animated WebP logo, drawn from its first frame
+// ==============================================================================
+// 🎞️ Three-frame and two-frame animations (red, then green, then blue), 24 x
+//    24, made with Pillow 13: lossless with a see-through strip outside the
+//    first frame, lossy with a see-through square INSIDE it (an ALPH chunk),
+//    and lossy without see-through parts.
+$r21Webps = [
+    'lossless, see-through outside the frame' => 'UklGRroAAABXRUJQVlA4WAoAAAACAAAAFwAAFwAAQU5JTQYAAAAAAAAAAABBTk1GKgAAAAAAAAMAABcAABEAAGQAAAJWUDhMEQAAAC8XQAQAB1CPItej/4GI6H8AAEFOTUYqAAAAAAAAAwAAFwAAEQAAZAAAAFZQOEwRAAAALxdABAAHUNB6lKf/gYjofwAAQU5NRioAAAAAAAADAAAXAAARAABkAAAAVlA4TBEAAAAvF0AEAAdQnnoUuf+BiOh/AAA=',
+    'lossy, see-through inside the frame'     => 'UklGRnwBAABXRUJQVlA4WAoAAAASAAAAFwAAFwAAQU5JTQYAAAAAAAAAAABBTk1GrAAAAAAAAAAAABcAABcAAGQAAAJBTFBIHAAAAAEPMP8REYJM2kZC/Xsd5JyFiP4HALQPAAAAAABWUDggcAAAAPADAJ0BKhgAGAA+bTKVR6QioiEoCACADYlmAMkCgCGqvYtFrSDHagAA/vA4Q/NIeUIjaf1Lty8xowxw15xj/9Dy/kS7lH/yu9w7kz/10Dahj/n/44UJL/1zsAX7pKPZZbJ/wuk8/b80L3+ch/jPYABBTk1GnAAAAAAAAAAAABcAABcAAGQAAABBTFBIHAAAAAEPMP8REYJM2kZC/Xsd5JyFiP4HALQPAAAAAABWUDggYAAAADQDAJ0BKhgAGAA+bTKVR4KAgAAA2JZADFBoAfh8LWkGO1AA/ubO33cFqD1L9gB8fVoIB7HOf5//kVvdF/Eo5qcJ+1gAOKZrlcvl/W5dOghRr6lCk/cV3/RFzCqapgAAAA==',
+    'lossy, no see-through parts'             => 'UklGRjoBAABXRUJQVlA4WAoAAAACAAAAFwAAFwAAQU5JTQYAAAAAAAAAAABBTk1GWgAAAAAAAAAAABcAABcAAGQAAAJWUDggQgAAAHADAJ0BKhgAGAA+bTSWR6QjIiEoCACADYllAMkCgALIl1DFAAD+8DhD/W0maFMh//aWf/Us/+pZ/jy/2m/P5+AAAEFOTUZQAAAAAAAAAAAAFwAAFwAAZAAAAFZQOCA4AAAA1AIAnQEqGAAYAD5tNJZHgoCAAADYllAHYABMUOHaMAD+5s7f/jebzWzj//+dg/7P/gfZL+48AABBTk1GVAAAAAAAAAAAABcAABcAAGQAAABWUDggPAAAANQCAJ0BKhgAGAA+bTSWR4KAgAAA2JZQB2AATFDh2jAA/vHcj//64D/5wH/zgP5lv/8bzea1rf+W8gAAAA==',
+];
+$r21GdWebp = (function_exists('gd_info') && isset(gd_info()['WebP Support']) && gd_info()['WebP Support'] === true);
+if (!$r21GdWebp) {
+    // 🐘 GD without WebP (the php:8.4 Docker image): no WebP can be drawn there at all.
+    assertTrue(qrLogoWebpFirstFrame((string) base64_decode($r21Webps['lossy, no see-through parts'])) === null, 'L2: this PHP\'s GD cannot open WebP, so no frame is read (the WebP checks need GD with WebP)');
+} else {
+    foreach ($r21Webps as $r21What => $r21Base64) {
+        $r21Bytes = (string) base64_decode($r21Base64);
+        assertFalse(@imagecreatefromstring($r21Bytes) instanceof \GdImage, 'L2 (' . $r21What . '): GD alone cannot open the animation');
+        $r21Frame = qrLogoWebpFirstFrame($r21Bytes);
+        $r21Image = null;
+        if ($r21Frame !== null) {
+            $r21Image = @imagecreatefromstring($r21Frame);
+        }
+        assertTrue($r21Image instanceof \GdImage && imagesx($r21Image) === 24 && imagesy($r21Image) === 24, 'L2 (' . $r21What . '): its first frame is a 24 x 24 still picture');
+        if ($r21Image instanceof \GdImage) {
+            $r21Middle = imagecolorsforindex($r21Image, imagecolorat($r21Image, 18, 18));
+            assertTrue($r21Middle['red'] > 150 && $r21Middle['green'] < 80 && $r21Middle['alpha'] === 0, 'L2 (' . $r21What . '): ...the FIRST frame (red), not a later one (' . json_encode($r21Middle) . ')');
+        }
+        assertTrue(qrLogoOpensAsPicture($r21Bytes), 'L2 (' . $r21What . '): it counts as a picture that opens');
+        assertEquals(null, qrUploadedLogoRefusal(['logo' => 'data:image/webp;base64,' . $r21Base64, 'logo_data' => 'data:image/webp;base64,' . $r21Base64]), 'L2 (' . $r21What . '): it is no longer refused as damaged (LOGO_NOT_USABLE)');
+    }
+    $r21Hole = imagecreatefromstring((string) qrLogoWebpFirstFrame((string) base64_decode($r21Webps['lossy, see-through inside the frame'])));
+    assertEquals(127, imagecolorsforindex($r21Hole, imagecolorat($r21Hole, 6, 6))['alpha'], 'L2: see-through parts inside the frame stay see-through');
+    $r21Strip = imagecreatefromstring((string) qrLogoWebpFirstFrame((string) base64_decode($r21Webps['lossless, see-through outside the frame'])));
+    assertEquals(127, imagecolorsforindex($r21Strip, imagecolorat($r21Strip, 12, 2))['alpha'], 'L2: the canvas outside the first frame is see-through, and the frame sits where it belongs');
+
+    // 🖨️ The whole way through: a PNG code with the animated logo has it in the middle.
+    $r21Logo = 'data:image/webp;base64,' . $r21Webps['lossy, no see-through parts'];
+    $r21Asked = buildCustomizationFromRequest(['format' => 'png', 'size' => 300, 'logo' => 'upload', 'logo_data' => $r21Logo]);
+    $r21Asked['save_file'] = false;
+    $r21Code = generateQRCode('url', ['url' => 'https://cuercode.net/l2'], $r21Asked);
+    $r21Drawn = null;
+    if ($r21Code['success'] === true) {
+        $r21Drawn = @imagecreatefromstring((string) base64_decode(substr((string) $r21Code['data'], (int) strpos((string) $r21Code['data'], ',') + 1)));
+    }
+    $r21Centre = ['red' => 0, 'green' => 0, 'blue' => 0];
+    if ($r21Drawn instanceof \GdImage) {
+        $r21Centre = imagecolorsforindex($r21Drawn, imagecolorat($r21Drawn, intdiv(imagesx($r21Drawn), 2), intdiv(imagesy($r21Drawn), 2)));
+    }
+    assertTrue($r21Centre['red'] > 150 && $r21Centre['green'] < 80 && $r21Centre['blue'] < 80, 'L2: a PNG code made with an animated WebP logo shows its first frame in the middle (not an empty square): ' . json_encode($r21Centre));
+}
+$r21Cut = substr((string) base64_decode($r21Webps['lossy, no see-through parts']), 0, 120);
+assertEquals(null, qrLogoWebpFirstFrame($r21Cut), 'L2: a cut-off animation gives no frame (its lengths are checked against the file)');
+assertEquals(null, qrLogoWebpFirstFrame('RIFF' . pack('V', 22) . 'WEBPVP8X' . pack('V', 10) . chr(0x02) . str_repeat("\x00", 9) . 'ANMF' . pack('V', 999999)), 'L2: a frame that claims more bytes than the file has gives no frame');

@@ -557,6 +557,124 @@ function qrLogoOpensAsPicture(string $bytes): bool
 }
 
 /**
+ * 🎞️ An animated WebP's FIRST FRAME as a still PNG, at the picture's full
+ *    size (#212 L2). GD cannot open an animated WebP at all, so a logo the
+ *    documents promise is "drawn from its first frame" was refused as
+ *    damaged. Any other picture gives null (it is used as it is).
+ *
+ *    How: the WebP file is a list of "chunks" (Google's WebP container
+ *    format). The first animation frame (ANMF) holds an ordinary still
+ *    picture (VP8 or VP8L, with an ALPH chunk for see-through parts), which
+ *    is copied into a still WebP of its own, opened with GD, and placed
+ *    where the frame sits on the animation's canvas (the rest stays
+ *    see-through). Every length is checked against the file, so a damaged
+ *    or crafted file gives null, never a read past the end.
+ *
+ * @param string $bytes A picture file's bytes
+ * @return string|null PNG bytes, or null when not an animated WebP (or its frame cannot be read)
+ * @see https://developers.google.com/speed/webp/docs/riff_container
+ */
+function qrLogoWebpFirstFrame(string $bytes): ?string
+{
+    // 🔎 RIFF....WEBPVP8X, with the "animation" flag (bit 2 of byte 20).
+    if (strlen($bytes) < 30 || substr($bytes, 0, 4) !== 'RIFF' || substr($bytes, 8, 8) !== 'WEBPVP8X' || (ord($bytes[20]) & 0x02) === 0) {
+        return null;
+    }
+    $u24 = static function (string $data, int $at): int {
+        return ord($data[$at]) | (ord($data[$at + 1]) << 8) | (ord($data[$at + 2]) << 16);
+    };
+    $canvasWidth  = 1 + $u24($bytes, 24);
+    $canvasHeight = 1 + $u24($bytes, 27);
+    if ($canvasWidth > CUERCODE_LOGO_MAX_WIDTH || $canvasHeight > CUERCODE_LOGO_MAX_HEIGHT || !qrMemoryRoomFor($canvasWidth * $canvasHeight * 10 + 8388608)) {
+        return null;
+    }
+
+    // 🧱 The chunks: four letters, a 4-byte length, the data, padded to even.
+    $chunks = static function (string $data, int $from, int $to): array {
+        $found = [];
+        $at    = $from;
+        while ($at + 8 <= $to) {
+            $length = unpack('V', substr($data, $at + 4, 4))[1];
+            if ($length < 0 || $at + 8 + $length > $to) {
+                return [];
+            }
+            $found[] = ['name' => substr($data, $at, 4), 'at' => $at, 'length' => $length];
+            $at += 8 + $length + ($length % 2);
+        }
+        return $found;
+    };
+
+    $frame = null;
+    foreach ($chunks($bytes, 12, strlen($bytes)) as $chunk) {
+        if ($chunk['name'] === 'ANMF' && $chunk['length'] >= 24) {
+            $frame = $chunk;
+            break;
+        }
+    }
+    if ($frame === null) {
+        return null;
+    }
+
+    // 🎞️ The frame: where it sits, its size, then its own chunks.
+    $start  = $frame['at'] + 8;
+    $left   = 2 * $u24($bytes, $start);
+    $top    = 2 * $u24($bytes, $start + 3);
+    $width  = 1 + $u24($bytes, $start + 6);
+    $height = 1 + $u24($bytes, $start + 9);
+    $alpha  = '';
+    $image  = '';
+    $kind   = '';
+    foreach ($chunks($bytes, $start + 16, $start + $frame['length']) as $part) {
+        $whole = substr($bytes, $part['at'], 8 + $part['length'] + ($part['length'] % 2));
+        if ($part['name'] === 'ALPH' && $alpha === '') {
+            $alpha = $whole;
+        } elseif (($part['name'] === 'VP8 ' || $part['name'] === 'VP8L') && $image === '') {
+            $image = $whole;
+            $kind  = $part['name'];
+        }
+    }
+    if ($image === '' || $left + $width > $canvasWidth || $top + $height > $canvasHeight) {
+        return null;
+    }
+
+    // 🖼️ A still WebP of the frame: a lossy one with see-through parts needs
+    //    the extended header (VP8X, "has alpha") before its ALPH chunk.
+    $body = $image;
+    if ($kind === 'VP8 ' && $alpha !== '') {
+        $header = chr(0x10) . "\x00\x00\x00" . substr(pack('V', $width - 1), 0, 3) . substr(pack('V', $height - 1), 0, 3);
+        $body   = 'VP8X' . pack('V', 10) . $header . $alpha . $image;
+    }
+    $still = 'RIFF' . pack('V', 4 + strlen($body)) . 'WEBP' . $body;
+
+    try {
+        $opened = @imagecreatefromstring($still);
+    } catch (\Throwable $e) {
+        return null;
+    }
+    if (!($opened instanceof \GdImage) || imagesx($opened) !== $width || imagesy($opened) !== $height) {
+        return null;
+    }
+
+    // 🧩 On the full canvas, see-through around the frame.
+    $canvas = imagecreatetruecolor($canvasWidth, $canvasHeight);
+    imagealphablending($canvas, false);
+    imagefill($canvas, 0, 0, imagecolorallocatealpha($canvas, 0, 0, 0, 127));
+    imagecopy($canvas, $opened, $left, $top, 0, 0, $width, $height);
+    unset($opened);
+    imagesavealpha($canvas, true);
+    ob_start();
+    imagepng($canvas);
+    $png = (string) ob_get_clean();
+    unset($canvas);
+
+    if ($png === '') {
+        return null;
+    }
+
+    return $png;
+}
+
+/**
  * 🖼️ qrLogoOpensAsPicture()'s work, without the memory of earlier answers.
  *
  * @param string $bytes
@@ -564,6 +682,12 @@ function qrLogoOpensAsPicture(string $bytes): bool
  */
 function qrLogoOpensAsPictureNow(string $bytes): bool
 {
+    // 🎞️ #212 L2: an animated WebP is drawn from its first frame.
+    $firstFrame = qrLogoWebpFirstFrame($bytes);
+    if ($firstFrame !== null) {
+        $bytes = $firstFrame;
+    }
+
     $info = @getimagesizefromstring($bytes);
     if (!is_array($info) || (int) $info[0] <= 0 || (int) $info[1] <= 0) {
         return false;
@@ -1908,6 +2032,15 @@ function saveBase64LogoToTemp(string $dataUri, ?int $maxSide = null): ?string
         return null;
     }
 
+    // 🎞️ #212 L2: an animated WebP is drawn (and embedded in an SVG code)
+    //    from its first frame, as the documents say: GD cannot open the
+    //    animation itself. The frame is kept as a still PNG.
+    $firstFrame = qrLogoWebpFirstFrame($imageData);
+    if ($firstFrame !== null) {
+        $imageData = $firstFrame;
+        $extension = 'png';
+    }
+
     // 🛡️ F-024 (#52): screen SVG content for active/script vectors using the
     //    SAME shared screener the multipart $_FILES upload path uses
     //    (screenSvgLogoContent(), fn_validation.php). BEFORE this fix, the
@@ -2468,6 +2601,13 @@ function loadLogoImage(string $logoPath): ?\GdImage
         } elseif ($imageType === IMAGETYPE_WEBP) {
             // @see https://www.php.net/manual/en/function.imagecreatefromwebp.php
             $logoImage = @imagecreatefromwebp($logoPath);
+            // 🎞️ #212 L2: an animated WebP (GD cannot open it) is drawn from its first frame.
+            if (!($logoImage instanceof \GdImage)) {
+                $firstFrame = qrLogoWebpFirstFrame((string) @file_get_contents($logoPath));
+                if ($firstFrame !== null) {
+                    $logoImage = @imagecreatefromstring($firstFrame);
+                }
+            }
         } else {
             // 📌 Fallback: try imagecreatefromstring() for unknown types
             // @see https://www.php.net/manual/en/function.imagecreatefromstring.php
