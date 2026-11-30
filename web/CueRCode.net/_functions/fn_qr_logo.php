@@ -95,6 +95,142 @@ if (!defined('CUERCODE_LOGO_MAX_SIDE_MAX')) {
     define('CUERCODE_LOGO_MAX_SIDE_MAX', 4096);
 }
 
+// ==============================================================================
+// 📦 #208 M1: room in a request for the largest logo
+// ==============================================================================
+// WHY (plain English). The programming interface used to refuse any request
+// over 256 KB, but the logo limit is 2 MB, and the website sends its logo
+// through the same programming interface. A photo logo made smaller in the
+// browser (often 0.5 to 2 MB) was therefore refused with a technical message
+// on both the preview and the download (round-nineteen check, M1).
+//
+// Now the request limit for the few routes that carry ONE picture (making a
+// code, the preview, bulk generation, changing a saved code, a profile
+// picture) is WORKED OUT FROM the logo limit, so the two can never disagree
+// again: a request may be as large as the largest logo written out as text
+// (base64 is 4 characters for every 3 bytes), plus an eighth for characters
+// some JSON writers escape ("/" becomes "\/"), plus 64 KB for everything
+// else - about 3.1 MB for the 2 MB logo limit. Every other route keeps the
+// ordinary limit (256 KB, setting api_max_request_body_bytes).
+//
+// Memory, measured on PHP 8.4.27 with GD built in (where picture memory
+// counts towards the 128 MB limit), 2026-11-30: the request's text is let go
+// as soon as it is decoded (api/v1/index.php), so it adds nothing while the
+// code is drawn; a 2000 x 2000 logo of almost 2 MB adds about 18 MB to a
+// 3,000-pixel PNG with a frame (77 MB without a logo, 95 MB with it). A body
+// of that size made only of tiny JSON pieces (1.6 million zeros) would cost
+// 32 MB just to decode, so a body over the ordinary limit may hold at most
+// CUERCODE_API_LARGE_BODY_MAX_PARTS pieces (brackets and commas): decoding
+// the worst such body costs 6.3 MB, and a real request has a few dozen.
+if (!defined('CUERCODE_API_ORDINARY_BODY_BYTES')) {
+    // 📏 The ordinary request limit when no setting is saved (256 KB).
+    define('CUERCODE_API_ORDINARY_BODY_BYTES', 262144);
+}
+if (!defined('CUERCODE_API_BODY_OTHER_FIELDS_BYTES')) {
+    // 📏 Room for everything in a picture-carrying request except the picture.
+    define('CUERCODE_API_BODY_OTHER_FIELDS_BYTES', 65536);
+}
+if (!defined('CUERCODE_API_LARGE_BODY_MAX_PARTS')) {
+    // 🧱 Most brackets and commas in a body over the ordinary limit.
+    define('CUERCODE_API_LARGE_BODY_MAX_PARTS', 16384);
+}
+
+/**
+ * 📦 The largest request that can carry one logo of the largest allowed size
+ *    (CUERCODE_LOGO_MAX_DECODED_BYTES), in bytes (#208 M1). PURE.
+ *
+ * @return int About 3.1 MB for the 2 MB logo limit
+ */
+function apiPictureRequestBodyBytes(): int
+{
+    // 🔢 A data address writes 3 bytes as 4 characters (base64).
+    $base64Length = (int) (ceil(CUERCODE_LOGO_MAX_DECODED_BYTES / 3) * 4);
+
+    // ➕ An eighth more for escaped characters, and the rest of the request.
+    return $base64Length + intdiv($base64Length, 8) + CUERCODE_API_BODY_OTHER_FIELDS_BYTES;
+}
+
+/**
+ * 📏 The request limit for one route (#208 M1). PURE.
+ *
+ * @param int  $configured     The api_max_request_body_bytes setting (0 or less = the default)
+ * @param bool $carriesPicture The route takes an uploaded logo or profile picture
+ * @return int Bytes
+ */
+function apiRequestBodyLimit(int $configured, bool $carriesPicture): int
+{
+    $limit = $configured;
+    if ($limit <= 0) {
+        $limit = CUERCODE_API_ORDINARY_BODY_BYTES;
+    }
+
+    // 🖼️ A route that takes a picture always has room for the largest one.
+    if ($carriesPicture) {
+        $limit = max($limit, apiPictureRequestBodyBytes());
+    }
+
+    return $limit;
+}
+
+/**
+ * 🧱 Does a request body over the ordinary limit hold too many JSON pieces
+ *    (#208 M1)? Counts brackets and commas, which a logo's base64 text never
+ *    contains. A body within the ordinary limit is never refused here. PURE.
+ *
+ * @param string $rawBody        The request body as received
+ * @param int    $ordinaryLimit  apiRequestBodyLimit($configured, false)
+ * @return bool True when it must be refused
+ */
+function apiRequestBodyHasTooManyParts(string $rawBody, int $ordinaryLimit): bool
+{
+    if (strlen($rawBody) <= $ordinaryLimit) {
+        return false;
+    }
+
+    $parts = substr_count($rawBody, '{') + substr_count($rawBody, '[') + substr_count($rawBody, ',');
+
+    return $parts > CUERCODE_API_LARGE_BODY_MAX_PARTS;
+}
+
+/**
+ * 🗣️ A number of bytes in plain words ("256 KB", "3.1 MB", "2 MB"). PURE.
+ *
+ * @param int $bytes
+ * @return string
+ */
+function qrPlainBytes(int $bytes): string
+{
+    if ($bytes < 1048576) {
+        return (string) max(1, (int) round($bytes / 1024)) . ' KB';
+    }
+
+    // 📌 One decimal place, without a trailing ".0" ("2 MB", "3.1 MB").
+    $megabytes = round($bytes / 1048576, 1);
+    if ($megabytes === floor($megabytes)) {
+        return (string) (int) $megabytes . ' MB';
+    }
+
+    return number_format($megabytes, 1) . ' MB';
+}
+
+/**
+ * 🗣️ The plain refusal for a request that is too large (#208 M1). PURE.
+ *
+ * @param int  $limit          The route's limit in bytes
+ * @param bool $carriesPicture The route takes a picture
+ * @return string
+ */
+function apiRequestTooLargeMessage(int $limit, bool $carriesPicture): string
+{
+    if ($carriesPicture) {
+        return 'What you sent is too large: the most this accepts is ' . qrPlainBytes($limit)
+            . ', which is room for one logo or picture of up to ' . qrPlainBytes(CUERCODE_LOGO_MAX_DECODED_BYTES)
+            . '. Send a smaller picture (the website makes large pictures smaller for you), or one picture shared by every code.';
+    }
+
+    return 'What you sent is too large: the most this accepts is ' . qrPlainBytes($limit) . '.';
+}
+
 /**
  * 📏 The most pixels an uploaded picture logo may have on its longer side
  *    (decision 0068, setting logo_max_side_px). A missing, non-numeric or
@@ -138,6 +274,22 @@ function qrLogoTooLargeMessage(int $width, int $height, int $limit): string
 }
 
 /**
+ * 🗣️ The plain refusal for a logo file over the byte limit (#208 M1). PURE.
+ *
+ * @param int $bytes The file's size once decoded
+ * @return string
+ */
+function qrLogoTooManyBytesMessage(int $bytes): string
+{
+    // 📌 Rounded UP to two decimal places, so a file just over the limit
+    //    never reads as the same number as the limit ("2.05 MB", not "2 MB").
+    $megabytes = ceil($bytes / 1048576 * 100) / 100;
+
+    return 'The logo file is ' . number_format($megabytes, 2) . ' MB. The largest allowed is ' . qrPlainBytes(CUERCODE_LOGO_MAX_DECODED_BYTES)
+        . '. Make it smaller and try again (the website does this for you when JavaScript is on), or use an SVG logo.';
+}
+
+/**
  * 📏 Is an uploaded picture logo (a base64 data address in logo_data or
  *    logo) wider or taller than the limit? The plain refusal, or null
  *    (decision 0068). Reads only the picture's header, in memory. SVG logos,
@@ -161,9 +313,14 @@ function rejectOversizedBase64Logo(array $customization): ?string
         if (preg_match('/^data:image\/[a-zA-Z0-9+.-]+;base64,(.+)$/s', $candidate, $match) !== 1) {
             continue;
         }
-        // 📏 Only the header is needed; an over-size file is refused elsewhere.
-        if (strlen($match[1]) > (int) ceil(CUERCODE_LOGO_MAX_DECODED_BYTES * 4 / 3) + 4) {
-            continue;
+        // 📦 #208 M1: a picture over the byte limit is refused in plain words.
+        //    (Through the old 256 KB request limit it could never arrive; now a
+        //    request has room for slightly more than the limit, and such a
+        //    logo used to be left out of the code without a word.)
+        //    Checked on the text's length first, so nothing is decoded.
+        $decodedLength = intdiv(strlen($match[1]) * 3, 4) - substr_count(substr($match[1], -2), '=');
+        if ($decodedLength > CUERCODE_LOGO_MAX_DECODED_BYTES) {
+            return qrLogoTooManyBytesMessage($decodedLength);
         }
         $bytes = base64_decode($match[1], true);
         if ($bytes === false) {

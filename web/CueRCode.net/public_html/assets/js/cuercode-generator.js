@@ -1870,7 +1870,10 @@
                server's own explanation when there is one, else a generic line. */
             return response.json().then(function (data) {
                 var message = bulkErrorTextForStatus(response.status);
-                if (response.status !== 413 && response.status !== 429) {
+                /* 📦 #208 M1: a request too large in bytes (not too many rows)
+                   has the server's own plain explanation. */
+                var tooManyBytes = response.status === 413 && data && data.error_code === 'PAYLOAD_TOO_LARGE';
+                if ((response.status !== 413 || tooManyBytes) && response.status !== 429) {
                     message = getApiErrorText(data, message);
                 }
                 showBulkError(message);

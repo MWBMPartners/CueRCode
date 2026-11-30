@@ -195,6 +195,7 @@ Since Dreamhost shared hosting has no CLI/Composer access:
 
 - The browser shrinker (`assets/js/cuercode-logo-shrink.js`) must not use `blob:` addresses: the site policy's `img-src` allows only 'self', `data:` and https, and Chrome refused the pictures (found in headless Chrome). It uses `createImageBitmap()`, else a data address.
 - `logo_max_side_px` has no seeded row (like the link limits): `qrLogoMaxSide()` uses 2000 until a Global Admin saves a value. Profile pictures pass the older 4096 limit to `saveBase64LogoToTemp()` on purpose.
+- #208 M1: a route that takes a picture is marked `'carriesPicture' => true` in the API route table; its request limit is `apiRequestBodyLimit()` (fn_qr_logo.php), worked out from `CUERCODE_LOGO_MAX_DECODED_BYTES`. A new route that takes a logo or picture must be marked too, or its pictures are refused at 256 KB. Two numbers that must agree should be one number and a formula, never two settings.
 
 ### Zero-Deprecation DoD Bar (cycle 10)
 

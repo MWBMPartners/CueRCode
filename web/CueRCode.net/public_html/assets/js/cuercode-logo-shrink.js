@@ -25,9 +25,14 @@
  *
  * Honest about the edges:
  *   - The new picture is a PNG (see-through parts kept), or a JPEG when the
- *     logo was a JPEG (which has no see-through parts). If a shrunk PNG is
- *     still over the byte limit, a WebP copy (also see-through) is tried
- *     where the browser can make one; otherwise the visitor is told.
+ *     logo was a JPEG (which has no see-through parts). If it is still over
+ *     the byte limit (a large photo often is), smaller copies are tried
+ *     (#208 M1, smallestFitting()): WebP (also see-through) where the
+ *     browser can make one, a JPEG at lower quality, and a JPEG for a
+ *     picture with no see-through pixel at all; otherwise the visitor is told.
+ *   - The byte limit given here is the server's logo limit, and the server's
+ *     request limit is worked out from that same number (#208 M1), so a logo
+ *     this lets through always fits the request that carries it.
  *   - An animated GIF or WebP keeps only its first frame - as every QR code
  *     drawing does anyway - and the visitor is told so.
  *   - A picture this browser cannot open is sent as it is (the server checks
@@ -130,15 +135,15 @@
     }
 
     /**
-     * ✂️ Draw a picture at a new size and give it back as a data address.
+     * ✂️ Draw a picture at a new size on a canvas (once; it is then written
+     *    out in as many file types as needed, see encode()).
      *
      * @param {CanvasImageSource} image An image or bitmap
      * @param {number} width
      * @param {number} height
-     * @param {string} mime 'image/png', 'image/jpeg' or 'image/webp'
-     * @returns {?string} null when the browser could not make that type
+     * @returns {?Object} {canvas, context}, or null when the browser cannot draw
      */
-    function drawAt(image, width, height, mime) {
+    function drawAt(image, width, height) {
         var canvas = window.document.createElement('canvas');
         canvas.width = width;
         canvas.height = height;
@@ -151,17 +156,98 @@
         context.imageSmoothingEnabled = true;
         context.imageSmoothingQuality = 'high';
         context.drawImage(image, 0, 0, width, height);
+        return { canvas: canvas, context: context };
+    }
+
+    /**
+     * 💾 Write a drawn canvas out as one file type.
+     *
+     * @param {HTMLCanvasElement} canvas
+     * @param {string} mime 'image/png', 'image/jpeg' or 'image/webp'
+     * @param {number} quality 0 to 1 (ignored for PNG)
+     * @returns {?string} null when the browser could not make that type
+     */
+    function encode(canvas, mime, quality) {
         var dataUrl;
         if (mime === 'image/png') {
             dataUrl = canvas.toDataURL('image/png');
         } else {
-            dataUrl = canvas.toDataURL(mime, 0.92);
+            dataUrl = canvas.toDataURL(mime, quality);
         }
         /* 📌 A browser that cannot make the asked-for type gives a PNG back. */
         if (dataUrl.indexOf('data:' + mime + ';') !== 0) {
             return null;
         }
         return dataUrl;
+    }
+
+    /**
+     * 🔍 Does the drawn picture have any see-through pixel? (Only asked when
+     *    neither a PNG nor a WebP copy fits, before a JPEG copy is tried: a
+     *    JPEG cannot hold see-through parts.)
+     *
+     * @param {Object} drawn From drawAt()
+     * @returns {boolean} true when it has (or when it cannot be checked)
+     */
+    function hasSeeThroughPixels(drawn) {
+        var pixels;
+        try {
+            pixels = drawn.context.getImageData(0, 0, drawn.canvas.width, drawn.canvas.height).data;
+        } catch (error) {
+            return true;
+        }
+        for (var i = 3; i < pixels.length; i += 4) {
+            if (pixels[i] !== 255) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 📦 The first copy of a drawn picture that fits the byte limit (#208 M1).
+     *
+     * A large photo made 2000 pixels wide can still be several MB as a PNG,
+     * and the server takes at most maxBytes. The copies tried, in order:
+     *   - a JPEG logo: JPEG at quality 0.92, 0.85, 0.75 and 0.6;
+     *   - any other logo: PNG (exact), then WebP at 0.92, 0.8 and 0.6 where
+     *     the browser can make WebP (it keeps see-through parts), then - only
+     *     when the picture has no see-through pixel at all - JPEG as above.
+     *
+     * @param {Object} drawn From drawAt()
+     * @param {boolean} wasJpeg The chosen file was a JPEG
+     * @param {number} maxBytes
+     * @returns {{dataUrl: ?string, mime: string, tooLarge: boolean}}
+     *          dataUrl null and tooLarge false: the browser could not write it at all
+     */
+    function smallestFitting(drawn, wasJpeg, maxBytes) {
+        var jpegs = [['image/jpeg', 0.92], ['image/jpeg', 0.85], ['image/jpeg', 0.75], ['image/jpeg', 0.6]];
+        var tries;
+        if (wasJpeg) {
+            tries = jpegs;
+        } else {
+            tries = [['image/png', 1], ['image/webp', 0.92], ['image/webp', 0.8], ['image/webp', 0.6]];
+        }
+        var madeAny = false;
+        var opaqueChecked = false;
+        for (var i = 0; i < tries.length; i++) {
+            var dataUrl = encode(drawn.canvas, tries[i][0], tries[i][1]);
+            if (dataUrl !== null) {
+                madeAny = true;
+                if (decodedBytes(dataUrl) <= maxBytes) {
+                    return { dataUrl: dataUrl, mime: tries[i][0], tooLarge: false };
+                }
+            }
+            /* 🎨 Out of see-through-keeping copies: a JPEG is allowed only
+               when there is nothing see-through to lose. */
+            if (i === tries.length - 1 && !wasJpeg && !opaqueChecked) {
+                opaqueChecked = true;
+                if (!hasSeeThroughPixels(drawn)) {
+                    tries = tries.concat(jpegs);
+                }
+            }
+        }
+        return { dataUrl: null, mime: '', tooLarge: madeAny };
     }
 
     /**
@@ -237,29 +323,24 @@
             var newHeight = Math.max(1, Math.round(height * scale));
 
             /* 🎨 JPEG stays JPEG (it has no see-through parts); everything
-               else becomes a PNG, which keeps see-through parts. */
-            var mime = 'image/png';
-            if (file.type === 'image/jpeg') {
-                mime = 'image/jpeg';
-            }
-            var dataUrl = drawAt(image, newWidth, newHeight, mime);
-            if (dataUrl !== null && decodedBytes(dataUrl) > maxBytes && mime === 'image/png') {
-                /* 📦 Still too many bytes: a WebP copy also keeps see-through
-                   parts and is usually much smaller, where the browser can make one. */
-                var webp = drawAt(image, newWidth, newHeight, 'image/webp');
-                if (webp !== null) {
-                    dataUrl = webp;
-                    mime = 'image/webp';
-                }
+               else becomes a PNG, which keeps see-through parts, or a
+               smaller copy when that is over the byte limit (#208 M1,
+               smallestFitting()). */
+            var drawn = drawAt(image, newWidth, newHeight);
+            var fitting = { dataUrl: null, mime: '', tooLarge: false };
+            if (drawn !== null) {
+                fitting = smallestFitting(drawn, file.type === 'image/jpeg', maxBytes);
             }
             release();
+            var dataUrl = fitting.dataUrl;
+            var mime = fitting.mime;
 
-            if (dataUrl === null) {
+            if (dataUrl === null && !fitting.tooLarge) {
                 done({ ok: false, level: 'danger',
                     message: 'Your logo is ' + width + ' x ' + height + ' pixels and this browser could not make it smaller. Please use a picture at most ' + maxSide + ' pixels wide and high.' });
                 return;
             }
-            if (decodedBytes(dataUrl) > maxBytes) {
+            if (dataUrl === null) {
                 done({ ok: false, level: 'danger',
                     message: 'Your logo was made smaller (' + newWidth + ' x ' + newHeight + ' pixels) but is still larger than ' + Math.round(maxBytes / 1048576 * 10) / 10 + ' MB. Please choose a simpler or smaller picture.' });
                 return;

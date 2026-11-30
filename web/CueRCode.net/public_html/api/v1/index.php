@@ -119,6 +119,7 @@ $apiFunctionFiles = [
     'fn_api_keys.php',       // 🔑 Self-service API keys: /keys CRUD, scope taxonomy, ownership predicates (Epic E7 stage 1, #54)
     'fn_redirects.php',      // 🔗 Dynamic-redirect pure core: validateRedirectDestination(), redirectIsWritableBy() (Epic E1a Stage S0, #27/#71/#33; scans are answered by Go2My.Link, decision 0027 - there is no /r/ route here)
     'fn_api_redirects.php',  // 🔗 Dynamic codes (WP4c, #166): create (from /generate), GET/PATCH qrcodes/{uuid}/destination, the download gate
+    'fn_qr_logo.php',        // 📦 #208 M1: the request limits are worked out from the logo limit (apiRequestBodyLimit())
 ];
 
 foreach ($apiFunctionFiles as $apiFile) {
@@ -248,6 +249,9 @@ $routes = [
         'rateLimit' => true,
         'requiredFeature' => null,
         'requiredScope'   => 'generate',
+        // 🖼️ #208 M1: takes an uploaded logo or picture, so its request
+        //    limit has room for the largest one (apiRequestBodyLimit()).
+        'carriesPicture'  => true,
     ],
 
     // 📌 POST /api/v1/preview - Generate a preview QR code
@@ -259,6 +263,9 @@ $routes = [
         'rateLimit' => true,
         'requiredFeature' => null,
         'requiredScope'   => 'preview',
+        // 🖼️ #208 M1: takes an uploaded logo or picture, so its request
+        //    limit has room for the largest one (apiRequestBodyLimit()).
+        'carriesPicture'  => true,
     ],
 
     // ==========================================================================
@@ -317,6 +324,9 @@ $routes = [
         'rateLimit' => true,
         'requiredFeature' => null,
         'requiredScope'   => 'bulk',
+        // 🖼️ #208 M1: takes an uploaded logo or picture, so its request
+        //    limit has room for the largest one (apiRequestBodyLimit()).
+        'carriesPicture'  => true,
     ],
 
     // 📌 GET /api/v1/download/{uuid} - Download a generated QR code
@@ -496,7 +506,10 @@ $routes = [
             'GET'    => 'qrcodes:read',
             'PATCH'  => 'qrcodes:write',
             'DELETE' => 'qrcodes:write',
-        ],
+            // 🖼️ #208 M1: takes an uploaded logo or picture, so its request
+        //    limit has room for the largest one (apiRequestBodyLimit()).
+        'carriesPicture'  => true,
+    ],
     ],
 
     // ==========================================================================
@@ -563,6 +576,9 @@ $routes = [
         'rateLimit' => true,
         'requiredFeature' => null,
         'requiredScope'   => null,
+        // 🖼️ #208 M1: takes an uploaded logo or picture, so its request
+        //    limit has room for the largest one (apiRequestBodyLimit()).
+        'carriesPicture'  => true,
     ],
 
     // 📌 GET /api/v1/account/sessions - List ONLY the caller's own active sessions
@@ -1000,23 +1016,31 @@ if (!function_exists($handlerFunction)) {
 $requestBody = [];
 
 // 🔐 F-007: maximum accepted request body size (bytes). Bodies larger than
-// this are rejected with 413 BEFORE we read/decode them, so a hostile client
+// this are rejected with 413 BEFORE we decode them, so a hostile client
 // cannot exhaust memory by streaming a huge JSON document into json_decode().
 // Configurable via the 'api_max_request_body_bytes' setting; default 256 KiB.
+// 📦 #208 M1: a route that takes an uploaded logo or picture ('carriesPicture')
+//    always has room for the largest one, worked out from the logo limit
+//    (apiRequestBodyLimit(), fn_qr_logo.php) - the two used to disagree, so
+//    the website's own shrunk photo logos were refused.
+$configuredBodyBytes = 0;
 if (function_exists('getConfig')) {
-    $maxBodyBytes = (int) getConfig('api_max_request_body_bytes', 262144);
-} else {
-    $maxBodyBytes = 262144;
+    $configuredBodyBytes = (int) getConfig('api_max_request_body_bytes', CUERCODE_API_ORDINARY_BODY_BYTES);
 }
-// 📌 Guard against a misconfigured non-positive limit (fall back to default).
-if ($maxBodyBytes <= 0) {
-    $maxBodyBytes = 262144;
-}
+$routeCarriesPicture = (isset($matchedRoute['carriesPicture']) && $matchedRoute['carriesPicture'] === true);
+$ordinaryBodyBytes   = apiRequestBodyLimit($configuredBodyBytes, false);
+$maxBodyBytes        = apiRequestBodyLimit($configuredBodyBytes, $routeCarriesPicture);
 
 // 📌 Methods that may legitimately carry a request body in this API.
 $bodyMethods = ['POST', 'PUT', 'PATCH'];
 
 if (in_array($httpMethod, $bodyMethods, true)) {
+    // 🔐 F-007 / #208 M1: a body the sender SAYS is too large is refused
+    //    before it is read into memory at all.
+    if (isset($_SERVER['CONTENT_LENGTH']) && (int) $_SERVER['CONTENT_LENGTH'] > $maxBodyBytes) {
+        errorResponse(apiRequestTooLargeMessage($maxBodyBytes, $routeCarriesPicture), 413, 'PAYLOAD_TOO_LARGE');
+    }
+
     $rawInput = file_get_contents('php://input');
 
     if ($rawInput === false) {
@@ -1024,21 +1048,19 @@ if (in_array($httpMethod, $bodyMethods, true)) {
     }
 
     if ($rawInput !== '') {
-        // 🔐 F-007: enforce the body-size cap before any further processing.
-        // Prefer the advertised Content-Length when present, but always fall
-        // back to the actual byte length so a missing/lying header cannot
-        // bypass the cap.
-        if (isset($_SERVER['CONTENT_LENGTH']) && (int) $_SERVER['CONTENT_LENGTH'] > $maxBodyBytes) {
-            errorResponse(
-                'Request body too large. Maximum allowed size is ' . $maxBodyBytes . ' bytes.',
-                413,
-                'PAYLOAD_TOO_LARGE'
-            );
+        // 🔐 F-007: the actual length is checked too, so a missing or lying
+        //    Content-Length header cannot get round the limit.
+        if (strlen($rawInput) > $maxBodyBytes) {
+            errorResponse(apiRequestTooLargeMessage($maxBodyBytes, $routeCarriesPicture), 413, 'PAYLOAD_TOO_LARGE');
         }
 
-        if (strlen($rawInput) > $maxBodyBytes) {
+        // 🧱 #208 M1: a body over the ordinary limit must be one picture and
+        //    a small request, not millions of tiny JSON pieces (those would
+        //    cost far more memory to decode than the picture).
+        if (apiRequestBodyHasTooManyParts($rawInput, $ordinaryBodyBytes)) {
             errorResponse(
-                'Request body too large. Maximum allowed size is ' . $maxBodyBytes . ' bytes.',
+                'What you sent is larger than ' . qrPlainBytes($ordinaryBodyBytes) . ' and is not one picture with a short request. '
+                . 'Send the picture with only the fields this needs.',
                 413,
                 'PAYLOAD_TOO_LARGE'
             );
@@ -1071,6 +1093,12 @@ if (in_array($httpMethod, $bodyMethods, true)) {
         }
 
         $requestBody = json_decode($rawInput, true);
+
+        // 🧹 #208 M1: the text is not needed once decoded (up to about
+        //    3.1 MB that would otherwise be held while the picture is drawn).
+        //    unset() is not a JSON call, so json_last_error() below still
+        //    describes the json_decode() above.
+        unset($rawInput);
 
         // ❌ Invalid JSON body
         if ($requestBody === null && json_last_error() !== JSON_ERROR_NONE) {
@@ -1128,9 +1156,14 @@ switch ($handlerFunction) {
         break;
 
     case 'handleBulkGenerate':
-        // 📦 Bulk handler reads php://input itself (it may be a CSV-bearing
-        //    JSON body) and needs the auth context for activity logging.
-        handleBulkGenerate($auth);
+        // 📦 #208 M1: the body decoded above is handed over, so a large bulk
+        //    request is not read and decoded a second time (twice the memory).
+        //    An empty body is left for the handler's own "no input" answer.
+        if ($requestBody === []) {
+            handleBulkGenerate($auth);
+        } else {
+            handleBulkGenerate($auth, $requestBody);
+        }
         break;
 
     case 'handleDownload':
