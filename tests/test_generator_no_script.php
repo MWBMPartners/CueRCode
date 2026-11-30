@@ -11,7 +11,7 @@
  * default PNG whatever they chose, the option tabs could not be opened, and a
  * note wrongly said the emoji buttons worked. Now (checked on the page's
  * source; the headless-browser run with scripts off and on, 320-1920 px,
- * light and dark, is recorded in the issue):
+ * light and dark, is described in the #198 entry of CHANGELOG.md):
  *   - every option control belongs to the form (form="qr-form") and the
  *     form says the options came with it (generator_options);
  *   - each picture-button picker that needs a script has a plain list of the
