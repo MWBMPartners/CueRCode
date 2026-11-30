@@ -581,6 +581,8 @@ function itLaterUpgrades(): array
         '0019_forget_uploaded_logo_pictures'  => ['steps' => 2, 'redirectPieces' => [], 'tables' => []],
         // 🧬 #196 M2: a column and its index on tblLinkSafetyHits (not tblQRRedirects).
         '0020_link_safety_hits_canonical_fingerprint' => ['steps' => 2, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => ['tblLinkSafetyHits' => ['canonicalHash', 'idx_safety_hit_canonical']]],
+        // 🤝 Decision 0067 (#203): one column on tblLinkCheckMemberUsage.
+        '0021_trusted_extra_live_first_links' => ['steps' => 1, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => ['tblLinkCheckMemberUsage' => ['extraLiveFirst']]],
     ];
 }
 

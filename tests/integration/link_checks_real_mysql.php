@@ -58,6 +58,10 @@
  *   Y  decision 0056: a trusted member's earlier, replaced address found
  *      harmful: the safe one stays, the member flagged and warned, admins
  *      told; suspended when it is still the code's own (also switched off)
+ *   Z5 decision 0067 (#203): past their own checks a trusted member puts at
+ *      most N more links live first a day; every go-live-first link is
+ *      counted (own checks first), exact at the same moment, given back when
+ *      nothing went live, on its own day, untouched by queue retries
  *   U  decision 0059: one undo a code a day; the third undo within 30 days
  *      starts a 7-day cooling-off (switch-off, suspension, lift and deletion
  *      still act; a Global Admin can end it early); a queued undo counts;
@@ -1799,6 +1803,117 @@ linkCheckProcessQueue(lcOptions());
 lcCheck((int) lcRows("SELECT COUNT(*) AS `c` FROM `tblLinkCheckQueue` WHERE `requestedByUserID` = ? AND `status` = 'waiting' AND `wentLive` = 1", 'i', [$lcOla])[0]['c'] === 0, '...and every one that went live is checked by the queue job as soon as checks are available');
 lcSetting('link_check_allowance_trusted_per_day', '100');
 lcSetting('link_trust_waiting_max', '20');
+
+// ==============================================================================
+// Z5. Decision 0067 (#203, round sixteen M1): past their own daily checks a
+//     trusted member may put at most N more links live first a day (20 by
+//     default, here 2); after that theirs wait like anyone's. Every link
+//     that goes live first is counted (own checks first), so one member's
+//     draw on the shared daily checks is bounded; counts are exact for
+//     requests at the same moment, given back when nothing went live, kept
+//     on their own day, and untouched by the queue job's retries
+// ==============================================================================
+echo PHP_EOL . 'Z5. At most N extra go-live-first links a day for a trusted member (decision 0067)' . PHP_EOL;
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcCheck(function_exists('linkCheckUpgrade0021Ready') && linkCheckUpgrade0021Ready(true) === true, 'upgrade 0021: each member\'s daily count has its extra go-live-first column');
+$lcPia = lcUser('pippa');
+adminLinkTrustChange($lcAdminRow, $lcPia, 'grant', 'Test: decision 0067');
+$lcUlf = lcUser('ulf');
+lcSetting('link_check_allowance_trusted_per_day', '1');
+lcSetting('link_trust_extra_live_per_day', '2');
+$lcPiaUsage = static function () use ($lcPia): array {
+    $lcRow = lcRows('SELECT `checks`, `extraLiveFirst` FROM `tblLinkCheckMemberUsage` WHERE `userID` = ? AND `usageDate` = UTC_DATE()', 'i', [$lcPia]);
+    if ($lcRow === []) {
+        return ['checks' => 0, 'extra' => 0];
+    }
+    return ['checks' => (int) $lcRow[0]['checks'], 'extra' => (int) $lcRow[0]['extraLiveFirst']];
+};
+
+// 📏 The round-sixteen measurement: an allowance of 1, ten new codes.
+lcSetUsage(0, 0);
+$lcPiaOut = [];
+for ($lcI = 0; $lcI < 10; $lcI++) {
+    $lcPiaOut[] = createDynamicRedirectForOwner($lcPia, 'https://example.com/z5-' . $lcI, lcOptions());
+}
+$lcPiaHttp = array_map(static function (array $lcOut): int {
+    return (int) $lcOut['httpCode'];
+}, $lcPiaOut);
+lcCheck($lcPiaHttp === [200, 200, 200, 202, 202, 202, 202, 202, 202, 202] && $lcPiaUsage() === ['checks' => 1, 'extra' => 2], 'a trusted member with 1 check a day makes 10 codes: 1 is checked at once, 2 go live first as her extra links (2 a day here), the other 7 WAIT like anyone\'s (' . implode(',', $lcPiaHttp) . ')');
+lcCheck(str_contains((string) $lcPiaOut[1]['message'], '(1 left today)') && str_contains((string) $lcPiaOut[2]['message'], '(0 left today)') && str_contains((string) $lcPiaOut[3]['message'], 'today\'s extra destinations that a trusted account may put live before their check'), '...and she is told plainly: how many extra links are left today, and why the rest wait');
+$GLOBALS['lcRisk']['down'] = true;
+linkCheckProcessQueue(lcOptions());
+$GLOBALS['lcRisk']['down'] = false;
+lcCheck($lcPiaUsage() === ['checks' => 1, 'extra' => 2], 'the queue job trying her links while the service is down counts nothing (retries never count)');
+linkCheckProcessQueue(lcOptions());
+$lcPiaWaiting = lcRows("SELECT `wentLive`, `lastReason` FROM `tblLinkCheckQueue` WHERE `requestedByUserID` = ? AND `status` = 'waiting'", 'i', [$lcPia]);
+lcCheck(lcUsage()['newChecks'] === 3 && count($lcPiaWaiting) === 7 && array_sum(array_column($lcPiaWaiting, 'wentLive')) === 0, 'the queue job checks her 2 live links from the shared checks; her 7 waiting ones wait for her next day\'s checks: her whole day drew 3 shared checks (1 own + 2 extra), not 10 (' . lcUsage()['newChecks'] . ' used)');
+$lcOut = createDynamicRedirectForOwner($lcUlf, 'https://example.com/z5-ulf', lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200, '...so an ordinary member\'s code is still checked at once the same day (round sixteen measured it waiting)');
+
+// ✏️ Changes count too; a change that did not go live gives its place back.
+lcExec('DELETE FROM `tblLinkCheckMemberUsage` WHERE `userID` = ?', 'i', [$lcPia]);
+lcExec('INSERT INTO `tblLinkCheckMemberUsage` (`userID`, `usageDate`, `checks`) VALUES (?, UTC_DATE(), 1)', 'i', [$lcPia]);
+$lcZ5Code = lcCode((int) $lcPiaOut[0]['row']['redirectID']);
+$lcZ5Remote = $GLOBALS['lcGo2']['links'][strtolower((string) $lcZ5Code['shortCode'])];
+unset($GLOBALS['lcGo2']['links'][strtolower((string) $lcZ5Code['shortCode'])]);
+lcSetUsage(0, 0);
+$lcOut = dynamicQrChangeForOwner($lcPia, (string) $lcZ5Code['redirectUUID'], ['destination_url' => 'https://example.com/z5-change-refused'], lcOptions());
+lcCheck(!$lcOut['ok'] && $lcPiaUsage() === ['checks' => 1, 'extra' => 0], 'a change past her own checks that the link service refuses gives its extra place back (' . (string) $lcOut['errorCode'] . ')');
+$GLOBALS['lcGo2']['links'][strtolower((string) $lcZ5Code['shortCode'])] = $lcZ5Remote;
+$lcOut = dynamicQrChangeForOwner($lcPia, (string) $lcZ5Code['redirectUUID'], ['destination_url' => 'https://example.com/z5-change-live'], lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 200 && lcRemote(lcCode((int) $lcZ5Code['redirectID'])) === 'https://example.com/z5-change-live' && $lcPiaUsage() === ['checks' => 1, 'extra' => 1], 'a change that goes live first uses one extra place');
+$lcRefuseCreate = lcOptions(['go2mylink' => ['transport' => static function (array $lcRequest, int $lcTimeout): array {
+    return ['ok' => true, 'status' => 400, 'body' => (string) json_encode(['status' => 'error', 'error' => ['code' => 400, 'message' => 'Refused for the test.', 'field' => 'destination_url']]), 'retryAfter' => 0, 'errno' => 0, 'tooLarge' => false, 'sent' => true];
+}]]);
+$lcOut = createDynamicRedirectForOwner($lcPia, 'https://example.com/z5-create-refused', $lcRefuseCreate);
+lcCheck(!$lcOut['ok'] && $lcPiaUsage() === ['checks' => 1, 'extra' => 1], 'a new code the link service refuses (never made) gives its extra place back');
+
+// 📅 Day rollover: a place is given back on the day it was counted.
+if (function_exists('linkTrustTakeLiveFirstPlace')) {
+    $lcPlace = linkTrustTakeLiveFirstPlace($lcPia);
+    lcCheck($lcPlace['ok'] === true && $lcPlace['kind'] === 'extra' && $lcPiaUsage()['extra'] === 2, 'setup: her second extra place of the day is counted');
+    lcExec('UPDATE `tblLinkCheckMemberUsage` SET `usageDate` = DATE_SUB(`usageDate`, INTERVAL 1 DAY) WHERE `userID` = ?', 'i', [$lcPia]);
+    $lcPlace['day'] = (string) lcRows('SELECT DATE_SUB(UTC_DATE(), INTERVAL 1 DAY) AS `d`')[0]['d'];
+    lcExec('INSERT INTO `tblLinkCheckMemberUsage` (`userID`, `usageDate`, `checks`, `extraLiveFirst`) VALUES (?, UTC_DATE(), 1, 2)', 'i', [$lcPia]);
+    linkTrustGiveBackLiveFirstPlace($lcPia, $lcPlace);
+    $lcYesterday = lcRows('SELECT `extraLiveFirst` FROM `tblLinkCheckMemberUsage` WHERE `userID` = ? AND `usageDate` = DATE_SUB(UTC_DATE(), INTERVAL 1 DAY)', 'i', [$lcPia]);
+    lcCheck((int) $lcYesterday[0]['extraLiveFirst'] === 1 && $lcPiaUsage() === ['checks' => 1, 'extra' => 2], 'a place counted before midnight and given back after it comes off THAT day\'s count, never the new day\'s');
+} else {
+    lcCheck(false, 'decision 0067: linkTrustTakeLiveFirstPlace() counts each go-live-first link (missing)');
+}
+lcExec('DELETE FROM `tblLinkCheckMemberUsage` WHERE `userID` = ?', 'i', [$lcPia]);
+lcExec('INSERT INTO `tblLinkCheckMemberUsage` (`userID`, `usageDate`, `checks`, `extraLiveFirst`) VALUES (?, DATE_SUB(UTC_DATE(), INTERVAL 1 DAY), 1, 2), (?, UTC_DATE(), 1, 0)', 'ii', [$lcPia, $lcPia]);
+
+// 🏃 Requests at the same moment: exactly the extra places left.
+lcExec('DELETE FROM `tblLinkCheckQueue` WHERE `status` = \'waiting\'');
+lcSetUsage(0, 0);
+$lcRaced = lcChildren('--create', 6, $lcDbName, $lcKey, [(string) $lcPia]);
+$lcHttp = array_column($lcRaced, 'http');
+sort($lcHttp);
+lcCheck($lcHttp === [200, 200, 202, 202, 202, 202] && $lcPiaUsage() === ['checks' => 1, 'extra' => 2], '6 new codes at the SAME moment (separate processes), her own checks used, 2 extra places a day: exactly 2 go live first, 4 wait (' . json_encode($lcRaced) . ')');
+
+// 👤 Within her own checks (the shared checks used up): each link that goes live first uses one of HER checks.
+$lcQin = lcUser('qin');
+adminLinkTrustChange($lcAdminRow, $lcQin, 'grant', 'Test: decision 0067, shared checks used up');
+lcSetting('link_check_allowance_trusted_per_day', '3');
+lcSetting('link_trust_extra_live_per_day', '1');
+lcSetUsage(8, 0);
+$lcQinHttp = [];
+for ($lcI = 0; $lcI < 6; $lcI++) {
+    $lcQinHttp[] = (int) createDynamicRedirectForOwner($lcQin, 'https://example.com/z5-qin-' . $lcI, lcOptions())['httpCode'];
+}
+$lcQinUsage = lcRows('SELECT `checks`, `extraLiveFirst` FROM `tblLinkCheckMemberUsage` WHERE `userID` = ? AND `usageDate` = UTC_DATE()', 'i', [$lcQin]);
+lcCheck($lcQinHttp === [200, 200, 200, 200, 202, 202] && (int) $lcQinUsage[0]['checks'] === 3 && (int) $lcQinUsage[0]['extraLiveFirst'] === 1, 'the shared checks used up, 3 own checks and 1 extra: 4 of her 6 links go live first (each counted), 2 wait - before, all 6 went live and none was counted (' . implode(',', $lcQinHttp) . ')');
+
+// 0️⃣ A Global Admin may allow no extra links at all.
+lcSetting('link_trust_extra_live_per_day', '0');
+lcExec('DELETE FROM `tblLinkCheckMemberUsage` WHERE `userID` = ?', 'i', [$lcQin]);
+lcExec('INSERT INTO `tblLinkCheckMemberUsage` (`userID`, `usageDate`, `checks`) VALUES (?, UTC_DATE(), 3)', 'i', [$lcQin]);
+lcSetUsage(0, 0);
+$lcOut = createDynamicRedirectForOwner($lcQin, 'https://example.com/z5-qin-none', lcOptions());
+lcCheck($lcOut['ok'] && (int) $lcOut['httpCode'] === 202, 'set to 0: past her own checks, her new code waits');
+lcSetting('link_check_allowance_trusted_per_day', '100');
+lcSetting('link_trust_extra_live_per_day', '20');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

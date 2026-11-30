@@ -180,7 +180,7 @@ assertTrue(!str_contains($r14Changelog, 'Styles that already worked are drawn ex
 // Decision 0061
 // ==============================================================================
 
-assertTrue(!str_contains($r14Api, "'member_allowance'") && str_contains($r14Api, '$liveFirst    = linkTrustMayGoLiveFirst($ownerUserId);') && str_contains($r14Api, 'if (!$makesLive || !linkTrustMayGoLiveFirst($callerUserId)) {'), '0061: neither the create nor the change makes a trusted member wait only because their own allowance is used up; the live-and-waiting limit still decides');
+assertTrue(!str_contains($r14Api, "'member_allowance'") && str_contains($r14Api, '$place        = linkTrustTakeLiveFirstPlace($ownerUserId);') && str_contains($r14Api, "if (!\$makesLive || \$place['ok'] !== true) {"), '0061: neither the create nor the change makes a trusted member wait only because their own allowance is used up; the live-and-waiting limit still decides (decision 0067: and today\'s extra go-live-first links)');
 assertTrue(str_contains(r14Source('public_html/terms.php'), 'your account\'s own share of them') && str_contains(r14Source('public_html/privacy.php'), 'their own share of the day&rsquo;s checks'), '0061: the terms and the privacy notice say so');
 $r14OpenApi = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'openapi.json');
 assertTrue(substr_count($r14OpenApi, 'also past their own daily allowance (decision 0061)') === 2 && !str_contains($r14OpenApi, 'not past their own daily allowance'), '0061: openapi.json says so for making and changing a code');

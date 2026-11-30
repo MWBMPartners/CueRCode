@@ -213,7 +213,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         their own daily allowance, or the checking service is not answering), it waits. A trusted member's
                         link goes live first and is checked as soon as it can be (decision 0061: also past their own
                         allowance), up to <?php echo (int) $trustSettings['waitingMax']; ?> live and waiting at a time;
-                        everyone else's waits. <?php echo (int) $trustSettings['failureLimit']; ?> failed link(s)
+                        everyone else's waits. Each one that goes live first uses one of the member's own daily checks;
+                        once those are used up, at most <?php echo (int) $trustSettings['extraLivePerDay']; ?> more a day
+                        may go live first (decision 0067), and then theirs wait until the next day too. <?php echo (int) $trustSettings['failureLimit']; ?> failed link(s)
                         within <?php echo (int) $trustSettings['failureWindowDays']; ?> days pause a member's trust until you review it.
                         Every change needs your password and a reason, and is kept in the admin change log.
                     </p>

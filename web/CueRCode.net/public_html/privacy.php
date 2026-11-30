@@ -448,7 +448,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             keeps its earlier address, or a new code waits before it can be scanned. For members we
                             have chosen to trust, an address is checked at once when it can be; when it cannot (also
                             when only their own share of the day&rsquo;s checks is used up), it is used at once and
-                            checked as soon as possible, for a limited number of their addresses at a time.
+                            checked as soon as possible, for a limited number of their addresses at a time and a
+                            limited number a day beyond their own share; after that their addresses wait too.
                             While an address waits, we keep it with the code, the account and the time it started
                             waiting. Once it has been checked, we delete it from the waiting list after
                             <?php echo (int) $privacyQueueKeepDays; ?>&nbsp;days, and straight away if the account has

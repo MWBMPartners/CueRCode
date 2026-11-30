@@ -759,7 +759,7 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_LINK_ALLOWANCE_TRUSTED, 'section' => 'dynamic', 'subgroup' => 'Limits on one member (decisions 0057, 0059)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
         'label' => 'Link-safety checks a trusted member may use a day',
-        'help' => 'Whole number, 1 to 100000. The default is ' . CUERCODE_LINK_ALLOWANCE_TRUSTED_DEFAULT . ' (decision 0057; "verified" members are the ones a Global Admin trusts on /admin/trust/). Counted per day in UTC, for the member\'s own new and changed links (including those checked from the queue). Past it their new and changed links go live first and are checked later, as when the day\'s shared checks are used up (decision 0061), within the "live and still waiting" limit below. Links already live are always checked.',
+        'help' => 'Whole number, 1 to 100000. The default is ' . CUERCODE_LINK_ALLOWANCE_TRUSTED_DEFAULT . ' (decision 0057; "verified" members are the ones a Global Admin trusts on /admin/trust/). Counted per day in UTC, for the member\'s own new and changed links (including those checked from the queue, and each link that goes live before its check). Past it at most the "extra links" number below go live first and are checked later (decisions 0061, 0067), within the "live and still waiting" limit below; after that their links wait for the next day. Links already live are always checked.',
         'min' => 1, 'max' => 100000, 'rowOptional' => true, 'default' => CUERCODE_LINK_ALLOWANCE_TRUSTED_DEFAULT,
         'description' => 'Link-safety checks a trusted member may use a day (decision 0057)',
     ]);
@@ -830,6 +830,14 @@ function adminSettingsRegistry(): array
         'help' => 'Whole number, 1 to 1000. The default is ' . CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT . '. Past this, a trusted member\'s new and changed destinations wait for their check like everyone\'s, so one account cannot fill the queue with links that are already live.',
         'min' => 1, 'max' => 1000, 'rowOptional' => true, 'default' => CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT,
         'description' => 'A trusted member\'s links live and still waiting at once (#185)',
+    ]);
+    // 🤝 Decision 0067 (#203): a day's extra go-live-first links past the allowance.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_LINK_TRUST_EXTRA_LIVE_PER_DAY, 'section' => 'dynamic', 'subgroup' => 'Trusted members (decision 0053)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'Extra links a trusted member may put live before their check a day',
+        'help' => 'Whole number, 0 to 1000. The default is ' . CUERCODE_LINK_TRUST_EXTRA_LIVE_PER_DAY_DEFAULT . ' (decision 0067). Each link of a trusted member that goes live before its check uses one of their own daily link-safety checks (the check it needs later comes from everybody\'s share). When their own checks are used up, at most this many more a day (UTC) may go live first; after that their new and changed destinations wait for their check like everyone\'s, until the next day. 0 means none. The limit above on links live and still waiting at once applies as well.',
+        'min' => 0, 'max' => 1000, 'rowOptional' => true, 'default' => CUERCODE_LINK_TRUST_EXTRA_LIVE_PER_DAY_DEFAULT,
+        'description' => 'Extra links a day a trusted member may put live before their check, past their own allowance (decision 0067)',
     ]);
 
     // ------------------------------------------- 4c. Abuse reports and takedowns (#169)

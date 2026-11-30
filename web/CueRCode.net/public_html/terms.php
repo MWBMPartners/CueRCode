@@ -236,7 +236,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 when it cannot (the day's checks, or your account's own share of them, are used up, or
                                 the checking service is not working) it is used at once and checked as soon as possible
                                 - up to a limited number of your addresses at a time; past that they wait like
-                                everyone's. We may stop trusting an account whose
+                                everyone's. Each address used before its check counts as one of your account's checks
+                                for the day; once those are used up, only a limited number more a day are used before
+                                their check, and after that they wait like everyone's until the next day. We may stop
+                                trusting an account whose
                                 addresses fail the check, and an address that fails after you have already replaced it
                                 leads to a review of your account by our team (your code keeps its newer address).
                             </li>

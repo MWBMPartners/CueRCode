@@ -40,6 +40,11 @@
  *   have only so many links live and waiting at once (20 by default, a
  *   setting); past that their links wait like everyone's, so one account
  *   cannot fill the queue with links that are already live.
+ *
+ *   DECISION 0067 (#203) - each link that goes live first is COUNTED, as it
+ *   will need a check from the shared share later: against the member's own
+ *   daily allowance while it lasts, then against at most 20 extra a day (a
+ *   setting); past both it waits like anyone's (linkTrustTakeLiveFirstPlace()).
  *   Admin lifts of a suspension count as checked by a person: when the
  *   check cannot be made at once, the lift goes ahead and the check waits.
  *
@@ -60,7 +65,7 @@
  * @see         _functions/fn_redirects.php - dynamicQrCheckDestinationSafety(), the one hook
  * @see         _functions/fn_api_redirects.php - the create and change flows
  * @see         public_html/admin/trust/index.php - the Global Admin screen
- * @see         docs/decisions/0052, 0053
+ * @see         docs/decisions/0052, 0053, 0061, 0067
  */
 
 // ==============================================================================
@@ -186,6 +191,18 @@ if (!defined('CUERCODE_CHANGES_PER_DAY_DEFAULT')) {
 if (!defined('CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED')) {
     define('CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED', 'member_allowance');
 }
+/** @var string tblSettings key - extra links a trusted member may put live first a day past their own allowance (decision 0067; no seeded row). */
+if (!defined('CUERCODE_SETTING_LINK_TRUST_EXTRA_LIVE_PER_DAY')) {
+    define('CUERCODE_SETTING_LINK_TRUST_EXTRA_LIVE_PER_DAY', 'link_trust_extra_live_per_day');
+}
+/** @var int Extra go-live-first links a day until a Global Admin saves another (decision 0067: "20 a day extra"). */
+if (!defined('CUERCODE_LINK_TRUST_EXTRA_LIVE_PER_DAY_DEFAULT')) {
+    define('CUERCODE_LINK_TRUST_EXTRA_LIVE_PER_DAY_DEFAULT', 20);
+}
+/** @var string Why a trusted member's link waits: their own checks AND today's extra go-live-first links are used up (decision 0067). */
+if (!defined('CUERCODE_LINK_TRUST_EXTRA_LIVE_USED')) {
+    define('CUERCODE_LINK_TRUST_EXTRA_LIVE_USED', 'live_first_used');
+}
 /** @var int Days the per-member and per-code daily counts are kept (only today's is read; yesterday's for the record). */
 if (!defined('CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS')) {
     define('CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS', 2);
@@ -234,7 +251,7 @@ if (!defined('CUERCODE_LINK_TRUST_FAILURE_OCCASIONS')) {
  *    daily allowance and each code's daily address changes are read here too.
  *
  * @param callable|null $configGetter Stand-in for getConfig() (tests)
- * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, queueReservePercent: int, queueReserve: int, directLimit: int, allowanceTrusted: int, allowanceMember: int, allowanceVisitor: int, changesPerDay: int, failureLimit: int, failureWindowDays: int, waitingMax: int, queueKeepDays: int}
+ * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, queueReservePercent: int, queueReserve: int, directLimit: int, allowanceTrusted: int, allowanceMember: int, allowanceVisitor: int, changesPerDay: int, failureLimit: int, failureWindowDays: int, waitingMax: int, extraLivePerDay: int, queueKeepDays: int}
  */
 function linkCheckSettings(?callable $configGetter = null): array
 {
@@ -271,6 +288,9 @@ function linkCheckSettings(?callable $configGetter = null): array
         'failureLimit'         => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT, CUERCODE_LINK_TRUST_FAILURE_LIMIT_DEFAULT, 1, 100),
         'failureWindowDays'    => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_FAILURE_WINDOW_DAYS, CUERCODE_LINK_TRUST_FAILURE_WINDOW_DEFAULT, 1, 365),
         'waitingMax'           => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_WAITING_MAX, CUERCODE_LINK_TRUST_WAITING_MAX_DEFAULT, 1, 1000),
+        // 🤝 Decision 0067: past their own allowance, a trusted member may put
+        //    at most this many more links live first a day (0 = none).
+        'extraLivePerDay'      => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_TRUST_EXTRA_LIVE_PER_DAY, CUERCODE_LINK_TRUST_EXTRA_LIVE_PER_DAY_DEFAULT, 0, 1000),
         'queueKeepDays'        => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_CHECK_QUEUE_KEEP_DAYS, CUERCODE_LINK_CHECK_QUEUE_KEEP_DAYS_DEFAULT, 1, 365),
     ];
 }
@@ -367,6 +387,47 @@ function linkCheckUpgrade0016Ready(bool $forget = false): bool
     }
 
     $ready = (is_array($row) && (int) $row['found'] === 2);
+
+    return $ready;
+}
+
+/**
+ * 🔎 Has upgrade 0021 added tblLinkCheckMemberUsage.extraLiveFirst (the
+ *    trusted member's extra go-live-first links a day, decision 0067)?
+ *    Remembered once it has. Before it, a trusted member past their own
+ *    allowance waits like anyone (the safe direction: nothing goes live
+ *    that could not be counted).
+ *
+ * @param bool $forget True to ask again (tests, after an upgrade)
+ * @return bool
+ */
+function linkCheckUpgrade0021Ready(bool $forget = false): bool
+{
+    static $ready = false;
+
+    if ($forget) {
+        $ready = false;
+    }
+    if ($ready) {
+        return true;
+    }
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0016Ready($forget)) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` = ?',
+            'ss',
+            ['tblLinkCheckMemberUsage', 'extraLiveFirst']
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    $ready = (is_array($row) && (int) $row['found'] === 1);
 
     return $ready;
 }
@@ -763,6 +824,167 @@ function linkTrustMayGoLiveFirst(int $userId, ?array $settings = null): bool
     $live = linkCheckWaitingLiveCount($userId);
 
     return ($live !== null && $live < (int) $settings['waitingMax']);
+}
+
+/**
+ * 🎟️ Decision 0067 (#203): may this trusted member's link, which cannot be
+ *    checked now, go live first - and if so, COUNT it. Called ONLY while the
+ *    member's per-person lock is held, for a new code or a change that would
+ *    put an unchecked address live; never by the queue job (so its retries
+ *    never count anything).
+ *
+ *    Every link that goes live before its check is a check the shared daily
+ *    share pays for later (the queue checks live links first, from the room
+ *    kept for the queue). So each one is counted, in this order:
+ *      1. the "live and still waiting" limit must have room (20 at once by
+ *         default, linkTrustMayGoLiveFirst()), as before;
+ *      2. ONE OF THE MEMBER'S OWN DAILY CHECKS, while they have any left
+ *         (the case where the shared checks are used up, or the checking
+ *         service is down: decisions 0053, 0058) - the check it will need is
+ *         theirs, paid now;
+ *      3. otherwise ONE OF TODAY'S EXTRA go-live-first links (decision 0067:
+ *         20 a day by default, a Global Admin setting; 0 = none);
+ *      4. otherwise it waits like anyone's (reason
+ *         CUERCODE_LINK_TRUST_EXTRA_LIVE_USED).
+ *    Each count is one statement that adds one only while there is room, on
+ *    the database's own day (UTC), so requests at the same moment can never
+ *    pass it. The day counted is returned so linkTrustGiveBackLiveFirstPlace()
+ *    gives it back on THAT day even after midnight.
+ *
+ *    Before upgrade 0016 nothing is counted (as before). After 0016 but
+ *    before 0021 there are no extra links: past their allowance it waits.
+ *    Anything that cannot be read means "wait" (the safe direction).
+ *
+ * @param int        $userId
+ * @param array|null $settings linkCheckSettings() (tests)
+ * @return array{ok: bool, kind: string, day: string, reason: string, extraUsed: int}
+ *         ok: it may go live first; kind: 'allowance', 'extra' or '' (nothing counted);
+ *         day: the UTC day counted on ('' when none); reason: why it waits ('' = the
+ *         "live and waiting" limit or no trust); extraUsed: today's extra links used after this one
+ */
+function linkTrustTakeLiveFirstPlace(int $userId, ?array $settings = null): array
+{
+    $place = ['ok' => false, 'kind' => '', 'day' => '', 'reason' => '', 'extraUsed' => 0];
+    if ($settings === null) {
+        $settings = linkCheckSettings();
+    }
+
+    // 🚦 1. Trusted, and room under the "live and still waiting" limit.
+    if (!linkTrustMayGoLiveFirst($userId, $settings)) {
+        return $place;
+    }
+
+    // 📜 Before upgrade 0016 there is no per-member count at all (as before).
+    if (!linkCheckUpgrade0016Ready()) {
+        $place['ok'] = true;
+        return $place;
+    }
+
+    try {
+        $today = linkCheckTodayUtc();
+        if ($today === '') {
+            return $place;
+        }
+        $ensure = dbQuery('INSERT INTO `tblLinkCheckMemberUsage` (`userID`, `usageDate`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `usageDate` = `usageDate`', 'is', [$userId, $today]);
+        $ensure->close();
+
+        // 👤 2. One of their own daily checks, while any is left.
+        $own = dbQuery('UPDATE `tblLinkCheckMemberUsage` SET `checks` = `checks` + 1 WHERE `userID` = ? AND `usageDate` = ? AND `checks` < ?', 'isi', [$userId, $today, (int) $settings['allowanceTrusted']]);
+        $ownCounted = ($own->affected_rows === 1);
+        $own->close();
+        if ($ownCounted) {
+            return ['ok' => true, 'kind' => 'allowance', 'day' => $today, 'reason' => '', 'extraUsed' => 0];
+        }
+
+        // ➕ 3. One of today's extra go-live-first links (upgrade 0021).
+        if (linkCheckUpgrade0021Ready() && (int) $settings['extraLivePerDay'] > 0) {
+            $extra = dbQuery('UPDATE `tblLinkCheckMemberUsage` SET `extraLiveFirst` = `extraLiveFirst` + 1 WHERE `userID` = ? AND `usageDate` = ? AND `extraLiveFirst` < ?', 'isi', [$userId, $today, (int) $settings['extraLivePerDay']]);
+            $extraCounted = ($extra->affected_rows === 1);
+            $extra->close();
+            if ($extraCounted) {
+                $usedStmt = dbQuery('SELECT `extraLiveFirst` FROM `tblLinkCheckMemberUsage` WHERE `userID` = ? AND `usageDate` = ? LIMIT 1', 'is', [$userId, $today]);
+                $usedRow  = $usedStmt->get_result()->fetch_assoc();
+                $usedStmt->close();
+                $used = (int) $settings['extraLivePerDay'];
+                if (is_array($usedRow)) {
+                    $used = (int) $usedRow['extraLiveFirst'];
+                }
+                return ['ok' => true, 'kind' => 'extra', 'day' => $today, 'reason' => '', 'extraUsed' => $used];
+            }
+        }
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A trusted member\'s go-live-first link could not be counted, so it waits for its check', 'userID: ' . $userId . ' | ' . get_class($e));
+        }
+        return $place;
+    }
+
+    // ⏳ 4. Their own checks and today's extra links are used up.
+    $place['reason'] = CUERCODE_LINK_TRUST_EXTRA_LIVE_USED;
+
+    return $place;
+}
+
+/**
+ * ↩️ Decision 0067 (#203): give back a place linkTrustTakeLiveFirstPlace()
+ *    counted, when the link did NOT go live after all (the link service
+ *    refused it, a database problem, the code was not made) - as the code's
+ *    daily changes are given back (#196 L2). Only on the day it was counted,
+ *    and never below 0. One the link service took, or may have taken, stays
+ *    counted. Never throws: a problem is logged (at worst the member has one
+ *    fewer that day).
+ *
+ * @param int                  $userId
+ * @param array<string, mixed> $place From linkTrustTakeLiveFirstPlace()
+ * @return void
+ */
+function linkTrustGiveBackLiveFirstPlace(int $userId, array $place): void
+{
+    if (!isset($place['ok'], $place['kind'], $place['day']) || $place['ok'] !== true || preg_match('/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/D', (string) $place['day']) !== 1 || !function_exists('dbQuery')) {
+        return;
+    }
+
+    // 📌 The column is chosen from this fixed pair only (never from outside).
+    $column = '';
+    if ($place['kind'] === 'allowance') {
+        $column = '`checks`';
+    } elseif ($place['kind'] === 'extra') {
+        $column = '`extraLiveFirst`';
+    }
+    if ($column === '') {
+        return;
+    }
+
+    try {
+        $stmt = dbQuery('UPDATE `tblLinkCheckMemberUsage` SET ' . $column . ' = ' . $column . ' - 1 WHERE `userID` = ? AND `usageDate` = ? AND ' . $column . ' > 0', 'is', [$userId, (string) $place['day']]);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'A go-live-first link that did not go live could not be given back to the member\'s daily count', 'userID: ' . $userId . ' | ' . get_class($e));
+        }
+    }
+}
+
+/**
+ * 🗣️ Decision 0067: the sentence a trusted member is told when their link
+ *    went live before its check (no technical words). PURE.
+ *
+ * @param array<string, mixed> $place    From linkTrustTakeLiveFirstPlace()
+ * @param array<string, mixed> $settings linkCheckSettings()
+ * @return string Starts with a space
+ */
+function linkTrustLiveFirstNote(array $place, array $settings): string
+{
+    $note = ' Its destination is checked for safety as soon as the check is available.';
+    if (isset($place['kind']) && $place['kind'] === 'extra') {
+        $perDay = (int) $settings['extraLivePerDay'];
+        $left   = max(0, $perDay - (int) $place['extraUsed']);
+        $note  .= ' Your account has used its link-safety checks for today, so this was one of the ' . $perDay
+            . ' extra destinations a day that a trusted account may put live before their check (' . $left . ' left today).'
+            . ' After those, new and changed destinations wait for their check until the next day.';
+    }
+
+    return $note;
 }
 
 /**
@@ -1408,7 +1630,7 @@ function linkCheckWaitingFor(array $redirectIds): array
  *    words). PURE.
  *
  * @param string $what   create | change | switch_on
- * @param string $reason The check's reason word (cap_reached, or an outage word)
+ * @param string $reason The check's reason word (cap_reached, member_allowance, live_first_used, or an outage word)
  * @return string
  */
 function linkCheckQueuedMessage(string $what, string $reason): string
@@ -1419,6 +1641,10 @@ function linkCheckQueuedMessage(string $what, string $reason): string
     } elseif ($reason === CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED) {
         // 👤 #193 M2: the member's own allowance, not everybody's.
         $because = 'your account has used today\'s number of link-safety checks';
+    } elseif ($reason === CUERCODE_LINK_TRUST_EXTRA_LIVE_USED) {
+        // 🤝 Decision 0067: a trusted member past their own checks AND past
+        //    today's extra destinations that may go live before their check.
+        $because = 'your account has used today\'s link-safety checks and today\'s extra destinations that a trusted account may put live before their check';
     }
 
     if ($what === 'create') {

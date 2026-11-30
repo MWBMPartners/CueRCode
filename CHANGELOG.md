@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-sixteen check findings: one trusted member's use of the shared checks, harmful-page spellings (#203, 2026-11-30)
+
+Dynamic codes stay switched off by default. Database upgrade **0021** adds one column to each member's daily count.
+
+- **M1 (decision 0067, the owner):** a trusted member past their own daily link-safety checks could put links live first without limit, and each later check came out of everybody's shared checks (round sixteen measured one member with 1 check a day using all 10 shared ones). Now every link of a trusted member that goes live before its check is counted: against their own daily checks while they last, then against at most **20 extra a day** (a Global Admin setting, "Extra links a trusted member may put live before their check a day"; 0 = none); after that their links wait like anyone's until the next day. The 20-live-and-unchecked-at-once limit stays. Counted under the member's lock, exact for requests at the same moment, kept on its own day, given back when the link did not go live, and never counted by the queue job's retries. The member is told how many extra are left today, or why their link waits. Admin help, `/admin/trust/`, My dynamic codes, the terms, the privacy notice, `openapi.json` and `INSTALL.md` say so. Tests: section Z5 of `tests/integration/link_checks_real_mysql.php` (12 checks fail on the code before).
 ### Fixed - The generator works without JavaScript (#198, 2026-11-30)
 
 - Without JavaScript the generator used to send only the address: format, colours, logo, frame and every other option were ignored, the option tabs could not be opened, and a note wrongly said the emoji buttons worked. Now every option control belongs to the form and is sent and checked exactly as `POST /generate` checks it (#197 L2); the tabs' options are shown one after another; the picture-button pickers (pattern, corner markers, frame, site logos) become plain lists and the two sliders number boxes; the page has its own **Make my QR code** button, a download link under the result, and the Accessible QR contrast and print-size advice with the result.
