@@ -141,6 +141,52 @@ committed: `.gitignore`). `tests/bootstrap.php` and
 `tools/ci/run-integration-tests.sh` set `CUERCODE_DEV_SITE_COPY=live` unless it
 is already set, so the tests behave as before.
 
+### The upload: one full copy per branch (P2, `tools/deploy/sftp-deploy.sh`)
+
+- `deploy.yml` keeps the three gate jobs (PHP checks, unit tests, real-database
+  tests; decisions 0025 and 0040), then injects the build information, minifies
+  the site's own JS/CSS/HTML/XML and runs the script. Every check and the upload
+  are in the script so it can be run and tested outside GitHub.
+- **Layout:** `SFTP_SERVICE_PATH` is a folder used only by CueRCode, holding
+  `.cuercode-service-folder` (line `cuercode-service-folder`), the shared
+  `_uploads/` (decision 0080) and `live/`, `alpha/`, `beta/`, `rc/`, each a
+  whole copy of `web/` plus `.cuercode-copy`. Branch map: main to live, alpha,
+  beta, release-candidate to rc (manual runs only). Anything else is refused.
+- **Checks before anything is written:** host, user, port, a full service path
+  (not `/`, not a whole home folder, no `.`/`..`/`//`), a pinned host key with
+  an entry for that host and port, the service marker, the shared `_uploads`,
+  and every code folder non-empty in the source.
+- **Two mirror steps,** as in Go2My.Link's script: everything is added or
+  updated without removal; then only `CueRCode.net/_functions`, `_includes`,
+  `_libraries` and `public_html` are mirrored with removal. `EXCLUDES` keeps
+  credentials, the installer lock, password files, `_uploads`/`_backups`/`_logs`
+  contents, logs, markers, `.well-known` and `.user.ini` out of both steps
+  (their deny-all `.htaccess` files are let through so the folders exist).
+- The script uploads from a **private staging copy** (the checkout is never
+  changed): `public_html_*` folders are dropped; a test copy's
+  `public_html/.htaccess` gets the deny-all lock block on top, its
+  `robots.txt` disallows everything and `sitemap.xml` is left out; the
+  `install/` folder is kept only for alpha before alpha's
+  `_auth_keys/.installed.lock` exists, so every other upload removes it from
+  the server. The script refuses a test-copy upload if any `.htaccess` under
+  `public_html` grants access again (a sub-folder's `Require` replaces the
+  lock).
+- **Permissions:** lftp copies each file's local permissions to the server, and
+  the staging copy is made while new files are private (umask 077), so the
+  script resets it to folders 755 and files 644 (755 where git marks them
+  executable). Without that, Apache answered 403 on the live copy in the Docker
+  test.
+- **Proof:** `bash tools/deploy/test-sftp-deploy.sh` (needs Docker) starts a
+  throwaway SFTP server, a client with lftp and Apache 2.4, all named
+  `cuer210-<time>-<random>` and removed afterwards, and checks wrong settings,
+  dry runs, surviving server files, stale-file removal, the empty-source
+  refusal, the installer rule, the test-copy lock as Apache serves it, and
+  password sign-in. `tests/test_deploy_copies.php` runs the real script with
+  each wrong setting (no network) and checks the workflow.
+- The installer reaches alpha behind both the copy lock and its own deny-all
+  `.htaccess`; the owner opens `install/` to one internet address for the one
+  run (docs/INSTALL.md, section 3).
+
 ---
 
 ## 📏 Coding Standards & Conventions
@@ -304,6 +350,8 @@ $app["Application"]["Version"]["Repo"]["Commit"]["URL"]          = null; // @bui
 
 **Do not remove the anchor comments** without updating `deploy.yml` to match — that is now the only load-bearing part of these four lines.
 
+**Since #210 P2 (2026-11-30):** the upload no longer stages per-branch public folders, so `deploy.yml` injects into `web/CueRCode.net/public_html/infoAppVer.php` only (every copy uploads that folder), and the "Alpha"/"Beta"/"Release Candidate" label is worked out on the server from the copy itself (`fn_site_copy.php`). The `public_html_dev_*` copies stay in the repository for `version-bump.yml` only.
+
 ### dev_alpha / dev_beta infoAppVer.php Copies (resolved #47, 2026-07-10)
 
 `web/CueRCode.net/public_html_dev_alpha/infoAppVer.php` and `web/CueRCode.net/public_html_dev_beta/infoAppVer.php` have now received the full standards pass (tabs→spaces, doc header with `Path:`/`@copyright`, `||`/`&&`, lowercase `null` incl. the build-info lines above, section spacing, no trailing `?>`) bringing them in sync with the production copy. All `$app` values (including each channel's own Version Number, `0.1.0`) were preserved unchanged.
@@ -311,6 +359,8 @@ $app["Application"]["Version"]["Repo"]["Commit"]["URL"]          = null; // @bui
 ### Dev-Environment Access Control — Fail-Closed by Default (resolved #47, 2026-07-10)
 
 `public_html_dev_alpha/.htaccess` and `public_html_dev_beta/.htaccess` previously shipped with `Require valid-user` commented out and no active deny rule, leaving both dev environments unprotected as committed. Both now default to `Require all denied` (Apache 2.4+, with an Apache 2.2 `Order deny,allow`/`Deny from all` fallback) as the active rule. The Basic-Auth block is retained, fully commented, with numbered steps for the owner to create a `.htpasswd` file on the server and switch over. **Before either dev channel goes live, the owner must deliberately opt in** — it is denied-by-default, not open-by-default.
+
+**Superseded by #210 P2 (2026-11-30):** those folders are no longer uploaded. Each test copy (alpha, beta, rc) is its own full copy, and the upload puts a deny-all lock at the top of its `public_html/.htaccess` every time; testers will be let in by a tick on their account (decision 0077), not by a password file.
 
 ### Email Subsystem (Microsoft Graph) - Epic E8, #29
 
@@ -1978,36 +2028,15 @@ Pushing a version tag creates a GitHub Release (`release.yml`):
 
 ## 🚀 CI/CD - SFTP Auto-Deployment
 
-### Branch Deployment Strategy
+### Branch Deployment Strategy, secrets and the switch (replaced by #210 P2, 2026-11-30)
 
-| Branch | Channel | CueRCode.net public_html | QRmy.Link public_html |
-| --- | --- | --- | --- |
-| `alpha` | Alpha | `public_html_dev_alpha/` | `public_html_dev_alpha/` |
-| `beta` | Beta | `public_html_dev_beta/` | `public_html_dev_beta/` |
-| `main` | Production | `public_html/` | `public_html/` |
-
-**All branches also deploy:**
-
-- Server-wide shared folders (`web/_auth_keys/`, `web/_includes/`, `web/_functions/`, `web/_libraries/`, `web/_uploads/`, `web/_backups/`)
-- Site-specific private folders (`web/CueRCode.net/_*`, `web/QRmy.Link/_*`) — everything that does NOT have `public_html` or `private_html` in the directory name
-
-### Required GitHub Secrets
-
-| Secret | Description | Example |
-| --- | --- | --- |
-| `SFTP_HOST` | SFTP server hostname | `myserver.dreamhost.com` |
-| `SFTP_PORT` | SFTP port number | `22` |
-| `SFTP_USER` | SFTP username | `deploy_user` |
-| `SFTP_KEY` | SSH private key (primary auth) | PEM format private key |
-| `SFTP_PASSWORD` | SFTP password (fallback if key empty) | `p@ssw0rd` |
-| `SFTP_REMOTE_BASE` | Base remote directory on server | `/home/user/` |
-| `SFTP_KNOWN_HOSTS` | The server's SSH identity (host key lines). Without it both upload steps refuse to connect (#127) | output of `ssh-keyscan -p 22 host` |
-
-### Required GitHub Variables
-
-| Variable | Description | Value |
-| --- | --- | --- |
-| `SFTP_ENABLED` | Master switch for deployments | `true` |
+The old per-branch public folders (`public_html_dev_alpha/`, `public_html_dev_beta/`) and the one shared set of
+private folders are gone. Each branch now goes into its own full copy inside one service folder; see
+"Separate copies of the site: live, alpha, beta and rc" near the top of this file, and the owner checklist in
+`docs/INSTALL.md`, section 1a. The secrets (`SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_SERVICE_PATH`,
+`SFTP_KNOWN_HOSTS`, `SFTP_KEY` or `SFTP_PASSWORD`) live only in the GitHub Environment `sftp-deploy`;
+`SFTP_REMOTE_BASE` is no longer used. The switch is the repository variable `CUERCODE_DEPLOY_ENABLED`.
+**Never create `SFTP_ENABLED`**: older copies of the workflow on other branches read it.
 
 ### `SFTP_KNOWN_HOSTS`: what it is and how to make it (B5, #127)
 
@@ -2063,12 +2092,13 @@ If a visit is not over HTTPS they send the visitor to the same address on `https
 
 ### Deploy status caveats (2026-09-23, #103)
 
-- **Trigger branches:** `deploy.yml` only triggers on push to `main`, `beta`, and
-  `alpha` - **not** `release-candidate` (a staging tier that currently gets no
-  automatic deploy target of its own).
+- **Trigger branches:** `deploy.yml` uploads on a push to `main`, `beta` and
+  `alpha`; `release-candidate` goes to its own `rc/` copy only by a run started
+  by hand (decision 0081, #210 P2).
 - **Never actually run:** as of this refresh, `deploy.yml` has never executed a
-  real deployment - the `SFTP_ENABLED` repository variable is not set to
-  `true`, so every run so far (30 of them) has finished as "skipped". Whether
+  real deployment - its switch was never set to `true`, so every run so far
+  (30 of them) has finished as "skipped". (Since #210 P0 the switch is
+  `CUERCODE_DEPLOY_ENABLED`; never create the old `SFTP_ENABLED`.) Whether
   the SFTP secrets (`SFTP_HOST`/`SFTP_USER`/etc.) have been filled in can't be
   seen from the repo - check them in the repository settings before enabling.
 - **Libraries and CDN fallbacks ARE uploaded (corrected 2026-11-25).** The

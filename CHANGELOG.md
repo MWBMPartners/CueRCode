@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Separate test copies, part 3: one full copy per branch on the server (#210 P2, 2026-11-30)
+
+- **New upload script `tools/deploy/sftp-deploy.sh`**, run by a rewritten `.github/workflows/deploy.yml` after the PHP checks, the test suite and the real-database tests pass (decisions 0025 and 0040). Each branch goes into its own complete copy inside one service folder: `main` to `live/`, `alpha` to `alpha/`, `beta` to `beta/`, `release-candidate` to `rc/` by a manual run only (decisions 0071 and 0081). Nothing falls back to live; `public_html_dev_*` is no longer uploaded.
+- **Checks before anything is written:** server name, user, port, a full service path (`SFTP_SERVICE_PATH`; never `/` or a whole home folder), a pinned host key, the `.cuercode-service-folder` marker, the shared `_uploads` picture folder (decision 0080), and no empty code folder in the source.
+- **Never uploaded or removed:** credentials, the installer lock, password files, uploaded pictures, backups, logs, error logs, marker files, `.well-known`, a server's `.user.ini`. Old files are removed only from `_functions`, `_includes`, `_libraries` and `public_html`.
+- **Test copies are locked to everyone** (deny all, noindex, a disallow-all `robots.txt`) until testers can be let in by a tick on their account (decisions 0073 and 0077); the upload refuses if a sub-folder `.htaccess` would reopen one.
+- **Installer only per decision 0082:** uploaded to alpha until alpha's installer lock exists, removed by every other upload.
+- **Manual runs are dry runs** unless the box is unticked. Uploaded files get folder 755 and file 644 permissions (the first Docker run showed Apache refusing 600 files).
+- **docs/INSTALL.md** section 1 is a plain owner checklist for the new layout (never create `SFTP_ENABLED`; secrets only in the `sftp-deploy` environment; `SFTP_SERVICE_PATH` replaces `SFTP_REMOTE_BASE`), and sections 2 and 3 cover credentials in each copy and the one-time install from alpha.
+- Tests: `tests/test_deploy_copies.php` runs the real script with 21 wrong settings and checks the workflow; `tools/deploy/test-sftp-deploy.sh` (Docker) proves the upload against a throwaway SFTP server and Apache.
+
 ### Changed - Separate test copies, part 2: each copy knows which copy it is (#210 P1, 2026-11-30)
 
 - **New `_functions/fn_site_copy.php`:** `siteCopyCurrent()` answers live, alpha, beta, rc or unknown, from the copy's own folder name, else its `.cuercode-copy` file. A marker that is not a copy name, or a cron line or credentials file naming a different copy, means unknown; so does finding nothing. Nothing from a web request is ever read.

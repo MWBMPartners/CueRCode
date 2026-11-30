@@ -17,12 +17,12 @@ Written 2026-11-25 (queue task B8, #113). One ordered list, from an empty DreamH
 > **Owner-only steps.** An assistant cannot do these for you. Each is also written in the step where it belongs.
 >
 > 1. Choose and pay for the DreamHost plan; create the domain, database and SSH user (steps 0 to 2).
-> 2. Create the GitHub Environment `sftp-deploy` holding the secrets `SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_KEY` (or `SFTP_PASSWORD`), `SFTP_REMOTE_BASE` and `SFTP_KNOWN_HOSTS`, and the repository variable `CUERCODE_DEPLOY_ENABLED` (step 1). **Never create the old variable `SFTP_ENABLED`** (#210).
-> 3. Put `auth_creds.php` on the server, with your own database password and encryption key (step 2).
+> 2. Make the service folder with its marker file and shared `_uploads` folder, create the GitHub Environment `sftp-deploy` holding the secrets `SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_KEY` (or `SFTP_PASSWORD`), `SFTP_SERVICE_PATH` and `SFTP_KNOWN_HOSTS`, and later the repository variable `CUERCODE_DEPLOY_ENABLED` (the checklist in step 1). **Never create the old variable `SFTP_ENABLED`** (#210).
+> 3. Put `auth_creds.php` in each copy on the server, with your own database password and encryption key (step 2), and run the installer once from alpha (step 3).
 > 4. Set the website address, then create the Microsoft 365 app registration and shared mailbox, and type the details into `/admin/settings/` (step 6).
 > 5. Add the DreamHost cron job (step 7).
 > 6. Decide when to switch on the HTTPS redirect (step 8).
-> 7. Anything in step 10 (passwords for the alpha and beta sites, bot-protection keys, key rotation).
+> 7. Anything in step 10 (bot-protection keys, key rotation).
 > 8. **Only when dynamic QR codes are to be used** (section 7c has the order):
 >    - the **Go2My.Link side**: the checklist in section 7d (a plan with API access, the CueRCode organisation and QRmy.Link, the key, its two CueRCode settings);
 >    - the **Google Web Risk key** (a Google Cloud project with billing; section 7c);
@@ -41,7 +41,7 @@ Written 2026-11-25 (queue task B8, #113). One ordered list, from an empty DreamH
 | PHP **8.4, 8.5 or 8.6** with 8 extensions | `mysqli` (database), `mbstring` (text in any language), `gd` (images), `json`, `openssl` (encryption), `zip` (bulk downloads), `bcmath` (PDF417 barcodes), `curl` (email and sign-in providers). The installer checks all eight and says which is missing. Recommended: `intl` (reads website names in other alphabets, such as bücher.de, in dynamic-code destinations; without it such a destination is refused and everything else works) - the installer shows it as a warning, never a failure (#209). `imagick` is optional. Decision 0002. |
 | MySQL **8.0.13 or newer**, or MariaDB **10.6 or newer** | Decision 0012. The installer refuses anything older before it creates anything. MariaDB 10.6 has had the test suite run against it, but a full fresh install on it has not (B9). |
 | Apache with `mod_rewrite` | DreamHost has it. |
-| A domain pointed at DreamHost | Primary is CueRCode.net. Alpha and beta can use any hostname you choose. |
+| A domain pointed at DreamHost | Primary is CueRCode.net. The test sites are alpha.cuercode.net, beta.cuercode.net and rc.cuercode.net (decisions 0079 and 0081). |
 | A Microsoft 365 shared mailbox and an app registration | Sign-up emails go through Microsoft 365 (not PHP's `mail()`). See step 6 for exactly what to create. You can install and look around without it, but nobody can verify an email address until it works. |
 | A GitHub repository with Actions switched on | The deploy runs there. |
 | A computer with `ssh-keyscan` (Mac and Linux have it) | To produce the `SFTP_KNOWN_HOSTS` value (step 1). |
@@ -52,62 +52,93 @@ Written 2026-11-25 (queue task B8, #113). One ordered list, from an empty DreamH
 
 ### 1a. Automatic upload (the normal way)
 
-**Nothing is cloned on the server.** GitHub Actions (`.github/workflows/deploy.yml`) uploads the files over SFTP when the `main` branch is pushed, and only when the repository variable `CUERCODE_DEPLOY_ENABLED` is `true`. It first runs the PHP checks on 8.4, 8.5 and 8.6 and the tests, and will not upload if they fail. (As of today it has never run a real upload: every run so far was skipped because the switch was off.) **For now a push to `alpha` or `beta` stops with an error and uploads nothing** (#210): the private folders would be shared with the live site until each copy gets its own full set of files.
+**Nothing is cloned on the server.** GitHub Actions (`.github/workflows/deploy.yml`) runs the PHP checks (8.4, 8.5 and 8.6), the test suite and the real-database tests, and only when they pass does it upload the branch into **its own full copy of the site** (`tools/deploy/sftp-deploy.sh`, #210). Nothing at all happens unless the repository variable `CUERCODE_DEPLOY_ENABLED` is `true`. (As of today it has never run a real upload: the switch has always been off.)
 
-Which branch uploads which public folder (the private `_` folders go up with every branch):
+**The layout on the server** (decisions 0071, 0072 and 0079 to 0082). One folder is used only by CueRCode: the **service folder**, for example `/home/YOUR-USER/cuercode`. Inside it:
 
-| Branch | Public folder it uploads | Point this domain at it |
+| In the service folder | What it is | Who makes it |
 | --- | --- | --- |
-| `main` | `public_html/` | the live site (CueRCode.net) |
-| `beta` | `public_html_dev_beta/` | the beta site (hostname is your choice) |
-| `alpha` | `public_html_dev_alpha/` | the alpha site (hostname is your choice) |
+| `.cuercode-service-folder` | A one-line text file holding exactly `cuercode-service-folder`. The upload refuses any folder without it, so a wrong path never receives files. | You, once |
+| `_uploads/` | The **one picture folder every copy shares** (decision 0080). Writable by your user. The upload checks that it is there and never changes it. | You, once |
+| `live/`, `alpha/`, `beta/`, `rc/` | One complete copy of the program each, holding a `.cuercode-copy` file that names it. All four use the **same database** (decision 0072). | The upload |
 
-In the DreamHost panel set each domain's **web directory** to the matching folder (verify on your panel: Websites, then Manage Websites). The alpha and beta folders ship **locked to everyone** (`Require all denied`, DS-1) until you set up a password for them (step 10), so a 403 "Forbidden" there is expected at first.
+| Branch | Copy it goes to | When | Point this address's web directory at |
+| --- | --- | --- | --- |
+| `main` | `live/` | every push | `<service folder>/live/CueRCode.net/public_html` (cuercode.net) |
+| `alpha` | `alpha/` | every push | `<service folder>/alpha/CueRCode.net/public_html` (alpha.cuercode.net, decision 0079) |
+| `beta` | `beta/` | every push | `<service folder>/beta/CueRCode.net/public_html` (beta.cuercode.net) |
+| `release-candidate` | `rc/` | **only when you start it by hand** (decision 0081) | `<service folder>/rc/CueRCode.net/public_html` (rc.cuercode.net) |
 
-**Set these in GitHub (owner-only).** The secrets go in the Environment `sftp-deploy` (Settings, then Environments, then New environment; allow only the deploy branches), never as repository or organisation secrets, because older copies of the upload on other branches can only read those. The switch goes under Settings, then Secrets and variables, then Actions, then Variables:
+Any other branch is refused; nothing ever falls back to the live copy. The old folders `public_html_dev_alpha/` and `public_html_dev_beta/` are no longer uploaded.
 
-| Name | Kind | What to put |
-| --- | --- | --- |
-| `SFTP_HOST` | secret | The SFTP server name DreamHost gives you. |
-| `SFTP_PORT` | secret | Usually `22`. |
-| `SFTP_USER` | secret | The SFTP/shell user name. |
-| `SFTP_KEY` | secret | The private SSH key for that user (preferred). |
-| `SFTP_PASSWORD` | secret | Only used when `SFTP_KEY` is empty. |
-| `SFTP_REMOTE_BASE` | secret (repository) | The server folder that **holds** the `CueRCode.net` folder, a full path starting with `/`, for example `/home/your-user`. The upload refuses to run if it is empty, not a full path, or just `/` (#138). |
-| `SFTP_KNOWN_HOSTS` | secret | The server's identity, so GitHub can tell the real DreamHost server from an impostor. Without it the upload **refuses to connect**. How to make it: below. |
-| `CUERCODE_DEPLOY_ENABLED` | **repository variable** (not a secret) | `true`. The master switch. Leave it unset to keep the deploy off. **Never create the old `SFTP_ENABLED`**: older copies of the upload on other branches read it and would put alpha's code into the live site's folders (#210). |
+**What the upload does, and never does:**
 
-**Making `SFTP_KNOWN_HOSTS`:** on a computer you trust, run `ssh-keyscan -p 22 your-sftp-host` (use your real host and port). Check that the fingerprint matches DreamHost's own records for that server, then paste the printed lines as the secret. Detail is in `DEV_NOTES.md`, "CI/CD".
+- It **never uploads or removes** a copy's `auth_creds.php`, the installer lock (`_auth_keys/.installed.lock`), password files, the `_uploads`, `_backups` and `_logs` folders' contents, error logs, the marker files, `.well-known` (certificate checks) or a `.user.ini` you put on the server.
+- It **removes old files only** inside `_functions`, `_includes`, `_libraries` and `public_html` of the copy it is uploading, and stops without touching anything if one of those folders is empty in the repository.
+- **The test copies (alpha, beta, rc) are uploaded locked to everyone**: every visitor gets "403 Forbidden", and search engines are told not to list them. They share the live database, so only named testers may ever use them (decisions 0073 and 0077); testers will be let in by a tick on their account in a later part of #210, and until then the test sites stay shut. Do not edit the lock: every upload writes it again.
+- **The installer goes only to alpha**, and only until alpha's `_auth_keys/.installed.lock` exists (decision 0082). Every other upload removes the `install/` folder (section 3).
+- **A run you start by hand is a dry run** unless you untick "Dry run": it lists what it would upload and remove, and changes nothing.
+- Each copy knows which copy it is from its folder name (`_functions/fn_site_copy.php`). Only the live copy runs the cron jobs; a test copy saves no settings yet (#210).
+
+**Owner checklist, in this order** (none of this can be done by an assistant):
+
+- [ ] 1. Over SSH, make the service folder and its two parts (use your own folder name if you like, and then use it everywhere below):
+
+   ```bash
+   mkdir -p ~/cuercode/_uploads
+   printf 'cuercode-service-folder\n' > ~/cuercode/.cuercode-service-folder
+   chmod 755 ~/cuercode ~/cuercode/_uploads
+   ```
+
+- [ ] 2. On a computer you trust, run `ssh-keyscan -p 22 your-sftp-host` (your real host and port). Check that the fingerprint matches DreamHost's own records for that server. Keep the printed lines for `SFTP_KNOWN_HOSTS`. (For a port other than 22 the lines start `[host]:port`; keep them exactly as printed.)
+- [ ] 3. In GitHub: **Settings, Environments, New environment**, name it **`sftp-deploy`**. Under "Deployment branches and tags" choose the selected-branches option and add `main`, `alpha`, `beta` and `release-candidate`. Add these as **environment secrets**:
+
+   | Name | What to put |
+   | --- | --- |
+   | `SFTP_HOST` | The SFTP server name DreamHost gives you. |
+   | `SFTP_PORT` | Optional. Leave it out for `22`. |
+   | `SFTP_USER` | The SFTP (shell) user name. |
+   | `SFTP_SERVICE_PATH` | The **full path of the service folder**, for example `/home/your-user/cuercode`. Refused if it does not start with `/`, is a whole home folder (`/home/your-user`), or contains `..`. |
+   | `SFTP_KNOWN_HOSTS` | The lines from step 2. Without a matching line the upload refuses to connect. |
+   | `SFTP_KEY` | The private SSH key for that user (preferred). |
+   | `SFTP_PASSWORD` | Only used when `SFTP_KEY` is empty. |
+
+- [ ] 4. Make sure **none of those names exists as a repository or organisation secret** (Settings, Secrets and variables, Actions): delete any you find, and delete the old `SFTP_REMOTE_BASE`, which nothing uses now. Older copies of the upload on other branches can read repository and organisation secrets, but never environment secrets.
+- [ ] 5. **Never create the variable `SFTP_ENABLED`, and delete it if it exists.** The older copies of the upload still on `main`, `beta`, `alpha` and `release-candidate` read it, and they would put alpha's code into the folders the live site runs from.
+- [ ] 6. In the DreamHost panel, point each address's **web directory** at its copy's `public_html` (the table above; verify on your panel: Websites, then Manage Websites).
+- [ ] 7. **Only when #210 says the test copies are ready** (its remaining parts, P3 to P9, are built and reviewed), create the **repository variable** `CUERCODE_DEPLOY_ENABLED` with the value `true` (Settings, Secrets and variables, Actions, Variables; it must be a repository variable, because a job's "if" is read before the environment is). Nothing in the workflow runs while it is missing, not even a dry run. Delete the variable to switch uploads off again.
+- [ ] 8. **Straight away, before anyone pushes,** start the workflow by hand (Actions, "Deploy via SFTP", Run workflow) on `main`, then `alpha`, then `beta`, each with **"Dry run" ticked**, and read the list each prints: it proves the host key, login, service folder and `_uploads` are right and shows what would be uploaded and removed, changing nothing. From then on every push to `main`, `alpha` or `beta` uploads for real.
+- [ ] 9. In each copy's `CueRCode.net/_auth_keys/`, create `auth_creds.php` (section 2), then run the installer once from alpha (section 3).
 
 ### 1b. First-time manual upload (if you are not using GitHub yet)
 
-Copy the contents of `web/CueRCode.net/` to `~/CueRCode.net/` on the server with any SFTP program: the private folders (`_auth_keys`, `_functions`, `_includes`, `_libraries`, `_uploads`, `_backups`) and the public folder for this site (`public_html/` for live). Do not upload `README.md`, `CHANGELOG.md` or `DEV_NOTES.md` (the deploy leaves them out). Make sure `_uploads` and `_backups` exist and are writable by the web user. The QR, PDF and barcode libraries are already in `_libraries/` (decision 0011), so there is nothing else to download.
+Prefer section 1a. If you must upload by hand: make the service folder as in step 1 above, then copy the **contents** of the repository's `web/` folder into `~/cuercode/live/` with any SFTP program (so that `~/cuercode/live/CueRCode.net/public_html/` exists), and create `~/cuercode/live/.cuercode-copy` holding the one word `live`. Leave out `README.md`, `CHANGELOG.md`, `DEV_NOTES.md` and the `public_html_dev_*`, `public_html_landing` and `public_html_redir` folders. Make sure `_uploads` and `_backups` exist inside `CueRCode.net/` and are writable by the web user. The QR, PDF and barcode libraries are already in `_libraries/` (decision 0011), so there is nothing else to download.
 
 ---
 
 ## 2. Create the database and the credentials file
 
-1. In the DreamHost panel create a MySQL database, a user and a password (verify on your panel: Websites, then MySQL Databases). Note the **database host name** you choose. It is not always `localhost`.
-2. On the server, in `~/CueRCode.net/_auth_keys/`:
+1. In the DreamHost panel create **one** MySQL database, a user and a password (verify on your panel: Websites, then MySQL Databases). Every copy (live, alpha, beta, rc) uses this same database (decision 0072). Note the **database host name** you choose. It is not always `localhost`.
+2. On the server, in **each** copy's `CueRCode.net/_auth_keys/` folder (for example `~/cuercode/live/CueRCode.net/_auth_keys/`, then the same in `alpha`, `beta` and `rc` once they exist):
 
    ```bash
    cp auth_creds.example.php.dist auth_creds.php
    chmod 640 auth_creds.php
    ```
 
-   (`auth_creds.example.php.dist` is the template that comes with the deploy. `auth_creds.php` is never in git and a deploy never overwrites it.)
-3. Edit `auth_creds.php` and replace every `REPLACE_ME`: `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASS`, and `ENCRYPTION_KEY`. Make the key with `openssl rand -hex 32` (64 hex characters). **Keep a safe copy of the key** somewhere other than this server: if it is lost, saved secrets (such as the email app secret) cannot be read back and must be typed in again.
+   (`auth_creds.example.php.dist` is the template that comes with the deploy. `auth_creds.php` is never in git and a deploy never uploads, overwrites or removes it.)
+3. Edit `auth_creds.php` and replace every `REPLACE_ME`: `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASS`, and `ENCRYPTION_KEY`. Make the key with `openssl rand -hex 32` (64 hex characters) **once**, and use the **same key in every copy** (they read the same encrypted settings). **Keep a safe copy of the key** somewhere other than this server: if it is lost, saved secrets (such as the email app secret) cannot be read back and must be typed in again. Optionally add `define('CUERCODE_SITE_COPY', 'live');` (with that copy's name) as a check: a credentials file naming the wrong copy then stops saving and timed jobs on that copy.
 
 ---
 
-## 3. Run the installer once, then lock it
+## 3. Run the installer once, from alpha
 
-The folder `public_html/install/` ships with an `.htaccess` that **denies all web access**, on purpose. To run the installer:
+The shared database is set up **once, from the alpha copy** (decision 0082): the installer is uploaded only to alpha, and only until alpha's lock file exists. The live, beta and rc copies never get it. The whole alpha site is locked to visitors, and `public_html/install/` has its own `.htaccess` that **denies all web access** as well. To run the installer from your own computer only:
 
-1. On the server rename `install/.htaccess` to `install/.htaccess.off` (SFTP program or File Manager).
-2. Open `https://your-domain/install/`. Every prerequisite line must be green: PHP version, the eight extensions, the credentials file, `_uploads` and `_backups` writable, and the lock file location. A "!" line (the recommended `intl` extension) is a warning only: ask DreamHost to switch it on if you will use dynamic codes, but it does not stop the install. Press **Install Database**. It checks the database version, creates the tables, loads the starting data, **applies the numbered database upgrades** (so step 4 is already done on a brand-new install), and writes a lock file at `_auth_keys/.installed.lock`.
-3. **Close it again straight away:** rename `install/.htaccess.off` back to `install/.htaccess`.
-4. **Do not delete the `install/` folder** (the next deploy would upload it again, and older installs kept the lock inside it). Keep the folder with its deny-all `.htaccess`, and keep `_auth_keys/.installed.lock`. Check the `.htaccess` is back after every deploy.
+1. Find your computer's internet address (search the web for "what is my IP"). On the server, replace the contents of `~/cuercode/alpha/CueRCode.net/public_html/install/.htaccess` with this one line (your address in place of the example): `Require ip 203.0.113.7`. A folder's own `Require` line replaces the lock above it, for that folder only.
+2. Open `https://alpha.cuercode.net/install/`. The database must be **completely empty** (decision 0082). Every prerequisite line must be green: PHP version, the eight extensions, the credentials file, `_uploads` and `_backups` writable, and the lock file location. A "!" line (the recommended `intl` extension) is a warning only: ask DreamHost to switch it on if you will use dynamic codes, but it does not stop the install. Press **Install Database**. It checks the database version, creates the tables, loads the starting data, **applies the numbered database upgrades** (so step 4 is already done on a brand-new install), and writes a lock file at alpha's `_auth_keys/.installed.lock`.
+3. **Close it again straight away:** put `Require all denied` back as the only line of `install/.htaccess`.
+4. The next upload to alpha (a push, or a run you start by hand with "Dry run" unticked) sees the lock and **removes the whole `install/` folder**. Keep `_auth_keys/.installed.lock`: it is what keeps the installer away.
 
 ---
 
@@ -116,7 +147,7 @@ The folder `public_html/install/` ships with an `.htaccess` that **denies all we
 On a **brand-new install the installer has just done this**. Confirm with:
 
 ```bash
-php ~/CueRCode.net/_includes/cli/migrate.php --status
+php ~/cuercode/live/CueRCode.net/_includes/cli/migrate.php --status
 ```
 
 (Use your command-line PHP: see step 7 for finding it. Exit code 0 means up to date; 3 means upgrades are waiting.)
@@ -139,7 +170,7 @@ No web page can make the first admin (a "first visitor becomes admin" page would
 2. Over SSH, run (replace the address with yours):
 
    ```bash
-   php ~/CueRCode.net/_includes/cli/admin_access.php grant you@example.com --activate
+   php ~/cuercode/live/CueRCode.net/_includes/cli/admin_access.php grant you@example.com --activate
    ```
 
    Use the command-line `php`, not `./admin_access.php` (the deploy does not keep execute permissions).
@@ -174,7 +205,7 @@ No web page can make the first admin (a "first visitor becomes admin" page would
     1. Choose a provider and create a site in its own dashboard (owner-only; menu names may change, so verify live): Cloudflare Turnstile, Google reCAPTCHA **version 2** ("I'm not a robot" tick box) or hCaptcha. Add every address people use for the site (for example `cuercode.net`, `www.cuercode.net`, and the alpha and beta addresses if testers use them). Copy the **site key** and the **secret key**. Entering keys for a **second provider** as well is recommended (decision 0037): it is used automatically while the first cannot be reached.
     2. In `/admin/settings/`, section **Human check (bot protection)**, paste both keys for that provider and press **Save human check settings**. Keep **Which provider to use** on **Automatic**: every provider with both keys is used, in the order Turnstile, reCAPTCHA, hCaptcha (the next takes over while one is down). Choosing one provider instead tries it first; the others with keys still follow. The "Right now" lines say which are in use and the last test result of each, and what happens if every provider cannot be reached (decision 0037, the only rule: only sign-in is let through, and it is recorded in the activity log). The same section holds the limits: form sends per visitor address before the provider is asked (30 an hour), and the no-JavaScript email route (5 an hour per visitor address, 3 a day per email address, 30 an hour for the whole site).
     3. Open `/register/` in a private window: the box must appear above the button. Sign out and sign in again to prove it works for you **before** relying on it. The privacy page (sections 4.4, 5.1 and 6) now names the providers. With JavaScript switched off in the browser, the forms show a "without JavaScript" button that works by email (decision 0038); try "Sign in by email confirmation instead" once: the page says "If the email address and password are right, we have emailed you a link" (it says that for a wrong password too, so a script cannot test passwords), you get an email, its page shows when, from what browser and from what address the sign-in was asked for and has a button, and opening the link on another device only approves the sign-in on the first browser, where you then press **Continue** within 3 minutes.
-    4. **If it ever locks everyone out** (including you): on the server run `php ~/CueRCode.net/_includes/cli/human_check.php off` (use your command-line PHP, see step 7). It switches the check off and records it in the admin change log. Fix the keys, then run `... human_check.php on` (or choose the provider on the settings page). `... human_check.php` alone shows what it is doing. Changing `ENCRYPTION_KEY` in `auth_creds.php` makes saved keys unreadable: the forms are then refused (not left unprotected) until the keys are entered again.
+    4. **If it ever locks everyone out** (including you): on the server run `php ~/cuercode/live/CueRCode.net/_includes/cli/human_check.php off` (use your command-line PHP, see step 7). It switches the check off and records it in the admin change log. Fix the keys, then run `... human_check.php on` (or choose the provider on the settings page). `... human_check.php` alone shows what it is doing. Changing `ENCRYPTION_KEY` in `auth_creds.php` makes saved keys unreadable: the forms are then refused (not left unprotected) until the keys are entered again.
     5. The providers' published **test keys** pass or fail by design and are not real checks (Turnstile has test secrets that always pass, always fail, or always say "already used", and its test secrets accept only its dummy token `XXXX.DUMMY.TOKEN.XXXX`); the settings page warns if one is saved. Never use them on the live site.
     6. **Alpha and beta copies:** a token is accepted only if it was made on one of the site's own names - the host of that copy's website address setting, or cuercode.net, cuercode.me or qrmy.link (with or without `www.`). If testers use another name, set that copy's website address to it.
 
@@ -190,14 +221,14 @@ The same job also does the privacy clean-up that the privacy page promises: it d
 2. **Test by hand first** (nothing is sent):
 
    ```bash
-   /usr/local/php84/bin/php ~/CueRCode.net/_includes/cron/process_email_queue.php --check
+   /usr/local/php84/bin/php ~/cuercode/live/CueRCode.net/_includes/cron/process_email_queue.php --check
    ```
 
 3. **Know what the exit code tells you.** Exit code 0 means "the run finished normally". It does **not** mean every email was delivered: if sending an email fails this time but it has attempts left, the runner tries again on a later run and still ends with 0 (without `--quiet` its summary line says "will retry N"; with `--quiet`, as in the cron command below, it prints nothing for that). Exit code 4 means sending is blocked (settings or Microsoft) and 5 means it gave up on at least one email after all its attempts. The runner's printed output never has email addresses in it, but the site's activity log in the database does keep the full recipient address of each queued and sent email, for the same periods as the email records (30 days, 90 for failed ones; #129).
 4. **Add the job** in the DreamHost panel (menu names: **verify on your panel**; DEV_NOTES says Advanced, then Cron Jobs, then Add New Cron Job). Pick your shell user, a title such as "CueRCode email queue", and **every minute** (if the panel's shortest interval is longer, emails simply wait that long). Command, with the full path to your home folder:
 
    ```
-   CUERCODE_SITE_COPY=live /usr/local/php84/bin/php /home/YOUR-USER/CueRCode.net/_includes/cron/process_email_queue.php --quiet
+   CUERCODE_SITE_COPY=live /usr/local/php84/bin/php /home/YOUR-USER/cuercode/live/CueRCode.net/_includes/cron/process_email_queue.php --quiet
    ```
 
    - **The job runs on the live copy only** (#210). Each copy of the site knows which copy it is from its own folder name (`live`, `alpha`, `beta` or `rc`) or its `.cuercode-copy` file, which the upload writes. A test copy, or a copy that cannot tell which copy it is, runs nothing and exits with code 1 and a message, so do not add this job for the test copies. **`CUERCODE_SITE_COPY=live` at the start is optional**: when present it must name the copy the path points at, or the job refuses to run (it catches a cron line pointed at the wrong copy's folder). The same job also settles dynamic codes whose answer from Go2My.Link was lost (WP4c, #166): after 10 minutes it looks each one up, at most 25 a run. It also switches off the dynamic codes of deleted accounts when their time comes (decision 0050: at once, or after the 30 days, 90 days or 1 year the member chose), at most 25 a run, retrying until Go2My.Link confirms each one. And it checks the destinations **waiting for their link-safety check** (decisions 0052 and 0053, #185: see "The daily link-check cap" in section 7c), at most 25 a run, within the day's share of checks, one run at a time. And it compares at most 10 dynamic codes a run with Go2My.Link (#209, section 7b). All its calls to Go2My.Link are paced with members' (#209): when the minute's calls for the jobs are used up it stops and carries on next minute. A test copy with the live `https://QRmy.Link` short-link address never calls Go2My.Link (decision 0030). `define('CUERCODE_SITE_COPY', 'live');` in a copy's `auth_creds.php` is an optional check of the same kind: a credentials file naming another copy stops everything there.
@@ -213,7 +244,7 @@ The same job also does the privacy clean-up that the privacy page promises: it d
 Once dynamic QR codes are switched on, add a **second** cron job that runs **once a day** (for example at 06:00):
 
 ```
-CUERCODE_SITE_COPY=live /usr/local/php84/bin/php /home/YOUR-USER/CueRCode.net/_includes/cron/dynamic_qr_daily.php --quiet
+CUERCODE_SITE_COPY=live /usr/local/php84/bin/php /home/YOUR-USER/cuercode/live/CueRCode.net/_includes/cron/dynamic_qr_daily.php --quiet
 ```
 
 - It checks **every** dynamic code in use again with **Google Web Risk** (the link-safety check, #168), 200 at a time, the oldest check first, until none is due (#183: so the terms' "once a day while it is in use" stays true however many codes there are). If 15 minutes are not enough it stops and says how many are still due; the next run carries on with them, and running the job every hour instead is safe (a code checked in the last 20 hours is skipped, and the daily email goes at most once in 20 hours). A code whose destination is now listed as harmful is **suspended automatically**: its short address is pointed at the neutral `/unavailable/` page, and its owner and the abuse mailbox (`abuse@cuercode.net`) are emailed. If Google does not answer three times in a row the run stops early and says so (an address Google refuses as not valid does not count as "not answering"). Its one-run-at-a-time lock belongs to this database only, so the alpha, beta and live jobs on one database server never block each other.
@@ -227,7 +258,7 @@ CUERCODE_SITE_COPY=live /usr/local/php84/bin/php /home/YOUR-USER/CueRCode.net/_i
 
 ### 7c. Switching dynamic codes on, in order
 
-1. Apply every database upgrade (section 4). Do not rely on a number written here: run `php ~/CueRCode.net/_includes/cli/migrate.php --status` and carry on only when it says everything is applied (exit code 0), or check that `/admin/upgrades/` shows nothing waiting. The newest upgrade is always the highest-numbered file in `_includes/sql/migrations/`.
+1. Apply every database upgrade (section 4). Do not rely on a number written here: run `php ~/cuercode/live/CueRCode.net/_includes/cli/migrate.php --status` and carry on only when it says everything is applied (exit code 0), or check that `/admin/upgrades/` shows nothing waiting. The newest upgrade is always the highest-numbered file in `_includes/sql/migrations/`.
 2. Make sure the email job (section 7) and the daily job (section 7b) run on the live copy (their path is the live copy's folder; `CUERCODE_SITE_COPY=live` in front is optional).
 3. Finish the Go2My.Link side (section 7d), then enter the Go2My.Link API address and key on `/admin/settings/` ("Dynamic QR codes (Go2My.Link)") and press **Test connection**. Leave "Most calls to Go2My.Link a minute" below whatever Go2My.Link allows the CueRCode key (60 by default there).
 4. Save the **Google Web Risk key** (below) and set up the **human check** (section 6). The switch refuses without both (decisions 0029 and 0048).
@@ -312,7 +343,7 @@ Together they say: if the visit is not over HTTPS, send the visitor to the same 
 
 - [ ] `install/` is still there with its deny-all `.htaccess` (not renamed `.off`, not deleted) and `_auth_keys/.installed.lock` exists.
 - [ ] `_auth_keys/auth_creds.php` permissions are `640` (readable by you and the web user's group only), and `_auth_keys/` has its deny-all `.htaccess`. The private folders (`_includes`, `_functions`, `_libraries`, `_uploads`, `_backups`) each ship with a deny-all `.htaccess` and sit outside `public_html`, so they have no web address; check the `.htaccess` files arrived after the first deploy.
-- [ ] **Dev alpha and beta sites (DS-1):** both ship denying everyone. To let your testers in, create an `.htpasswd` file on the server and follow the numbered steps inside `public_html_dev_alpha/.htaccess` and `public_html_dev_beta/.htaccess`. Until then they are closed. Do this before pointing anything public at them.
+- [ ] **Test sites (alpha, beta, rc):** the upload locks each of them to everyone and writes the lock again every time (#210). Leave it: testers will be let in by a tick on their account in a later part of #210 (decision 0077), never by a password file or by editing the lock. The old `public_html_dev_alpha/` and `public_html_dev_beta/` folders, with their password instructions, are no longer uploaded.
 - [ ] **Human check keys** (Cloudflare Turnstile, then reCAPTCHA, then hCaptcha): step 6.10. Until a provider's two keys are entered, the forms have no human check beyond the built-in limits.
 - [ ] Legal pages: replace the template wording in Terms and Privacy (#38) before public use.
 - [ ] Back up `ENCRYPTION_KEY` and make a database backup routine.
@@ -325,11 +356,16 @@ Together they say: if the visit is not over HTTPS, send the visitor to the same 
 
 | What you see | Where | What it means and what to do |
 | --- | --- | --- |
-| `Deploy stopped: the server's SSH identity (host key) is not pinned ...` | GitHub Actions log | `SFTP_KNOWN_HOSTS` is empty. Make it (step 1) and save it as a secret. |
-| `Deploy stopped: SFTP_REMOTE_BASE is missing or isn't a full folder path ...` | GitHub Actions log | Set `SFTP_REMOTE_BASE` to the folder that holds `CueRCode.net`, starting with `/`, not just `/`. |
+| `The secret SFTP_KNOWN_HOSTS is missing ...` or `SFTP_KNOWN_HOSTS has no entry for the server ...` | GitHub Actions log | Make it (section 1a, checklist step 2) and save it in the `sftp-deploy` environment, with exactly the same host name (and `[host]:port` for a port other than 22). |
+| `The secret SFTP_SERVICE_PATH is missing or is not a full folder path ...` or `... is a whole home folder ...` | GitHub Actions log | Set `SFTP_SERVICE_PATH` (in the `sftp-deploy` environment) to the service folder's full path, for example `/home/your-user/cuercode`. |
+| `Could not read .cuercode-service-folder ...` | GitHub Actions log | The host key, the login or the service folder is wrong, or the marker file is missing. Check `SFTP_KNOWN_HOSTS`, the login and step 1 of the checklist in section 1a. |
+| `The shared picture folder _uploads is not in the service folder ...` | GitHub Actions log | Make `<service folder>/_uploads` (checklist step 1). |
+| `No copy on the server belongs to ...` or `... manual run only` | GitHub Actions log | Only `main`, `alpha` and `beta` upload on a push; `release-candidate` only by a run you start by hand. |
+| `CueRCode email queue: Nothing was run, because ...` (exit 1) | Cron email | The job ran on a test copy, or on a copy that cannot tell which copy it is. Point the cron line at the live copy's folder; check its `.cuercode-copy` file and that any `CUERCODE_SITE_COPY=` names the same copy. |
 | Deploy runs show as skipped | GitHub Actions | `CUERCODE_DEPLOY_ENABLED` is not `true`. |
 | Actions jobs "fail" in about 2 seconds with no log | GitHub Actions | GitHub did not start them (billing or minutes). It is not a code fault: run the checks locally. |
-| Blank 403 Forbidden at `/install/` | Browser | Expected: the deny-all `.htaccess` is in place. Do step 3.1. |
+| Blank 403 Forbidden at `/install/` | Browser | Expected: the deny-all `.htaccess` is in place. Do step 3.1 (alpha only). |
+| 403 Forbidden on alpha, beta or rc for everyone | Browser | Expected: the test sites are locked until testers can be let in (#210). |
 | `Installation was refused before anything was changed. Fix the problems above, then try again.` | Installer | A prerequisite line is red. Fix what it names. |
 | `The PHP "xyz" extension is missing. ...` | Installer | Ask DreamHost or enable it in the panel's PHP settings (verify on your panel). |
 | `The folder "_uploads" does not exist ...` or `... the website is not allowed to write to it` | Installer | Create the folder next to `public_html` and make it writable. |

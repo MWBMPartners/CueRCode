@@ -91,7 +91,7 @@
 - [ ] Confirm the PHP extensions **`zip`** (bulk ZIP downloads), **`bcmath`** (PDF417 number-mode barcodes) and **`curl`** (email/SSO outbound calls) are enabled on Dreamhost (2026-09-23 audit, #13; the installer doesn't check `zip`/`bcmath` yet — #113).
 - [ ] **Upload `_libraries` by hand** (chillerlan/php-qrcode + php-settings-container, FPDF, tecnickcom/tc-lib-barcode + tc-lib-color) and the local Bootstrap/jQuery/FontAwesome copies (2026-09-23 audit, #7/#36/#44; follow-up #113) — the SFTP deploy workflow does not ship any of these. For Bootstrap and jQuery this matters today: if the live jsDelivr copy is ever unreachable, the site's own fallback code switches to these local files, so the site loses styling/scripts without this step. FontAwesome is different — its local copy isn't wired to a fallback check yet (#119), so uploading it now is harmless prep, not something the site currently relies on.
 - [ ] **Create `_auth_keys/auth_creds.php` by hand** on the live server (2026-09-23 audit, #13/LAUNCH_PREP_VERIFICATION.md; template gap tracked in #113) — `DB_HOST`, `DB_NAME`, `DB_USER`, `DB_PASS`, optionally `DB_PORT`/`DB_CHARSET`, and `ENCRYPTION_KEY`. No template file is tracked in the repo (`.gitignore`'s `**/_auth_keys/*.php` rule blocks it).
-- [ ] Confirm `SFTP_*` secrets + `SFTP_ENABLED=true` for auto-deploy.
+- [ ] Confirm the `SFTP_*` secrets in the `sftp-deploy` environment + `CUERCODE_DEPLOY_ENABLED=true` for auto-deploy (never `SFTP_ENABLED`; #210, docs/INSTALL.md section 1a).
 
 ## E1. New items from the 2026-09-23 issue audit
 

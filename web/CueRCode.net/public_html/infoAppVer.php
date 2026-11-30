@@ -11,8 +11,9 @@
  * repository build provenance, vendor details, copyright, and licensing.
  *
  * This file is intentionally a plain data-definition include (it produces no
- * output and registers no functions). Its values are read by the bootstrap and
- * surfaced in the UI/footer.
+ * output and defines no functions of its own; since #210 P1 it loads
+ * _functions/fn_site_copy.php to label the copy). Its values are read by the
+ * bootstrap and surfaced in the UI/footer.
  *
  * ⚙️ CI coupling (do NOT reflow these lines without updating the workflows):
  *   - .github/workflows/version-bump.yml rewrites the semantic Version Number

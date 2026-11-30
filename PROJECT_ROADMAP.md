@@ -44,7 +44,7 @@
 | # | Item | Type | Blocks | Evidence |
 | --- | --- | --- | --- | --- |
 | HB-1 | **Merge PR #46 → main** (20 commits, +11,584/−647 across 53 files) | Hard blocker | Everything (deploys track `main`) | `gh pr view 46`: OPEN/BLOCKED; branch `autopilot/2026-06-28` |
-| HB-2 | **Deploy secrets + first live deploy** (`SFTP_HOST/PORT/USER/KEY/PASSWORD/REMOTE_BASE` secrets, `SFTP_ENABLED` var) | Hard blocker | Soft launch | `.github/workflows/deploy.yml:35-41` (triggers on main/beta/alpha); DEV_NOTES.md §CI/CD |
+| HB-2 | **Deploy secrets + first live deploy** (secrets in the `sftp-deploy` environment and the `CUERCODE_DEPLOY_ENABLED` var, docs/INSTALL.md section 1a; never `SFTP_ENABLED`, #210) | Hard blocker | Soft launch | `.github/workflows/deploy.yml:35-41` (triggers on main/beta/alpha); DEV_NOTES.md §CI/CD |
 | HB-3 | **Live-server verification** #13 (DB install), #17 (all QR types/formats), #18 (API), #22 (responsive UI/a11y) | Hard blocker | Soft launch | verdict.json `owner_gated`; milestone 2 |
 | HB-4 | **Legal counsel review** of privacy.php + terms.php (explicitly marked TEMPLATE) | Hard blocker | Public traffic | #38; `public_html/privacy.php`, `public_html/terms.php` |
 | HB-5 | **Accounts + email foundation** (E3 + E8) | Hard blocker | Full-suite launch (accounts, saves, tiers, SSO all depend on it) | install.sql:346-393 stubs; gate ledger G-001/G-005 |
@@ -283,7 +283,7 @@ Rationale: E8 (email) is the true root dependency of Phase 2 — registration ve
 - **Goal:** Execute the owner-gated path: merge → deploy → verify (#13/#17/#18/#22) → soft launch.
 - **Approach / runbook:**
   1. Owner reviews + merges **PR #46** (mergeStateStatus BLOCKED = needs review; content verified PASS at `f5cf408`).
-  2. Owner sets deploy secrets via **GitHub web UI** (Repository → Settings → Secrets and variables → Actions): `SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_KEY` (paste entire PEM incl. BEGIN/END lines) or `SFTP_PASSWORD`, `SFTP_REMOTE_BASE`; Variables: `SFTP_ENABLED=true`. (deploy.yml consumes exactly these — DEV_NOTES.md §CI/CD.)
+  2. Owner sets deploy secrets via **GitHub web UI** (Repository → Settings → Secrets and variables → Actions): `SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_KEY` (paste entire PEM incl. BEGIN/END lines) or `SFTP_PASSWORD`, `SFTP_REMOTE_BASE`; Variables: `SFTP_ENABLED=true`. (**Superseded by #210:** the secrets now go in the `sftp-deploy` environment with `SFTP_SERVICE_PATH`, the switch is `CUERCODE_DEPLOY_ENABLED`, and `SFTP_ENABLED` must never be created; docs/INSTALL.md section 1a.)
   3. Merge push to main fires `deploy.yml` (branch-push-triggered; merging via web UI counts as a push — no GITHUB_TOKEN anti-recursion issue on this path).
   4. Run `install/` on live DB (#13) → delete or verify deny-all on `install/` after (F-020 mitigations already in code).
   5. #17: matrix test 26 types × 6 formats (script the API loop; eyeball SVG/PDF); #18: API auth/rate-limit burst/download round-trip + X-RateLimit headers; #22: responsive+a11y device pass incl. og-image (B-037), colourblind toggle (B-038), VoiceOver/TalkBack smoke (closes the #9 gap).
