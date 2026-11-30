@@ -1923,7 +1923,7 @@ function dynamicQrTidyActionFor(array $lookup): string
  * 🧾 A failed Go2My.Link call as the member's answer. Go2My.Link's own
  *    wording and the admin wording are never used. PURE.
  *
- *   rate_limited          -> 429 LINK_SERVICE_BUSY (with its wait)
+ *   rate_limited, paced   -> 429 LINK_SERVICE_BUSY (with its wait; paced = CueRCode's own pacing, #209)
  *   rejected              -> 422 LINK_SERVICE_REJECTED
  *   may have been done, or done but not confirmed (outcomeUnknown, or
  *   remoteExists)         -> 503 LINK_NOT_CONFIRMED
@@ -1949,7 +1949,8 @@ function dynamicQrServiceErrorFacts(array $result, string $occasion = 'create'):
         $message = go2mylinkReasonFacts($reason)['message'];
     }
 
-    if ($reason === 'rate_limited') {
+    // ⏳ #209: held back by CueRCode's own pacing is "busy" too (nothing was sent).
+    if ($reason === 'rate_limited' || $reason === 'paced') {
         return ['httpCode' => 429, 'errorCode' => 'LINK_SERVICE_BUSY', 'message' => $message, 'retryAfter' => $retryAfter];
     }
 

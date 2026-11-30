@@ -31,10 +31,13 @@
  *      period (7 days by default), and at once for deleted accounts (#193 L4).
  *      The re-check uses only its own share of the daily cap (decision 0052);
  *      when that is used up it stops, and the codes left are first the next day.
- *   3. The comparison with Go2My.Link (WP4g, #170, lead choice L5): every
- *      working or suspended code is looked up (at most 500), differences are
- *      noted, scan totals collected, and a suspended code Go2My.Link points
- *      elsewhere has its takedown sent again by the every-minute job.
+ *   3. The comparison with Go2My.Link (WP4g, #170, lead choice L5): working
+ *      and suspended codes are looked up, differences are noted on each
+ *      code, scan totals kept, and a suspended code Go2My.Link points
+ *      elsewhere has its takedown sent again by the every-minute job. #209:
+ *      it runs a few codes at a time - here once, and every minute in the
+ *      email job - at most 500 a day (a Global Admin setting), every call
+ *      paced with all the others; the email reports the last 24 hours.
  *   4. The daily monitoring email to every Global Admin and the abuse
  *      mailbox (dynamicQrMonitorReport(), fn_dynamic_qr_monitor.php): new and
  *      changed destinations, the busiest codes, link-safety hits, reports,
@@ -213,19 +216,18 @@ foreach (linkCheckStatusLines() as $dailyLine) {
 // ==============================================================================
 // 🔍 Step 6: the comparison with Go2My.Link, then the daily email (WP4g, #170)
 // ==============================================================================
+// 🔍 #209: one run of the comparison (a few codes; the email job compares
+//    a few every minute), then the email reports the last 24 hours.
 $dailyCompare = dynamicQrCompareWithGo2MyLink();
+$dailyCompareWords = dynamicQrCompareLines($dailyCompare);
+foreach ($dailyCompareWords['problems'] as $dailyLine) {
+    $dailyProblems[] = $dailyLine;
+}
+foreach ($dailyCompareWords['lines'] as $dailyLine) {
+    $dailyLines[] = $dailyLine;
+}
 if ($dailyCompare['ok'] !== true) {
-    $dailyProblems[] = 'Go2My.Link comparison: the codes could not be read (database problem, see the error log).';
     $dailyExit = 3;
-} elseif ($dailyCompare['skipped'] === 'copy_unknown') {
-    $dailyProblems[] = 'Go2My.Link comparison: NOT run, because this run did not say which copy of the site it is. Add CUERCODE_SITE_COPY=live (or alpha, or beta) in front of the cron command.';
-} elseif ($dailyCompare['skipped'] !== '' && $dailyCompare['skipped'] !== 'upgrade_waiting') {
-    $dailyLines[] = 'Go2My.Link comparison: not run (' . $dailyCompare['skipped'] . ').';
-} else {
-    $dailyLines[] = 'Go2My.Link comparison: compared ' . (int) $dailyCompare['compared'] . ' code(s), ' . count($dailyCompare['differences']) . ' difference(s).';
-    if ($dailyCompare['stoppedEarly'] === true) {
-        $dailyProblems[] = 'Go2My.Link comparison: stopped early - Go2My.Link could not answer ' . CUERCODE_MONITOR_COMPARE_STOP_AFTER . ' times in a row.';
-    }
 }
 
 $dailyReport = dynamicQrMonitorReport(['recheck' => $dailyRecheck, 'compare' => $dailyCompare, 'copy' => dynamicQrCronCopyProblem([])]);

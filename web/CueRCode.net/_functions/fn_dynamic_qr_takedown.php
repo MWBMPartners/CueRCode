@@ -1294,6 +1294,11 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
             $summary['applied']++;
         } elseif (in_array($step['outcome'], ['waiting', 'busy'], true)) {
             $summary['waiting']++;
+        } elseif ($step['reason'] === 'paced' || $step['reason'] === 'rate_limited') {
+            // ⏳ #209: this minute's calls to Go2My.Link are used up (or it
+            //    asked CueRCode to wait): this one and the rest wait for the next run.
+            $summary['waiting'] += count($rows) - $summary['looked'] + 1;
+            break;
         } else {
             $summary['failed']++;
         }

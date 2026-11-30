@@ -32,8 +32,16 @@
  *
  *   Go2My.Link is only called when the cron line declares the copy of the
  *   site (CUERCODE_SITE_COPY); otherwise the email says the comparison was
- *   skipped and why. At most 500 codes are compared a day (the rest are
- *   counted as "not compared").
+ *   skipped and why.
+ *
+ *   #209 Medium: the comparison is done A FEW CODES AT A TIME - at most
+ *   "dynamic_compare_per_run" (10) each minute by the email job and once by
+ *   the daily job, within "dynamic_compare_per_day" (500) a day, each run
+ *   stopping after 20 seconds - and every call is paced with everything else
+ *   (go2mylinkPaceTake(), fn_go2mylink.php), so members are never starved
+ *   and no run comes near shared hosting's time limits. Each code keeps what
+ *   its comparison found (upgrade 0024), and the daily email reports the
+ *   codes compared in the last 24 hours.
  *
  * House rules: full multi-line PHP; MySQLi prepared statements; every SQL
  * name back-quoted. Loading defines functions only.
@@ -82,9 +90,18 @@ if (!function_exists('dynamicQrHeldList')) {
 // 🔧 Constants
 // ==============================================================================
 
-/** @var int Most codes compared with Go2My.Link in one daily run (bounds the calls). */
-if (!defined('CUERCODE_MONITOR_COMPARE_CAP')) {
-    define('CUERCODE_MONITOR_COMPARE_CAP', 500);
+// 📌 #209: CUERCODE_MONITOR_COMPARE_CAP (codes a day, 500), CUERCODE_MONITOR_COMPARE_PER_RUN
+//    (codes a run, 10) and their setting keys live in fn_go2mylink.php, so the
+//    settings page can name them without loading this file.
+
+/** @var int Seconds one comparison run may take at most (well inside a cron minute on shared hosting). */
+if (!defined('CUERCODE_MONITOR_COMPARE_SECONDS')) {
+    define('CUERCODE_MONITOR_COMPARE_SECONDS', 20);
+}
+
+/** @var int A code is compared again once its last comparison is this many hours old. */
+if (!defined('CUERCODE_MONITOR_COMPARE_AGAIN_HOURS')) {
+    define('CUERCODE_MONITOR_COMPARE_AGAIN_HOURS', 20);
 }
 
 /** @var int The comparison stops after this many look-ups in a row that could not answer. */
@@ -147,60 +164,149 @@ function dynamicQrRemoteDifference(string $expected, array $remote): string
     return '';
 }
 
+/**
+ * 🏷️ The word kept on a code (tblQRRedirects.monitorDifference, upgrade
+ *    0024) for dynamicQrRemoteDifference()'s words, and back. PURE.
+ *
+ * @param string $words '' | 'switched off on Go2My.Link' | 'Go2My.Link sends scans somewhere else' | 'missing on Go2My.Link'
+ * @return string|null  null (the same) | switched_off | elsewhere | missing
+ */
+function dynamicQrDifferenceCode(string $words): ?string
+{
+    $codes = ['switched off on Go2My.Link' => 'switched_off', 'Go2My.Link sends scans somewhere else' => 'elsewhere', 'missing on Go2My.Link' => 'missing'];
+    if (isset($codes[$words])) {
+        return $codes[$words];
+    }
+
+    return null;
+}
+
+/**
+ * 🗣️ The plain words for a kept difference word. PURE.
+ *
+ * @param string $code switched_off | elsewhere | missing
+ * @return string
+ */
+function dynamicQrDifferenceWords(string $code): string
+{
+    $words = ['switched_off' => 'switched off on Go2My.Link', 'elsewhere' => 'Go2My.Link sends scans somewhere else', 'missing' => 'missing on Go2My.Link'];
+    if (isset($words[$code])) {
+        return $words[$code];
+    }
+
+    return 'different on Go2My.Link';
+}
+
+/**
+ * ⚙️ The two comparison numbers (#209): codes a day and codes a run.
+ *
+ * @param callable|null $configGetter Stand-in for getConfig() (tests); null = the site's
+ * @return array{perDay: int, perRun: int}
+ */
+function dynamicQrCompareSettings(?callable $configGetter = null): array
+{
+    if ($configGetter === null) {
+        $configGetter = 'humanCheckSiteConfig';
+    }
+
+    $perDay = CUERCODE_MONITOR_COMPARE_CAP;
+    $raw = trim(humanCheckText($configGetter(CUERCODE_SETTING_COMPARE_PER_DAY, (string) CUERCODE_MONITOR_COMPARE_CAP)));
+    if (preg_match('/^[0-9]{1,6}$/D', $raw) === 1 && (int) $raw <= 100000) {
+        $perDay = (int) $raw;
+    }
+    $perRun = CUERCODE_MONITOR_COMPARE_PER_RUN;
+    $raw = trim(humanCheckText($configGetter(CUERCODE_SETTING_COMPARE_PER_RUN, (string) CUERCODE_MONITOR_COMPARE_PER_RUN)));
+    if (preg_match('/^[0-9]{1,3}$/D', $raw) === 1 && (int) $raw >= 1 && (int) $raw <= 100) {
+        $perRun = (int) $raw;
+    }
+
+    return ['perDay' => $perDay, 'perRun' => $perRun];
+}
+
 // ==============================================================================
 // 🌐 Comparing with Go2My.Link (lead choice L5) and the scan totals
 // ==============================================================================
 
 /**
- * 🌐 Look every working or suspended code up on Go2My.Link (at most 500 a
- *    run, the ones compared longest ago first, #183 Low 5), note each difference, collect the scan totals, and mark a
+ * 🌐 One comparison run (#209: a few codes at a time): look working and
+ *    suspended codes up on Go2My.Link - those not compared in the last 20
+ *    hours, the ones compared longest ago first (#183 Low 5) - at most
+ *    "dynamic_compare_per_run" (10) a run and "dynamic_compare_per_day"
+ *    (500) in any 24 hours, for at most 20 seconds. For each: note what it
+ *    found on the code (upgrade 0024), keep its scan total, and mark a
  *    suspended code that Go2My.Link points elsewhere so its takedown is sent
- *    again. Stops after three look-ups in a row that could not answer.
+ *    again. Stops after three look-ups in a row that could not answer, and
+ *    at once when the calls to Go2My.Link this minute are used up ("paced").
+ *    The email job runs it every minute; the daily job once, before its email.
  *
- * @param array<string, mixed> $options 'go2mylink', 'server', 'commandLine' (tests), 'cap'
+ * @param array<string, mixed> $options 'go2mylink', 'server', 'commandLine' (tests), 'cap' (codes this run), 'timeBudget' (seconds)
  * @return array{ok: bool, skipped: string, compared: int, notCompared: int, stoppedEarly: bool, reason: string,
- *               differences: array<int, array<string, mixed>>, totals: array<int, array<string, mixed>>, resent: int}
+ *               differences: array<int, array<string, mixed>>, totals: array<int, array<string, mixed>>, resent: int,
+ *               paced: bool, timeUp: bool, dayDone: bool}
  */
 function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = []): array
 {
-    $summary = ['ok' => false, 'skipped' => '', 'compared' => 0, 'notCompared' => 0, 'stoppedEarly' => false, 'reason' => '', 'differences' => [], 'totals' => [], 'resent' => 0];
+    $summary = ['ok' => false, 'skipped' => '', 'compared' => 0, 'notCompared' => 0, 'stoppedEarly' => false, 'reason' => '', 'differences' => [], 'totals' => [], 'resent' => 0,
+                'paced' => false, 'timeUp' => false, 'dayDone' => false];
 
     if (!function_exists('dbQuery')) {
         return $summary;
     }
-    if (!dynamicQrUpgrade0008Ready() || !dynamicQrUpgrade0009Ready()) {
+    if (!dynamicQrUpgrade0008Ready() || !dynamicQrUpgrade0009Ready() || !dynamicQrUpgrade0024Ready()) {
         $summary['ok']      = true;
         $summary['skipped'] = 'upgrade_waiting';
         return $summary;
     }
 
-    $cap = CUERCODE_MONITOR_COMPARE_CAP;
+    $numbers = dynamicQrCompareSettings();
+    $cap = $numbers['perRun'];
     if (isset($options['cap']) && is_int($options['cap']) && $options['cap'] > 0) {
         $cap = $options['cap'];
     }
+    $budget = CUERCODE_MONITOR_COMPARE_SECONDS;
+    if (isset($options['timeBudget']) && is_int($options['timeBudget']) && $options['timeBudget'] > 0) {
+        $budget = $options['timeBudget'];
+    }
 
     try {
-        $countStmt = dbQuery("SELECT COUNT(*) AS `total` FROM `tblQRRedirects` WHERE `syncState` = 'active'", '', []);
-        $total = (int) $countStmt->get_result()->fetch_assoc()['total'];
-        $countStmt->close();
-        $stmt = dbQuery(
-            // 🔍 #183 Low 5: the codes compared longest ago (never: first) come
-            //    first, so every code is reached over a few days.
-            'SELECT ' . CUERCODE_TAKEDOWN_ROW_COLUMNS . " FROM `tblQRRedirects` WHERE `syncState` = 'active' ORDER BY `monitorComparedAt`, `redirectID` LIMIT ?",
-            'i',
-            [$cap]
+        $countStmt = dbQuery(
+            "SELECT COUNT(*) AS `total`, COALESCE(SUM(`monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR)), 0) AS `today` FROM `tblQRRedirects` WHERE `syncState` = 'active'",
+            '',
+            []
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
-        $stmt->close();
+        $counts = $countStmt->get_result()->fetch_assoc();
+        $countStmt->close();
+        $total = (int) $counts['total'];
+        $today = (int) $counts['today'];
+
+        // 🔢 The day's number: what is left of it in the last 24 hours.
+        $room = $numbers['perDay'] - $today;
+        if ($room < $cap) {
+            $cap = $room;
+        }
+        $rows = [];
+        if ($cap > 0) {
+            $stmt = dbQuery(
+                // 🔍 #183 Low 5: the codes compared longest ago (never: first).
+                'SELECT ' . CUERCODE_TAKEDOWN_ROW_COLUMNS . " FROM `tblQRRedirects` WHERE `syncState` = 'active' "
+                . 'AND (`monitorComparedAt` IS NULL OR `monitorComparedAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR)) '
+                . 'ORDER BY `monitorComparedAt`, `redirectID` LIMIT ?',
+                'ii',
+                [CUERCODE_MONITOR_COMPARE_AGAIN_HOURS, $cap]
+            );
+            $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+            $stmt->close();
+        }
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
-            logError('error', 'The daily comparison with Go2My.Link could not read the codes', get_class($e));
+            logError('error', 'The comparison with Go2My.Link could not read the codes', get_class($e));
         }
         return $summary;
     }
 
     $summary['ok']          = true;
-    $summary['notCompared'] = $total;
+    $summary['notCompared'] = max(0, $total - $today);
+    $summary['dayDone']     = ($cap <= 0 && $total > $today);
     if ($rows === []) {
         return $summary;
     }
@@ -217,14 +323,25 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         return $summary;
     }
 
-    $siteUrl = (string) humanCheckText(humanCheckSiteConfig('site_url', ''));
+    $siteUrl  = (string) humanCheckText(humanCheckSiteConfig('site_url', ''));
+    $deadline = microtime(true) + $budget;
     $unansweredInARow = 0;
-    foreach ($rows as $row) {
+    foreach ($rows as $index => $row) {
+        // ⏱️ #209: never longer than the run's time.
+        if ($index > 0 && microtime(true) > $deadline) {
+            $summary['timeUp'] = true;
+            break;
+        }
         $shortCode = (string) $row['shortCode'];
         $lookup    = go2mylinkLookupLink($shortCode, $go2Options);
 
         if ($lookup['ok'] !== true && $lookup['reason'] !== 'not_found') {
             $summary['reason'] = (string) $lookup['reason'];
+            // ⏳ #209: this minute's calls are used up: the rest wait.
+            if ($lookup['reason'] === 'paced' || $lookup['reason'] === 'rate_limited') {
+                $summary['paced'] = true;
+                break;
+            }
             $unansweredInARow++;
             if ($unansweredInARow >= CUERCODE_MONITOR_COMPARE_STOP_AFTER) {
                 $summary['stoppedEarly'] = true;
@@ -234,7 +351,6 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         }
         $unansweredInARow = 0;
         $summary['compared']++;
-        dynamicQrMonitorNoteCompared((int) $row['redirectID']);
 
         $difference = 'missing on Go2My.Link';
         $actual     = '';
@@ -245,6 +361,11 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
             // 📊 WP4d (#167): kept for "My dynamic codes" (decision 0033).
             dynamicQrNoteScanTotal((int) $row['redirectID'], (int) $lookup['data']['clickCount']);
         }
+        $remote = null;
+        if ($difference === 'Go2My.Link sends scans somewhere else') {
+            $remote = substr($actual, 0, 2048);
+        }
+        dynamicQrMonitorNoteCompared((int) $row['redirectID'], dynamicQrDifferenceCode($difference), $remote);
 
         if ($difference !== '') {
             $summary['differences'][] = ['row' => $row, 'difference' => $difference, 'actual' => $actual];
@@ -256,7 +377,7 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         }
     }
 
-    $summary['notCompared'] = max(0, $total - $summary['compared']);
+    $summary['notCompared'] = max(0, $total - $today - $summary['compared']);
 
     // 📈 The busiest codes first.
     usort($summary['totals'], static function (array $left, array $right): int {
@@ -268,22 +389,76 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
 }
 
 /**
- * 🕒 Note that the comparison has just looked a code up (monitorComparedAt,
- *    upgrade 0009; #183 Low 5). Best effort.
+ * 🔎 Has upgrade 0024 (pacing, and what each comparison found) been applied?
  *
- * @param int $redirectId
+ * @param bool $forget
+ * @return bool
+ */
+function dynamicQrUpgrade0024Ready(bool $forget = false): bool
+{
+    return dynamicQrUpgradeColumnsReady('0024', ['monitorDifference', 'monitorRemoteURL'], $forget);
+}
+
+/**
+ * 🕒 Note that the comparison has just looked a code up (monitorComparedAt,
+ *    upgrade 0009; #183 Low 5) and what it found (upgrade 0024; #209).
+ *    Best effort.
+ *
+ * @param int         $redirectId
+ * @param string|null $difference null (the same) | switched_off | elsewhere | missing
+ * @param string|null $remote     Where Go2My.Link sends scans, when elsewhere
  * @return void
  */
-function dynamicQrMonitorNoteCompared(int $redirectId): void
+function dynamicQrMonitorNoteCompared(int $redirectId, ?string $difference = null, ?string $remote = null): void
 {
     try {
-        $stmt = dbQuery('UPDATE `tblQRRedirects` SET `monitorComparedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?', 'i', [$redirectId]);
+        $stmt = dbQuery(
+            'UPDATE `tblQRRedirects` SET `monitorComparedAt` = UTC_TIMESTAMP(), `monitorDifference` = ?, `monitorRemoteURL` = ? WHERE `redirectID` = ?',
+            'ssi',
+            [$difference, $remote, $redirectId]
+        );
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('warning', 'A comparison time could not be noted', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
         }
     }
+}
+
+/**
+ * 🗒️ One comparison run's summary as plain lines for the cron output
+ *    (counts and reason words only). PURE.
+ *
+ * @param array<string, mixed> $summary From dynamicQrCompareWithGo2MyLink()
+ * @return array{lines: array<int, string>, problems: array<int, string>}
+ */
+function dynamicQrCompareLines(array $summary): array
+{
+    $answer = ['lines' => [], 'problems' => []];
+
+    if ($summary['ok'] !== true) {
+        $answer['problems'][] = 'Go2My.Link comparison: the codes could not be read (database problem, see the error log).';
+        return $answer;
+    }
+    if ($summary['skipped'] === 'copy_unknown') {
+        $answer['problems'][] = 'Go2My.Link comparison: NOT run, because this run did not say which copy of the site it is. Add CUERCODE_SITE_COPY=live (or alpha, or beta) in front of the cron command.';
+        return $answer;
+    }
+    if ($summary['skipped'] !== '' && $summary['skipped'] !== 'upgrade_waiting') {
+        $answer['lines'][] = 'Go2My.Link comparison: not run (' . $summary['skipped'] . ').';
+        return $answer;
+    }
+    if ($summary['compared'] > 0 || $summary['differences'] !== []) {
+        $answer['lines'][] = 'Go2My.Link comparison: compared ' . (int) $summary['compared'] . ' code(s), ' . count($summary['differences']) . ' difference(s).';
+    }
+    if ($summary['stoppedEarly'] === true) {
+        $answer['problems'][] = 'Go2My.Link comparison: stopped early - Go2My.Link could not answer ' . CUERCODE_MONITOR_COMPARE_STOP_AFTER . ' times in a row (' . (string) $summary['reason'] . ').';
+    }
+    if ($summary['paced'] === true) {
+        $answer['lines'][] = 'Go2My.Link comparison: stopped for now - this minute\'s calls to Go2My.Link are used up (or it asked CueRCode to wait); the rest are compared on later runs.';
+    }
+
+    return $answer;
 }
 
 // ==============================================================================
@@ -396,11 +571,26 @@ function dynamicQrMonitorReport(array $runs): array
     }
     $sections[] = ['title' => 'Destinations changed in the last 24 hours (' . count((array) $changed) . ')', 'lines' => dynamicQrMonitorTrim($lines)];
 
-    // 📈 2. The busiest codes (Go2My.Link's totals).
+    // 📈 2. The busiest codes (Go2My.Link's totals). #209: the comparison
+    //    now runs a few codes each minute, so the totals kept on the codes
+    //    are read here (upgrade 0010), not only this run's.
     $compare = $runs['compare'];
     $lines = [];
-    foreach ($compare['totals'] as $item) {
-        $lines[] = dynamicQrPrintedAddress($item['row']) . ' (account ' . (int) $item['row']['ownerUserID'] . '): ' . number_format((int) $item['total']) . ' scans in all';
+    $busiest = null;
+    if (dynamicQrUpgrade0010Ready()) {
+        $busiest = dynamicQrMonitorRows(
+            "SELECT `shortCode`, `ownerUserID`, `scanTotal` FROM `tblQRRedirects` WHERE `syncState` = 'active' AND `scanTotal` IS NOT NULL "
+            . 'ORDER BY `scanTotal` DESC, `redirectID` LIMIT 10'
+        );
+    }
+    if ($busiest === null) {
+        $busiest = [];
+        foreach ($compare['totals'] as $item) {
+            $busiest[] = ['shortCode' => $item['row']['shortCode'], 'ownerUserID' => $item['row']['ownerUserID'], 'scanTotal' => $item['total']];
+        }
+    }
+    foreach ($busiest as $item) {
+        $lines[] = dynamicQrPrintedAddress($item) . ' (account ' . (int) $item['ownerUserID'] . '): ' . number_format((int) $item['scanTotal']) . ' scans in all';
     }
     $sections[] = ['title' => 'Busiest codes (total scans on Go2My.Link)', 'lines' => $lines];
 
@@ -523,17 +713,45 @@ function dynamicQrMonitorReport(array $runs): array
         $lines[] = 'NOT compared: the cron line does not say which copy of the site it is. Add CUERCODE_SITE_COPY=live (or alpha, or beta) in front of it.';
     } elseif ($compare['skipped'] !== '' && $compare['skipped'] !== 'upgrade_waiting') {
         $lines[] = 'NOT compared: Go2My.Link is not ready (' . $compare['skipped'] . ').';
+    } elseif (!dynamicQrUpgrade0024Ready()) {
+        $lines[] = 'NOT compared: database upgrade 0024 is waiting (apply it on /admin/upgrades/).';
     } else {
-        foreach ($compare['differences'] as $item) {
-            $actual = '';
-            if ($item['actual'] !== '') {
-                $actual = ' (now: ' . dynamicQrDefangUrl((string) $item['actual']) . ')';
+        // 🔍 #209: every code compared in the last 24 hours, a few at a time.
+        $found = dynamicQrMonitorRows(
+            'SELECT `shortCode`, `ownerUserID`, `monitorDifference`, `monitorRemoteURL`, `suspendedAt` FROM `tblQRRedirects` '
+            . "WHERE `syncState` = 'active' AND `monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND `monitorDifference` IS NOT NULL ORDER BY `redirectID`"
+        );
+        $tally = dynamicQrMonitorRows(
+            "SELECT COUNT(*) AS `total`, COALESCE(SUM(`monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR)), 0) AS `compared` FROM `tblQRRedirects` WHERE `syncState` = 'active'"
+        );
+        if ($found === null || $tally === null) {
+            $ok = false;
+            $lines[] = 'The comparison results could not be read (see the error log).';
+        } else {
+            $resent = 0;
+            $differenceLines = [];
+            foreach ($found as $item) {
+                $actual = '';
+                if ($item['monitorRemoteURL'] !== null && (string) $item['monitorRemoteURL'] !== '') {
+                    $actual = ' (now: ' . dynamicQrDefangUrl((string) $item['monitorRemoteURL']) . ')';
+                }
+                $differenceLines[] = dynamicQrPrintedAddress($item) . ' (account ' . (int) $item['ownerUserID'] . '): ' . dynamicQrDifferenceWords((string) $item['monitorDifference']) . $actual;
+                if ($item['suspendedAt'] !== null && (string) $item['monitorDifference'] === 'elsewhere') {
+                    $resent++;
+                }
             }
-            $lines[] = dynamicQrPrintedAddress($item['row']) . ' (account ' . (int) $item['row']['ownerUserID'] . '): ' . $item['difference'] . $actual;
-        }
-        $lines[] = 'Compared ' . (int) $compare['compared'] . ' code(s); ' . count($compare['differences']) . ' difference(s); ' . (int) $compare['notCompared'] . ' not compared.';
-        if ($compare['resent'] > 0) {
-            $lines[] = (int) $compare['resent'] . ' suspended code(s) were pointed elsewhere on Go2My.Link: their takedown is being sent again.';
+            foreach (dynamicQrMonitorTrim($differenceLines) as $differenceLine) {
+                $lines[] = $differenceLine;
+            }
+            $compared = (int) $tally[0]['compared'];
+            $lines[] = 'Compared ' . $compared . ' code(s) in the last 24 hours (a few each minute, by the email job); ' . count($found) . ' difference(s); '
+                . max(0, (int) $tally[0]['total'] - $compared) . ' not compared in that time.';
+            if ($resent > 0) {
+                $lines[] = $resent . ' suspended code(s) were pointed elsewhere on Go2My.Link: their takedown is being sent again.';
+            }
+            if ($compared === 0 && (int) $tally[0]['total'] > 0) {
+                $lines[] = 'No code was compared in the last 24 hours: check that the email job (every minute) runs with CUERCODE_SITE_COPY in front of it, and that Go2My.Link is set up.';
+            }
         }
         if ($compare['stoppedEarly'] === true) {
             $lines[] = 'Stopped early: Go2My.Link could not answer ' . CUERCODE_MONITOR_COMPARE_STOP_AFTER . ' times in a row (' . (string) $compare['reason'] . ').';

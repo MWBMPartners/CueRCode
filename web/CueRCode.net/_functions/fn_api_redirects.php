@@ -1858,13 +1858,21 @@ function dynamicQrSwitchOffAfterLateErasure(int $ownerUserId, #[\SensitiveParame
  *    the queue job for a code that waited for its check (#185), so both make
  *    a link the same way. Never calls errorResponse()/successResponse().
  *
- * @param array<string, mixed> $row         The "pending" row
- * @param string               $destination Checked and normalised
- * @param array<string, mixed> $safety      The hook's answer (verdict kept on the row)
+ * ⏳ #209: with $keepWaitingIfNotSent (the link-check queue, whose member is
+ * not waiting for an answer), a create that made NOTHING on Go2My.Link for a
+ * reason that may pass later (go2mylinkResultMeansTryLater(): CueRCode's own
+ * pacing, Go2My.Link's 429, no connection) is NOT marked "not made": the row
+ * goes back to "unlinked" (waiting), keeping its style, and state is
+ * 'unlinked', so the queue tries it again on a later run.
+ *
+ * @param array<string, mixed> $row                  The "pending" row
+ * @param string               $destination          Checked and normalised
+ * @param array<string, mixed> $safety               The hook's answer (verdict kept on the row)
  * @param array<string, mixed> $go2Options
+ * @param bool                 $keepWaitingIfNotSent See above
  * @return array{result: array, state: string, saved: bool}
  */
-function dynamicQrCreateOnGo2MyLink(array $row, string $destination, array $safety, #[\SensitiveParameter] array $go2Options): array
+function dynamicQrCreateOnGo2MyLink(array $row, string $destination, array $safety, #[\SensitiveParameter] array $go2Options, bool $keepWaitingIfNotSent = false): array
 {
     // 🌐 6. Ask Go2My.Link; a taken code is replaced (at most 3 codes in all).
     $shortCode = (string) $row['shortCode'];
@@ -1889,6 +1897,23 @@ function dynamicQrCreateOnGo2MyLink(array $row, string $destination, array $safe
             break;
         }
         $shortCode = $newCode;
+    }
+
+    // ⏳ #209: nothing was made and trying later may work: back to waiting.
+    if ($keepWaitingIfNotSent && go2mylinkResultMeansTryLater($result)) {
+        $back = false;
+        try {
+            $backStmt = dbQuery("UPDATE `tblQRRedirects` SET `syncState` = 'unlinked', `lastSyncError` = ? WHERE `redirectID` = ? AND `syncState` = 'pending'", 'si', [substr((string) $result['reason'], 0, 64), (int) $row['redirectID']]);
+            $back = ($backStmt->affected_rows === 1);
+            $backStmt->close();
+        } catch (\Throwable $e) {
+            if (function_exists('logError')) {
+                logError('error', 'A waiting dynamic code could not be put back to wait after the link service was busy', 'redirectID: ' . (int) $row['redirectID'] . ' | ' . get_class($e));
+            }
+        }
+        if ($back) {
+            return ['result' => $result, 'state' => 'unlinked', 'saved' => true];
+        }
     }
 
     // 📝 7. The outcome becomes the row's state.
@@ -2822,11 +2847,12 @@ function dynamicQrImageGate(int $qrId, ?int $callerUserId): array
  *    #181 Low 4: skipped = 'copy_unknown').
  *
  * @param array<string, mixed> $options 'go2mylink' (tests), 'staleMinutes', 'batch', 'server' and 'commandLine' (tests)
- * @return array{ok: bool, skipped: string, looked: int, active: int, unconfirmed: int, failed: int, waiting: int}
+ * @return array{ok: bool, skipped: string, looked: int, active: int, unconfirmed: int, failed: int, waiting: int, paced: bool}
+ *         paced: the run stopped early because the calls to Go2My.Link this minute were used up (#209)
  */
 function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): array
 {
-    $summary = ['ok' => false, 'skipped' => '', 'looked' => 0, 'active' => 0, 'unconfirmed' => 0, 'failed' => 0, 'waiting' => 0];
+    $summary = ['ok' => false, 'skipped' => '', 'looked' => 0, 'active' => 0, 'unconfirmed' => 0, 'failed' => 0, 'waiting' => 0, 'paced' => false];
 
     if (!function_exists('dbQuery')) {
         return $summary;
@@ -2924,6 +2950,13 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
         $action = dynamicQrTidyActionFor($lookup);
 
         if ($action === 'wait') {
+            // ⏳ #209: held back by the pacing: nothing was asked, the last
+            //    reason is kept, and the rest of this run waits too.
+            if ($lookup['reason'] === 'paced' || $lookup['reason'] === 'rate_limited') {
+                $summary['waiting'] += count($rows) - $summary['looked'] + 1;
+                $summary['paced'] = true;
+                break;
+            }
             dynamicQrNoteSyncError($redirectId, (string) $lookup['reason']);
             $summary['waiting']++;
             continue;
@@ -2959,9 +2992,17 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
             $reason = (string) $result['reason'];
         }
 
-        if ($state === 'pending') {
+        // ⏳ #209: the look-up FOUND a link, so a settle that could not run
+        //    now (CueRCode's pacing, Go2My.Link busy, no connection) is never
+        //    "not made": it waits for a later run, like a lost answer. Held
+        //    back by the pacing, the rest of this run waits too.
+        if ($state === 'pending' || go2mylinkResultMeansTryLater($result)) {
             dynamicQrNoteSyncError($redirectId, $reason);
             $summary['waiting']++;
+            if ($reason === 'paced' || $reason === 'rate_limited') {
+                $summary['paced'] = true;
+                break;
+            }
             continue;
         }
 
@@ -3086,6 +3127,9 @@ function dynamicQrTidyLines(array $summary): array
         $lines[] = 'CueRCode dynamic codes: checked ' . (int) $summary['looked'] . ' waiting code(s): '
             . (int) $summary['active'] . ' working, ' . (int) $summary['unconfirmed'] . ' held for an admin, '
             . (int) $summary['failed'] . ' not made (no longer counted), ' . (int) $summary['waiting'] . ' still waiting.';
+        if (isset($summary['paced']) && $summary['paced'] === true) {
+            $lines[] = 'CueRCode dynamic codes: the tidy step stopped early, because this minute\'s calls to Go2My.Link were used up (or it asked CueRCode to wait); the rest wait for the next run.';
+        }
     }
 
     return $lines;

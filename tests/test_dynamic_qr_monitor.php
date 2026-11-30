@@ -62,7 +62,7 @@ assertEquals(72000, CUERCODE_MONITOR_EMAIL_GAP_SECONDS, 'at most one daily email
 assertEquals(500, CUERCODE_MONITOR_COMPARE_CAP, 'at most 500 codes compared with Go2My.Link a day');
 
 $moSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_monitor.php');
-$moCompare = substr($moSource, (int) strpos($moSource, 'function dynamicQrCompareWithGo2MyLink('), 5000);
+$moCompare = substr($moSource, (int) strpos($moSource, 'function dynamicQrCompareWithGo2MyLink('), 9000);
 assertTrue(strpos($moCompare, 'dynamicQrCronCopyProblem($options)') < strpos($moCompare, 'go2mylinkLookupLink('), 'the comparison never calls Go2My.Link before checking the declared site copy');
 assertContains('dynamicQrMarkSuspensionUnapplied(', $moCompare, 'a suspended code Go2My.Link points elsewhere gets its takedown sent again');
 $moReport = substr($moSource, (int) strpos($moSource, 'function dynamicQrMonitorReport('), 12000);

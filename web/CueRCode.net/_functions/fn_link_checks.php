@@ -2786,7 +2786,10 @@ function linkCheckApplyWaiting(array $entry, array $row, array $safety, #[\Sensi
             }
             if ($made['retry'] === true) {
                 linkCheckNoteTry($queueId, (string) $made['reason'], true);
-                return ['count' => 'waiting', 'stop' => false, 'reason' => ''];
+                // ⏳ #209: this minute's calls to Go2My.Link are used up (or it
+                //    asked CueRCode to wait): the rest of the run waits too.
+                $stopNow = in_array($made['reason'], ['paced', 'rate_limited'], true);
+                return ['count' => 'waiting', 'stop' => $stopNow, 'reason' => (string) $made['reason']];
             }
             linkCheckCloseEntry($queueId, 'cancelled', (string) $made['reason']);
             return ['count' => 'cancelled', 'stop' => false, 'reason' => ''];
@@ -2824,6 +2827,10 @@ function linkCheckApplyWaiting(array $entry, array $row, array $safety, #[\Sensi
     // 🔁 The link service could not take it just now: tried again later.
     if (in_array($changed['errorCode'], ['LINK_SERVICE_UNAVAILABLE', 'LINK_SERVICE_BUSY', 'LINK_NOT_CONFIRMED', 'DYNAMIC_LOCK_BUSY', 'DYNAMIC_QR_UNAVAILABLE', 'SERVICE_UNAVAILABLE'], true)) {
         linkCheckNoteTry($queueId, strtolower((string) $changed['errorCode']), true);
+        // ⏳ #209: "busy" (CueRCode's pacing, or Go2My.Link's 429): the rest of the run waits too.
+        if ($changed['errorCode'] === 'LINK_SERVICE_BUSY') {
+            return ['count' => 'waiting', 'stop' => true, 'reason' => 'paced'];
+        }
         return ['count' => 'waiting', 'stop' => false, 'reason' => ''];
     }
 
@@ -2884,7 +2891,13 @@ function linkCheckApplyWaitingCreate(array $row, string $destination, array $saf
         return ['ok' => false, 'retry' => false, 'reason' => 'code_gone'];
     }
 
-    dynamicQrCreateOnGo2MyLink($pending, $destination, $safety, $go2Options);
+    $made = dynamicQrCreateOnGo2MyLink($pending, $destination, $safety, $go2Options, true);
+
+    // ⏳ #209: nothing was made and it may work later (CueRCode's pacing,
+    //    Go2My.Link busy or unreachable): it is waiting again, tried later.
+    if ($made['state'] === 'unlinked') {
+        return ['ok' => false, 'retry' => true, 'reason' => (string) $made['result']['reason']];
+    }
 
     // ✅ Made, held, or not known yet (the tidy step settles a lost answer):
     //    either way the check is done and the code no longer waits for it.

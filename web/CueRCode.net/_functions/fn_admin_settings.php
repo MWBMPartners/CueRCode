@@ -717,6 +717,35 @@ function adminSettingsRegistry(): array
         'min' => CUERCODE_GO2MYLINK_MIN_TIMEOUT, 'max' => CUERCODE_GO2MYLINK_MAX_TIMEOUT,
         'description' => 'Go2My.Link: seconds to wait for an answer. Whole number 2-15; anything else means the default of 5.',
     ]);
+    // ⏳ #209 Medium: pacing every call to Go2My.Link, and the comparison's numbers.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_GO2MYLINK_PER_MINUTE, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Most calls to Go2My.Link a minute',
+        'help' => 'Whole number, 1 to ' . CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE . '. The default is ' . CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_MINUTE . ', safely under the 60 a minute Go2My.Link allows each API key by default; set it below whatever Go2My.Link allows the CueRCode key. Counted over any 60 seconds for every call this site makes - members, admins and the scheduled jobs together, on every copy of the site that uses this database. A call past it is not sent: a member is told the link service is busy and to try again shortly; a scheduled job carries on next minute. When Go2My.Link says "too many" and asks for a wait, nothing is sent until the wait is over.',
+        'min' => 1, 'max' => CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_MINUTE,
+        'description' => 'Go2My.Link: the most calls a minute, everyone together (#209)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_GO2MYLINK_MEMBER_RESERVE, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Of those, calls a minute kept for members and admins',
+        'help' => 'Whole number, 0 to ' . CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE . '. The default is ' . CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE . '. The scheduled jobs (settling codes, takedowns, switch-offs, waiting link checks and the comparison) only call while at least this many calls of the minute are still free, so a member making or changing a code is never starved by them. It is always at least one fewer than the number above.',
+        'min' => 0, 'max' => CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE,
+        'description' => 'Go2My.Link: calls a minute the scheduled jobs leave for members and admins (#209)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_COMPARE_PER_DAY, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Codes compared with Go2My.Link a day',
+        'help' => 'Whole number, 0 to 100000. The default is ' . CUERCODE_MONITOR_COMPARE_CAP . '. Each working or suspended code is looked up on Go2My.Link at most once in 20 hours, the ones compared longest ago first, to catch a difference (a link pointing somewhere else, switched off or missing) and to count its scans; the daily email reports what was found. 0 stops the comparison. Each look-up uses one call to Go2My.Link (and one of its daily number for the CueRCode organisation).',
+        'min' => 0, 'max' => 100000, 'rowOptional' => true, 'default' => CUERCODE_MONITOR_COMPARE_CAP,
+        'description' => 'Codes compared with Go2My.Link in any 24 hours (#209)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_COMPARE_PER_RUN, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Codes compared each minute',
+        'help' => 'Whole number, 1 to 100. The default is ' . CUERCODE_MONITOR_COMPARE_PER_RUN . '. The email job (every minute) compares at most this many codes a run, for at most 20 seconds, so the day\'s number is reached over the day without any run coming near the hosting time limits (10 a minute covers 500 codes in under an hour).',
+        'min' => 1, 'max' => 100, 'rowOptional' => true, 'default' => CUERCODE_MONITOR_COMPARE_PER_RUN,
+        'description' => 'Codes compared with Go2My.Link in one run of the every-minute job (#209)',
+    ]);
     $fields[] = adminSettingsField([
         'key' => 'dynamic_redirect_base_url', 'section' => 'dynamic', 'kind' => 'site_url', 'group' => 'redirects', 'type' => 'url',
         'label' => 'Short-link address printed in dynamic codes',

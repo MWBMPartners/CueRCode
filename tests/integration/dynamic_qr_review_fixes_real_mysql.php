@@ -23,6 +23,12 @@
  *   C  the real /admin/held-codes/ page in a child process: it lists the
  *      code, offers "Confirm" only after a proving look-up, and refuses
  *      without a fresh password or with a wrong form token
+ *   D  pacing (the Medium): one count in the database for every process;
+ *      the scheduled jobs leave the members' share; a 429's Retry-After
+ *      stops everyone; a held-back member gets 429 LINK_SERVICE_BUSY and no
+ *      place is taken; a held-back queued create waits again; the tidy
+ *      step stops; the comparison runs a few at a time within the day's
+ *      number and its time, and the daily email reports the last 24 hours
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process.
@@ -686,6 +692,132 @@ fxCheck(fxCode($fxHeld4)['syncState'] === 'unconfirmed' && str_contains($fxPage[
 $fxMemberToken = fxSession($fxBen);
 $fxPage = fxRender($fxDbName, ['page' => 'admin/held-codes/index.php', 'userID' => $fxBen, 'token' => $fxMemberToken]);
 fxCheck(!str_contains($fxPage['html'], 'Held dynamic codes') && (int) ($fxPage['state']['status'] ?? 0) === 404, 'C4: an ordinary member gets the same 404 as a missing page');
+
+// ==============================================================================
+// D. Pacing every call to Go2My.Link (the Medium)
+// ==============================================================================
+echo PHP_EOL . 'D. Pacing the calls to Go2My.Link' . PHP_EOL;
+
+/**
+ * ⚙️ Options for a direct call to fn_go2mylink.php, paced like the site's.
+ *
+ * @param string               $fxKind  'member' or 'background'
+ * @param array<string, mixed> $fxLimit perMinute, memberReserve, background
+ * @return array<string, mixed>
+ */
+function fxPaced(string $fxKind, array $fxLimit): array
+{
+    $fxGo2 = fxOptions()['go2mylink'];
+    $fxGo2['pace']         = true;
+    $fxGo2['paceKind']     = $fxKind;
+    $fxGo2['paceSettings'] = $fxLimit;
+    return $fxGo2;
+}
+
+/**
+ * 🧹 Forget every counted call and pause (a new minute for the next check).
+ *
+ * @return void
+ */
+function fxPaceReset(): void
+{
+    fxExec('DELETE FROM `tblGo2MyLinkCalls`');
+}
+
+$fxSmall = ['perMinute' => 5, 'memberReserve' => 2, 'background' => 3];
+fxCheck(dynamicQrUpgrade0024Ready(true) === true, 'D0: upgrade 0024 made the call count and the comparison columns');
+fxPaceReset();
+fxFakeModes([]);
+$fxSeen = [];
+for ($fxI = 0; $fxI < 4; $fxI++) {
+    $fxSeen[] = go2mylinkLookupLink('NoSuch' . $fxI, fxPaced('background', $fxSmall))['reason'];
+}
+fxCheck($fxSeen === ['not_found', 'not_found', 'not_found', 'paced'] && count(fxFakeSeen()) === 3, 'D1: a scheduled job gets 3 of 5 calls a minute (2 kept for members); the 4th is held back and NOT sent');
+$fxMember = [];
+for ($fxI = 0; $fxI < 3; $fxI++) {
+    $fxMember[] = go2mylinkLookupLink('NoSuch' . $fxI, fxPaced('member', $fxSmall))['reason'];
+}
+fxCheck($fxMember === ['not_found', 'not_found', 'paced'] && count(fxFakeSeen()) === 5, 'D2: members still get the 2 kept for them; the 6th call in the minute is held back');
+$fxHeldBack = go2mylinkLookupLink('NoSuch9', fxPaced('member', $fxSmall));
+fxCheck($fxHeldBack['retryAfter'] >= 1 && $fxHeldBack['retryAfter'] <= 61 && $fxHeldBack['outcomeUnknown'] === false, 'D2: a held-back call says how long to wait, and that nothing was done');
+fxCheck((int) fxRows('SELECT COUNT(*) AS `c` FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` IS NULL')[0]['c'] === 5, 'D2: the count is shared in the database (5 calls noted)');
+
+// ⏸️ D3. Go2My.Link's Retry-After stops every process.
+fxPaceReset();
+$GLOBALS['fxFake']['next'] = [['ok' => true, 'status' => 429, 'body' => (string) json_encode(['status' => 'error', 'error' => ['code' => 429, 'message' => 'Rate limit exceeded.', 'field' => null]]), 'retryAfter' => 120, 'errno' => 0, 'tooLarge' => false, 'sent' => true]];
+fxFakeModes([]);
+$fxBusy  = go2mylinkLookupLink('NoSuchA', fxPaced('member', $fxSmall));
+$fxAfter = go2mylinkLookupLink('NoSuchB', fxPaced('member', $fxSmall));
+fxCheck($fxBusy['reason'] === 'rate_limited' && $fxAfter['reason'] === 'paced' && $fxAfter['retryAfter'] >= 110 && count(fxFakeSeen()) === 1, 'D3: after a 429 with Retry-After 120, the next call (any process) is held back for about 120 seconds and not sent');
+
+// 🙋 D4. A member's new code while held back: "busy", nothing sent, no place taken.
+$fxCarol = fxUser('carol');
+fxFakeModes([]);
+$fxOut = createDynamicRedirectForOwner($fxCarol, 'https://example.com/carol', fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'member', 'paceSettings' => $fxSmall]]));
+fxCheck($fxOut['ok'] === false && $fxOut['httpCode'] === 429 && $fxOut['errorCode'] === 'LINK_SERVICE_BUSY' && $fxOut['retryAfter'] >= 1 && fxFakeSeen() === [], 'D4: a member\'s create while paused: 429 LINK_SERVICE_BUSY with Retry-After, nothing sent');
+fxCheck(dynamicQrCountHeldCodes($fxCarol) === 0, 'D4: ...and it takes no place under the limit');
+
+// ⏳ D5. A waiting code from the link-check queue, held back: it waits again (never "not made").
+fxPaceReset();
+fxFakeModes([]);
+$fxMade = createDynamicRedirectForOwner($fxCarol, 'https://example.com/carol-two', fxOptions());
+$fxRow  = fxCode((int) $fxMade['row']['redirectID']);
+fxExec("UPDATE `tblQRRedirects` SET `syncState` = 'pending' WHERE `redirectID` = ?", 'i', [(int) $fxRow['redirectID']]);
+fxExec('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`, `pausedUntil`) VALUES (UTC_TIMESTAMP(), 0, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 60 SECOND))');
+fxFakeModes([]);
+$fxQueued = dynamicQrCreateOnGo2MyLink(fxCode((int) $fxRow['redirectID']), (string) $fxRow['destinationURL'], ['verdict' => 'safe', 'reason' => ''], fxPaced('background', $fxSmall), true);
+fxCheck($fxQueued['state'] === 'unlinked' && fxCode((int) $fxRow['redirectID'])['syncState'] === 'unlinked' && fxFakeSeen() === [], 'D5: the queue\'s create held back: the code waits again ("unlinked"), nothing sent, never marked "not made"');
+
+// 🧹 D6. The tidy step held back: the pending code stays pending.
+fxExec("UPDATE `tblQRRedirects` SET `syncState` = 'pending', `updatedAt` = DATE_SUB(NOW(), INTERVAL 1 HOUR) WHERE `redirectID` = ?", 'i', [(int) $fxRow['redirectID']]);
+$fxTidy = dynamicQrTidyPendingRows(fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxSmall], 'staleMinutes' => 0]));
+fxCheck($fxTidy['ok'] === true && $fxTidy['paced'] === true && fxCode((int) $fxRow['redirectID'])['syncState'] === 'pending' && fxFakeSeen() === [], 'D6: the tidy step held back: it stops, nothing sent, the code stays "pending"');
+fxPaceReset();
+fxFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
+$fxTidy = dynamicQrTidyPendingRows(fxOptions(['staleMinutes' => 0]));
+fxCheck(fxCode((int) $fxRow['redirectID'])['syncState'] === 'active', 'D6: the next run settles it');
+
+// 🔍 D7. The comparison, a few at a time, within the day's number.
+fxPaceReset();
+fxExec("UPDATE `tblQRRedirects` SET `monitorComparedAt` = NULL, `monitorDifference` = NULL");
+$fxDan = fxUser('dan');
+fxFakeModes([]);
+// 👥 Free allows 3 codes each: five members make 15.
+foreach ([$fxDan, fxUser('eve'), fxUser('fay'), fxUser('gus'), fxUser('hal')] as $fxMaker) {
+    for ($fxI = 0; $fxI < 3; $fxI++) {
+        createDynamicRedirectForOwner($fxMaker, 'https://example.com/m' . $fxMaker . '-' . $fxI, fxOptions());
+    }
+}
+fxExec("UPDATE `tblQRRedirects` SET `monitorComparedAt` = NULL, `monitorDifference` = NULL");
+$fxActive = (int) fxRows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `syncState` = 'active'")[0]['c'];
+$fxDanCode = (string) fxRows("SELECT `shortCode` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `syncState` = 'active' ORDER BY `redirectID` LIMIT 1", 'i', [$fxDan])[0]['shortCode'];
+$GLOBALS['fxFake']['links'][strtolower($fxDanCode)]['destination'] = 'https://elsewhere.example/x';
+fxFakeModes([]);
+$fxRun1 = dynamicQrCompareWithGo2MyLink(fxOptions());
+fxCheck($fxActive > 10 && $fxRun1['compared'] === 10 && count(fxFakeSeen()) === 10, 'D7: one run compares at most 10 codes (the default a run), not all ' . $fxActive);
+fxSetting('dynamic_compare_per_day', '12');
+fxFakeModes([]);
+$fxRun2 = dynamicQrCompareWithGo2MyLink(fxOptions());
+$fxRun3 = dynamicQrCompareWithGo2MyLink(fxOptions());
+fxCheck($fxRun2['compared'] === 2 && $fxRun3['compared'] === 0 && $fxRun3['dayDone'] === true && count(fxFakeSeen()) === 2, 'D7: with 12 a day, the next run compares the 2 left of the day, then none (no call)');
+fxSetting('dynamic_compare_per_day', '500');
+fxPaceReset();
+fxFakeModes([]);
+$fxRun4 = dynamicQrCompareWithGo2MyLink(fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxSmall]]));
+$fxStill = go2mylinkLookupLink('NoSuchC', fxPaced('member', $fxSmall));
+fxCheck($fxRun4['compared'] === 3 && $fxRun4['paced'] === true && $fxStill['reason'] === 'not_found', 'D7: paced, the comparison stops after the jobs\' 3 calls of the minute, and a member still gets through');
+// 📊 D8. The daily email reports the last 24 hours, from what each code kept.
+$fxReport = dynamicQrMonitorReport(['recheck' => dynamicQrRecheckSafety(fxOptions(['commandLine' => true, 'server' => ['CUERCODE_SITE_COPY' => '']])), 'compare' => $fxRun3, 'copy' => '']);
+$fxText = json_encode($fxReport);
+fxCheck(str_contains($fxText, 'in the last 24 hours (a few each minute') && str_contains($fxText, $fxDanCode) && str_contains($fxText, 'elsewhere[.]example'), 'D8: the email lists the difference found by an earlier run and how many were compared in 24 hours');
+fxExec('UPDATE `tblQRRedirects` SET `monitorComparedAt` = NULL');
+$fxTimed = dynamicQrCompareWithGo2MyLink(fxOptions(['timeBudget' => 1, 'go2mylink' => ['transport' => static function (array $fxRequest, int $fxTimeout): array {
+    usleep(600000);
+    return fxFakeTransport($fxRequest, $fxTimeout);
+}]]));
+fxCheck($fxTimed['timeUp'] === true && $fxTimed['compared'] <= 3, 'D7: a run stops when its time is up (' . $fxTimed['compared'] . ' compared in a 1-second budget at 0.6 s each)');
+
+fxPaceReset();
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

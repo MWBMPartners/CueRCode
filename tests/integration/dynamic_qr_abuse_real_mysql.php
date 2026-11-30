@@ -1133,7 +1133,9 @@ daCheck(daCode((int) $daRowL2['redirectID'])['suspensionAppliedAt'] !== null, 's
 $GLOBALS['daGo2']['requests'] = [];
 $daNoCopyL = dynamicQrCompareWithGo2MyLink(daOptions(['server' => ['CUERCODE_SITE_COPY' => '']]));
 daCheck($daNoCopyL['ok'] && $daNoCopyL['skipped'] === 'copy_unknown' && $GLOBALS['daGo2']['requests'] === [], 'without a declared site copy nothing is sent to Go2My.Link');
-$daCompare = dynamicQrCompareWithGo2MyLink(daOptions());
+// ⏳ #209: a run compares 10 codes by default (the email job runs it every
+//    minute); this script has made more, so one run here may take them all.
+$daCompare = dynamicQrCompareWithGo2MyLink(daOptions(['cap' => 500]));
 $daDiffCodes = [];
 foreach ($daCompare['differences'] as $daDiff) {
     $daDiffCodes[(string) $daDiff['row']['shortCode']] = $daDiff['difference'];

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Calls to Go2My.Link are paced, and the comparison runs a few codes at a time (#209 Medium, 2026-11-30)
+
+- **The fault:** nothing paced CueRCode's calls to Go2My.Link, which allows each API key about 60 a minute. The daily comparison called as fast as it could, managed about 57 codes and left members with "busy" answers while it ran.
+- **Pacing:** every call goes through one place (`go2mylinkSend()`), which first takes a place in a count kept in the database (new table `tblGo2MyLinkCalls`, upgrade `0024_go2mylink_pacing_and_comparison`), shared by every cron job and web request on every copy using the database. New Global Admin settings in "Dynamic QR codes": **Most calls to Go2My.Link a minute** (default 50, safely under 60) and **Of those, calls a minute kept for members and admins** (default 20): the scheduled jobs only call while that many are still free. After a 429 nobody calls until its `Retry-After` is over (60 seconds when none is given, at most a day). A held-back call sends nothing: a member gets 429 `LINK_SERVICE_BUSY` with `Retry-After` and no place is taken; a job stops for the minute.
+- **No code is lost to a busy minute:** a waiting code from the link-check queue that could not be made because Go2My.Link was busy, unreachable or held back goes back to waiting (it used to be marked "not made"); the tidy step never marks a code it found "not made" for such a reason.
+- **The comparison, a few codes at a time:** the email job (every minute) compares at most **10 codes a run** for at most 20 seconds, within **500 in any 24 hours** (both new settings), the ones compared longest ago first; each code keeps what was found (new columns `monitorDifference`, `monitorRemoteURL`), and the daily email reports the last 24 hours. At 10 a minute 500 codes take under an hour, and no run comes near shared hosting's time limits.
+- Tests: new `tests/test_go2mylink_pacing.php` and section D of `tests/integration/dynamic_qr_review_fixes_real_mysql.php`; both fail on 5ea7711.
+
 ### Fixed - Dynamic codes held for an admin can now be settled (#209 High, 2026-11-30)
 
 - **The fault:** a dynamic code whose first answer from Go2My.Link was lost, and whose look-up could not prove the link was CueRCode's, was "held for an admin" for ever: no screen could settle it, it counted against its member's limit and the daily email listed it every day.

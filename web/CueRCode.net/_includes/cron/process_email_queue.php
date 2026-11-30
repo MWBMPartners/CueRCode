@@ -71,6 +71,9 @@
  * comes (decision 0050, #184, Step 11 below), under the same rule.
  * It also checks the destinations waiting for their link-safety check
  * (decisions 0052 and 0053, #185, Step 12 below), under the same rule.
+ * It also compares a few dynamic codes with Go2My.Link each run (#209,
+ * Step 13 below), under the same rule; every call to Go2My.Link is paced
+ * (fn_go2mylink.php go2mylinkPaceTake()), so this job never starves members.
  * It also runs the queue clean-up (#122/#123) - see fn_email.php
  * runEmailQueueHousekeeping(): one-time links are removed once an email is
  * sent, emails whose link has expired are skipped, and old records are
@@ -377,6 +380,47 @@ if ($parsedArguments['check'] !== true) {
         fwrite(STDERR, 'CueRCode link checks: the waiting-checks step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
         if (function_exists('logError')) {
             logError('error', 'Waiting link-check step crashed', get_class($exception));
+        }
+        if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    }
+}
+
+// ==============================================================================
+// 🔍 Step 13 (#209 Medium): the comparison with Go2My.Link, a few codes a run
+// ==============================================================================
+// Each run compares at most "dynamic_compare_per_run" (10) working or
+// suspended codes with Go2My.Link, within "dynamic_compare_per_day" (500) in
+// any 24 hours and at most 20 seconds, the codes compared longest ago first
+// (dynamicQrCompareWithGo2MyLink(), fn_dynamic_qr_monitor.php). Its calls
+// are paced with every other call (they use only the scheduled jobs' share
+// of each minute), so members are never starved, and the daily email
+// reports what was found in the last 24 hours. Not on --check. Like Steps
+// 9-12 it only calls Go2My.Link when this run declares its copy
+// (CUERCODE_SITE_COPY). A database problem can turn a clean exit into 3; it
+// never hides an email problem.
+// ==============================================================================
+if ($parsedArguments['check'] !== true) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_monitor.php';
+        $compareStep  = dynamicQrCompareWithGo2MyLink();
+        $compareWords = dynamicQrCompareLines($compareStep);
+        foreach ($compareWords['problems'] as $compareLine) {
+            fwrite(STDERR, $compareLine . PHP_EOL);
+        }
+        if ($parsedArguments['quiet'] !== true) {
+            foreach ($compareWords['lines'] as $compareLine) {
+                fwrite(STDOUT, $compareLine . PHP_EOL);
+            }
+        }
+        if ($compareStep['ok'] !== true && $exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    } catch (\Throwable $exception) {
+        fwrite(STDERR, 'CueRCode comparison with Go2My.Link: the step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
+        if (function_exists('logError')) {
+            logError('error', 'Comparison step crashed', get_class($exception));
         }
         if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
             $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;

@@ -206,6 +206,70 @@ if (!defined('CUERCODE_GO2MYLINK_API_OFF_MESSAGE')) {
     define('CUERCODE_GO2MYLINK_API_OFF_MESSAGE', 'The public API is temporarily unavailable.');
 }
 
+/**
+ * @var int Pacing (#209 Medium): the most calls CueRCode makes to Go2My.Link
+ *          in any 60 seconds, by default, and the bounds a Global Admin may
+ *          set ("go2mylink_calls_per_minute"). Go2My.Link allows 60 a minute
+ *          per key by default (its api.default_per_minute), so 50 stays safely
+ *          under it.
+ */
+if (!defined('CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_MINUTE')) {
+    define('CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_MINUTE', 50);
+}
+if (!defined('CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE')) {
+    define('CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE', 1000);
+}
+
+/**
+ * @var int Of those, how many in any 60 seconds are kept for members and
+ *          admins (web requests), by default ("go2mylink_member_reserve_per_minute"):
+ *          the scheduled jobs may only call while fewer than (calls a minute
+ *          minus this) were made in the last 60 seconds, so they can never
+ *          use up the minute a member is waiting in.
+ */
+if (!defined('CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE')) {
+    define('CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE', 20);
+}
+
+/** @var string tblSettings keys of the two pacing settings (no seeded rows: the defaults apply until saved). */
+if (!defined('CUERCODE_SETTING_GO2MYLINK_PER_MINUTE')) {
+    define('CUERCODE_SETTING_GO2MYLINK_PER_MINUTE', 'go2mylink_calls_per_minute');
+}
+if (!defined('CUERCODE_SETTING_GO2MYLINK_MEMBER_RESERVE')) {
+    define('CUERCODE_SETTING_GO2MYLINK_MEMBER_RESERVE', 'go2mylink_member_reserve_per_minute');
+}
+
+/** @var int Seconds to wait when Go2My.Link answers 429 without a usable Retry-After, and the longest wait honoured (one day). */
+if (!defined('CUERCODE_GO2MYLINK_PACE_DEFAULT_PAUSE')) {
+    define('CUERCODE_GO2MYLINK_PACE_DEFAULT_PAUSE', 60);
+}
+if (!defined('CUERCODE_GO2MYLINK_PACE_MAX_PAUSE')) {
+    define('CUERCODE_GO2MYLINK_PACE_MAX_PAUSE', 86400);
+}
+
+/** @var int Most codes compared with Go2My.Link a day, by default (#209: the Global Admin setting dynamic_compare_per_day; fn_dynamic_qr_monitor.php). */
+if (!defined('CUERCODE_MONITOR_COMPARE_CAP')) {
+    define('CUERCODE_MONITOR_COMPARE_CAP', 500);
+}
+
+/** @var int Most codes compared in one run (each minute), by default (#209: the setting dynamic_compare_per_run). */
+if (!defined('CUERCODE_MONITOR_COMPARE_PER_RUN')) {
+    define('CUERCODE_MONITOR_COMPARE_PER_RUN', 10);
+}
+
+/** @var string tblSettings keys of those two numbers (no seeded rows: the defaults apply until saved). */
+if (!defined('CUERCODE_SETTING_COMPARE_PER_DAY')) {
+    define('CUERCODE_SETTING_COMPARE_PER_DAY', 'dynamic_compare_per_day');
+}
+if (!defined('CUERCODE_SETTING_COMPARE_PER_RUN')) {
+    define('CUERCODE_SETTING_COMPARE_PER_RUN', 'dynamic_compare_per_run');
+}
+
+/** @var string The MySQL lock that makes "count, then note the call" one step across every PHP process. */
+if (!defined('CUERCODE_GO2MYLINK_PACE_LOCK')) {
+    define('CUERCODE_GO2MYLINK_PACE_LOCK', 'cuercode_go2mylink_pace');
+}
+
 /** @var string Shown to a member whenever the cause is on our side or Go2My.Link's set-up. */
 if (!defined('CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE')) {
     define('CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE', 'Dynamic codes are not available just now. Please try again later.');
@@ -629,6 +693,8 @@ function go2mylinkReasonFacts(string $reason): array
         'already_linked'     => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link already has a link for this QR code, under a short code CueRCode does not know. An admin needs to look at it before it is tried again.', 409],
         'rejected'           => ['The link service could not accept this code just now. Please check the web address, or try again later.', 'Go2My.Link refused the request (status 422). Its 422 means one of several things it does not tell apart: the destination address failed its check, the code is one it reserves, it could not make a code, or its own database refused the row.', 422],
         'rate_limited'       => ['The link service is busy just now. Please try again in a few minutes.', 'Go2My.Link\'s request limit for this API key has been reached.', 429],
+        // ⏳ #209 Medium: CueRCode held the call back itself; nothing was sent.
+        'paced'              => ['The link service is busy just now. Please try again in a few minutes.', 'CueRCode held this call back, so nothing was sent: the calls to Go2My.Link allowed a minute ("Most calls to Go2My.Link a minute" on the settings page) were used up, or Go2My.Link had asked CueRCode to wait.', 429],
         'unavailable'        => [CUERCODE_GO2MYLINK_MEMBER_UNREACHABLE, 'Go2My.Link answered that it is not working just now.', 503],
         'unreachable'        => [CUERCODE_GO2MYLINK_MEMBER_UNREACHABLE, 'Go2My.Link could not be reached: its address was not found, or it did not accept the connection. Nothing was sent.', 503],
         'timeout'            => [CUERCODE_GO2MYLINK_MEMBER_UNREACHABLE, 'Go2My.Link did not answer in time, or the connection dropped part-way.', 503],
@@ -695,7 +761,7 @@ function go2mylinkFailure(string $reason, bool $outcomeUnknown, array $extra = [
     if (isset($extra['remoteExists']) && $extra['remoteExists'] === true) {
         $result['remoteExists'] = true;
     }
-    if ($reason === 'rate_limited' && $result['retryAfter'] > 0) {
+    if (($reason === 'rate_limited' || $reason === 'paced') && $result['retryAfter'] > 0) {
         $result['adminMessage'] .= ' It asks for a wait of ' . $result['retryAfter'] . ' seconds.';
     }
     if ($result['httpStatus'] > 0) {
@@ -730,6 +796,29 @@ function go2mylinkSuccess(array $data, int $httpStatus): array
         'remoteExists'   => true,
         'data'           => $data,
     ];
+}
+
+/**
+ * ⏳ Did this call make NOTHING on Go2My.Link, for a reason that may pass if
+ *    it is tried later (#209)? CueRCode's own pacing, Go2My.Link's 429, no
+ *    connection, a failed certificate check, or a "not working just now"
+ *    that Go2My.Link sends before doing anything. A job that was not asked
+ *    by a waiting member (the link-check queue) then keeps its code waiting
+ *    instead of marking it "not made". PURE.
+ *
+ * @param array $result A result from any call
+ * @return bool
+ */
+function go2mylinkResultMeansTryLater(array $result): bool
+{
+    if (!isset($result['ok'], $result['reason']) || $result['ok'] === true) {
+        return false;
+    }
+    if ((isset($result['outcomeUnknown']) && $result['outcomeUnknown'] === true) || (isset($result['remoteExists']) && $result['remoteExists'] === true)) {
+        return false;
+    }
+
+    return in_array($result['reason'], ['paced', 'rate_limited', 'unreachable', 'tls_failed', 'unavailable'], true);
 }
 
 /**
@@ -920,10 +1009,15 @@ function go2mylinkHttpTransport(#[\SensitiveParameter] array $request, int $time
  */
 function go2mylinkNormaliseReply(mixed $reply): array
 {
-    $normal = ['ok' => false, 'status' => 0, 'body' => '', 'retryAfter' => 0, 'errno' => 0, 'tooLarge' => false, 'sent' => true];
+    $normal = ['ok' => false, 'status' => 0, 'body' => '', 'retryAfter' => 0, 'errno' => 0, 'tooLarge' => false, 'sent' => true, 'paced' => false];
 
     if (!is_array($reply)) {
         return $normal;
+    }
+    // ⏳ #209: held back by CueRCode's own pacing - nothing was sent.
+    if (isset($reply['paced']) && $reply['paced'] === true) {
+        $normal['paced'] = true;
+        $normal['sent']  = false;
     }
     if (isset($reply['ok']) && $reply['ok'] === true) {
         $normal['ok'] = true;
@@ -959,6 +1053,16 @@ function go2mylinkNormaliseReply(mixed $reply): array
  */
 function go2mylinkSend(#[\SensitiveParameter] array $settings, string $method, string $route, ?array $body, #[\SensitiveParameter] array $options): array
 {
+    // ⏳ #209 Medium: every call is paced, across every PHP process, before
+    //    anything is sent (go2mylinkPaceTake()). Held back = nothing sent.
+    $paced = go2mylinkPaceApplies($options);
+    if ($paced) {
+        $pace = go2mylinkPaceTake(go2mylinkPaceKind($options), $options);
+        if ($pace['ok'] !== true) {
+            return go2mylinkNormaliseReply(['ok' => false, 'paced' => true, 'retryAfter' => $pace['waitSeconds'], 'sent' => false]);
+        }
+    }
+
     $request = go2mylinkBuildRequest($settings, $method, $route, $body);
 
     $caFile = '';
@@ -979,7 +1083,242 @@ function go2mylinkSend(#[\SensitiveParameter] array $settings, string $method, s
     // 🧹 The request (with the key in it) is not kept.
     $request = [];
 
-    return go2mylinkNormaliseReply($reply);
+    $normal = go2mylinkNormaliseReply($reply);
+
+    // ⏳ #209: Go2My.Link said "too many" - every process waits as long as it asks.
+    if ($paced && $normal['ok'] === true && $normal['status'] === 429) {
+        go2mylinkPaceNoteRetryAfter($normal['retryAfter'], $options);
+    }
+
+    return $normal;
+}
+
+// ==============================================================================
+// ⏳ Pacing the calls (#209 Medium)
+// ==============================================================================
+// Go2My.Link allows each API key 60 calls a minute by default (and a daily
+// number per organisation). Before #209 nothing paced CueRCode's calls, so
+// the daily comparison used up the minute and starved members while it ran.
+// Now every call goes through go2mylinkSend(), which first takes a place in
+// a shared count kept in the database (tblGo2MyLinkCalls, upgrade 0024):
+//   - in any 60 seconds at most "go2mylink_calls_per_minute" calls (50 by
+//     default), whoever makes them (every cron job and every web request,
+//     on every copy of the site that shares the database);
+//   - the scheduled jobs (command line) only while fewer than (that number
+//     minus "go2mylink_member_reserve_per_minute", 20 by default) were made,
+//     so a member or admin always finds room;
+//   - after a 429 from Go2My.Link nobody calls until its Retry-After is over.
+// A call held back sends nothing and fails with the reason "paced".
+// ==============================================================================
+
+/**
+ * ⚙️ The two pacing numbers, read from the settings and kept within bounds.
+ *    PURE apart from reading the settings. The member reserve is always
+ *    smaller than the minute's number, so the scheduled jobs keep at least one.
+ *
+ * @param callable|null $configGetter Stand-in for getConfig() (tests); null = the site's
+ * @return array{perMinute: int, memberReserve: int, background: int}
+ */
+function go2mylinkPaceSettings(?callable $configGetter = null): array
+{
+    if ($configGetter === null) {
+        $configGetter = 'humanCheckSiteConfig';
+    }
+
+    $perMinute = CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_MINUTE;
+    $raw = trim(humanCheckText($configGetter(CUERCODE_SETTING_GO2MYLINK_PER_MINUTE, (string) CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_MINUTE)));
+    if (preg_match('/^[0-9]{1,4}$/D', $raw) === 1 && (int) $raw >= 1 && (int) $raw <= CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE) {
+        $perMinute = (int) $raw;
+    }
+
+    $reserve = CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE;
+    $raw = trim(humanCheckText($configGetter(CUERCODE_SETTING_GO2MYLINK_MEMBER_RESERVE, (string) CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE)));
+    if (preg_match('/^[0-9]{1,4}$/D', $raw) === 1 && (int) $raw <= CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE) {
+        $reserve = (int) $raw;
+    }
+    // 🧮 The jobs always keep at least one call a minute (when there are two).
+    $reserve = min($reserve, max(0, $perMinute - 1));
+
+    return ['perMinute' => $perMinute, 'memberReserve' => $reserve, 'background' => $perMinute - $reserve];
+}
+
+/**
+ * 🧭 Whether a call is paced: always for the site's real calls; a test's
+ *    stand-in transport only when the test asks ('pace' => true), so the
+ *    other tests' many calls are not held back. PURE.
+ *
+ * @param array<string, mixed> $options
+ * @return bool
+ */
+function go2mylinkPaceApplies(#[\SensitiveParameter] array $options): bool
+{
+    if (isset($options['pace']) && is_bool($options['pace'])) {
+        return $options['pace'];
+    }
+
+    return !(isset($options['transport']) && is_callable($options['transport']));
+}
+
+/**
+ * 🧭 Whose call it is: 'background' for a scheduled job (the command line),
+ *    'member' for a web request (a member, or an admin). A test may say. PURE.
+ *
+ * @param array<string, mixed> $options 'paceKind' (tests)
+ * @return string
+ */
+function go2mylinkPaceKind(#[\SensitiveParameter] array $options): string
+{
+    if (isset($options['paceKind']) && in_array($options['paceKind'], ['member', 'background'], true)) {
+        return $options['paceKind'];
+    }
+    if (PHP_SAPI === 'cli') {
+        return 'background';
+    }
+
+    return 'member';
+}
+
+/**
+ * 🎫 Take a place for one call. Fails OPEN (the call goes ahead) only when
+ *    there is no database or upgrade 0024 is not applied yet: Go2My.Link's
+ *    own 429 still protects it then. Never throws.
+ *
+ * @param string               $kind    'member' or 'background'
+ * @param array<string, mixed> $options 'paceSettings' (tests: go2mylinkPaceSettings()'s shape)
+ * @return array{ok: bool, waitSeconds: int, reason: string} reason: '' | paused | full | busy
+ */
+function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options = []): array
+{
+    if (!function_exists('dbQuery')) {
+        return ['ok' => true, 'waitSeconds' => 0, 'reason' => ''];
+    }
+
+    $limits = go2mylinkPaceSettings();
+    if (isset($options['paceSettings']) && is_array($options['paceSettings'])) {
+        $limits = array_merge($limits, $options['paceSettings']);
+    }
+    $allowed = (int) $limits['perMinute'];
+    if ($kind !== 'member') {
+        $allowed = (int) $limits['background'];
+    }
+
+    try {
+        $lockStmt = dbQuery('SELECT GET_LOCK(?, 2) AS `got`', 's', [CUERCODE_GO2MYLINK_PACE_LOCK]);
+        $lockRow  = $lockStmt->get_result()->fetch_assoc();
+        $lockStmt->close();
+    } catch (\Throwable $e) {
+        return go2mylinkPaceFailOpen($e);
+    }
+    if (!is_array($lockRow) || (int) $lockRow['got'] !== 1) {
+        return ['ok' => false, 'waitSeconds' => 2, 'reason' => 'busy'];
+    }
+
+    try {
+        // ⏸️ Go2My.Link asked everyone to wait.
+        $pauseStmt = dbQuery(
+            'SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), MAX(`pausedUntil`)) AS `left` FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` > UTC_TIMESTAMP()',
+            '',
+            []
+        );
+        $pauseRow = $pauseStmt->get_result()->fetch_assoc();
+        $pauseStmt->close();
+        if (is_array($pauseRow) && $pauseRow['left'] !== null) {
+            return ['ok' => false, 'waitSeconds' => max(1, (int) $pauseRow['left']), 'reason' => 'paused'];
+        }
+
+        // 🔢 The calls in the last 60 seconds.
+        $countStmt = dbQuery(
+            'SELECT COUNT(*) AS `made`, TIMESTAMPDIFF(SECOND, MIN(`calledAt`), UTC_TIMESTAMP()) AS `oldestAge` FROM `tblGo2MyLinkCalls` '
+            . 'WHERE `pausedUntil` IS NULL AND `calledAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 60 SECOND)',
+            '',
+            []
+        );
+        $countRow = $countStmt->get_result()->fetch_assoc();
+        $countStmt->close();
+        $made = 0;
+        $oldestAge = 0;
+        if (is_array($countRow)) {
+            $made = (int) $countRow['made'];
+            $oldestAge = (int) $countRow['oldestAge'];
+        }
+        if ($made >= $allowed) {
+            return ['ok' => false, 'waitSeconds' => max(1, 61 - $oldestAge), 'reason' => 'full'];
+        }
+
+        $forMember = 0;
+        if ($kind === 'member') {
+            $forMember = 1;
+        }
+        $insert = dbQuery('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`) VALUES (UTC_TIMESTAMP(), ?)', 'i', [$forMember]);
+        $insert->close();
+
+        // 🧹 Old places and finished pauses are not needed (a few at a time).
+        $purge = dbQuery(
+            'DELETE FROM `tblGo2MyLinkCalls` WHERE `calledAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 10 MINUTE) AND (`pausedUntil` IS NULL OR `pausedUntil` < UTC_TIMESTAMP()) LIMIT 200',
+            '',
+            []
+        );
+        $purge->close();
+    } catch (\Throwable $e) {
+        return go2mylinkPaceFailOpen($e);
+    } finally {
+        try {
+            $release = dbQuery('SELECT RELEASE_LOCK(?) AS `released`', 's', [CUERCODE_GO2MYLINK_PACE_LOCK]);
+            $release->close();
+        } catch (\Throwable $e) {
+            // 🔓 A session lock also ends with the connection.
+        }
+    }
+
+    return ['ok' => true, 'waitSeconds' => 0, 'reason' => ''];
+}
+
+/**
+ * 🚪 The pacing count could not be used: the call goes ahead (Go2My.Link's
+ *    own 429 still protects it). A missing table (upgrade 0024 not applied)
+ *    is quiet; anything else is logged. PURE apart from the log.
+ *
+ * @param \Throwable $error
+ * @return array{ok: bool, waitSeconds: int, reason: string}
+ */
+function go2mylinkPaceFailOpen(\Throwable $error): array
+{
+    $missingTable = ($error instanceof \mysqli_sql_exception && $error->getCode() === 1146);
+    if (!$missingTable && function_exists('logError')) {
+        logError('warning', 'The pacing count for Go2My.Link could not be used; the call went ahead', get_class($error));
+    }
+
+    return ['ok' => true, 'waitSeconds' => 0, 'reason' => ''];
+}
+
+/**
+ * ⏸️ Go2My.Link answered 429: nobody calls it until its Retry-After is over
+ *    (60 seconds when it gives none; at most a day). Best effort.
+ *
+ * @param int                  $retryAfter Seconds from the Retry-After header (0 = none)
+ * @param array<string, mixed> $options
+ * @return void
+ */
+function go2mylinkPaceNoteRetryAfter(int $retryAfter, #[\SensitiveParameter] array $options = []): void
+{
+    if (!function_exists('dbQuery')) {
+        return;
+    }
+    if ($retryAfter <= 0) {
+        $retryAfter = CUERCODE_GO2MYLINK_PACE_DEFAULT_PAUSE;
+    }
+    $retryAfter = min($retryAfter, CUERCODE_GO2MYLINK_PACE_MAX_PAUSE);
+
+    try {
+        $stmt = dbQuery(
+            'INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`, `pausedUntil`) VALUES (UTC_TIMESTAMP(), 0, DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? SECOND))',
+            'i',
+            [$retryAfter]
+        );
+        $stmt->close();
+    } catch (\Throwable $e) {
+        go2mylinkPaceFailOpen($e);
+    }
 }
 
 // ==============================================================================
@@ -1079,6 +1418,11 @@ function go2mylinkForbiddenReason(string $remoteMessage): string
  */
 function go2mylinkResultFromReply(array $reply, array $expected, bool $mayChange): array
 {
+    // ⏳ 0. Held back by CueRCode's own pacing (#209): nothing was sent.
+    if (isset($reply['paced']) && $reply['paced'] === true) {
+        return go2mylinkFailure('paced', false, ['retryAfter' => (int) $reply['retryAfter']]);
+    }
+
     // 🔌 1. No answer at all.
     if (!$reply['ok']) {
         if ($reply['tooLarge']) {

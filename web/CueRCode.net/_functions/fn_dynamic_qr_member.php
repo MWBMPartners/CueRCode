@@ -1419,6 +1419,11 @@ function dynamicQrApplyErasureSwitchOffs(#[\SensitiveParameter] array $options =
             $summary['waiting']++;
         } elseif ($step['outcome'] === 'admin') {
             $summary['admin']++;
+        } elseif ($step['reason'] === 'paced' || $step['reason'] === 'rate_limited') {
+            // ⏳ #209: this minute's calls to Go2My.Link are used up (or it
+            //    asked CueRCode to wait): this one and the rest wait for the next run.
+            $summary['waiting']++;
+            break;
         } else {
             $summary['failed']++;
             if ($stopAtFirstFailure) {
