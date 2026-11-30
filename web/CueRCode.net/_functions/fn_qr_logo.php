@@ -505,6 +505,14 @@ function overlayLogoOnSVG(string $svgContent, string $logoPath, array $config = 
  * white space are skipped. Anything else - text, PHP, HTML, a session file -
  * returns null and must not be embedded.
  *
+ * 🐘 #206 M2: from PHP 8.5, getimagesizefromstring() ALSO recognises an SVG
+ *    that states its width and height (IMAGETYPE_SVG). Before this fix that
+ *    answer was treated as "an image of a kind we do not take", so on PHP
+ *    8.5 and 8.6 such SVG logos were refused (API, no-JavaScript form) or
+ *    silently left out (SVG codes). Now only the four raster kinds count as
+ *    raster; any other answer goes on to the same SVG test as on PHP 8.4,
+ *    so every PHP version gives the same answer for the same bytes.
+ *
  * @param string $bytes The file's contents
  *
  * @return string|null 'image/png', 'image/jpeg', 'image/gif', 'image/webp',
@@ -518,22 +526,10 @@ function detectEmbeddableLogoMime(string $bytes): ?string
         return null;
     }
 
-    // 🖼️ Raster: the header decides.
-    $rasterInfo = @getimagesizefromstring($bytes);
-
-    if (is_array($rasterInfo)) {
-        $rasterTypes = [
-            IMAGETYPE_PNG  => 'image/png',
-            IMAGETYPE_JPEG => 'image/jpeg',
-            IMAGETYPE_GIF  => 'image/gif',
-            IMAGETYPE_WEBP => 'image/webp',
-        ];
-
-        if (isset($rasterTypes[$rasterInfo[2]])) {
-            return $rasterTypes[$rasterInfo[2]];
-        }
-
-        return null;
+    // 🖼️ Raster: the header decides (one of the four raster kinds only).
+    $rasterMime = qrLogoRasterMime(@getimagesizefromstring($bytes));
+    if ($rasterMime !== null) {
+        return $rasterMime;
     }
 
     // ✏️ SVG: skip a byte-order mark, the XML declaration, comments and
@@ -548,6 +544,35 @@ function detectEmbeddableLogoMime(string $bytes): ?string
 
     if (preg_match('/^<svg[\s>\/]/i', $start) === 1) {
         return 'image/svg+xml';
+    }
+
+    return null;
+}
+
+/**
+ * 🖼️ The raster kind a getimagesize()/getimagesizefromstring() answer names,
+ *    or null when it is not one of the four raster kinds a logo may be
+ *    (#206 M2). PHP 8.5 and later also answer for SVG (IMAGETYPE_SVG); that
+ *    is NOT a raster kind, so it gives null here like any other answer.
+ *
+ * @param array<int|string, mixed>|false $imageInfo What getimagesize() returned
+ * @return string|null 'image/png', 'image/jpeg', 'image/gif', 'image/webp' or null
+ * @see https://www.php.net/manual/en/function.getimagesize.php
+ */
+function qrLogoRasterMime(array|false $imageInfo): ?string
+{
+    if (!is_array($imageInfo) || !isset($imageInfo[2])) {
+        return null;
+    }
+
+    $rasterTypes = [
+        IMAGETYPE_PNG  => 'image/png',
+        IMAGETYPE_JPEG => 'image/jpeg',
+        IMAGETYPE_GIF  => 'image/gif',
+        IMAGETYPE_WEBP => 'image/webp',
+    ];
+    if (isset($rasterTypes[$imageInfo[2]])) {
+        return $rasterTypes[$imageInfo[2]];
     }
 
     return null;
@@ -1422,6 +1447,14 @@ function saveBase64LogoToTemp(string $dataUri): ?string
     // @see CUERCODE_LOGO_MAX_WIDTH / CUERCODE_LOGO_MAX_HEIGHT (top of this file)
     if ($extension !== 'svg') {
         $dimensions = @getimagesize($tempFileWithExt);
+
+        // 🐘 #206 M2: on PHP 8.5 and later getimagesize() also measures an
+        //    SVG. A file sent as a raster type must really BE one of the four
+        //    raster kinds (as on PHP 8.4), or GD would later fail on it and
+        //    the logo would be dropped without a word.
+        if (qrLogoRasterMime($dimensions) === null) {
+            $dimensions = false;
+        }
 
         if ($dimensions === false) {
             // ⚠️ Not a parseable raster image (corrupt or spoofed). Reject and
