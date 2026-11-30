@@ -435,6 +435,30 @@ if ($parsedArguments['check'] !== true) {
     }
 }
 
+// ==============================================================================
+// 🚨 Step 14 (#212 M1): tell the Global Admins about a long hold-up
+// ==============================================================================
+// When Go2My.Link has asked CueRCode to wait a long time (15 minutes or more,
+// "go2mylink_pause_alert_minutes"), or the day's calls for members and the
+// jobs are used up, every Global Admin is emailed - at most once every 6
+// hours (dynamicQrGo2MyLinkPauseAlert(), fn_dynamic_qr_monitor.php). It
+// only reads the count and queues an email; it calls nobody. Not on
+// --check. A problem here is logged and never changes the exit code.
+// ==============================================================================
+if ($parsedArguments['check'] !== true) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_monitor.php';
+        $pauseAlert = dynamicQrGo2MyLinkPauseAlert();
+        if ($pauseAlert['sent'] > 0 && $parsedArguments['quiet'] !== true) {
+            fwrite(STDOUT, 'CueRCode: calls to Go2My.Link are held up (' . $pauseAlert['why'] . '); ' . (int) $pauseAlert['sent'] . ' Global Admin(s) emailed.' . PHP_EOL);
+        }
+    } catch (\Throwable $exception) {
+        if (function_exists('logError')) {
+            logError('error', 'Go2My.Link hold-up alert step crashed', get_class($exception));
+        }
+    }
+}
+
 // 🏁 The run reached its own end - the Step 4 shutdown function must NOT print
 //    the "stopped part-way" message. Defined here, immediately before exit(),
 //    so that anything which kills the script before this line still gets it.

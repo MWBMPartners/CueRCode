@@ -950,6 +950,78 @@ fxCheck((int) fxRows('SELECT `totalsAsked` FROM `tblScanTotalRefreshes` WHERE `u
 fxSetting('dynamic_scan_totals_per_hour', '50');
 fxPaceReset();
 
+// ⏸️ F4 (M1). Go2My.Link's day-long "wait": members and the jobs wait all of
+//    it; a takedown at most 5 minutes after the latest "wait" answer.
+$fxM1 = ['perMinute' => 50, 'priorityReserve' => 2, 'memberReserve' => 1, 'takedownMaxWait' => 300];
+$fxTooMany = ['ok' => true, 'status' => 429, 'body' => (string) json_encode(['status' => 'error', 'error' => ['code' => 429, 'message' => 'Rate limit exceeded.', 'field' => null]]), 'retryAfter' => 86400, 'errno' => 0, 'tooLarge' => false, 'sent' => true];
+fxPaceReset();
+fxFakeModes([]);
+$GLOBALS['fxFake']['next'] = [$fxTooMany];
+$fxAsked   = go2mylinkLookupLink('NoSuchW', fxPaced('member', $fxM1));
+$fxMember  = go2mylinkLookupLink('NoSuchX', fxPaced('member', $fxM1));
+$fxEarly   = go2mylinkLookupLink('NoSuchY', fxPaced('priority', $fxM1));
+fxCheck($fxAsked['reason'] === 'rate_limited' && $fxMember['reason'] === 'paced' && $fxMember['retryAfter'] > 86000 && count(fxFakeSeen()) === 1, 'F4 (M1): after a 429 asking for a whole day, a member waits the whole day (' . $fxMember['retryAfter'] . ' s)');
+fxCheck($fxEarly['reason'] === 'paced' && $fxEarly['retryAfter'] >= 290 && $fxEarly['retryAfter'] <= 300, 'F4 (M1): ...but a takedown waits at most 5 minutes (' . $fxEarly['retryAfter'] . ' s)');
+// ⏩ Six minutes pass (every counted call and the "wait" answer move back).
+fxExec('UPDATE `tblGo2MyLinkCalls` SET `calledAt` = DATE_SUB(`calledAt`, INTERVAL 6 MINUTE)');
+$fxLee     = fxUser('lee');
+fxFakeModes([]);
+$fxLeeMade = createDynamicRedirectForOwner($fxLee, 'https://example.com/lee-harmful', fxOptions());
+$fxLeeCode = (int) $fxLeeMade['row']['redirectID'];
+dynamicQrSuspend($fxLeeCode, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: harmful during a day-long wait', fxOptions(['notify' => false, 'applyNow' => false]));
+fxFakeModes([]);
+$fxStep = dynamicQrApplyPendingSuspensions(fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxM1]]));
+$fxLeeRow = fxCode($fxLeeCode);
+fxCheck($fxStep['applied'] === 1 && $fxLeeRow['suspensionAppliedAt'] !== null && str_contains((string) $GLOBALS['fxFake']['links'][strtolower((string) $fxLeeRow['shortCode'])]['destination'], '/unavailable/'), 'F4 (M1): 6 minutes into the day-long wait, the every-minute job\'s takedown is sent and confirmed (applied ' . $fxStep['applied'] . ', waiting ' . $fxStep['waiting'] . ')');
+$fxGentle = [go2mylinkLookupLink('NoSuchZ1', fxPaced('priority', $fxM1))['reason'], go2mylinkLookupLink('NoSuchZ2', fxPaced('priority', $fxM1))['reason']];
+fxCheck($fxGentle === ['not_found', 'paced'] && go2mylinkLookupLink('NoSuchZ3', fxPaced('member', $fxM1))['reason'] === 'paced', 'F4 (M1): while the wait lasts, takedowns get only their 2 calls a minute (not the whole minute), and members still wait (' . implode(', ', $fxGentle) . ')');
+
+// 🔁 F5 (M1). A new "wait" answer starts the takedowns' 5 minutes again (no hammering).
+fxPaceReset();
+fxExec('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`, `pausedUntil`) VALUES (DATE_SUB(UTC_TIMESTAMP(), INTERVAL 6 MINUTE), 0, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 23 HOUR))');
+fxFakeModes([]);
+$GLOBALS['fxFake']['next'] = [$fxTooMany];
+$fxTry   = go2mylinkLookupLink('NoSuchR1', fxPaced('priority', $fxM1));
+$fxAgain = go2mylinkLookupLink('NoSuchR2', fxPaced('priority', $fxM1));
+fxCheck($fxTry['reason'] === 'rate_limited' && $fxAgain['reason'] === 'paced' && $fxAgain['retryAfter'] >= 290 && count(fxFakeSeen()) === 1, 'F5 (M1): a takedown refused again waits another 5 minutes before the next try (' . $fxAgain['retryAfter'] . ' s)');
+
+// 📅 F6 (M1). The day's number: members and the jobs stop while only the takedowns' share is left.
+fxPaceReset();
+fxCheck(adminTableExists('tblGo2MyLinkCallHours', true) === true, 'F6 (M1): upgrade 0027 made the count of calls by the hour');
+fxExec('DELETE FROM `tblGo2MyLinkCallHours`');
+$fxDay = ['perMinute' => 50, 'priorityReserve' => 2, 'memberReserve' => 1, 'perDay' => 10, 'priorityPerDay' => 3];
+fxFakeModes([]);
+$fxDaySeen = [];
+for ($fxI = 0; $fxI < 8; $fxI++) {
+    $fxDaySeen[] = go2mylinkLookupLink('NoSuchD' . $fxI, fxPaced('member', $fxDay))['reason'];
+}
+$fxDayJob = go2mylinkLookupLink('NoSuchDJ', fxPaced('background', $fxDay));
+fxCheck(array_count_values($fxDaySeen) === ['not_found' => 7, 'paced' => 1] && $fxDayJob['reason'] === 'paced' && $fxDayJob['retryAfter'] >= 60, 'F6 (M1): with 10 a day and 3 kept for takedowns, members and jobs stop after 7 (' . implode(',', $fxDaySeen) . ')');
+$fxDayTakedowns = [];
+for ($fxI = 0; $fxI < 4; $fxI++) {
+    $fxDayTakedowns[] = go2mylinkLookupLink('NoSuchDT' . $fxI, fxPaced('priority', $fxDay))['reason'];
+}
+$fxHours = fxRows('SELECT COALESCE(SUM(`calls`), 0) AS `calls`, COALESCE(SUM(`priorityCalls`), 0) AS `priorityCalls` FROM `tblGo2MyLinkCallHours`')[0];
+fxCheck($fxDayTakedowns === ['not_found', 'not_found', 'not_found', 'not_found'] && (int) $fxHours['calls'] === 11 && (int) $fxHours['priorityCalls'] === 4, 'F6 (M1): takedowns are never stopped by the day\'s number, and every call is counted by the hour (' . $fxHours['calls'] . ' calls, ' . $fxHours['priorityCalls'] . ' takedowns\')');
+
+// 📧 F7 (M1). A long hold-up emails every Global Admin, at most once every 6 hours.
+fxPaceReset();
+fxExec('DELETE FROM `tblGo2MyLinkCallHours`');
+fxExec('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`, `pausedUntil`) VALUES (UTC_TIMESTAMP(), 0, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 86400 SECOND))');
+$fxMailMark = fxLastMail();
+$fxAlert    = dynamicQrGo2MyLinkPauseAlert();
+$fxAlertTo  = fxMails('fx-admin@fx.cuercode.invalid', $fxMailMark);
+fxCheck($fxAlert['why'] === 'pause' && $fxAlert['sent'] >= 1 && count($fxAlertTo) === 1 && str_contains((string) $fxAlertTo[0]['subject'], 'held up') && str_contains((string) $fxAlertTo[0]['paramsJSON'], '1440 minutes') && str_contains((string) $fxAlertTo[0]['paramsJSON'], 'Takedowns are NOT held up'), 'F7 (M1): a day-long wait emails the Global Admin in plain words');
+fxCheck(fxMails('abuse@cuercode.net', $fxMailMark) === [], 'F7 (M1): ...only the Global Admins (not the abuse mailbox)');
+$fxAgainAlert = dynamicQrGo2MyLinkPauseAlert();
+fxCheck($fxAgainAlert['sent'] === 0 && count(fxMails('fx-admin@fx.cuercode.invalid', $fxMailMark)) === 1, 'F7 (M1): the next minute\'s run does not email again');
+fxPaceReset();
+fxExec('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`, `pausedUntil`) VALUES (UTC_TIMESTAMP(), 0, DATE_ADD(UTC_TIMESTAMP(), INTERVAL 60 SECOND))');
+fxCheck(dynamicQrGo2MyLinkPauseAlert(['due' => static function (string $fxKey, int $fxGap): bool {
+    return true;
+}])['why'] === '', 'F7 (M1): an ordinary one-minute wait says nothing');
+fxPaceReset();
+
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up
 // ==============================================================================

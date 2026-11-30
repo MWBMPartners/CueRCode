@@ -901,12 +901,12 @@ function dynamicQrMonitorErasureSection(): ?array
 }
 
 /**
- * 📮 Who gets the daily email: every active Global Admin and the abuse
- *    mailbox, each once.
+ * 📮 Every active Global Admin's email address, each once, keyed by its
+ *    lower-case form.
  *
- * @return array<int, string>
+ * @return array<string, string>
  */
-function dynamicQrMonitorRecipients(): array
+function dynamicQrGlobalAdminEmails(): array
 {
     $recipients = [];
 
@@ -919,12 +919,92 @@ function dynamicQrMonitorRecipients(): array
         }
     }
 
+    return $recipients;
+}
+
+/**
+ * 📮 Who gets the daily email: every active Global Admin and the abuse
+ *    mailbox, each once.
+ *
+ * @return array<int, string>
+ */
+function dynamicQrMonitorRecipients(): array
+{
+    $recipients = dynamicQrGlobalAdminEmails();
+
     $mailbox = dynamicQrAbuseMailbox();
     if ($mailbox !== '') {
         $recipients[strtolower($mailbox)] = $mailbox;
     }
 
     return array_values($recipients);
+}
+
+/**
+ * 🚨 #212 M1: tell every Global Admin when calls to Go2My.Link are held up
+ *    for long - Go2My.Link asked for a wait of at least
+ *    "go2mylink_pause_alert_minutes" (15 by default), or the day's calls for
+ *    members and the jobs are used up - at most once every 6 hours
+ *    (humanCheckStateLogDue()). Run by the every-minute email job. Until it
+ *    ends, members cannot make or change dynamic codes and the jobs wait;
+ *    takedowns are still tried every few minutes.
+ *
+ * @param array<string, mixed> $options 'state' (go2mylinkPaceState()'s shape), 'due' (a stand-in
+ *                                      for humanCheckStateLogDue()) and 'alertMinutes' (tests)
+ * @return array{sent: int, why: string} why: '' (nothing to say) | pause | day | both
+ */
+function dynamicQrGo2MyLinkPauseAlert(array $options = []): array
+{
+    $state = null;
+    if (isset($options['state']) && is_array($options['state'])) {
+        $state = $options['state'];
+    } else {
+        $state = go2mylinkPaceState();
+    }
+    $minutes = go2mylinkPaceNumber('humanCheckSiteConfig', CUERCODE_SETTING_GO2MYLINK_PAUSE_ALERT, CUERCODE_GO2MYLINK_PAUSE_ALERT_DEFAULT, 1, 1440);
+    if (isset($options['alertMinutes']) && is_int($options['alertMinutes'])) {
+        $minutes = $options['alertMinutes'];
+    }
+    $due = 'humanCheckStateLogDue';
+    if (isset($options['due']) && is_callable($options['due'])) {
+        $due = $options['due'];
+    }
+
+    $longPause = ((int) $state['pauseLeft'] > 0 && (int) $state['pauseLength'] >= $minutes * 60);
+    $dayUsed   = ($state['dayUsed'] !== null && (int) $state['dayUsed'] >= (int) $state['dayStop']);
+    if (!$longPause && !$dayUsed) {
+        return ['sent' => 0, 'why' => ''];
+    }
+    $why = 'both';
+    if (!$dayUsed) {
+        $why = 'pause';
+    } elseif (!$longPause) {
+        $why = 'day';
+    }
+
+    if ($due('log:go2mylink_long_pause', CUERCODE_GO2MYLINK_PAUSE_ALERT_GAP_SECONDS) !== true) {
+        return ['sent' => 0, 'why' => $why];
+    }
+
+    $lines = [];
+    if ($longPause) {
+        $lines[] = 'Go2My.Link answered "too many calls" and asked CueRCode to wait ' . (int) ceil((int) $state['pauseLength'] / 60) . ' minutes, until ' . (string) $state['pauseUntil'] . ' UTC.';
+    }
+    if ($dayUsed) {
+        $lines[] = 'CueRCode has made ' . number_format((int) $state['dayUsed']) . ' calls to Go2My.Link in the last 24 hours. Members and the scheduled jobs stop at ' . number_format((int) $state['dayStop']) . ' ("Most calls to Go2My.Link a day" less the calls kept for takedowns), so the rest of the day is kept for takedowns.';
+    }
+    $lines[] = 'Until this ends, members cannot make or change dynamic codes (they are told the link service is busy), and settling codes, the waiting link checks and the comparison wait. Codes already printed keep working: Go2My.Link answers the scans.';
+    $lines[] = 'Takedowns are NOT held up: a suspended code is still sent to Go2My.Link every few minutes, gently, until it is confirmed.';
+    $lines[] = 'What to check: the daily and per-minute numbers Go2My.Link allows the CueRCode organisation and key (on Go2My.Link), and "Most calls to Go2My.Link a minute" and "a day" on /admin/settings/ (Dynamic QR codes). You are emailed about this at most once every 6 hours.';
+
+    $sent = 0;
+    foreach (dynamicQrGlobalAdminEmails() as $recipient) {
+        if (dynamicQrQueueNotice($recipient, 'CueRCode: calls to Go2My.Link are held up', $lines, [], dynamicQrSitePage('/admin/settings/'), 'Open the settings')) {
+            $sent++;
+        }
+    }
+
+    return ['sent' => $sent, 'why' => $why];
 }
 
 /**

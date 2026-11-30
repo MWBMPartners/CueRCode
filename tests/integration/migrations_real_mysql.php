@@ -593,6 +593,8 @@ function itLaterUpgrades(): array
         '0025_scan_total_window'              => ['steps' => 1, 'redirectPieces' => ['scanTotalSince'], 'tables' => []],
         // 📊 #212 H1: each member's scan totals asked for each hour.
         '0026_scan_total_refreshes_per_member' => ['steps' => 1, 'redirectPieces' => [], 'tables' => ['tblScanTotalRefreshes']],
+        // 📅 #212 M1: the calls to Go2My.Link counted by the hour.
+        '0027_go2mylink_calls_by_hour'        => ['steps' => 1, 'redirectPieces' => [], 'tables' => ['tblGo2MyLinkCallHours']],
     ];
 }
 

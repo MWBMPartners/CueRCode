@@ -253,6 +253,64 @@ if (!defined('CUERCODE_SETTING_GO2MYLINK_PRIORITY_RESERVE')) {
     define('CUERCODE_SETTING_GO2MYLINK_PRIORITY_RESERVE', 'go2mylink_priority_reserve_per_minute');
 }
 
+/**
+ * @var int #212 M1: the longest a takedown waits after Go2My.Link said "too
+ *          many, wait", in minutes, by default ("go2mylink_takedown_max_wait_minutes").
+ *          Go2My.Link's own daily limit answers with a wait of a whole day;
+ *          members and the jobs honour it, but a takedown is tried again after
+ *          this long - at most "calls kept for takedowns" a minute, and every
+ *          new "wait" answer starts this time again - so it never hammers.
+ */
+if (!defined('CUERCODE_GO2MYLINK_TAKEDOWN_MAX_WAIT_DEFAULT')) {
+    define('CUERCODE_GO2MYLINK_TAKEDOWN_MAX_WAIT_DEFAULT', 5);
+}
+
+/**
+ * @var int #212 M1: the most calls CueRCode makes to Go2My.Link in any 24
+ *          hours, everyone together, by default ("go2mylink_calls_per_day"),
+ *          and the bounds. Go2My.Link counts each organisation's calls over
+ *          the last 24 hours (5,000 by default, its api.default_daily_limit);
+ *          staying under it means its day-long "wait" is never reached.
+ */
+if (!defined('CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_DAY')) {
+    define('CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_DAY', 4500);
+}
+if (!defined('CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY')) {
+    define('CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY', 10000000);
+}
+
+/** @var int #212 M1: of those, how many in any 24 hours are kept for takedowns only, by default ("go2mylink_priority_reserve_per_day"). */
+if (!defined('CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_PER_DAY')) {
+    define('CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_PER_DAY', 250);
+}
+
+/** @var string tblSettings keys of the #212 M1 numbers (no seeded rows: the defaults apply until saved). */
+if (!defined('CUERCODE_SETTING_GO2MYLINK_TAKEDOWN_MAX_WAIT')) {
+    define('CUERCODE_SETTING_GO2MYLINK_TAKEDOWN_MAX_WAIT', 'go2mylink_takedown_max_wait_minutes');
+}
+if (!defined('CUERCODE_SETTING_GO2MYLINK_PER_DAY')) {
+    define('CUERCODE_SETTING_GO2MYLINK_PER_DAY', 'go2mylink_calls_per_day');
+}
+if (!defined('CUERCODE_SETTING_GO2MYLINK_PRIORITY_PER_DAY')) {
+    define('CUERCODE_SETTING_GO2MYLINK_PRIORITY_PER_DAY', 'go2mylink_priority_reserve_per_day');
+}
+
+/**
+ * @var int #212 M1: every Global Admin is emailed when Go2My.Link asks for a
+ *          wait at least this many minutes long, or the day's calls for
+ *          members and the jobs are used up ("go2mylink_pause_alert_minutes"),
+ *          at most once every CUERCODE_GO2MYLINK_PAUSE_ALERT_GAP_SECONDS.
+ */
+if (!defined('CUERCODE_GO2MYLINK_PAUSE_ALERT_DEFAULT')) {
+    define('CUERCODE_GO2MYLINK_PAUSE_ALERT_DEFAULT', 15);
+}
+if (!defined('CUERCODE_SETTING_GO2MYLINK_PAUSE_ALERT')) {
+    define('CUERCODE_SETTING_GO2MYLINK_PAUSE_ALERT', 'go2mylink_pause_alert_minutes');
+}
+if (!defined('CUERCODE_GO2MYLINK_PAUSE_ALERT_GAP_SECONDS')) {
+    define('CUERCODE_GO2MYLINK_PAUSE_ALERT_GAP_SECONDS', 21600);
+}
+
 /** @var array<int, string> The three kinds of call the pacing tells apart (#212 H1). */
 if (!defined('CUERCODE_GO2MYLINK_PACE_KINDS')) {
     define('CUERCODE_GO2MYLINK_PACE_KINDS', ['priority', 'member', 'background']);
@@ -1210,6 +1268,35 @@ function go2mylinkPaceSettings(?callable $configGetter = null): array
 }
 
 /**
+ * ⚙️ #212 M1: the day's numbers and the takedowns' longest wait, read from
+ *    the settings and kept within bounds. PURE apart from reading them.
+ *      - perDay:          calls in any 24 hours, everyone together;
+ *      - priorityPerDay:  of those, kept for takedowns (members and the
+ *                         jobs stop while only this many are left);
+ *      - takedownMaxWait: seconds a takedown waits at most after a "wait"
+ *                         answer from Go2My.Link.
+ *
+ * @param callable|null $configGetter Stand-in for getConfig() (tests); null = the site's
+ * @return array{perDay: int, priorityPerDay: int, takedownMaxWait: int}
+ */
+function go2mylinkPaceDaySettings(?callable $configGetter = null): array
+{
+    if ($configGetter === null) {
+        $configGetter = 'humanCheckSiteConfig';
+    }
+
+    $perDay   = go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_PER_DAY, CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_DAY, 100, CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY);
+    $priority = go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_PRIORITY_PER_DAY, CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_PER_DAY, 0, CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY);
+    $minutes  = go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_TAKEDOWN_MAX_WAIT, CUERCODE_GO2MYLINK_TAKEDOWN_MAX_WAIT_DEFAULT, 1, 60);
+
+    return [
+        'perDay'          => $perDay,
+        'priorityPerDay'  => min($priority, $perDay - 1),
+        'takedownMaxWait' => $minutes * 60,
+    ];
+}
+
+/**
  * 🧭 Whether a call is paced: always for the site's real calls; a test's
  *    stand-in transport only when the test asks ('pace' => true), so the
  *    other tests' many calls are not held back. PURE.
@@ -1250,12 +1337,23 @@ function go2mylinkPaceKind(#[\SensitiveParameter] array $options): string
 /**
  * 🎫 Take a place for one call. Fails OPEN (the call goes ahead) only when
  *    there is no database or upgrade 0024 is not applied yet: Go2My.Link's
- *    own 429 still protects it then. Never throws.
+ *    own 429 still protects it then. Never throws. In order, under one lock:
+ *      1. a "wait" from Go2My.Link (429 Retry-After): members and the jobs
+ *         wait all of it. #212 M1: a takedown ("priority") waits at most
+ *         "go2mylink_takedown_max_wait_minutes" after the latest "wait"
+ *         answer, then at most the takedowns' calls a minute - so a
+ *         day-long wait never holds a takedown, and Go2My.Link is not
+ *         hammered (each new "wait" starts the time again);
+ *      2. the minute (#209; #212 H1: each kind its own share);
+ *      3. #212 M1: the day - members and the jobs stop while only the
+ *         takedowns' daily reserve is left (upgrade 0027; not counted
+ *         before it), so Go2My.Link's own daily limit is not reached.
  *
  * @param string               $kind    'priority', 'member' or 'background'
  * @param array<string, mixed> $options 'paceSettings' (tests: any of perMinute, priorityReserve,
- *                                      memberReserve; the rest is worked out by go2mylinkPaceLimits())
- * @return array{ok: bool, waitSeconds: int, reason: string} reason: '' | paused | full | busy
+ *                                      memberReserve, perDay, priorityPerDay, takedownMaxWait;
+ *                                      the minute's shares are worked out by go2mylinkPaceLimits())
+ * @return array{ok: bool, waitSeconds: int, reason: string} reason: '' | paused | full | day | busy
  */
 function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options = []): array
 {
@@ -1264,9 +1362,11 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
     }
 
     $limits = go2mylinkPaceSettings();
+    $day    = go2mylinkPaceDaySettings();
     if (isset($options['paceSettings']) && is_array($options['paceSettings'])) {
-        $given  = array_merge($limits, $options['paceSettings']);
+        $given  = array_merge($limits, $day, $options['paceSettings']);
         $limits = go2mylinkPaceLimits((int) $given['perMinute'], (int) $given['priorityReserve'], (int) $given['memberReserve']);
+        $day    = ['perDay' => (int) $given['perDay'], 'priorityPerDay' => (int) $given['priorityPerDay'], 'takedownMaxWait' => (int) $given['takedownMaxWait']];
     }
     // 🚦 #212 H1: a takedown may use the whole minute; a member all but the
     //    takedowns' reserve; a scheduled job all but both reserves.
@@ -1289,19 +1389,31 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
     }
 
     try {
-        // ⏸️ Go2My.Link asked everyone to wait.
+        // ⏸️ 1. Go2My.Link asked everyone to wait. sinceAsked = seconds since
+        //    its LATEST "wait" answer that is still in force.
         $pauseStmt = dbQuery(
-            'SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), MAX(`pausedUntil`)) AS `left` FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` > UTC_TIMESTAMP()',
+            'SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), MAX(`pausedUntil`)) AS `left`, TIMESTAMPDIFF(SECOND, MAX(`calledAt`), UTC_TIMESTAMP()) AS `sinceAsked` '
+            . 'FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` > UTC_TIMESTAMP()',
             '',
             []
         );
         $pauseRow = $pauseStmt->get_result()->fetch_assoc();
         $pauseStmt->close();
         if (is_array($pauseRow) && $pauseRow['left'] !== null) {
-            return ['ok' => false, 'waitSeconds' => max(1, (int) $pauseRow['left']), 'reason' => 'paused'];
+            $left = max(1, (int) $pauseRow['left']);
+            if ($kind !== 'priority') {
+                return ['ok' => false, 'waitSeconds' => $left, 'reason' => 'paused'];
+            }
+            // 🚨 #212 M1: a takedown waits only so long after the latest "wait".
+            $takedownLeft = (int) $day['takedownMaxWait'] - (int) $pauseRow['sinceAsked'];
+            if ($takedownLeft > 0) {
+                return ['ok' => false, 'waitSeconds' => min($left, $takedownLeft), 'reason' => 'paused'];
+            }
+            // 🐢 ...and then tries gently: the takedowns' share of a minute (at least one).
+            $allowed = max(1, (int) $limits['priorityReserve']);
         }
 
-        // 🔢 The calls in the last 60 seconds.
+        // 🔢 2. The calls in the last 60 seconds.
         $countStmt = dbQuery(
             'SELECT COUNT(*) AS `made`, TIMESTAMPDIFF(SECOND, MIN(`calledAt`), UTC_TIMESTAMP()) AS `oldestAge` FROM `tblGo2MyLinkCalls` '
             . 'WHERE `pausedUntil` IS NULL AND `calledAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 60 SECOND)',
@@ -1320,12 +1432,21 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
             return ['ok' => false, 'waitSeconds' => max(1, 61 - $oldestAge), 'reason' => 'full'];
         }
 
+        // 📅 3. #212 M1: the day. Only members and the jobs stop here.
+        if ($kind !== 'priority') {
+            $used = go2mylinkPaceDayUsed();
+            if ($used !== null && $used['used'] >= (int) $day['perDay'] - (int) $day['priorityPerDay']) {
+                return ['ok' => false, 'waitSeconds' => $used['waitSeconds'], 'reason' => 'day'];
+            }
+        }
+
         $forMember = 0;
         if ($kind === 'member') {
             $forMember = 1;
         }
         $insert = dbQuery('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`) VALUES (UTC_TIMESTAMP(), ?)', 'i', [$forMember]);
         $insert->close();
+        go2mylinkPaceNoteHour($kind === 'priority');
 
         // 🧹 Old places and finished pauses are not needed (a few at a time).
         $purge = dbQuery(
@@ -1346,6 +1467,111 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
     }
 
     return ['ok' => true, 'waitSeconds' => 0, 'reason' => ''];
+}
+
+/**
+ * 📅 #212 M1: the calls made in the last 24 hours (counted by the hour in
+ *    tblGo2MyLinkCallHours, upgrade 0027: every hour that overlaps the last
+ *    24 is counted whole, so the number is never too low), and the seconds
+ *    until the oldest of those hours stops counting. Null when it cannot be
+ *    counted - upgrade 0027 not applied (quiet) or a database fault (logged):
+ *    then only the minute applies, and Go2My.Link's own limit still holds.
+ *
+ * @return array{used: int, waitSeconds: int}|null
+ */
+function go2mylinkPaceDayUsed(): ?array
+{
+    try {
+        $stmt = dbQuery(
+            'SELECT COALESCE(SUM(`calls`), 0) AS `used`, TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), DATE_ADD(MIN(`callHour`), INTERVAL 25 HOUR)) AS `untilOldestGoes` '
+            . 'FROM `tblGo2MyLinkCallHours` WHERE `callHour` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 25 HOUR)',
+            '',
+            []
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        go2mylinkPaceFailOpen($e);
+        return null;
+    }
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return ['used' => (int) $row['used'], 'waitSeconds' => max(60, (int) $row['untilOldestGoes'])];
+}
+
+/**
+ * 📝 #212 M1: count one call in this hour's row (and whether it was a
+ *    takedown's), and remove hours older than two days. Best effort: before
+ *    upgrade 0027 there is nowhere to count it.
+ *
+ * @param bool $priority A takedown's call
+ * @return void
+ */
+function go2mylinkPaceNoteHour(bool $priority): void
+{
+    $priorityCalls = 0;
+    if ($priority) {
+        $priorityCalls = 1;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'INSERT INTO `tblGo2MyLinkCallHours` (`callHour`, `calls`, `priorityCalls`) VALUES (DATE_FORMAT(UTC_TIMESTAMP(), \'%Y-%m-%d %H:00:00\'), 1, ?) '
+            . 'ON DUPLICATE KEY UPDATE `calls` = `calls` + 1, `priorityCalls` = `priorityCalls` + ?',
+            'ii',
+            [$priorityCalls, $priorityCalls]
+        );
+        $stmt->close();
+        $purge = dbQuery('DELETE FROM `tblGo2MyLinkCallHours` WHERE `callHour` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 DAY) LIMIT 50', '', []);
+        $purge->close();
+    } catch (\Throwable $e) {
+        go2mylinkPaceFailOpen($e);
+    }
+}
+
+/**
+ * 🩺 #212 M1: where the pacing stands now, for the admins' alert
+ *    (dynamicQrGo2MyLinkPauseAlert()). Never throws; anything unreadable is
+ *    reported as nothing to say.
+ *
+ * @return array{pauseLeft: int, pauseLength: int, pauseUntil: string, dayUsed: int|null, dayStop: int, perDay: int}
+ *         pauseLeft/pauseLength: seconds (0 = no "wait" in force); pauseUntil: 'Y-m-d H:i:s' UTC;
+ *         dayStop: where members and the jobs stop in any 24 hours
+ */
+function go2mylinkPaceState(): array
+{
+    $day   = go2mylinkPaceDaySettings();
+    $state = ['pauseLeft' => 0, 'pauseLength' => 0, 'pauseUntil' => '', 'dayUsed' => null, 'dayStop' => $day['perDay'] - $day['priorityPerDay'], 'perDay' => $day['perDay']];
+    if (!function_exists('dbQuery')) {
+        return $state;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT TIMESTAMPDIFF(SECOND, UTC_TIMESTAMP(), `pausedUntil`) AS `pauseLeft`, TIMESTAMPDIFF(SECOND, `calledAt`, `pausedUntil`) AS `pauseLength`, `pausedUntil` '
+            . 'FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` > UTC_TIMESTAMP() ORDER BY `pausedUntil` DESC LIMIT 1',
+            '',
+            []
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (is_array($row)) {
+            $state['pauseLeft']   = (int) $row['pauseLeft'];
+            $state['pauseLength'] = (int) $row['pauseLength'];
+            $state['pauseUntil']  = (string) $row['pausedUntil'];
+        }
+    } catch (\Throwable $e) {
+        go2mylinkPaceFailOpen($e);
+    }
+
+    $used = go2mylinkPaceDayUsed();
+    if ($used !== null) {
+        $state['dayUsed'] = $used['used'];
+    }
+
+    return $state;
 }
 
 /**

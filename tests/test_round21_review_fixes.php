@@ -10,6 +10,10 @@
  *       "priority"), the every-minute job sends takedowns before anything
  *       else, and a member's scan totals are limited per hour (both numbers
  *       are Global Admin settings).
+ *   M1  A day-long "wait" from Go2My.Link holds a takedown at most a few
+ *       minutes (then gently), CueRCode keeps under a daily number with a
+ *       share kept for takedowns, and the Global Admins are emailed about
+ *       a long hold-up.
  *
  * The database parts are proved by section F of
  * tests/integration/dynamic_qr_review_fixes_real_mysql.php.
@@ -68,3 +72,22 @@ assertEquals(50, dynamicQrScanTotalsHourlyLimit(), 'H1: a member may update 50 s
 $r21Member = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php');
 $r21Refresh = substr($r21Member, (int) strpos($r21Member, 'function dynamicQrRefreshScanTotals('), 5000);
 assertTrue(strpos($r21Refresh, 'dynamicQrTakeScanTotalPlace(') !== false && strpos($r21Refresh, 'dynamicQrTakeScanTotalPlace(') < strpos($r21Refresh, 'go2mylinkScanTotal('), 'H1: a place in the member\'s hour is taken before each scan-total call');
+
+// ==============================================================================
+// ✅ M1: a long "wait", the day's number, the admins' email
+// ==============================================================================
+assertEquals(['perDay' => 4500, 'priorityPerDay' => 250, 'takedownMaxWait' => 300], go2mylinkPaceDaySettings($r21Getter([])), 'M1: by default 4,500 calls a day (under Go2My.Link\'s 5,000), 250 of them kept for takedowns, and a takedown waits at most 5 minutes');
+assertEquals(['perDay' => 100, 'priorityPerDay' => 99, 'takedownMaxWait' => 3600], go2mylinkPaceDaySettings($r21Getter(['go2mylink_calls_per_day' => '100', 'go2mylink_priority_reserve_per_day' => '500', 'go2mylink_takedown_max_wait_minutes' => '60'])), 'M1: the takedowns\' daily share always leaves members one call; the longest wait is at most an hour');
+assertEquals(300, go2mylinkPaceDaySettings($r21Getter(['go2mylink_takedown_max_wait_minutes' => '0']))['takedownMaxWait'], 'M1: a takedown never waits forever (0 is not usable: the default applies)');
+$r21Never = static function (string $r21Key, int $r21Gap): bool {
+    return false;
+};
+assertEquals(['sent' => 0, 'why' => ''], dynamicQrGo2MyLinkPauseAlert(['state' => ['pauseLeft' => 50, 'pauseLength' => 60, 'pauseUntil' => '', 'dayUsed' => 10, 'dayStop' => 4250, 'perDay' => 4500], 'due' => $r21Never, 'alertMinutes' => 15]), 'M1: a one-minute wait on an ordinary day says nothing');
+assertEquals(['sent' => 0, 'why' => 'pause'], dynamicQrGo2MyLinkPauseAlert(['state' => ['pauseLeft' => 86000, 'pauseLength' => 86400, 'pauseUntil' => '2026-12-01 10:00:00', 'dayUsed' => null, 'dayStop' => 4250, 'perDay' => 4500], 'due' => $r21Never, 'alertMinutes' => 15]), 'M1: a day-long wait is worth an email (none now: one was sent in the last 6 hours)');
+assertEquals('day', dynamicQrGo2MyLinkPauseAlert(['state' => ['pauseLeft' => 0, 'pauseLength' => 0, 'pauseUntil' => '', 'dayUsed' => 4250, 'dayStop' => 4250, 'perDay' => 4500], 'due' => $r21Never, 'alertMinutes' => 15])['why'], 'M1: the day\'s calls for members used up is worth an email too');
+$r21Paced = substr((string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_go2mylink.php'), (int) strpos((string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_go2mylink.php'), 'function go2mylinkPaceTake('), 6000);
+assertTrue(strpos($r21Paced, "\$day['takedownMaxWait']") !== false && strpos($r21Paced, 'go2mylinkPaceDayUsed()') !== false, 'M1: the pacing reads the takedowns\' longest wait and the day\'s count');
+assertTrue($r21At('dynamicQrGo2MyLinkPauseAlert()') !== PHP_INT_MAX, 'M1: the every-minute job emails the admins about a long hold-up');
+foreach (['CUERCODE_SETTING_GO2MYLINK_PER_DAY', 'CUERCODE_SETTING_GO2MYLINK_PRIORITY_PER_DAY', 'CUERCODE_SETTING_GO2MYLINK_TAKEDOWN_MAX_WAIT', 'CUERCODE_SETTING_GO2MYLINK_PAUSE_ALERT'] as $r21Key) {
+    assertContains("'key' => " . $r21Key . ',', $r21Settings, 'M1: a Global Admin can set ' . $r21Key);
+}

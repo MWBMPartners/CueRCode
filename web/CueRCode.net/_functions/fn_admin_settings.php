@@ -740,6 +740,35 @@ function adminSettingsRegistry(): array
         'min' => 0, 'max' => CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_RESERVE,
         'description' => 'Go2My.Link: calls a minute only takedowns may use (#212)',
     ]);
+    // 📅 #212 M1: the day's number, the takedowns' share of it, their longest wait, and the alert.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_GO2MYLINK_PER_DAY, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Most calls to Go2My.Link a day',
+        'help' => 'Whole number, 100 to ' . number_format(CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY) . '. The default is ' . number_format(CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_DAY) . ', under the 5,000 calls a day Go2My.Link allows an organisation by default; set it below whatever Go2My.Link allows the CueRCode organisation. Counted over the last 24 hours (by the hour, so it can count up to an hour more), for every call this site makes, on every copy of the site that uses this database. Past it (less the calls kept for takedowns, below) members are told the link service is busy and the scheduled jobs wait; staying under Go2My.Link\'s own number means it never asks CueRCode to wait a whole day.',
+        'min' => 100, 'max' => CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_DAY,
+        'description' => 'Go2My.Link: the most calls in any 24 hours, everyone together (#212)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_GO2MYLINK_PRIORITY_PER_DAY, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Of those, calls a day kept for takedowns',
+        'help' => 'Whole number, 0 to ' . number_format(CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY) . '. The default is ' . CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_PER_DAY . '. Members and the scheduled jobs stop while only this many of the day\'s calls are left, so takedowns can always be sent. Takedowns themselves are never stopped by the day\'s number. It is always at least one fewer than the number above.',
+        'min' => 0, 'max' => CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_PER_DAY,
+        'description' => 'Go2My.Link: calls in any 24 hours only takedowns may use (#212)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_GO2MYLINK_TAKEDOWN_MAX_WAIT, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Longest a takedown waits when Go2My.Link asks for a wait (minutes)',
+        'help' => 'Whole minutes, 1 to 60. The default is ' . CUERCODE_GO2MYLINK_TAKEDOWN_MAX_WAIT_DEFAULT . '. When Go2My.Link answers "too many calls" it says how long to wait - a whole day once its daily number is reached. Members and the scheduled jobs wait all of it; a takedown is tried again after this many minutes, then at most the calls a minute kept for takedowns, and each new "wait" answer starts this time again, so Go2My.Link is never flooded.',
+        'min' => 1, 'max' => 60, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_TAKEDOWN_MAX_WAIT_DEFAULT,
+        'description' => 'Go2My.Link: minutes a takedown waits at most after a "too many calls" answer (#212)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_GO2MYLINK_PAUSE_ALERT, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Email the Global Admins when Go2My.Link asks for a wait this long (minutes)',
+        'help' => 'Whole minutes, 1 to 1440. The default is ' . CUERCODE_GO2MYLINK_PAUSE_ALERT_DEFAULT . '. Every Global Admin is emailed when Go2My.Link asks CueRCode to wait at least this long, or when the day\'s calls for members and the jobs are used up - at most once every 6 hours - because until it ends members cannot make or change dynamic codes. The email job (every minute) sends it.',
+        'min' => 1, 'max' => 1440, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_PAUSE_ALERT_DEFAULT,
+        'description' => 'Go2My.Link: the wait, in minutes, that emails every Global Admin (#212)',
+    ]);
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_COMPARE_PER_DAY, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
         'label' => 'Codes compared with Go2My.Link a day',
