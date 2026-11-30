@@ -3158,7 +3158,7 @@
                         "description": "Data export generated successfully",
                         "headers": {
                             "Content-Disposition": {
-                                "description": "attachment; filename=\"cuercode-data-export.json\"",
+                                "description": "attachment; filename=\"cuercode-data-export.json\" (or \"cuercode-data-export.xml\" when XML was asked for)",
                                 "schema": {
                                     "type": "string"
                                 }

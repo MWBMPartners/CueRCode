@@ -389,7 +389,7 @@ assertContains('WHERE s.`userID` = ?', $exportFnBody, 'collectAccountExportData(
 // ------------------------------------------------------------------------
 $exportHandlerStart = strpos($accountSource, 'function handleAccountDataExport(');
 assertTrue($exportHandlerStart !== false, 'sanity check: function handleAccountDataExport() is found');
-$exportHandlerBody = substr($accountSource, $exportHandlerStart, 1600);
+$exportHandlerBody = substr($accountSource, $exportHandlerStart, 2600); // #206: the XML name choice made the body longer
 assertContains(
     'Content-Disposition: attachment; filename="cuercode-data-export.json"',
     $exportHandlerBody,

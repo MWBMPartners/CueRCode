@@ -1981,14 +1981,22 @@ function handleAccountDataExport(array $auth): void
         logActivity('account_data_exported', 'User exported their own account data', 'user', $currentUserId, []);
     }
 
+    // 📄 #206 (older finding): the file is named after what it holds - an
+    //    XML answer was saved as "cuercode-data-export.json".
+    $exportAsXml = function_exists('determineResponseFormat') && determineResponseFormat() === 'xml';
+
     // 📥 Content-Disposition: attachment - mirrors fn_api_download.php's
     // established convention for a caller-triggered file download.
     if (!headers_sent()) {
-        header('Content-Disposition: attachment; filename="cuercode-data-export.json"');
+        if ($exportAsXml) {
+            header('Content-Disposition: attachment; filename="cuercode-data-export.xml"');
+        } else {
+            header('Content-Disposition: attachment; filename="cuercode-data-export.json"');
+        }
     }
 
     // 📄 XML answers are still built in one piece (successResponse()).
-    if (function_exists('determineResponseFormat') && determineResponseFormat() === 'xml') {
+    if ($exportAsXml) {
         successResponse(collectAccountExportData($currentUserId), 'Your account data export is ready.');
         return; // @codeCoverageIgnore - successResponse exits
     }
