@@ -396,6 +396,15 @@ function buildQROptions(array $customization): QROptions
             $upscaleModules = 17 + (4 * $qrVersion) + 8;
         }
         $optionsArray['gdImageUseUpscale'] = qrCircleUpscaleFits($scale, $upscaleModules);
+
+        // 🔵 #212 L3: two small sizes where the usual dot (0.45 of a module
+        //    across each way from its centre) does not read on a picture:
+        //    at 4 pixels a module drawn without the larger canvas, GD draws
+        //    each dot as a 3-pixel "+" (5 of 16 pixels dark), and at 2 pixels
+        //    the shrunk dot comes out too pale. There the dot fills its whole
+        //    square (0.5). Every other size, and SVG and PDF shapes, look
+        //    exactly as before (qrSmallDotRadius()).
+        $optionsArray['circleRadius'] = qrSmallDotRadius($format, $scale, $optionsArray['gdImageUseUpscale'], 0.45);
     } else {
         // 📌 Default square modules
         $optionsArray['drawCircularModules'] = false;
@@ -542,6 +551,35 @@ function qrCircleUpscaleFits(int $scale, int $totalModules): bool
     $upscaledSide = (int) ceil($totalModules * $scale * 10 * 1.3);
 
     return $upscaledSide <= CUERCODE_QR_UPSCALE_MAX_SIDE;
+}
+
+/**
+ * 🔵 #212 L3: how far a round or dotted module reaches from its centre, in
+ *    modules. The usual is $usual (0.45). Measured with two QR readers
+ *    (zxing-cpp and OpenCV 5.1, 2026-11-30) on codes of 40 to 900
+ *    characters: on a PICTURE (PNG, JPEG, GIF, WebP) drawn at 4 pixels a
+ *    module without the ten-times canvas, zxing-cpp read none of them (GD
+ *    draws a 3-pixel "+"), and at 2 pixels a module 2 of 10; with the dot
+ *    filling its whole square (0.5) it read all of them. At 3 pixels the
+ *    size made no difference, so it is left alone, as is every other size
+ *    and every SVG or PDF (drawn as true shapes). PURE.
+ *
+ * @param string $format  Output format (png, jpg, jpeg, gif, webp, svg, pdf)
+ * @param int    $scale   Pixels per module
+ * @param bool   $upscale Whether the ten-times canvas is used (qrCircleUpscaleFits())
+ * @param float  $usual   The usual radius
+ * @return float
+ */
+function qrSmallDotRadius(string $format, int $scale, bool $upscale, float $usual): float
+{
+    if (!in_array(strtolower($format), ['png', 'jpg', 'jpeg', 'gif', 'webp'], true)) {
+        return $usual;
+    }
+    if ($scale === 2 || ($scale === 4 && !$upscale)) {
+        return 0.5;
+    }
+
+    return $usual;
 }
 
 /** @var int The widest a centre logo is drawn, in per cent of the code's width (#194, measured). */

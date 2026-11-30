@@ -16,6 +16,8 @@
  *       a long hold-up.
  *   L2  An animated WebP logo is drawn from its first frame (it was refused
  *       as damaged although the documents say "first frame").
+ *   L3  Round and dotted codes read at 4 pixels a module (drawn without the
+ *       larger canvas) and at 2; every other size looks exactly as before.
  *
  * The database parts are proved by section F of
  * tests/integration/dynamic_qr_review_fixes_real_mysql.php.
@@ -153,3 +155,34 @@ if (!$r21GdWebp) {
 $r21Cut = substr((string) base64_decode($r21Webps['lossy, no see-through parts']), 0, 120);
 assertEquals(null, qrLogoWebpFirstFrame($r21Cut), 'L2: a cut-off animation gives no frame (its lengths are checked against the file)');
 assertEquals(null, qrLogoWebpFirstFrame('RIFF' . pack('V', 22) . 'WEBPVP8X' . pack('V', 10) . chr(0x02) . str_repeat("\x00", 9) . 'ANMF' . pack('V', 999999)), 'L2: a frame that claims more bytes than the file has gives no frame');
+
+// ==============================================================================
+// ✅ L3: round and dotted modules at 4 (and 2) pixels a module
+// ==============================================================================
+assertEquals(0.5, qrSmallDotRadius('png', 4, false, 0.45), 'L3: a PNG at 4 pixels a module without the larger canvas: the dot fills its square');
+assertEquals(0.5, qrSmallDotRadius('jpg', 2, true, 0.45), 'L3: ...and at 2 pixels a module (the shrunk dot was too pale)');
+foreach ([[3, false], [3, true], [4, true], [5, false], [6, false], [8, true], [20, true]] as $r21Case) {
+    assertEquals(0.45, qrSmallDotRadius('png', $r21Case[0], $r21Case[1], 0.45), 'L3: ' . $r21Case[0] . ' pixels a module' . ($r21Case[1] ? ' (larger canvas)' : '') . ' looks exactly as before');
+}
+foreach (['svg', 'pdf'] as $r21Format) {
+    assertEquals(0.45, qrSmallDotRadius($r21Format, 4, false, 0.45), 'L3: ' . strtoupper($r21Format) . ' draws true shapes, so it is never changed');
+}
+$r21DotUrl  = 'https://cuercode.net/' . str_repeat('AbcdEfgh12', 50);
+$r21DotMods = qrRealModulesPerSide($r21DotUrl, mapEccLevel('M'), -1, true);
+$r21Ink = static function (string $r21Pattern) use ($r21DotUrl, $r21DotMods): array {
+    $r21Opts  = buildQROptions(['format' => 'png', 'pattern' => $r21Pattern, 'ecc' => 'M', 'size' => $r21DotMods * 4, 'payload' => $r21DotUrl]);
+    $r21Image = imagecreatefromstring(qrCodeRendererFor($r21Opts)->render($r21DotUrl));
+    $r21Dark  = 0;
+    for ($r21X = 0; $r21X < imagesx($r21Image); $r21X++) {
+        for ($r21Y = 0; $r21Y < imagesy($r21Image); $r21Y++) {
+            if ((imagecolorat($r21Image, $r21X, $r21Y) & 0xFF) < 128) {
+                $r21Dark++;
+            }
+        }
+    }
+    return ['dark' => $r21Dark, 'scale' => $r21Opts->scale, 'canvas' => $r21Opts->gdImageUseUpscale];
+};
+$r21Round  = $r21Ink('round');
+$r21Square = $r21Ink('square');
+assertTrue($r21Round['scale'] === 4 && $r21Round['canvas'] === false, 'L3 set-up: a ' . strlen($r21DotUrl) . '-character code at 4 pixels a module is drawn without the larger canvas');
+assertTrue($r21Round['dark'] / max(1, $r21Square['dark']) > 0.6, 'L3: its round dots are solid enough to read (' . round($r21Round['dark'] / max(1, $r21Square['dark']), 2) . ' of the square code\'s dark pixels; e2715c4 drew "+" shapes: 0.33)');
