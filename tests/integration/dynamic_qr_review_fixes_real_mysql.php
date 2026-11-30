@@ -1199,6 +1199,25 @@ if (isset($GLOBALS['fxFake']['links'][strtolower((string) $fxLostRow['shortCode'
 fxCheck($fxLostRow['suspensionAppliedAt'] !== null && str_contains((string) $fxLostLink['destination'], '/unavailable/'), 'G6 (L2): ...and the next takedown step points it at the neutral page and confirms it');
 fxPaceReset();
 
+// 📣 G7 (L3). The dynamic-code steps' lock staying busy is said on the error output.
+if (function_exists('dynamicQrMinuteLockBusyMessage') && function_exists('dynamicQrMinuteStepsRan')) {
+    $fxAlways = static function (): bool {
+        return true;
+    };
+    dynamicQrMinuteStepsRan();
+    fxCheck(dynamicQrMinuteLockBusyMessage($fxAlways) === '', 'G7 (L3): the steps ran a moment ago: an earlier run is simply still working, nothing is said');
+    fxExec("UPDATE `tblHumanCheckState` SET `checkedAt` = NOW() - INTERVAL 15 MINUTE WHERE `stateKey` = 'job:dynamic_minute_ran'");
+    $fxBusy = dynamicQrMinuteLockBusyMessage($fxAlways);
+    fxCheck(str_contains($fxBusy, 'have not run for 15 minutes') && str_contains($fxBusy, 'still holds their lock'), 'G7 (L3): not run for 15 minutes: a plain warning for the error output (' . $fxBusy . ')');
+    fxCheck(dynamicQrMinuteLockBusyMessage(static function (): bool {
+        return false;
+    }) === '', 'G7 (L3): ...said at most once an hour');
+} else {
+    fxCheck(false, 'G7 (L3): the every-minute job can tell when its dynamic-code lock stays busy');
+}
+$fxCronText = (string) file_get_contents(CUERCODE_INCLUDES_DIR . 'cron' . DIRECTORY_SEPARATOR . 'process_email_queue.php');
+fxCheck(str_contains($fxCronText, 'fwrite(STDERR, $dynamicBusyMessage . PHP_EOL);') && str_contains($fxCronText, 'dynamicQrMinuteStepsRan();'), 'G7 (L3): the every-minute job notes each run of the steps and writes the warning to its error output');
+
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up
 // ==============================================================================

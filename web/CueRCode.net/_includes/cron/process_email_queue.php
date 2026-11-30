@@ -327,6 +327,15 @@ if ($parsedArguments['check'] !== true) {
             if ($parsedArguments['quiet'] !== true) {
                 fwrite(STDOUT, 'CueRCode dynamic codes: an earlier run is still working on them, so this run leaves them to it (takedowns were still sent).' . PHP_EOL);
             }
+            // 📣 #212 round 23 L3: when the lock STAYS busy (the steps have
+            //    not run for 10 minutes) it is said on the error output, so
+            //    a quiet cron line still shows it (at most once an hour).
+            $dynamicBusyMessage = dynamicQrMinuteLockBusyMessage();
+            if ($dynamicBusyMessage !== '') {
+                fwrite(STDERR, $dynamicBusyMessage . PHP_EOL);
+            }
+        } else {
+            dynamicQrMinuteStepsRan();
         }
     } catch (\Throwable $exception) {
         if (function_exists('logError')) {

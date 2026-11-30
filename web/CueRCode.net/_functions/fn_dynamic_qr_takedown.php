@@ -1548,6 +1548,82 @@ function dynamicQrJobLock(string $prefix, bool $take): bool
     return is_array($lockRow) && (int) $lockRow['lockResult'] === 1;
 }
 
+/** ⏱️ #212 round 23 L3: the dynamic-code steps not run for this long while their lock is busy is said on the error output. */
+if (!defined('CUERCODE_DYNAMIC_MINUTE_STUCK_SECONDS')) {
+    define('CUERCODE_DYNAMIC_MINUTE_STUCK_SECONDS', 600);
+}
+
+/**
+ * 🕒 #212 round 23 L3: note that the every-minute job's dynamic-code steps
+ *    ran just now (they hold their lock). Kept in the small state table the
+ *    alerts use (tblHumanCheckState). Best effort.
+ *
+ * @return void
+ */
+function dynamicQrMinuteStepsRan(): void
+{
+    if (!function_exists('humanCheckStateTableReady') || !humanCheckStateTableReady()) {
+        return;
+    }
+    try {
+        $stmt = dbQuery(
+            "INSERT INTO `tblHumanCheckState` (`stateKey`, `stateValue`, `checkedAt`) VALUES ('job:dynamic_minute_ran', 'ran', NOW()) "
+            . 'ON DUPLICATE KEY UPDATE `checkedAt` = NOW()',
+            '',
+            []
+        );
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'The every-minute job could not note that its dynamic-code steps ran', get_class($e));
+        }
+    }
+}
+
+/**
+ * 📣 #212 round 23 L3: what to say on the error output when the dynamic-code
+ *    steps' lock is busy: '' while an earlier run is simply still working,
+ *    a plain warning once they have not run for
+ *    CUERCODE_DYNAMIC_MINUTE_STUCK_SECONDS (an earlier run seems stuck), at
+ *    most once an hour (humanCheckStateLogDue()). Until then the steps were
+ *    skipped silently on a quiet cron line.
+ *
+ * @param callable|null $due A stand-in for humanCheckStateLogDue() (tests)
+ * @return string
+ */
+function dynamicQrMinuteLockBusyMessage(?callable $due = null): string
+{
+    if ($due === null) {
+        $due = 'humanCheckStateLogDue';
+    }
+    if (!function_exists('humanCheckStateTableReady') || !humanCheckStateTableReady()) {
+        return '';
+    }
+
+    $since = null;
+    try {
+        $stmt = dbQuery("SELECT TIMESTAMPDIFF(SECOND, `checkedAt`, NOW()) AS `since` FROM `tblHumanCheckState` WHERE `stateKey` = 'job:dynamic_minute_ran'", '', []);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (is_array($row)) {
+            $since = (int) $row['since'];
+        }
+    } catch (\Throwable $e) {
+        return '';
+    }
+
+    if ($since === null || $since < CUERCODE_DYNAMIC_MINUTE_STUCK_SECONDS || $due('log:dynamic_minute_busy', 3600) !== true) {
+        return '';
+    }
+    if (function_exists('logError')) {
+        logError('warning', 'The every-minute job\'s dynamic-code steps have not run for ' . (int) floor($since / 60) . ' minutes: their lock is still held', '');
+    }
+
+    return 'CueRCode dynamic codes: these steps (settling codes, deleted accounts\' codes, waiting link checks, the comparison, the hold-up alert) have not run for '
+        . (int) floor($since / 60) . ' minutes, because an earlier run still holds their lock. If this keeps appearing, an earlier run is stuck: look for a long-running '
+        . 'process_email_queue.php on the server and the error log. Takedowns are still sent. (Said at most once an hour.)';
+}
+
 // ==============================================================================
 // 🔁 dynamicQrRecheckSafety() - the daily re-check (WP4e)
 // ==============================================================================
