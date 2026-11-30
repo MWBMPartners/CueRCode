@@ -1,52 +1,62 @@
 # =============================================================================
-# 🚀 CueRCode - Deploy via SFTP
+# 🚀 CueRCode - Deploy via SFTP, one full copy per branch (#210 P2)
 # =============================================================================
-# Automatically deploys files to the web server via SFTP on push to
-# alpha, beta, or main branches.
+# After every check has passed, uploads web/ over SFTP into that branch's OWN
+# copy on the server. The upload itself is tools/deploy/sftp-deploy.sh, so it
+# can be run and tested outside GitHub (tools/deploy/test-sftp-deploy.sh).
+# The owner's set-up steps are in docs/INSTALL.md, section 1.
 #
-# 📁 Deployment logic:
-#   ALL branches upload:
-#     - web/ shared folders (excluding web/CueRCode.net/ and web/QRmy.Link/)
-#     - web/CueRCode.net/ private folders (no public_html/private_html in name)
-#     - web/QRmy.Link/ private folders (when it exists)
+# 🗺️ WHERE EACH BRANCH GOES (decisions 0071, 0072, 0079-0082)
+#   secrets.SFTP_SERVICE_PATH is a folder used only by CueRCode. It holds the
+#   marker file .cuercode-service-folder, the ONE shared picture folder
+#   _uploads/ (decision 0080), and one whole copy of web/ per branch:
 #
-#   Branch-specific public_html:
-#     alpha → public_html_dev_alpha/
-#     beta  → public_html_dev_beta/
-#     main  → public_html/
+#     main              ->  <service folder>/live/
+#     alpha             ->  <service folder>/alpha/
+#     beta              ->  <service folder>/beta/
+#     release-candidate ->  <service folder>/rc/     (manual run only, 0081)
 #
-#   ⚠️ Shared by every copy (round-nineteen check, #208): only the public
-#   folder differs per branch. The private folders (_functions, _includes,
-#   _libraries...) are ONE set on the server, used by the live, beta and
-#   alpha sites alike, so an alpha deploy also changes the code the live
-#   site runs. While that is so, deploy alpha only with code that is fit for
-#   live, or give each copy its own private folders first (an owner choice).
+#   Any other branch or tag is refused; nothing falls back to live. Each copy
+#   gets a .cuercode-copy file naming it (fn_site_copy.php reads it). The test
+#   copies (alpha, beta, rc) are uploaded locked to everyone and marked
+#   noindex, until testers are let in by a tick on their account (0077).
+#   The public_html_dev_* folders are no longer uploaded.
 #
-# 🔐 Authentication:
-#   Primary:  SSH key (SFTP_KEY secret)
-#   Fallback: Password (SFTP_PASSWORD secret)
+# 🛡️ SAFETY (all in the script)
+#   * The server's identity is pinned (SFTP_KNOWN_HOSTS); the service folder
+#     must hold its marker and the shared _uploads folder.
+#   * Credentials, the installer lock, password files, uploaded pictures,
+#     backups, logs, marker files and .well-known are never uploaded or
+#     removed. Server files are removed only inside the code folders, and
+#     never when the source folder is empty.
+#   * The installer goes only to alpha, and only until alpha is installed
+#     (decision 0082); everywhere else the upload removes it.
+#   * A manual run is a dry run unless its dry_run box is unticked.
 #
-# 📋 Required GitHub Secrets:
-#   SFTP_HOST, SFTP_PORT, SFTP_USER, SFTP_KEY, SFTP_PASSWORD,
-#   SFTP_REMOTE_BASE, SFTP_KNOWN_HOSTS
+# 🔐 SECRETS live ONLY in the GitHub Environment "sftp-deploy" (Settings,
+#    Environments), which should allow only main, alpha, beta and
+#    release-candidate. They must NOT also exist as repository or organisation
+#    secrets: older copies of this file on other branches have no
+#    `environment:` line and so can never read environment secrets.
+#      SFTP_HOST          the SFTP server name
+#      SFTP_PORT          optional (22 if unset or blank)
+#      SFTP_USER          the SFTP user name
+#      SFTP_SERVICE_PATH  the full path of the folder used only by CueRCode
+#      SFTP_KNOWN_HOSTS   the server's pinned host key line(s) (#127)
+#      SFTP_KEY           the private SSH key (preferred)
+#      SFTP_PASSWORD      used only when SFTP_KEY is empty
 #
-#   SFTP_REMOTE_BASE (#138): the full path of the server folder that
-#   holds the CueRCode.net folder (usually the DreamHost home folder).
-#   Both upload steps refuse to run if it is empty, relative or "/".
+# 📋 VARIABLE (Settings, Secrets and variables, Actions, Variables)
+#   CUERCODE_DEPLOY_ENABLED = 'true' arms this workflow. It must be a
+#   REPOSITORY variable: a job's `if:` is read before the environment is.
 #
-#   SFTP_KNOWN_HOSTS (#127): one or more lines in OpenSSH known_hosts
-#   format, e.g. the output of `ssh-keyscan -p <port> <host>` run from a
-#   trusted machine, with the printed fingerprint checked against
-#   DreamHost's own records for this server. Without it, BOTH upload steps
-#   refuse to connect at all - "trust on first use" (accepting whatever
-#   host key shows up the first time) is not a safe default for a job that
-#   uploads the whole site and a password/key to whatever answers on that
-#   address.
+#   🚫 NEVER create the old switch SFTP_ENABLED. The copies of this file still
+#   on main, beta, alpha and release-candidate read SFTP_ENABLED, and they
+#   upload alpha's and beta's code into the folders the LIVE site runs from.
+#   Only CUERCODE_DEPLOY_ENABLED arms this workflow (#210 P0).
 #
-# 📋 Required GitHub Variables:
-#   SFTP_ENABLED = 'true'
+# RUNNER: every job runs on ubuntu-latest (house rule, .claude/CLAUDE.md).
 #
-# @see https://github.com/MWBMPartners/phpWhoIs/blob/main/.github/workflows/deploy.yml
 # @copyright 2025-2026 MWBM Partners Ltd. All rights reserved.
 # =============================================================================
 
@@ -58,6 +68,18 @@ on:
       - main
       - beta
       - alpha
+  # 🖐️ A manual run: any of the four branches (release-candidate ONLY this
+  #    way). A dry run unless the box is unticked.
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run (list what would be uploaded or removed; change nothing)'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
 
 # 🚦 One deploy per branch at a time (recheck finding 8 of the 7n Phase 2
 #    review). A second push to the same branch waits for the running deploy
@@ -84,7 +106,7 @@ jobs:
   php-checks:
     name: PHP checks (PHP ${{ matrix.php }})
     runs-on: ubuntu-latest
-    if: ${{ vars.SFTP_ENABLED == 'true' }}
+    if: ${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}
     # ⏱️ A hung job must not hold the queue for the 6-hour default.
     timeout-minutes: 20
     continue-on-error: ${{ matrix.php == '8.6' }}
@@ -133,7 +155,7 @@ jobs:
   tests:
     name: Test suite (PHP ${{ matrix.php }})
     runs-on: ubuntu-latest
-    if: ${{ vars.SFTP_ENABLED == 'true' }}
+    if: ${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}
     # ⏱️ A hung job must not hold the queue for the 6-hour default.
     timeout-minutes: 20
     continue-on-error: ${{ matrix.php == '8.6' }}
@@ -171,7 +193,7 @@ jobs:
   integration:
     name: Real-database tests (${{ matrix.database }})
     runs-on: ubuntu-latest
-    if: ${{ vars.SFTP_ENABLED == 'true' }}
+    if: ${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}
     # ⏱️ A hung job must not hold the queue for the 6-hour default.
     timeout-minutes: 30
     strategy:
@@ -212,650 +234,124 @@ jobs:
         run: bash tools/ci/run-integration-tests.sh
 
   deploy:
+    name: Upload this branch's copy
     runs-on: ubuntu-latest
     # 🚦 Nothing is uploaded unless the PHP checks, the test suite AND the
-    #    real-database tests passed. A failure on the 8.6 jobs alone does not
-    #    block (continue-on-error).
+    #    real-database tests passed (decisions 0025 and 0040). A failure on
+    #    the 8.6 jobs alone does not block (continue-on-error).
     needs: [php-checks, tests, integration]
 
-    # =========================================================================
-    # 🔒 Only run if SFTP deployment is explicitly enabled
-    # =========================================================================
-    if: ${{ vars.SFTP_ENABLED == 'true' }}
+    # 🔒 Only when the NEW switch is on (#210 P0), never SFTP_ENABLED.
+    if: ${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}
+
+    # 🔐 The SFTP secrets live in this GitHub Environment, which hands them
+    #    only to the branches it allows (owner set-up, docs/INSTALL.md).
+    environment: sftp-deploy
+
+    # ⏱️ A stalled upload must not hang near the 6-hour ceiling.
+    timeout-minutes: 30
 
     steps:
-
-      # =======================================================================
-      # 📥 Step 1: Checkout the repository
-      # =======================================================================
       - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # =======================================================================
-      # 🎯 Step 2: Determine which public_html variant to deploy
+      # 🔢 Build information into infoAppVer.php (the runner's copy only)
       # =======================================================================
-      - name: Determine deployment target
-        id: target
-        run: |
-          BRANCH="${{ github.ref_name }}"
-
-          # 🔀 Map branch to the public_html directory suffix
-          if [[ "$BRANCH" == "main" ]]; then
-            echo "public_html_suffix=public_html" >> $GITHUB_OUTPUT
-            echo "channel=production" >> $GITHUB_OUTPUT
-          elif [[ "$BRANCH" == "beta" ]]; then
-            echo "public_html_suffix=public_html_dev_beta" >> $GITHUB_OUTPUT
-            echo "channel=beta" >> $GITHUB_OUTPUT
-          elif [[ "$BRANCH" == "alpha" ]]; then
-            echo "public_html_suffix=public_html_dev_alpha" >> $GITHUB_OUTPUT
-            echo "channel=alpha" >> $GITHUB_OUTPUT
-          fi
-
-          echo "Branch: $BRANCH → deploying public_html variant: $(grep public_html_suffix $GITHUB_OUTPUT | cut -d= -f2)"
-
-      # =======================================================================
-      # 📂 Step 3: Prepare deployment staging area
-      # Builds a clean staging directory containing only the files that
-      # should be uploaded for this branch.
-      # =======================================================================
-      - name: Prepare deployment staging area
-        id: staging
-        run: |
-          STAGING_DIR="$(pwd)/.deploy_staging"
-          rm -rf "$STAGING_DIR"
-          mkdir -p "$STAGING_DIR"
-
-          PUBLIC_SUFFIX="${{ steps.target.outputs.public_html_suffix }}"
-          HAS_FILES="false"
-
-          # 🗂️ Every folder copied into staging below gets one entry here
-          #    (source path → the staging path it was copied to). The
-          #    ".htaccess" verification check near the end of this step
-          #    reads these two arrays back, rather than re-working out which
-          #    folders were copied using separate logic that could drift out
-          #    of step with the copy loops themselves.
-          COPIED_SRC=()
-          COPIED_DEST=()
-
-          # =================================================================
-          # 📦 Part A: Server-wide shared folders
-          # Everything in web/ EXCEPT web/CueRCode.net/ and web/QRmy.Link/
-          # =================================================================
-          echo "📦 Copying server-wide shared folders..."
-          if [[ -d "web/" ]]; then
-            for item in web/*/; do
-              # 🛡️ If the folder has NO subfolders, bash hands the pattern
-              #    through as literal text ("…/*/"), and the copy below would
-              #    fail on a path that doesn't exist. Skip that non-folder.
-              #    (Found by the #124 review: the old `|| true` used to hide it.)
-              [[ -d "$item" ]] || continue
-              dir_name=$(basename "$item")
-
-              # ⏭️ Skip the site-specific directories (handled separately)
-              if [[ "$dir_name" == "CueRCode.net" ]] || [[ "$dir_name" == "QRmy.Link" ]]; then
-                echo "  ⏭️ Skipping web/$dir_name/ (handled separately)"
-                continue
-              fi
-
-              # ✅ Copy server-wide shared folders
-              #
-              # 🕳️ Dotfile trap (#124): "$item" always ends in "/" (it comes
-              #    from `for item in web/*/`), so the old `"$item"*` expanded
-              #    using bash's default globbing — and by default `*` does
-              #    NOT match a name starting with a dot. That silently
-              #    skipped every top-level dotfile in the folder, including
-              #    `.htaccess` (for the shared server-wide folders that is the
-              #    deny-all protection; the security headers live in
-              #    public_html/.htaccess, copied in Part B), on 16 of the repo's
-              #    18 `.htaccess` files. `cp -R "$item". "<dest>/"` copies the
-              #    CONTENTS of "$item" — the trailing `/.` means "everything
-              #    in this directory, dotfiles included" — rather than the
-              #    directory itself, and it works even when the folder is
-              #    empty, so no error-suppression is needed for that case.
-              #    The old `2>/dev/null || true` also hid every OTHER copy
-              #    error (disk full, permissions, …), which would have let a
-              #    half-empty deploy go out looking like a success — it has
-              #    been removed so a genuine `cp` failure now fails this step
-              #    instead of shipping silently broken.
-              echo "  ✅ Copying web/$dir_name/"
-              mkdir -p "$STAGING_DIR/web/$dir_name"
-              cp -R "$item". "$STAGING_DIR/web/$dir_name/"
-              COPIED_SRC+=("$item")
-              COPIED_DEST+=("$STAGING_DIR/web/$dir_name")
-              HAS_FILES="true"
-            done
-          fi
-
-          # =================================================================
-          # 📦 Part B: Site-specific private folders (CueRCode.net)
-          # All subfolders that do NOT contain 'public_html' or 'private_html'
-          # in the directory name, PLUS the branch-specific public_html
-          # =================================================================
-          echo ""
-          echo "📦 Processing web/CueRCode.net/..."
-          if [[ -d "web/CueRCode.net/" ]]; then
-            for item in web/CueRCode.net/*/; do
-              # 🛡️ If the folder has NO subfolders, bash hands the pattern
-              #    through as literal text ("…/*/"), and the copy below would
-              #    fail on a path that doesn't exist. Skip that non-folder.
-              #    (Found by the #124 review: the old `|| true` used to hide it.)
-              [[ -d "$item" ]] || continue
-              dir_name=$(basename "$item")
-
-              if [[ "$dir_name" == *"public_html"* ]] || [[ "$dir_name" == *"private_html"* ]]; then
-                # 🎯 Only copy the branch-specific public_html variant
-                if [[ "$dir_name" == "$PUBLIC_SUFFIX" ]]; then
-                  # 🕳️ Same dotfile trap as Part A above (#124) — this is the
-                  #    branch's live public_html folder, so its top-level
-                  #    .htaccess is the one carrying the rewrite rules and
-                  #    Content-Security-Policy/security headers (production)
-                  #    or the `Require all denied` block that keeps the
-                  #    alpha/beta dev sites private. `cp -R "$item". "<dest>/"`
-                  #    (trailing `/.`) copies dotfiles too; the old
-                  #    `2>/dev/null || true` is gone so a real copy failure
-                  #    fails the step instead of deploying half-empty.
-                  echo "  🎯 Copying web/CueRCode.net/$dir_name/ (branch target)"
-                  mkdir -p "$STAGING_DIR/web/CueRCode.net/$dir_name"
-                  cp -R "$item". "$STAGING_DIR/web/CueRCode.net/$dir_name/"
-                  COPIED_SRC+=("$item")
-                  COPIED_DEST+=("$STAGING_DIR/web/CueRCode.net/$dir_name")
-                  HAS_FILES="true"
-                else
-                  echo "  ⏭️ Skipping web/CueRCode.net/$dir_name/ (not for this branch)"
-                fi
-              else
-                # ✅ Copy private/shared folders (_functions, _includes, etc.)
-                #
-                # 🕳️ Same dotfile trap as Part A above (#124) — every one of
-                #    these folders (_auth_keys, _includes, _functions,
-                #    _libraries, _uploads, _backups) ships a deny-all
-                #    `.htaccess`, and the old `"$item"*` glob never staged
-                #    it. `cp -R "$item". "<dest>/"` (trailing `/.`) copies
-                #    dotfiles too; error-suppression removed so a real copy
-                #    failure fails the step rather than deploying quietly
-                #    without that protection.
-                echo "  ✅ Copying web/CueRCode.net/$dir_name/"
-                mkdir -p "$STAGING_DIR/web/CueRCode.net/$dir_name"
-                cp -R "$item". "$STAGING_DIR/web/CueRCode.net/$dir_name/"
-                COPIED_SRC+=("$item")
-                COPIED_DEST+=("$STAGING_DIR/web/CueRCode.net/$dir_name")
-                HAS_FILES="true"
-              fi
-            done
-
-            # 📄 Also copy any root-level files in web/CueRCode.net/ (README, CHANGELOG, etc.)
-            # 🛡️ Make sure the destination folder exists first: if this site
-            #    folder has no subfolders, nothing above created it, and the
-            #    copy below would fail. (Found 2026-09-25 testing the #124
-            #    follow-up - the old `2>/dev/null || true` used to hide it.)
-            mkdir -p "$STAGING_DIR/web/CueRCode.net"
-            find "web/CueRCode.net/" -maxdepth 1 -type f | while read -r file; do
-              echo "  📄 Copying $(basename "$file")"
-              cp "$file" "$STAGING_DIR/web/CueRCode.net/"
-            done
-          fi
-
-          # =================================================================
-          # 📦 Part C: Site-specific private folders (QRmy.Link)
-          # Same logic as CueRCode.net but for QRmy.Link (when it exists)
-          # =================================================================
-          echo ""
-          echo "📦 Processing web/QRmy.Link/..."
-          if [[ -d "web/QRmy.Link/" ]]; then
-            for item in web/QRmy.Link/*/; do
-              # 🛡️ If the folder has NO subfolders, bash hands the pattern
-              #    through as literal text ("…/*/"), and the copy below would
-              #    fail on a path that doesn't exist. Skip that non-folder.
-              #    (Found by the #124 review: the old `|| true` used to hide it.)
-              [[ -d "$item" ]] || continue
-              dir_name=$(basename "$item")
-
-              if [[ "$dir_name" == *"public_html"* ]] || [[ "$dir_name" == *"private_html"* ]]; then
-                if [[ "$dir_name" == "$PUBLIC_SUFFIX" ]]; then
-                  # 🕳️ Same dotfile trap as Part A above (#124) — see there
-                  #    for why `cp -R "$item". "<dest>/"` (trailing `/.`) is
-                  #    used and why the error-suppression is gone.
-                  echo "  🎯 Copying web/QRmy.Link/$dir_name/ (branch target)"
-                  mkdir -p "$STAGING_DIR/web/QRmy.Link/$dir_name"
-                  cp -R "$item". "$STAGING_DIR/web/QRmy.Link/$dir_name/"
-                  COPIED_SRC+=("$item")
-                  COPIED_DEST+=("$STAGING_DIR/web/QRmy.Link/$dir_name")
-                  HAS_FILES="true"
-                else
-                  echo "  ⏭️ Skipping web/QRmy.Link/$dir_name/ (not for this branch)"
-                fi
-              else
-                # 🕳️ Same dotfile trap as Part A above (#124) — see there
-                #    for why `cp -R "$item". "<dest>/"` (trailing `/.`) is
-                #    used and why the error-suppression is gone.
-                echo "  ✅ Copying web/QRmy.Link/$dir_name/"
-                mkdir -p "$STAGING_DIR/web/QRmy.Link/$dir_name"
-                cp -R "$item". "$STAGING_DIR/web/QRmy.Link/$dir_name/"
-                COPIED_SRC+=("$item")
-                COPIED_DEST+=("$STAGING_DIR/web/QRmy.Link/$dir_name")
-                HAS_FILES="true"
-              fi
-            done
-
-            # 📄 Root-level files in web/QRmy.Link/
-            # 🛡️ Make sure the destination folder exists first: if this site
-            #    folder has no subfolders, nothing above created it, and the
-            #    copy below would fail. (Found 2026-09-25 testing the #124
-            #    follow-up - the old `2>/dev/null || true` used to hide it.)
-            mkdir -p "$STAGING_DIR/web/QRmy.Link"
-            find "web/QRmy.Link/" -maxdepth 1 -type f | while read -r file; do
-              cp "$file" "$STAGING_DIR/web/QRmy.Link/"
-            done
-          else
-            echo "  ℹ️ web/QRmy.Link/ does not exist yet — skipping"
-          fi
-
-          # =================================================================
-          # 🔍 Verify every .htaccess made it into staging (#124)
-          #
-          # This check exists so the dotfile trap explained above the copy
-          # lines — or anything like it introduced later — can't come back
-          # quietly. Without it, a broken copy would silently ship a site
-          # missing its rewrite rules, its Content-Security-Policy/security
-          # headers, its `Require all denied` block that keeps the alpha and
-          # beta dev sites private, or the deny-all protection on the
-          # non-web _auth_keys/_includes/_functions/_libraries/_uploads/
-          # _backups folders — and nothing in this workflow's own summary
-          # would say so. It would only show up later as a live security
-          # problem on the deployed site. For every folder copied above
-          # (recorded in the COPIED_SRC/COPIED_DEST arrays as it happened),
-          # every .htaccess file that exists in the SOURCE folder must also
-          # exist at the same relative path in the STAGED copy.
-          # =================================================================
-          echo ""
-          echo "🔍 Verifying .htaccess files were staged..."
-          MISSING=0
-          HTACCESS_COUNT=0
-          for i in "${!COPIED_SRC[@]}"; do
-            src="${COPIED_SRC[$i]}"
-            dest="${COPIED_DEST[$i]}"
-
-            # 📄 List every .htaccess under this source folder as a path
-            #    relative to the folder itself (e.g. "./.htaccess" or
-            #    "./sub/.htaccess"), then confirm the identical relative
-            #    path exists in the staged destination folder.
-            while IFS= read -r rel; do
-              HTACCESS_COUNT=$((HTACCESS_COUNT + 1))
-              if [[ ! -f "$dest/$rel" ]]; then
-                echo "::error::Missing .htaccess after staging: ${src}${rel#./} (expected at $dest/$rel) — this file is site protection (rewrite rules, security headers, keeping a dev site private, or denying all access to a non-web folder); deploying without it would be a security regression, so the deploy has been stopped here. See issue #124."
-                MISSING=1
-              fi
-            done < <(cd "$src" && find . -name ".htaccess" -type f)
-          done
-
-          if [[ "$MISSING" -eq 1 ]]; then
-            echo "::error::One or more .htaccess files failed to stage — see the errors above for which ones and why they matter. Deployment stopped before upload."
-            exit 1
-          fi
-
-          echo "✅ Verified ${HTACCESS_COUNT} .htaccess file(s) staged correctly."
-
-          # =================================================================
-          # 📊 Summary
-          # =================================================================
-          echo ""
-          echo "has_files=$HAS_FILES" >> $GITHUB_OUTPUT
-          echo "staging_dir=$STAGING_DIR" >> $GITHUB_OUTPUT
-
-          if [[ "$HAS_FILES" == "true" ]]; then
-            echo "📊 Staging area contents (first 50 files):"
-            # 🛡️ Defensive: `sed -n '1,50p'` rather than `head -50`. head stops
-            #    reading after 50 lines, so find can be killed mid-write
-            #    (SIGPIPE, exit 141). That is harmless TODAY: steps with no
-            #    `shell:` run as `bash -e {0}`, WITHOUT pipefail, so only the
-            #    last command of a pipe decides success. It would start
-            #    breaking the deploy if anyone ever adds `shell: bash` or
-            #    `set -o pipefail` here. sed reads to the end, so it's safe
-            #    either way. (Changed 2026-09-25 with #124. An earlier
-            #    version of this comment wrongly said pipefail was already on
-            #    and that every production deploy was failing - it wasn't;
-            #    the #124 review checked this repo's own run logs.)
-            #    NOTE, because pipefail is OFF: a failure on the LEFT of any
-            #    `find ... | while read` loop in this workflow is not caught.
-            find "$STAGING_DIR" -type f | sed -n '1,50p'
-            FILE_COUNT=$(find "$STAGING_DIR" -type f | wc -l)
-            echo "📊 Total files staged: $FILE_COUNT"
-          else
-            echo "⚠️ No files to deploy"
-          fi
-
-      # =======================================================================
-      # 🔢 Step 3b: Inject build/commit info into infoAppVer.php
-      # Populates $app["Application"]["Version"]["Repo"]["Commit"] keys
-      # and sets Development Status to NULL for production (main) builds
-      # =======================================================================
+      # Marker-based (DEV_NOTES "deploy.yml Build-Info Injection"): each of the
+      # four Repo->Commit lines carries a `// @build-info: <key>` anchor. The
+      # "Alpha"/"Beta"/"Release Candidate" label is worked out on the server
+      # from the copy itself (fn_site_copy.php, #210 P1), so nothing else is
+      # changed here.
       - name: Inject commit info into infoAppVer.php
-        if: steps.staging.outputs.has_files == 'true'
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          STAGING_DIR="${{ steps.staging.outputs.staging_dir }}"
-          COMMIT_SHA="${{ github.sha }}"
-          SHORT_SHA=$(echo "$COMMIT_SHA" | cut -c1-7)
-          COMMIT_DATE=$(git log -1 --format="%cd" --date=format:"%Y-%m-%d %H:%M")
-          REPO_URL="https://github.com/${{ github.repository }}"
-          BRANCH="${{ github.ref_name }}"
-
-          # 🔍 Find all infoAppVer.php files in the staging area
-          #
-          # ⚙️ Marker-based injection (replaces the old fragile literal
-          #    `' = NULL'` (UPPERCASE) string-match): each of the four
-          #    Repo→Commit assignments in infoAppVer.php carries a stable
-          #    trailing anchor comment (`// @build-info: <key>`) instead of
-          #    relying on the exact casing/spacing of the right-hand side
-          #    value. This means the assignments can be house-standard
-          #    lowercase `null` (matching every other null in the file) and
-          #    the file can be reflowed/reindented without silently breaking
-          #    the injection — only the anchor comment text is load-bearing.
-          #    See web/CueRCode.net/public_html/infoAppVer.php header comment.
-          find "$STAGING_DIR" -name "infoAppVer.php" -type f | while read -r VERFILE; do
-            echo "📝 Injecting build info into: ${VERFILE#$STAGING_DIR/}"
-
-            # 🔗 Inject full commit SHA
-            sed -i "s|= null; // @build-info: commit-sha-full|= \"${COMMIT_SHA}\"; // @build-info: commit-sha-full|" "$VERFILE"
-
-            # 🔗 Inject short SHA
-            sed -i "s|= null; // @build-info: commit-sha-short|= \"${SHORT_SHA}\"; // @build-info: commit-sha-short|" "$VERFILE"
-
-            # 📅 Inject commit date
-            sed -i "s|= null; // @build-info: commit-date|= \"${COMMIT_DATE}\"; // @build-info: commit-date|" "$VERFILE"
-
-            # 🔗 Inject commit URL
-            sed -i "s|= null; // @build-info: commit-url|= \"${REPO_URL}/commit/${COMMIT_SHA}\"; // @build-info: commit-url|" "$VERFILE"
-
-            # 🏷️ For production (main) builds, clear the Development Status
-            if [[ "$BRANCH" == "main" ]]; then
-              sed -i '/\["Development"\]\["Status"\]/{ s/= "Alpha"/= null/; s/= "Beta"/= null/ }' "$VERFILE"
-              echo "  🏷️ Development Status set to null (production)"
-            fi
-
-            # ✅ Verify
-            echo "  ✅ Commit: ${SHORT_SHA} @ ${COMMIT_DATE}"
-          done
+          set -euo pipefail
+          SHORT_SHA="${COMMIT_SHA:0:7}"
+          COMMIT_DATE="$(git log -1 --format="%cd" --date=format:"%Y-%m-%d %H:%M")"
+          VERFILE="web/CueRCode.net/public_html/infoAppVer.php"
+          sed -i "s|= null; // @build-info: commit-sha-full|= \"${COMMIT_SHA}\"; // @build-info: commit-sha-full|" "${VERFILE}"
+          sed -i "s|= null; // @build-info: commit-sha-short|= \"${SHORT_SHA}\"; // @build-info: commit-sha-short|" "${VERFILE}"
+          sed -i "s|= null; // @build-info: commit-date|= \"${COMMIT_DATE}\"; // @build-info: commit-date|" "${VERFILE}"
+          sed -i "s|= null; // @build-info: commit-url|= \"${REPO_URL}/commit/${COMMIT_SHA}\"; // @build-info: commit-url|" "${VERFILE}"
+          echo "Build info: ${SHORT_SHA} @ ${COMMIT_DATE}"
 
       # =======================================================================
-      # 🗜️ Step 4: Minify JS, CSS, and HTML before upload
+      # 🗜️ Minify the site's own JS, CSS, HTML and XML (the runner's copy only)
       # =======================================================================
+      # Never anything under assets/vendor/ (third-party, already minified; the
+      # Swagger UI copy is promised to be the unmodified pinned release). A
+      # file a tool cannot minify is uploaded as it is, with a warning.
       - name: Install minification tools
-        if: steps.staging.outputs.has_files == 'true'
-        run: |
-          npm install -g terser clean-css-cli html-minifier-terser
+        run: npm install -g terser clean-css-cli html-minifier-terser
 
       - name: Minify files before upload
-        if: steps.staging.outputs.has_files == 'true'
         run: |
-          STAGING_DIR="${{ steps.staging.outputs.staging_dir }}"
+          set -uo pipefail
+          SITE="web/CueRCode.net/public_html"
+          while IFS= read -r -d '' file; do
+            echo "Minifying JS: ${file}"
+            terser "${file}" --compress --mangle --output "${file}" 2> /dev/null || echo "::warning::could not minify ${file}"
+          done < <(find "${SITE}" -name '*.js' -type f -not -path '*/assets/vendor/*' -print0)
+          while IFS= read -r -d '' file; do
+            echo "Minifying CSS: ${file}"
+            cleancss -o "${file}" "${file}" 2> /dev/null || echo "::warning::could not minify ${file}"
+          done < <(find "${SITE}" -name '*.css' -type f -not -path '*/assets/vendor/*' -print0)
+          while IFS= read -r -d '' file; do
+            echo "Minifying HTML: ${file}"
+            html-minifier-terser --collapse-whitespace --remove-comments --minify-css true --minify-js true -o "${file}" "${file}" 2> /dev/null || echo "::warning::could not minify ${file}"
+          done < <(find "${SITE}" \( -name '*.html' -o -name '*.htm' \) -type f -not -path '*/assets/vendor/*' -print0)
+          while IFS= read -r -d '' file; do
+            echo "Minifying XML: ${file}"
+            sed -i 's/>[[:space:]]*</></g' "${file}" || echo "::warning::could not minify ${file}"
+          done < <(find "${SITE}" -name '*.xml' -type f -not -path '*/assets/vendor/*' -print0)
 
-          # 🚫 Never re-minify third-party code under assets/vendor/ - today that
-          #    means the committed Swagger UI copy at
-          #    public_html/assets/vendor/swagger-ui/ (Bootstrap and jQuery live
-          #    there on the server too, but they're gitignored and uploaded by
-          #    hand, so the deploy never has them). Those files are already
-          #    minified upstream, and the Swagger UI copy is promised elsewhere
-          #    in the repo (its own README, and api/docs/index.php) to be the
-          #    unmodified pinned 5.33.0 release — running it back through our
-          #    minifiers gains nothing and risks silently corrupting the local
-          #    fallback for the API docs page. `-not -path '*/assets/vendor/*'`
-          #    below excludes any file anywhere under an assets/vendor/ folder,
-          #    for any site (CueRCode.net, QRmy.Link, etc).
-
-          # 🟡 Minify JavaScript files
-          find "$STAGING_DIR" -name "*.js" -type f -not -path '*/assets/vendor/*' 2>/dev/null | while read -r file; do
-            echo "🟡 Minifying JS: ${file#"$STAGING_DIR"/}"
-            terser "$file" --compress --mangle --output "$file" 2>/dev/null || echo "  ⚠️ Warning: failed to minify $file"
-          done
-
-          # 🔵 Minify CSS files
-          find "$STAGING_DIR" -name "*.css" -type f -not -path '*/assets/vendor/*' 2>/dev/null | while read -r file; do
-            echo "🔵 Minifying CSS: ${file#"$STAGING_DIR"/}"
-            cleancss -o "$file" "$file" 2>/dev/null || echo "  ⚠️ Warning: failed to minify $file"
-          done
-
-          # 🟠 Minify HTML files
-          find "$STAGING_DIR" \( -name "*.html" -o -name "*.htm" \) -type f -not -path '*/assets/vendor/*' 2>/dev/null | while read -r file; do
-            echo "🟠 Minifying HTML: ${file#"$STAGING_DIR"/}"
-            html-minifier-terser --collapse-whitespace --remove-comments --minify-css true --minify-js true -o "$file" "$file" 2>/dev/null || echo "  ⚠️ Warning: failed to minify $file"
-          done
-
-          # 🟣 Minify XML files (strip whitespace between tags)
-          find "$STAGING_DIR" -name "*.xml" -type f -not -path '*/assets/vendor/*' 2>/dev/null | while read -r file; do
-            echo "🟣 Minifying XML: ${file#"$STAGING_DIR"/}"
-            sed -i 's/>[[:space:]]*</></g' "$file" 2>/dev/null || echo "  ⚠️ Warning: failed to minify $file"
-          done
-
-      # =======================================================================
-      # 🔐 Step 5: Determine authentication method
-      # Primary: SSH key | Fallback: Password
-      # =======================================================================
-      - name: Check auth method
-        if: steps.staging.outputs.has_files == 'true'
-        id: auth
-        run: |
-          if [[ -n "${{ secrets.SFTP_KEY }}" ]]; then
-            echo "method=key" >> $GITHUB_OUTPUT
-            echo "🔑 Using SSH key authentication"
-          else
-            echo "method=password" >> $GITHUB_OUTPUT
-            echo "🔒 Using password authentication (SSH key not set)"
-          fi
-
-      # =======================================================================
-      # 🚀 Step 6a: Deploy via SFTP using SSH key (primary)
-      # =======================================================================
       - name: Install lftp
-        if: steps.staging.outputs.has_files == 'true'
-        run: sudo apt-get install -y lftp
+        run: sudo apt-get update && sudo apt-get install -y lftp
 
-      - name: Deploy via SFTP (SSH key)
-        if: steps.staging.outputs.has_files == 'true' && steps.auth.outputs.method == 'key'
+      # =======================================================================
+      # 🚀 The upload (every check and the upload itself are in the script)
+      # =======================================================================
+      # Values reach the script as environment variables only, never pasted
+      # into the command text, so they never appear in the expanded log.
+      - name: Upload
+        id: upload
         env:
-          SFTP_USER: ${{ secrets.SFTP_USER }}
+          DEPLOY_REF: ${{ github.ref }}
+          DEPLOY_EVENT: ${{ github.event_name }}
+          DEPLOY_DRY_INPUT: ${{ github.event.inputs.dry_run }}
           SFTP_HOST: ${{ secrets.SFTP_HOST }}
           SFTP_PORT: ${{ secrets.SFTP_PORT }}
+          SFTP_USER: ${{ secrets.SFTP_USER }}
+          SFTP_SERVICE_PATH: ${{ secrets.SFTP_SERVICE_PATH }}
+          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS }}
           SFTP_KEY: ${{ secrets.SFTP_KEY }}
-          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS }}
-          STAGING_DIR: ${{ steps.staging.outputs.staging_dir }}
-          REMOTE_BASE: ${{ secrets.SFTP_REMOTE_BASE }}
-        run: |
-          # 🪪 Refuse to deploy unless the server's identity is pinned (#127).
-          #    This used to be `-o StrictHostKeyChecking=no` (see below for
-          #    the replacement `=yes`), which skipped identity checking
-          #    entirely. But `=yes` on its own only protects the SECOND
-          #    connection onwards - the very first connection to an empty
-          #    known_hosts file would still succeed against an impostor,
-          #    because ssh has nothing yet to compare it to ("trust on first
-          #    use"). Requiring SFTP_KNOWN_HOSTS to already be set, and
-          #    refusing outright when it isn't, is what actually closes that
-          #    hole. The secret only ever reaches this script through the
-          #    `env:` block above, never spelled out as a workflow
-          #    expression inside the script itself, so it can't end up
-          #    pasted into the runner's expanded command log.
-          if [[ -z "$SFTP_KNOWN_HOSTS" ]]; then
-            echo "::error::Deploy stopped: the server's SSH identity (host key) is not pinned, so there is no safe way to tell the real server from an impostor. To fix: from a trusted machine run 'ssh-keyscan -p ${SFTP_PORT} ${SFTP_HOST}', check the fingerprint it prints against DreamHost's own records for this server, then save that output as the secret SFTP_KNOWN_HOSTS (organisation level, next to SFTP_HOST, or repository level)."
-            exit 1
-          fi
+          SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD }}
+        run: bash tools/deploy/sftp-deploy.sh
 
-          # 📁 Refuse to deploy unless the upload target is a real, full
-          #    folder path (#138). An empty SFTP_REMOTE_BASE would make
-          #    lftp's mirror upload into whatever folder the login starts in
-          #    (the whole site in the wrong place), a relative path depends
-          #    on that same starting folder, and "/" would aim at the
-          #    server's root. Same fail-closed approach as the host-key check
-          #    above. The value itself is never printed.
-          if [[ -z "$REMOTE_BASE" || "$REMOTE_BASE" != /* || "$REMOTE_BASE" == "/" ]]; then
-            echo "::error::Deploy stopped: SFTP_REMOTE_BASE is missing or isn't a full folder path, so the upload has nowhere safe to go. To fix: save the server folder that holds the CueRCode.net folder (usually your DreamHost home folder, for example /home/your-dreamhost-user) as the repository secret SFTP_REMOTE_BASE. It must start with / and can't be just /."
-            exit 1
-          fi
-
-          # 📌 Write the pinned host key(s) to their own known_hosts file.
-          #    Mode 600 because ssh silently ignores a known_hosts file other
-          #    users on the runner could have written to.
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "$SFTP_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
-
-          # 🔑 Write SSH key to file
-          echo "$SFTP_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-
-          # 🧹 Remove the private key on EVERY way this step can end, not
-          #    just a successful one. Before #127 the `rm -f` sat only at the
-          #    bottom of the script - `run:` steps execute as `bash -e {0}`,
-          #    so any earlier failure (a bad connection, a non-zero lftp exit)
-          #    stopped the script before that line ran, leaving the key file
-          #    on the runner's disk for the rest of the job. A `trap` on EXIT
-          #    runs regardless of how the script finishes, so this replaces
-          #    the old bottom-of-script `rm -f` rather than duplicating it.
-          trap 'rm -f "$HOME/.ssh/deploy_key"' EXIT
-
-          # 🚀 Upload using lftp mirror
-          #
-          # 🐛 #127 bug this fixes: "open sftp://user@host:port" (a user name
-          #    but NO password) makes lftp PROMPT for a password even though
-          #    the SSH key above would log in fine - a CI job has no keyboard
-          #    to answer that prompt, so it logs "GetPass() failed" /
-          #    "Login failed: Password required" and retries forever (lftp's
-          #    default net:max-retries is 1000), uploading nothing. Adding a
-          #    bare `:` after the user name (`user:@host`) tells lftp "the
-          #    password is empty, don't ask" - it goes straight to the SSH
-          #    key set in sftp:connect-program above instead of prompting.
-          #    Proven against a local key-auth SFTP server (#124 stand-in
-          #    review, 2026-09-25): the old form uploaded 0 files after ~10
-          #    minutes of retrying; this form uploaded all 957.
-          cat > /tmp/lftp_script.txt <<LFTP_EOF
-          set sftp:connect-program "ssh -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts -i $HOME/.ssh/deploy_key"
-          set net:max-retries 2
-          set net:timeout 30
-          set net:reconnect-interval-base 5
-          open sftp://${SFTP_USER}:@${SFTP_HOST}:${SFTP_PORT}
-          mirror --reverse --verbose --only-newer --no-empty-dirs \
-            --exclude .DS_Store \
-            --exclude .gitkeep \
-            --exclude .gitignore \
-            --exclude README.md \
-            --exclude CHANGELOG.md \
-            --exclude DEV_NOTES.md \
-            ${STAGING_DIR}/web/ ${REMOTE_BASE}
-          bye
-          LFTP_EOF
-
-          echo "🚀 Deploying to ${SFTP_HOST}:${REMOTE_BASE}..."
-          lftp -f /tmp/lftp_script.txt
-
-      # =======================================================================
-      # 🚀 Step 6b: Deploy via SFTP using password (fallback)
-      # =======================================================================
-      - name: Deploy via SFTP (password)
-        if: steps.staging.outputs.has_files == 'true' && steps.auth.outputs.method == 'password'
+      - name: Deploy summary
+        if: ${{ !cancelled() }}
         env:
-          SFTP_USER: ${{ secrets.SFTP_USER }}
-          SFTP_PASS: ${{ secrets.SFTP_PASSWORD }}
-          SFTP_HOST: ${{ secrets.SFTP_HOST }}
-          SFTP_PORT: ${{ secrets.SFTP_PORT }}
-          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS }}
-          STAGING_DIR: ${{ steps.staging.outputs.staging_dir }}
-          REMOTE_BASE: ${{ secrets.SFTP_REMOTE_BASE }}
+          BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          COPY: ${{ steps.upload.outputs.copy }}
+          METHOD: ${{ steps.upload.outputs.auth }}
+          DRY: ${{ steps.upload.outputs.dry }}
+          INSTALLER: ${{ steps.upload.outputs.installer }}
+          RESULT: ${{ steps.upload.outcome }}
         run: |
-          # 🪪 Same fail-closed host-key check as the key step above (#127) -
-          #    see that step's comment for why "trust on first use" isn't
-          #    good enough on its own and why this has to refuse outright
-          #    rather than proceed with an unpinned server. The secret only
-          #    reaches this script via `env:` above, never written inline as
-          #    a workflow expression.
-          if [[ -z "$SFTP_KNOWN_HOSTS" ]]; then
-            echo "::error::Deploy stopped: the server's SSH identity (host key) is not pinned, so there is no safe way to tell the real server from an impostor. To fix: from a trusted machine run 'ssh-keyscan -p ${SFTP_PORT} ${SFTP_HOST}', check the fingerprint it prints against DreamHost's own records for this server, then save that output as the secret SFTP_KNOWN_HOSTS (organisation level, next to SFTP_HOST, or repository level)."
-            exit 1
-          fi
-
-          # 📁 Refuse to deploy unless the upload target is a real, full
-          #    folder path (#138). An empty SFTP_REMOTE_BASE would make
-          #    lftp's mirror upload into whatever folder the login starts in
-          #    (the whole site in the wrong place), a relative path depends
-          #    on that same starting folder, and "/" would aim at the
-          #    server's root. Same fail-closed approach as the host-key check
-          #    above. The value itself is never printed.
-          if [[ -z "$REMOTE_BASE" || "$REMOTE_BASE" != /* || "$REMOTE_BASE" == "/" ]]; then
-            echo "::error::Deploy stopped: SFTP_REMOTE_BASE is missing or isn't a full folder path, so the upload has nowhere safe to go. To fix: save the server folder that holds the CueRCode.net folder (usually your DreamHost home folder, for example /home/your-dreamhost-user) as the repository secret SFTP_REMOTE_BASE. It must start with / and can't be just /."
-            exit 1
-          fi
-
-          # 📌 Write the pinned host key(s) - same file/permissions as the
-          #    key step above.
-          mkdir -p ~/.ssh
-          chmod 700 ~/.ssh
-          echo "$SFTP_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          chmod 600 ~/.ssh/known_hosts
-
-          echo "🚀 Deploying to ${SFTP_HOST}:${REMOTE_BASE}..."
-          lftp -u "${SFTP_USER},${SFTP_PASS}" \
-            -e "set sftp:connect-program \"ssh -a -x -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$HOME/.ssh/known_hosts\"; \
-            set net:max-retries 2; set net:timeout 30; set net:reconnect-interval-base 5; \
-            mirror --reverse --verbose --only-newer --no-empty-dirs \
-            --exclude .DS_Store \
-            --exclude .gitkeep \
-            --exclude .gitignore \
-            --exclude README.md \
-            --exclude CHANGELOG.md \
-            --exclude DEV_NOTES.md \
-            ${STAGING_DIR}/web/ ${REMOTE_BASE}; \
-            bye" \
-            "sftp://${SFTP_HOST}:${SFTP_PORT}"
-          #
-          # 🔐 What changed here and why (#127):
-          #   - `set sftp:connect-program "ssh -a -x ..."` replaces lftp's own
-          #     default sftp:connect-program (`ssh -a -x`, per lftp's manual)
-          #     so the SAME strict host-key options as the key step above can
-          #     be added, while keeping lftp's original `-a -x` (no
-          #     ssh-agent forwarding, no X11 forwarding) unchanged - nothing
-          #     else about the connection is different.
-          #   - `set sftp:auto-confirm yes` has been REMOVED. That setting
-          #     told lftp to auto-accept whatever host key the server
-          #     presented the first time, which is exactly the "impostor
-          #     server" hole StrictHostKeyChecking=yes above is meant to
-          #     close - leaving both in place would have made the strict
-          #     check pointless.
-          #   - `set ssl:verify-certificate no` has been REMOVED. It
-          #     controls certificate checking for FTPS/HTTPS connections;
-          #     this step only ever speaks SFTP (over plain SSH, no TLS
-          #     certificate involved), so the setting did nothing here - it
-          #     was misleading to read next to a security-relevant line and
-          #     is safer gone than kept "just in case".
-
-      # =======================================================================
-      # 📊 Step 7: Deployment summary
-      # =======================================================================
-      - name: Deployment summary
-        if: steps.staging.outputs.has_files == 'true'
-        run: |
-          FILE_COUNT=$(find "${{ steps.staging.outputs.staging_dir }}" -type f | wc -l)
-          echo "### 🚀 Deployed to ${{ steps.target.outputs.channel }}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Detail | Value |" >> $GITHUB_STEP_SUMMARY
-          echo "| --- | --- |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Branch** | \`${{ github.ref_name }}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Channel** | ${{ steps.target.outputs.channel }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Commit** | \`${{ github.sha }}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Public HTML** | \`${{ steps.target.outputs.public_html_suffix }}/\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Files uploaded** | $FILE_COUNT |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Auth method** | ${{ steps.auth.outputs.method }} |" >> $GITHUB_STEP_SUMMARY
-
-      - name: Skip summary
-        if: steps.staging.outputs.has_files == 'false'
-        run: |
-          echo "### ⏭️ No deployment needed" >> $GITHUB_STEP_SUMMARY
-          echo "No deployable files found for branch \`${{ github.ref_name }}\`" >> $GITHUB_STEP_SUMMARY
-
-      # =======================================================================
-      # 🧹 Step 8: Cleanup staging area
-      # =======================================================================
-      - name: Cleanup staging area
-        if: always()
-        run: |
-          rm -rf "${{ steps.staging.outputs.staging_dir }}" 2>/dev/null || true
-          rm -f /tmp/lftp_script.txt 2>/dev/null || true
+          {
+            echo "### Deploy via SFTP"
+            echo ""
+            echo "| Detail | Value |"
+            echo "| --- | --- |"
+            echo "| Branch | \`${BRANCH}\` |"
+            echo "| Commit | \`${COMMIT}\` |"
+            echo "| Copy on the server | ${COPY} |"
+            echo "| Sign-in method | ${METHOD} |"
+            echo "| Dry run | ${DRY} |"
+            echo "| Installer included | ${INSTALLER} |"
+            echo "| Result | ${RESULT} |"
+          } >> "${GITHUB_STEP_SUMMARY}"

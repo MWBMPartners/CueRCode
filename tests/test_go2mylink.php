@@ -140,31 +140,33 @@ $g2Settings = go2mylinkReadSettings($g2Config([]), static function (string $g2Ke
 });
 assertEquals('key_unreadable', $g2Settings['problem'], 'settings: a stored key that cannot be decrypted is reported as such, not as "not set"');
 
-// 🧪 L11 (decision 0030): an alpha or beta copy never prints on the live QRmy.Link.
-$g2Prod = ['DOCUMENT_ROOT' => '/home/cuercode/CueRCode.net/public_html', 'SCRIPT_FILENAME' => '/home/cuercode/CueRCode.net/public_html/admin/settings/index.php'];
-$g2Alpha = ['DOCUMENT_ROOT' => '/home/cuercode/CueRCode.net/public_html_dev_alpha', 'SCRIPT_FILENAME' => '/home/cuercode/CueRCode.net/public_html_dev_alpha/admin/settings/index.php'];
-$g2Beta = ['SCRIPT_FILENAME' => '/home/cuercode/CueRCode.net/public_html_dev_beta/index.php'];
-assertEquals('', go2mylinkTestCopyName($g2Prod, 'https://cuercode.net', 'https://go2my.link/api/v1'), 'L11: the live copy is not a test copy');
-assertEquals('alpha', go2mylinkTestCopyName($g2Alpha, 'https://cuercode.net', 'https://go2my.link/api/v1'), 'L11: an alpha copy is known by its folder (public_html_dev_alpha)');
-assertEquals('beta', go2mylinkTestCopyName($g2Beta, '', ''), 'L11: a beta copy is known by its folder (public_html_dev_beta)');
-assertEquals('alpha', go2mylinkTestCopyName([], 'https://alpha.cuercode.net', ''), 'L11: ...or by the site address (alpha.), for example on the command line');
-assertEquals('beta', go2mylinkTestCopyName([], 'https://cuercode.net', 'https://beta.go2my.link/api/v1'), 'L11: ...or by the Go2My.Link address (beta.)');
-assertEquals('', go2mylinkTestCopyName([], 'https://alphabet.example', ''), 'L11: a name that only starts with the letters "alpha" is not a test copy');
+// 🧪 L11 (decision 0030): a test copy never prints on the live QRmy.Link.
+//    #210 P1: which copy this is comes from fn_site_copy.php (the copy's own
+//    folder or marker file, tested in tests/test_site_copy.php); the settings
+//    reader is handed the copy, and the old guesses are gone.
+assertFalse(function_exists('go2mylinkTestCopyName') || function_exists('go2mylinkSiteCopyMarker'), '#210 P1: the old guesses at the copy (web folder name, site address, cron variable) are gone');
 
 $g2Base = ['go2mylink_api_key' => $g2Key, 'dynamic_redirect_base_url' => 'https://QRmy.Link'];
-$g2Settings = go2mylinkReadSettings($g2Config($g2Base), $g2NoRow, $g2Alpha);
+$g2Settings = go2mylinkReadSettings($g2Config($g2Base), $g2NoRow, 'alpha');
 assertEquals('test_copy_live_domain', $g2Settings['problem'], 'L11: an alpha copy whose short-link address is the live https://QRmy.Link is refused before anything is sent');
 assertContains('alpha.QRmy.Link', go2mylinkReasonFacts('test_copy_live_domain')['adminMessage'], 'L11: ...and the admin is told to use https://alpha.QRmy.Link (decision 0030)');
-$g2Settings = go2mylinkReadSettings($g2Config(array_merge($g2Base, ['dynamic_redirect_base_url' => 'https://qrmy.link/'])), $g2NoRow, $g2Beta);
+$g2Settings = go2mylinkReadSettings($g2Config(array_merge($g2Base, ['dynamic_redirect_base_url' => 'https://qrmy.link/'])), $g2NoRow, 'beta');
 assertEquals('test_copy_live_domain', $g2Settings['problem'], 'L11: ...whatever the capitals or a trailing slash (beta copy)');
-$g2Settings = go2mylinkReadSettings($g2Config(array_merge($g2Base, ['dynamic_redirect_base_url' => 'https://alpha.QRmy.Link'])), $g2NoRow, $g2Alpha);
+$g2Settings = go2mylinkReadSettings($g2Config($g2Base), $g2NoRow, 'rc');
+assertEquals('test_copy_live_domain', $g2Settings['problem'], '#210 P1: ...and the release-candidate copy');
+$g2Settings = go2mylinkReadSettings($g2Config(array_merge($g2Base, ['dynamic_redirect_base_url' => 'https://alpha.QRmy.Link'])), $g2NoRow, 'alpha');
 assertEquals('', $g2Settings['problem'], 'L11: an alpha copy on https://alpha.QRmy.Link is fine');
-$g2Settings = go2mylinkReadSettings($g2Config($g2Base), $g2NoRow, $g2Prod);
+$g2Settings = go2mylinkReadSettings($g2Config($g2Base), $g2NoRow, 'live');
 assertEquals('', $g2Settings['problem'], 'L11: the live copy prints on https://QRmy.Link');
-$g2Settings = go2mylinkReadSettings($g2Config(array_merge($g2Base, ['site_url' => 'https://alpha.cuercode.net'])), $g2NoRow, []);
-assertEquals('test_copy_live_domain', $g2Settings['problem'], 'L11: on the command line (no folder) the alpha site address is enough to refuse');
+$g2Settings = go2mylinkReadSettings($g2Config(array_merge($g2Base, ['site_url' => 'https://alpha.cuercode.net'])), $g2NoRow, 'live');
+assertEquals('', $g2Settings['problem'], '#210 P1: the site address no longer decides the copy (it is a setting, which a visitor\'s copy never chooses)');
+$g2Settings = go2mylinkReadSettings($g2Config($g2Base), $g2NoRow, 'unknown');
+assertEquals('copy_unknown', $g2Settings['problem'], '#210 P1: a copy that cannot tell which copy it is sends nothing to Go2My.Link');
+assertContains('.cuercode-copy', go2mylinkReasonFacts('copy_unknown')['adminMessage'], '#210 P1: ...and the admin is told how to fix it');
+$g2Settings = go2mylinkReadSettings($g2Config(array_merge($g2Base, ['dynamic_redirect_base_url' => 'https://alpha.QRmy.Link'])), $g2NoRow, 'unknown');
+assertEquals('copy_unknown', $g2Settings['problem'], '#210 P1: ...whatever its short-link address');
 $g2BlockedSeen = [];
-$g2Blocked = go2mylinkTestConnection(['settings' => go2mylinkReadSettings($g2Config($g2Base), $g2NoRow, $g2Alpha), 'transport' => static function (array $g2Request, int $g2Timeout) use (&$g2BlockedSeen): array {
+$g2Blocked = go2mylinkTestConnection(['settings' => go2mylinkReadSettings($g2Config($g2Base), $g2NoRow, 'alpha'), 'transport' => static function (array $g2Request, int $g2Timeout) use (&$g2BlockedSeen): array {
     $g2BlockedSeen[] = $g2Request;
     return ['ok' => false, 'errno' => 7];
 }]);
@@ -578,17 +580,12 @@ $g2Seen = [];
 $g2Result = go2mylinkCreateLinkSafely($g2Spaced, $g2Opts($g2Script([$g2Fail(28, 'timed out'), $g2Reply(200, $g2Ok(array_merge($g2RowUrl, ['destination_url' => 'https://example.com/caf%20%C3%A9'])))], $g2Seen)));
 assertTrue($g2Result['ok'] && $g2Methods($g2Seen) === 'POST urls, GET urls/Ab3dE9x', '#181 Low 3: a found link holding the stored form matches our destination: recovered with no change sent (' . $g2Result['reason'] . ')');
 
-// 🏷️ Low 4: a declared copy name, for runs that show no other sign (cron).
-assertEquals('alpha', go2mylinkSiteCopyMarker(['CUERCODE_SITE_COPY' => 'alpha']), '#181 Low 4: the declared copy is read');
-assertEquals('live', go2mylinkSiteCopyMarker(['CUERCODE_SITE_COPY' => ' LIVE ']), '#181 Low 4: ...without regard to capitals or spaces');
-assertEquals('', go2mylinkSiteCopyMarker(['CUERCODE_SITE_COPY' => 'staging']), '#181 Low 4: an unknown word counts as not declared');
-$g2Cron = ['SCRIPT_FILENAME' => '/home/cuercode/CueRCode.net/_includes/cron/process_email_queue.php'];
-assertEquals('', go2mylinkTestCopyName($g2Cron, 'https://cuercode.net', 'https://go2my.link/api/v1'), '#181 Low 4: a cron run with the live paths and addresses shows no sign by itself (the reviewer\'s case)');
-assertEquals('alpha', go2mylinkTestCopyName(array_merge($g2Cron, ['CUERCODE_SITE_COPY' => 'alpha']), 'https://cuercode.net', 'https://go2my.link/api/v1'), '#181 Low 4: ...but declared alpha, it is known');
-$g2Settings = go2mylinkReadSettings($g2Config($g2Base), $g2NoRow, array_merge($g2Cron, ['CUERCODE_SITE_COPY' => 'alpha']));
-assertEquals('test_copy_live_domain', $g2Settings['problem'], '#181 Low 4: a declared alpha cron run with the live QRmy.Link address sends nothing');
-$g2Settings = go2mylinkReadSettings($g2Config($g2Base), $g2NoRow, array_merge($g2Cron, ['CUERCODE_SITE_COPY' => 'live']));
-assertEquals('', $g2Settings['problem'], '#181 Low 4: a declared live cron run may use QRmy.Link');
+// 🏷️ Low 4 (#181), now #210 P1: a cron run's copy comes from its own folder,
+//    so an alpha run is known without any declaration (tests/test_site_copy.php).
+$g2Settings = go2mylinkReadSettings($g2Config($g2Base), $g2NoRow, 'alpha');
+assertEquals('test_copy_live_domain', $g2Settings['problem'], '#181 Low 4: an alpha cron run with the live QRmy.Link address sends nothing');
+$g2Settings = go2mylinkReadSettings($g2Config($g2Base), $g2NoRow, 'live');
+assertEquals('', $g2Settings['problem'], '#181 Low 4: a live cron run may use QRmy.Link');
 
 // ==============================================================================
 // ✅ Section 7: "Test connection" creates and changes no link

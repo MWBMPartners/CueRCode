@@ -59,21 +59,21 @@
  *
  * It also sends again every takedown (suspended dynamic code) that Go2My.Link
  * has not confirmed yet (WP4e, #168, Step 9 below) - FIRST, before any other
- * dynamic-code step (#212 H1). On a site whose copies share these files,
- * start the cron line with the copy's name so that step may call Go2My.Link
- * (#181), for example:
+ * dynamic-code step (#212 H1).
+ *
+ * It also runs the dynamic-code tidy step (WP4c, #166, Step 10 below).
+ * #210 P1: it runs only on the LIVE copy (Step 3b): which copy this is comes
+ * from the copy's own folder name or marker file. CUERCODE_SITE_COPY=live in
+ * front of the cron command is optional; when present it must match:
  *
  *     CUERCODE_SITE_COPY=live /usr/local/php84/bin/php /home/<user>/<path>/CueRCode.net/_includes/cron/process_email_queue.php --quiet
  *
- * It also runs the dynamic-code tidy step (WP4c, #166, Step 10 below), under
- * the same CUERCODE_SITE_COPY rule.
- *
  * It also switches off the dynamic codes of deleted accounts when their time
- * comes (decision 0050, #184, Step 11 below), under the same rule.
+ * comes (decision 0050, #184, Step 11 below).
  * It also checks the destinations waiting for their link-safety check
- * (decisions 0052 and 0053, #185, Step 12 below), under the same rule.
+ * (decisions 0052 and 0053, #185, Step 12 below).
  * It also compares a few dynamic codes with Go2My.Link each run (#209,
- * Step 13 below), under the same rule; every call to Go2My.Link is paced
+ * Step 13 below); every call to Go2My.Link is paced
  * (fn_go2mylink.php go2mylinkPaceTake()), so this job never starves members.
  * It also runs the queue clean-up (#122/#123) - see fn_email.php
  * runEmailQueueHousekeeping(): one-time links are removed once an email is
@@ -136,6 +136,21 @@ $parsedArguments = parseEmailQueueRunnerArgs($arguments);
 // ==============================================================================
 if ($parsedArguments['ok'] !== true || $parsedArguments['help'] === true) {
     exit(emailQueueRunnerMain($parsedArguments, emailQueueProductionEnvironment()));
+}
+
+// ==============================================================================
+// 🏷️ Step 3b (#210 P1): only the live copy of the site runs this job
+// ==============================================================================
+// Which copy this is comes from the copy's own folder name or marker file
+// (fn_site_copy.php, loaded by fn_email.php above). A copy that cannot tell,
+// or a test copy (it shares the live database), runs NOTHING - no sending, no
+// clean-up, no dynamic-code steps - and says why, so the cron email reaches
+// the owner. Exit code 1, "could not start".
+// ==============================================================================
+$siteCopyRefusal = siteCopyJobRefusal(siteCopyCurrent());
+if ($siteCopyRefusal !== '') {
+    fwrite(STDERR, 'CueRCode email queue: ' . $siteCopyRefusal . PHP_EOL);
+    exit(1);
 }
 
 // ==============================================================================
@@ -250,8 +265,8 @@ try {
 // the other jobs can never use it), so nothing earlier in the run can use
 // up the minute first. A suspended code still "pending" is settled by the
 // tidy step below (pointing at the neutral page) and confirmed here next
-// run. Not on --check. It only calls Go2My.Link when this run declares its
-// copy (CUERCODE_SITE_COPY, #181). A database problem can turn a clean exit
+// run. Not on --check. It only calls Go2My.Link when this copy of the site
+// knows which copy it is (#210 P1). A database problem can turn a clean exit
 // into 3; it never hides an email problem.
 // ==============================================================================
 if ($parsedArguments['check'] !== true) {
@@ -320,10 +335,9 @@ if ($parsedArguments['check'] !== true) {
 // this step looks each one up and settles it - working, held for an admin,
 // or not made (dynamicQrTidyPendingRows(), fn_api_redirects.php). Not on
 // --check (which changes nothing). Like Step 9 it only calls Go2My.Link when
-// this run declares which copy of the site it is (CUERCODE_SITE_COPY in
-// front of the cron command, #181) and Go2My.Link is set up. A problem here
-// can turn a clean exit into 3 (database problem); it never hides an email
-// problem.
+// this copy of the site knows which copy it is (Step 3b, #210 P1) and
+// Go2My.Link is set up. A problem here can turn a clean exit into 3
+// (database problem); it never hides an email problem.
 // ==============================================================================
 if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
     try {
@@ -358,8 +372,8 @@ if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
 // This step switches off every code whose time has come, including those
 // Go2My.Link could not take at the moment of deletion (at most 25 a run;
 // dynamicQrApplyErasureSwitchOffs(), fn_dynamic_qr_member.php). Not on
-// --check. Like Steps 9 and 10 it only calls Go2My.Link when this run declares
-// its copy (CUERCODE_SITE_COPY). A database problem can turn a clean exit into
+// --check. Like Steps 9 and 10 it only calls Go2My.Link when this copy knows
+// which copy it is (#210 P1). A database problem can turn a clean exit into
 // 3; it never hides an email problem.
 // ==============================================================================
 if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
@@ -399,7 +413,7 @@ if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
 // (linkCheckProcessQueue(), fn_link_checks.php). Right after midnight (UTC)
 // the share is new again, so everything waiting is checked then at the
 // latest. Not on --check. Like Steps 9-11 it only calls Google or Go2My.Link
-// when this run declares its copy (CUERCODE_SITE_COPY). A database problem
+// when this copy knows which copy it is (#210 P1). A database problem
 // can turn a clean exit into 3; it never hides an email problem.
 // ==============================================================================
 if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
@@ -437,8 +451,8 @@ if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
 // are paced with every other call (they use only the scheduled jobs' share
 // of each minute), so members are never starved, and the daily email
 // reports what was found in the last 24 hours. Not on --check. Like Steps
-// 9-12 it only calls Go2My.Link when this run declares its copy
-// (CUERCODE_SITE_COPY). A database problem can turn a clean exit into 3; it
+// 9-12 it only calls Go2My.Link when this copy knows which copy it is
+// (#210 P1). A database problem can turn a clean exit into 3; it
 // never hides an email problem.
 // ==============================================================================
 if ($parsedArguments['check'] !== true && $dynamicStepsRun) {

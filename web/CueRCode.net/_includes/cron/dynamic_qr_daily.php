@@ -7,7 +7,9 @@
  * Path: _includes/cron/dynamic_qr_daily.php
  *
  * Run ONCE A DAY by a DreamHost panel cron job (WP4e, #168), for example at
- * 06:00, with the copy of the site it belongs to in front of it:
+ * 06:00, on the LIVE copy only (#210 P1: a test copy or a copy that cannot
+ * tell which copy it is runs nothing). CUERCODE_SITE_COPY=live in front is
+ * optional; when present it must name the copy the path points at:
  *
  *     CUERCODE_SITE_COPY=live /usr/local/php84/bin/php /home/<user>/<path>/CueRCode.net/_includes/cron/dynamic_qr_daily.php --quiet
  *
@@ -44,9 +46,8 @@
  *      suspensions and the differences. Sent even when nothing happened, at
  *      most once per 20 hours (--force sends again).
  *
- * Google and Go2My.Link are only called when the cron line declares which
- * copy of the site this is (CUERCODE_SITE_COPY=live, alpha or beta, #181):
- * alpha, beta and live share the same files and settings.
+ * Which copy of the site this is comes from the copy's own folder name or
+ * marker file (fn_site_copy.php, #210 P1), never from the cron line alone.
  *
  * Usage:
  *     php dynamic_qr_daily.php [--quiet] [--force]   run (--force: send the email even if one went in the last 20 hours)
@@ -98,12 +99,27 @@ foreach ($dailyArguments as $dailyArgument) {
         fwrite(STDOUT, 'Usage: php dynamic_qr_daily.php [--quiet] [--force]' . PHP_EOL
             . 'The daily dynamic-code job: the link-safety re-check, the clean-up of old link-safety records,' . PHP_EOL
             . 'the comparison with Go2My.Link and the daily monitoring email (--force sends it even if one went in the last 20 hours).' . PHP_EOL
-            . 'Start the cron line with CUERCODE_SITE_COPY=live (or alpha, or beta), or nothing is sent to Google or Go2My.Link.' . PHP_EOL);
+            . 'It runs only on the live copy of the site (its folder named live, or a .cuercode-copy file saying live).' . PHP_EOL
+            . 'CUERCODE_SITE_COPY=live at the start of the cron line is optional; when present it must name that same copy.' . PHP_EOL);
         exit(0);
     } else {
         fwrite(STDERR, 'Unknown option. Use --help.' . PHP_EOL);
         exit(2);
     }
+}
+
+// ==============================================================================
+// 🏷️ Step 1b (#210 P1): only the live copy of the site runs this job
+// ==============================================================================
+// Which copy this is comes from the copy's own folder name or marker file
+// (fn_site_copy.php). A copy that cannot tell, or a test copy (it shares the
+// live database), runs NOTHING and says why. Exit code 1, "could not start".
+// ==============================================================================
+require_once dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . '_functions' . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
+$dailyCopyRefusal = siteCopyJobRefusal(siteCopyCurrent());
+if ($dailyCopyRefusal !== '') {
+    fwrite(STDERR, 'CueRCode daily dynamic-code job: ' . $dailyCopyRefusal . PHP_EOL);
+    exit(1);
 }
 
 // ==============================================================================

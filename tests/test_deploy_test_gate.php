@@ -422,7 +422,7 @@ function deployGateIntegrationProblems(string $workflowText, bool $strict): arra
         }
         preg_match_all('/^    if:(.*)$/m', $job, $jobIfs);
         foreach ($jobIfs[1] as $value) {
-            if (trim($value) !== "\${{ vars.SFTP_ENABLED == 'true' }}") {
+            if (trim($value) !== "\${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}") {
                 $problems[] = 'integration: the job runs only on a condition (' . trim($value) . ')';
             }
         }
@@ -476,7 +476,7 @@ $gateWeakenings = [
         return str_replace("      - name: Run the real-database tests\n", "      - name: Run the real-database tests\n        if: false\n", $t);
     },
     '0040: the job limited to main'                => static function (string $t): string {
-        return str_replace("  integration:\n    name: Real-database tests (\${{ matrix.database }})\n    runs-on: ubuntu-latest\n    if: \${{ vars.SFTP_ENABLED == 'true' }}\n", "  integration:\n    name: Real-database tests (\${{ matrix.database }})\n    runs-on: ubuntu-latest\n    if: \${{ vars.SFTP_ENABLED == 'true' && github.ref_name == 'main' }}\n", $t);
+        return str_replace("  integration:\n    name: Real-database tests (\${{ matrix.database }})\n    runs-on: ubuntu-latest\n    if: \${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}\n", "  integration:\n    name: Real-database tests (\${{ matrix.database }})\n    runs-on: ubuntu-latest\n    if: \${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' && github.ref_name == 'main' }}\n", $t);
     },
     '0040: MySQL 8.4 dropped'                      => static function (string $t): string {
         return str_replace("          - 'mysql:8.4'\n", '', $t);

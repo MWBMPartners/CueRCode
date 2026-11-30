@@ -116,9 +116,12 @@ assertFalse(str_contains(implode(' ', $tdTwins['owner']['lines']), 'Zz9Yy8x'), '
 // ==============================================================================
 // ✅ Section 3: the cron rule
 // ==============================================================================
-assertEquals('copy_unknown', dynamicQrCronCopyProblem(['server' => [], 'commandLine' => true]), 'a command-line run with no declared copy may not call Go2My.Link or Google');
-assertEquals('', dynamicQrCronCopyProblem(['server' => ['CUERCODE_SITE_COPY' => 'live'], 'commandLine' => true]), '...a declared copy may');
-assertEquals('', dynamicQrCronCopyProblem(['server' => [], 'commandLine' => false]), '...and a web request may (its own folder shows the copy)');
+// 🏷️ #210 P1: the copy now comes from siteCopyCurrent() (the copy's own
+//    folder or marker file); tests hand it in as 'siteCopy'.
+assertEquals('copy_unknown', dynamicQrCronCopyProblem(['siteCopy' => 'unknown']), '#210 P1: a copy that cannot tell which copy it is may not call Go2My.Link or Google');
+assertEquals('', dynamicQrCronCopyProblem(['siteCopy' => 'live']), '...the live copy may');
+assertEquals('', dynamicQrCronCopyProblem(['siteCopy' => 'alpha']), '...and so may a known test copy at this step (its cron jobs are stopped before they start: siteCopyMayRunJobs())');
+assertEquals('copy_unknown', dynamicQrCronCopyProblem(['siteCopy' => 'staging']), '...a word that is not a copy name counts as unknown');
 
 // ==============================================================================
 // ✅ Section 4: source checks

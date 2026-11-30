@@ -28,8 +28,8 @@
  *        was already on its way landed after the takedown (the change flow
  *        notices that and sends the takedown again itself, rule 12 in
  *        fn_api_redirects.php).
- *   A cron run only calls Go2My.Link or Google when it declares which copy of
- *   the site it is (CUERCODE_SITE_COPY, #181).
+ *   A cron run only calls Go2My.Link or Google when this copy of the site
+ *   knows which copy it is (siteCopyCurrent(), #210 P1).
  *
  *   The owner and the abuse mailbox (abuse@cuercode.net, decision 0034) are
  *   emailed about every suspension. Only an admin can lift one (WP4f, #169).
@@ -83,6 +83,8 @@ if (!function_exists('dynamicQrApplyChange')) {
 if (!function_exists('adminAuditWrite')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
 }
+// 🏷️ #210 P1: siteCopyCurrent() - which copy of the site this is.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -1207,27 +1209,26 @@ function dynamicQrApplySuspensionLocked(int $redirectId, #[\SensitiveParameter] 
 }
 
 /**
- * 🏷️ May a command-line (cron) run call Go2My.Link or Google? Only when it
- *    declares which copy of the site it is (CUERCODE_SITE_COPY, #181): alpha,
- *    beta and live share the same files and settings. '' = yes; otherwise
- *    the reason word 'copy_unknown'. A web request is always allowed (its
- *    own folder and address show the copy).
+ * 🏷️ May this run call Go2My.Link or Google? Only when the copy of the site
+ *    knows which copy it is (#210 P1, siteCopyCurrent(): from its own folder
+ *    name or marker file; it used to need CUERCODE_SITE_COPY on the cron
+ *    line, #181). '' = yes; otherwise the reason word 'copy_unknown'. The
+ *    cron jobs themselves already stop on an unknown copy, and on a test copy
+ *    (siteCopyMayRunJobs()); this is the same rule kept at each step.
  *
- * @param array<string, mixed> $options 'server' and 'commandLine' (tests)
+ * @param array<string, mixed> $options 'siteCopy' (tests; otherwise siteCopyCurrent())
  * @return string
  */
 function dynamicQrCronCopyProblem(array $options): string
 {
-    $server = $_SERVER;
-    if (isset($options['server']) && is_array($options['server'])) {
-        $server = $options['server'];
-    }
-    $commandLine = (PHP_SAPI === 'cli');
-    if (isset($options['commandLine']) && is_bool($options['commandLine'])) {
-        $commandLine = $options['commandLine'];
+    $siteCopy = '';
+    if (isset($options['siteCopy']) && is_string($options['siteCopy'])) {
+        $siteCopy = $options['siteCopy'];
+    } else {
+        $siteCopy = siteCopyCurrent();
     }
 
-    if ($commandLine && go2mylinkSiteCopyMarker($server) === '') {
+    if (!siteCopyIsKnown($siteCopy)) {
         return 'copy_unknown';
     }
 
@@ -1239,7 +1240,7 @@ function dynamicQrCronCopyProblem(array $options): string
  *    confirmed yet (the one tried longest ago first, never-tried before all
  *    others, #183 Low 6; at most 25 a run).
  *
- * @param array<string, mixed> $options 'go2mylink', 'batch', 'server', 'commandLine' (tests)
+ * @param array<string, mixed> $options 'go2mylink', 'batch', 'siteCopy' (tests)
  * @return array{ok: bool, skipped: string, looked: int, applied: int, waiting: int, failed: int}
  */
 function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options = []): array
@@ -1366,7 +1367,7 @@ function dynamicQrApplyPendingLines(array $summary): array
         return ['CueRCode takedowns: the waiting takedowns could not be read (database problem, see the error log).'];
     }
     if ($summary['skipped'] === 'copy_unknown') {
-        return ['CueRCode takedowns: ' . (int) $summary['waiting'] . ' suspended code(s) still point at their destination on Go2My.Link and were NOT sent, because this run did not say which copy of the site it is. Add CUERCODE_SITE_COPY=live (or alpha, or beta) in front of the cron command.'];
+        return ['CueRCode takedowns: ' . (int) $summary['waiting'] . ' suspended code(s) still point at their destination on Go2My.Link and were NOT sent, because ' . siteCopyUnknownAdvice()];
     }
     if ($summary['skipped'] !== '' && $summary['skipped'] !== 'upgrade_waiting') {
         return ['CueRCode takedowns: ' . (int) $summary['waiting'] . ' suspended code(s) were not sent to Go2My.Link (' . $summary['skipped'] . ').'];
@@ -1436,7 +1437,7 @@ function dynamicQrJobLock(string $prefix, bool $take): bool
  *    #183 Medium 4).
  *
  * @param array<string, mixed> $options 'linkSafety' and 'go2mylink' (tests), 'batch',
- *                                      'afterHours', 'server', 'commandLine'
+ *                                      'afterHours', 'siteCopy'
  * @return array{ok: bool, skipped: string, checked: int, safe: int, unsafe: int, unchecked: int, notCheckable: int, suspended: int, stoppedEarly: bool, left: int, reason: string}
  *         notCheckable: of the unchecked, those the provider refused as not valid addresses (#183)
  */
@@ -1684,7 +1685,7 @@ function dynamicQrRecheckLines(array $summary): array
         return ['Link-safety re-check: the codes could not be read (database problem, see the error log).'];
     }
     if ($summary['skipped'] === 'copy_unknown') {
-        return ['Link-safety re-check: NOT run, because this run did not say which copy of the site it is (' . (int) $summary['left'] . ' code(s) due). Add CUERCODE_SITE_COPY=live (or alpha, or beta) in front of the cron command.'];
+        return ['Link-safety re-check: NOT run (' . (int) $summary['left'] . ' code(s) due), because ' . siteCopyUnknownAdvice()];
     }
     if ($summary['skipped'] === 'not_configured') {
         return ['Link-safety re-check: NOT run, because no link-safety provider has a key saved (' . (int) $summary['left'] . ' code(s) due). Enter the Google Web Risk key on /admin/settings/ (Dynamic QR codes).'];

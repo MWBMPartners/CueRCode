@@ -54,6 +54,8 @@ if (basename($adminLimitsScriptFilename) === basename(__FILE__)) {
 unset($adminLimitsScriptFilename);
 
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
+// 🏷️ #210 P1: siteCopySaveRefusal() - may this copy of the site save?
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 
 /** @var int The largest number a person's own limit may be (-1 means no limit). */
 if (!defined('CUERCODE_ADMIN_LIMIT_OVERRIDE_MAX')) {
@@ -154,6 +156,13 @@ function adminSetUserLimitOverride(array $admin, int $userID, string $limitKey, 
     $checked = adminUserLimitOverrideCheck($limitKey, $valueText, $reason);
     if (!$checked['ok']) {
         return ['ok' => false, 'message' => $checked['error']];
+    }
+
+    // 🏷️ #210 P1: an unknown copy, or a test copy (shared live database,
+    //    decisions 0073 and 0078), changes nobody's limit.
+    $copyRefusal = siteCopySaveRefusal();
+    if ($copyRefusal !== '') {
+        return ['ok' => false, 'message' => $copyRefusal];
     }
 
     if (!adminTableExists('tblUserLimitOverrides') || !adminTableExists('tblAdminAuditLog')) {

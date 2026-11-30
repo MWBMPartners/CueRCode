@@ -212,6 +212,11 @@ $functionFiles = [
     //    forgot password and the logs silently used REMOTE_ADDR). No
     //    dependencies at load time; it reads the setting only when called.
     'fn_client_ip.php',
+    // 🏷️ #210 P1: siteCopyCurrent() - which copy of the site this is (live,
+    //    alpha, beta, rc or unknown), from the copy's folder name or marker
+    //    file, never from the request. No dependencies; loaded before the
+    //    email functions because the page-shutdown sending asks it.
+    'fn_site_copy.php',
     'fn_encryption.php',     // 🔐 Encryption utilities (no dependencies)
     'fn_config.php',         // ⚙️ Configuration manager (depends on encryption)
     'fn_error_handler.php',  // 🚨 Error/exception handling (depends on config for debug mode)

@@ -537,7 +537,8 @@ assertEquals('', adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protec
 $asSwitchSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_admin_settings.php');
 $asSwitchFn = substr($asSwitchSource, (int) strpos($asSwitchSource, 'function adminSettingsDynamicSwitchOnProblem('), 6000);
 assertContains('adminSettingsHumanCheckSwitchProblem(humanCheckReadSettings(), $testCopy)', $asSwitchFn, 'decision 0048: the switch-on check asks it, with the site\'s own settings and which copy this is');
-assertContains('go2mylinkTestCopyName($_SERVER', $asSwitchFn, '#186 Low 2: the copy is worked out the same way as everywhere else (decision 0030)');
+assertContains('siteCopyIsTest(siteCopyCurrent())', $asSwitchFn, '#186 Low 2, #210 P1: the copy is worked out the same way as everywhere else (fn_site_copy.php, decision 0030)');
+assertEquals('', adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protection_provider' => 'auto', 'turnstile_site_key' => '1x00000000000000000000AA', 'turnstile_secret_key' => '1x0000000000000000000000000000000AA']), 'rc'), '#210 P1: ...and on the release-candidate test copy');
 // 🧪 #186 Low 2: a provider's PUBLISHED test keys pass every token, so they are not a real check.
 $asHcTest = adminSettingsHumanCheckSwitchProblem($asHcSettings(['bot_protection_provider' => 'auto', 'turnstile_site_key' => '1x00000000000000000000AA', 'turnstile_secret_key' => '1x0000000000000000000000000000000AA']));
 assertTrue(str_contains($asHcTest, 'test keys') && str_contains($asHcTest, '0048'), '#186 Low 2: with Turnstile\'s published test keys, dynamic codes cannot be switched on (live copy)');

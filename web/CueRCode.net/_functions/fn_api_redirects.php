@@ -2931,10 +2931,10 @@ function dynamicQrImageGate(int $qrId, ?int $callerUserId): array
  *        short domain and otherwise "unconfirmed" for an admin;
  *      - no answer: left pending (still counted), tried on a later run.
  *    Nothing is sent when Go2My.Link is not set up, or when a command-line
- *    run has not declared which copy of the site it is (CUERCODE_SITE_COPY,
+ *    copy of the site cannot tell which copy it is (siteCopyCurrent(), #210;
  *    #181 Low 4: skipped = 'copy_unknown').
  *
- * @param array<string, mixed> $options 'go2mylink' (tests), 'staleMinutes', 'batch', 'server' and 'commandLine' (tests)
+ * @param array<string, mixed> $options 'go2mylink' (tests), 'staleMinutes', 'batch' and 'siteCopy' (tests)
  * @return array{ok: bool, skipped: string, looked: int, active: int, unconfirmed: int, failed: int, waiting: int, paced: bool}
  *         paced: the run stopped early because the calls to Go2My.Link this minute were used up (#209)
  */
@@ -3001,21 +3001,18 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
         return $summary;
     }
 
-    // 🏷️ Round-six review, Low 4 (#181): on the command line (cron) nothing
-    //    shows which copy of the site this is - alpha, beta and live share
-    //    the same files and settings - so Go2My.Link is only called when the
-    //    copy is declared (go2mylinkSiteCopyMarker()). An alpha or beta copy
+    // 🏷️ Round-six review, Low 4 (#181), now #210 P1: Go2My.Link is only
+    //    called when this copy of the site knows which copy it is
+    //    (siteCopyCurrent(): its own folder name or marker file). A test copy
     //    with the live QRmy.Link address is then refused by the settings
     //    check below (decision 0030).
-    $server = $_SERVER;
-    if (isset($options['server']) && is_array($options['server'])) {
-        $server = $options['server'];
+    $siteCopy = '';
+    if (isset($options['siteCopy']) && is_string($options['siteCopy'])) {
+        $siteCopy = $options['siteCopy'];
+    } else {
+        $siteCopy = siteCopyCurrent();
     }
-    $commandLine = (PHP_SAPI === 'cli');
-    if (isset($options['commandLine']) && is_bool($options['commandLine'])) {
-        $commandLine = $options['commandLine'];
-    }
-    if ($commandLine && go2mylinkSiteCopyMarker($server) === '') {
+    if (!siteCopyIsKnown($siteCopy)) {
         $summary['skipped'] = 'copy_unknown';
         $summary['waiting'] = count($rows);
         return $summary;
@@ -3201,8 +3198,7 @@ function dynamicQrTidyLines(array $summary): array
     }
 
     if ($summary['skipped'] === 'copy_unknown') {
-        $lines[] = 'CueRCode dynamic codes: ' . (int) $summary['waiting'] . ' waiting code(s) were not checked, because this run did not say which copy of the site it is.'
-            . ' Add CUERCODE_SITE_COPY=live (or alpha, or beta) in front of the cron command.';
+        $lines[] = 'CueRCode dynamic codes: ' . (int) $summary['waiting'] . ' waiting code(s) were not checked, because ' . siteCopyUnknownAdvice();
         return $lines;
     }
 

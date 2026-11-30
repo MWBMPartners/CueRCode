@@ -21,6 +21,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Info items not changed, on purpose:** organisation-owned codes take no per-person lock, but organisations cannot own codes yet (a member's codes are deleted with the account), so it waits for the organisations work; the 50-pixels-a-module ceiling stays (round twenty asserted it, and changing picture sizes needs its own decision); "note wording" could not be matched to one note from the report's few words.
 - Tests: new `tests/test_round21_review_fixes.php` and section F of `tests/integration/dynamic_qr_review_fixes_real_mysql.php` (H1 fails on e2715c4, M1 on 1745d90, L5 on e092547, L6 on 8b33224, Info on bb06f73).
 
+### Changed - Separate test copies, part 3: one full copy per branch on the server (#210 P2, 2026-11-30)
+
+- **New upload script `tools/deploy/sftp-deploy.sh`**, run by a rewritten `.github/workflows/deploy.yml` after the PHP checks, the test suite and the real-database tests pass (decisions 0025 and 0040). Each branch goes into its own complete copy inside one service folder: `main` to `live/`, `alpha` to `alpha/`, `beta` to `beta/`, `release-candidate` to `rc/` by a manual run only (decisions 0071 and 0081). Nothing falls back to live; `public_html_dev_*` is no longer uploaded.
+- **Checks before anything is written:** server name, user, port, a full service path (`SFTP_SERVICE_PATH`; never `/` or a whole home folder), a pinned host key, the `.cuercode-service-folder` marker, the shared `_uploads` picture folder (decision 0080), and no empty code folder in the source.
+- **Never uploaded or removed:** credentials, the installer lock, password files, uploaded pictures, backups, logs, error logs, marker files, `.well-known`, a server's `.user.ini`. Old files are removed only from `_functions`, `_includes`, `_libraries` and `public_html`.
+- **Test copies are locked to everyone** (deny all, noindex, a disallow-all `robots.txt`) until testers can be let in by a tick on their account (decisions 0073 and 0077); the upload refuses if a sub-folder `.htaccess` would reopen one.
+- **Installer only per decision 0082:** uploaded to alpha until alpha's installer lock exists, removed by every other upload.
+- **Manual runs are dry runs** unless the box is unticked. Uploaded files get folder 755 and file 644 permissions (the first Docker run showed Apache refusing 600 files).
+- **docs/INSTALL.md** section 1 is a plain owner checklist for the new layout (never create `SFTP_ENABLED`; secrets only in the `sftp-deploy` environment; `SFTP_SERVICE_PATH` replaces `SFTP_REMOTE_BASE`), and sections 2 and 3 cover credentials in each copy and the one-time install from alpha.
+- Tests: `tests/test_deploy_copies.php` runs the real script with 21 wrong settings and checks the workflow; `tools/deploy/test-sftp-deploy.sh` (Docker) proves the upload against a throwaway SFTP server and Apache.
+
+### Changed - Separate test copies, part 2: each copy knows which copy it is (#210 P1, 2026-11-30)
+
+- **New `_functions/fn_site_copy.php`:** `siteCopyCurrent()` answers live, alpha, beta, rc or unknown, from the copy's own folder name, else its `.cuercode-copy` file. A marker that is not a copy name, or a cron line or credentials file naming a different copy, means unknown; so does finding nothing. Nothing from a web request is ever read.
+- **Unknown saves nothing and runs nothing:** settings, plans, prices and people's limits are refused, the cron jobs stop with exit code 1 and a plain sentence, the page-end email sending does not start, and nothing is sent to Go2My.Link (`copy_unknown`). Admin pages show a red notice.
+- **Test copies save nothing and run no jobs yet:** they share the live database (decision 0073); their own settings and copy-aware jobs come in later parts.
+- **The old guesses are gone:** the web-folder name (`public_html_dev_alpha`), the `alpha.` site address and the cron variable on its own. `CUERCODE_SITE_COPY=live` on a cron line is now optional and must match the copy. The version label ("Alpha", "Beta", "Release Candidate") follows the copy.
+- **Developer checkouts** are unknown unless `CUERCODE_DEV_SITE_COPY` (command line and `php -S` only) or a `web/.cuercode-copy` file says otherwise; the test runners set it to live.
+- Tests: new `tests/test_site_copy.php`; the Go2My.Link, takedown, monitor and admin-settings tests and four real-database scripts pass the copy as `siteCopy`.
+
+### Changed - Separate test copies, part 1: the upload's new safety switch (#210 P0, 2026-11-30)
+
+- **New switch `CUERCODE_DEPLOY_ENABLED`:** the upload workflow is armed only by this repository variable. The old `SFTP_ENABLED` must never be created: the older copies of the workflow on `main`, `beta`, `alpha` and `release-candidate` read it and would upload alpha's code into the folders the live site runs from.
+- **Secrets from the GitHub Environment `sftp-deploy`:** only the upload job reads secrets, and it reads them from that environment, which older copies of the workflow (with no `environment:` line) can never use.
+- **Only `main` uploads for now:** any other branch stops with an error before anything is uploaded, until each copy has its own files (P2).
+- Tests: new `tests/test_deploy_copies.php` (the switch, the environment, and each weakening caught); `tests/test_deploy_test_gate.php` follows the new switch name.
+
 ### Fixed - Round-twenty check findings: picture sizes, a saved code's logo, damaged and odd logos (#208, #207, 2026-11-30)
 
 - **M1 - `PATCH /api/v1/qrcodes/{uuid}` really takes a logo now:** its "takes a picture" mark sat inside its list of permissions, where the router never read it, so a 1.5 MB logo still answered 413. It is a route key now; the test LOADS the route table instead of searching its text, and a real PATCH with a 1.5 MB logo answers 200 (section G of `logo_uploads_real_mysql.php`; 413 on 4a08814).

@@ -243,7 +243,7 @@ function lcOptions(array $lcExtra = []): array
             'logger'    => static function (string $lcLine): void {
             },
         ],
-        'server'      => ['CUERCODE_SITE_COPY' => 'live'],
+        'siteCopy'    => 'live',
         'commandLine' => true,
     ], $lcExtra);
 }
@@ -803,7 +803,7 @@ lcSetting('link_trust_waiting_max', '20');
 // ==============================================================================
 echo PHP_EOL . 'G. The every-minute job checks what waits' . PHP_EOL;
 $GLOBALS['lcRisk']['requests'] = 0;
-$lcNoCopy = linkCheckProcessQueue(lcOptions(['server' => ['CUERCODE_SITE_COPY' => '']]));
+$lcNoCopy = linkCheckProcessQueue(lcOptions(['siteCopy' => 'unknown']));
 lcCheck($lcNoCopy['ok'] && $lcNoCopy['skipped'] === 'copy_unknown' && $lcNoCopy['left'] > 0 && $GLOBALS['lcRisk']['requests'] === 0 && str_contains(implode(' ', linkCheckProcessQueueLines($lcNoCopy)), 'CUERCODE_SITE_COPY'), 'a cron run that does not declare its site copy: nothing sent to Google (#181), and it says how to fix the line');
 $lcFull = linkCheckProcessQueue(lcOptions());
 lcCheck($lcFull['ok'] && $lcFull['reason'] === 'cap_reached' && $GLOBALS['lcRisk']['requests'] === 0 && lcQueue($lcC)[0]['status'] === 'waiting', 'the share still used up: nothing is checked, everything still waits ("after midnight")');
