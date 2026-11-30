@@ -98,6 +98,11 @@ if (!defined('CUERCODE_DYNAMIC_DAILY_LOCK_PREFIX')) {
     define('CUERCODE_DYNAMIC_DAILY_LOCK_PREFIX', 'cuercode_dynamic_daily:');
 }
 
+/** @var string #212 Info: fixed first part of the every-minute job's lock around its dynamic-code steps. */
+if (!defined('CUERCODE_DYNAMIC_MINUTE_LOCK_PREFIX')) {
+    define('CUERCODE_DYNAMIC_MINUTE_LOCK_PREFIX', 'cuercode_dynamic_minute:');
+}
+
 /**
  * @var string The daily job's lock name, worked out inside MySQL (eighth-round
  * review, Low 3, #183): the prefix (a bound ?) and part of a hash of the
@@ -1384,9 +1389,26 @@ function dynamicQrApplyPendingLines(array $summary): array
  */
 function dynamicQrDailyLock(bool $take): bool
 {
+    return dynamicQrJobLock(CUERCODE_DYNAMIC_DAILY_LOCK_PREFIX, $take);
+}
+
+/**
+ * 🔒 Take (true) or let go of (false) a scheduled job's one-run-at-a-time
+ *    lock: the fixed prefix (a bound ?) and part of a hash of the database's
+ *    name, so alpha, beta and live on one database server never block each
+ *    other. Taking never waits. Throws on a database problem when taking it
+ *    (the caller reports it). Used by the daily job, and by the every-minute
+ *    job around its dynamic-code steps (#212 Info).
+ *
+ * @param string $prefix A CUERCODE_DYNAMIC_*_LOCK_PREFIX constant
+ * @param bool   $take
+ * @return bool Taking: true when this run holds it; letting go: always true
+ */
+function dynamicQrJobLock(string $prefix, bool $take): bool
+{
     if (!$take) {
         try {
-            $releaseStmt = dbQuery('SELECT RELEASE_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ') AS `releaseResult`', 's', [CUERCODE_DYNAMIC_DAILY_LOCK_PREFIX]);
+            $releaseStmt = dbQuery('SELECT RELEASE_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ') AS `releaseResult`', 's', [$prefix]);
             $releaseStmt->close();
         } catch (\Throwable $e) {
             // The lock belongs to this connection and ends with it anyway.
@@ -1394,7 +1416,7 @@ function dynamicQrDailyLock(bool $take): bool
         return true;
     }
 
-    $lockStmt = dbQuery('SELECT GET_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ', 0) AS `lockResult`', 's', [CUERCODE_DYNAMIC_DAILY_LOCK_PREFIX]);
+    $lockStmt = dbQuery('SELECT GET_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ', 0) AS `lockResult`', 's', [$prefix]);
     $lockRow  = $lockStmt->get_result()->fetch_assoc();
     $lockStmt->close();
 

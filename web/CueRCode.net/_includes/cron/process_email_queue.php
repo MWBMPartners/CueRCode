@@ -280,6 +280,39 @@ if ($parsedArguments['check'] !== true) {
 }
 
 // ==============================================================================
+// 🔒 #212 Info: Steps 10-14 one run at a time (per database)
+// ==============================================================================
+// The email sending above has its own lock, but the dynamic-code steps below
+// used to run outside any lock: when a run took longer than a minute, the
+// next one ran them at the same time (the comparison asking Go2My.Link about
+// the same codes twice, two tidy steps looking up the same code). Now only
+// one run at a time does them (dynamicQrJobLock(), named per database so
+// alpha, beta and live never block each other); a run that finds an earlier
+// one still busy leaves them to it. Takedowns (Step 9) are never held back
+// by this: they are sent above, before it, and each is sent under its
+// owner's lock. If the lock cannot be asked for (a database problem), the
+// steps run as before and report their own problems.
+// ==============================================================================
+$dynamicStepsRun    = true;
+$dynamicStepsLocked = false;
+if ($parsedArguments['check'] !== true) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_takedown.php';
+        $dynamicStepsLocked = dynamicQrJobLock(CUERCODE_DYNAMIC_MINUTE_LOCK_PREFIX, true);
+        if (!$dynamicStepsLocked) {
+            $dynamicStepsRun = false;
+            if ($parsedArguments['quiet'] !== true) {
+                fwrite(STDOUT, 'CueRCode dynamic codes: an earlier run is still working on them, so this run leaves them to it (takedowns were still sent).' . PHP_EOL);
+            }
+        }
+    } catch (\Throwable $exception) {
+        if (function_exists('logError')) {
+            logError('warning', 'The every-minute job could not take its dynamic-code lock; the steps run without it', get_class($exception));
+        }
+    }
+}
+
+// ==============================================================================
 // 🔗 Step 10 (WP4c, #166): the dynamic-code tidy step
 // ==============================================================================
 // Codes whose create answer from Go2My.Link was lost stay "pending" (they
@@ -292,7 +325,7 @@ if ($parsedArguments['check'] !== true) {
 // can turn a clean exit into 3 (database problem); it never hides an email
 // problem.
 // ==============================================================================
-if ($parsedArguments['check'] !== true) {
+if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
     try {
         require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
         $dynamicTidy = dynamicQrTidyPendingRows();
@@ -329,7 +362,7 @@ if ($parsedArguments['check'] !== true) {
 // its copy (CUERCODE_SITE_COPY). A database problem can turn a clean exit into
 // 3; it never hides an email problem.
 // ==============================================================================
-if ($parsedArguments['check'] !== true) {
+if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
     try {
         require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php';
         $erasureStep = dynamicQrApplyErasureSwitchOffs();
@@ -369,7 +402,7 @@ if ($parsedArguments['check'] !== true) {
 // when this run declares its copy (CUERCODE_SITE_COPY). A database problem
 // can turn a clean exit into 3; it never hides an email problem.
 // ==============================================================================
-if ($parsedArguments['check'] !== true) {
+if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
     try {
         require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
         $linkQueueStep = linkCheckProcessQueue();
@@ -408,7 +441,7 @@ if ($parsedArguments['check'] !== true) {
 // (CUERCODE_SITE_COPY). A database problem can turn a clean exit into 3; it
 // never hides an email problem.
 // ==============================================================================
-if ($parsedArguments['check'] !== true) {
+if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
     try {
         require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_monitor.php';
         $compareStep  = dynamicQrCompareWithGo2MyLink();
@@ -445,7 +478,7 @@ if ($parsedArguments['check'] !== true) {
 // only reads the count and queues an email; it calls nobody. Not on
 // --check. A problem here is logged and never changes the exit code.
 // ==============================================================================
-if ($parsedArguments['check'] !== true) {
+if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
     try {
         require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_monitor.php';
         $pauseAlert = dynamicQrGo2MyLinkPauseAlert();
@@ -457,6 +490,11 @@ if ($parsedArguments['check'] !== true) {
             logError('error', 'Go2My.Link hold-up alert step crashed', get_class($exception));
         }
     }
+}
+
+// 🔓 #212 Info: let the dynamic-code steps' lock go (it also ends with the connection).
+if ($dynamicStepsLocked) {
+    dynamicQrJobLock(CUERCODE_DYNAMIC_MINUTE_LOCK_PREFIX, false);
 }
 
 // 🏁 The run reached its own end - the Step 4 shutdown function must NOT print

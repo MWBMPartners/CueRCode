@@ -451,8 +451,9 @@ function dynamicQrHeldCheckAgain(int $redirectId, array $admin, #[\SensitivePara
  * @param int                  $redirectId
  * @param array<string, mixed> $admin   From requireGlobalAdminPage()
  * @param string               $reason  Why (kept in the admin change log)
- * @param array<string, mixed> $options 'go2mylink' (tests)
+ * @param array<string, mixed> $options 'go2mylink' and 'linkSafety' (tests)
  * @return array{ok: bool, outcome: string, message: string}
+ *         outcome: confirmed | unsafe (#212: its destination is listed as harmful) | not_proved | refused | not_held | busy | failed
  */
 function dynamicQrHeldConfirm(int $redirectId, array $admin, string $reason, #[\SensitiveParameter] array $options = []): array
 {
@@ -469,11 +470,40 @@ function dynamicQrHeldConfirm(int $redirectId, array $admin, string $reason, #[\
         $offAfter  = $target['offAfter'];
         $suspended = dynamicQrRowIsSuspended($row);
 
+
         // 🔎 A FRESH look-up decides; the admin's word alone never does.
         $found = dynamicQrHeldLookUp($row, $go2Options);
         dynamicQrHeldNoteResult($redirectId, $found['result']);
         if ($found['result'] !== CUERCODE_HELD_RESULT_PROVED) {
             return ['ok' => false, 'outcome' => 'not_proved', 'message' => 'Not confirmed: the look-up just now did not prove this link is CueRCode\'s and usable. ' . dynamicQrHeldResultWords($found['result']) . ' Nothing was changed.'];
+        }
+
+        // 🛡️ #212 Info: a code confirmed here starts sending people to its
+        //    destination, which may have been held for days since its own
+        //    check: it is checked again once the link is proved ours (no
+        //    check is spent on a link that is not), as a lift is. Listed as
+        //    harmful = refused; no answer just now = refused (try later). A
+        //    code that will point at the neutral page needs no check.
+        if (!$suspended && !$offAfter) {
+            $adminUserId = 0;
+            if (isset($admin['userID']) && is_int($admin['userID'])) {
+                $adminUserId = $admin['userID'];
+            }
+            $safetyOptions = [];
+            if (isset($options['linkSafety']) && is_array($options['linkSafety'])) {
+                $safetyOptions = $options['linkSafety'];
+            }
+            $safetyOptions['redirectID'] = $redirectId;
+            $safetyOptions['userID']     = $adminUserId;
+            $safety = dynamicQrCheckDestinationSafety($target['target'], 'restore', $safetyOptions);
+            if ($safety['deferred'] === true) {
+                return ['ok' => false, 'outcome' => 'refused', 'message' => 'Not confirmed: its destination could not be checked for safety just now, and it would start sending people there. Please try again later. Nothing was changed.'];
+            }
+            if ($safety['allowed'] !== true) {
+                dynamicQrNoteSafety($redirectId, $safety['verdict'], $target['target']);
+                return ['ok' => false, 'outcome' => 'unsafe', 'message' => 'Not confirmed: ' . $safety['message'] . ' Nothing was changed; suspend the code from /admin/abuse/ if it should be taken down.'];
+            }
+            dynamicQrNoteSafety($redirectId, $safety['verdict'], $target['target']);
         }
 
         $go2Settle = $go2Options;

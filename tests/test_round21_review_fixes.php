@@ -23,6 +23,11 @@
  *       say so; a logo that could not be drawn after all is said too.
  *   L5  A held-back scan refresh says "busy" and how long, not "unreachable"
  *       (the database part is check F8 of the real-database script).
+ *   Info  The daily email says when it lists windowed and all-time scan
+ *       totals together (and keeps a live total's window); the every-minute
+ *       job runs its dynamic-code steps one run at a time; "Confirm it
+ *       exists" checks the destination again (checks F10 and F11 of the
+ *       real-database script).
  *
  * The database parts are proved by section F of
  * tests/integration/dynamic_qr_review_fixes_real_mysql.php.
@@ -250,3 +255,26 @@ assertEquals('about 5 minutes', dynamicQrWaitWords(280), 'L5: ...minutes are rou
 assertEquals('about 24 hours', dynamicQrWaitWords(86400), 'L5: ...and a day-long wait is said in hours');
 $r21Scans = substr($r21Member, (int) strpos($r21Member, "if (\$action === 'scans') {"), 3000);
 assertTrue(strpos($r21Scans, "'busy'") !== false && strpos($r21Scans, "'busy'") < strpos($r21Scans, "'unreachable'"), 'L5: a held-back refresh is answered as busy before the "could not be reached" answer');
+
+// ==============================================================================
+// ✅ Info: mixed totals, the minute job's lock, a confirm checks safety again
+// ==============================================================================
+$r21Recheck = ['ok' => true, 'skipped' => '', 'checked' => 0, 'safe' => 0, 'unsafe' => 0, 'unchecked' => 0, 'notCheckable' => 0, 'suspended' => 0, 'stoppedEarly' => false, 'left' => 0, 'reason' => ''];
+$r21Compare = ['ok' => true, 'skipped' => '', 'compared' => 2, 'differences' => [], 'stoppedEarly' => false, 'reason' => '', 'paced' => false, 'totals' => [
+    ['row' => ['shortCode' => 'Abc1234', 'ownerUserID' => 5], 'total' => 70, 'since' => '2026-11-01 00:00:00'],
+    ['row' => ['shortCode' => 'Xyz9876', 'ownerUserID' => 6], 'total' => 40, 'since' => ''],
+]];
+$r21Busiest = [];
+foreach (dynamicQrMonitorReport(['recheck' => $r21Recheck, 'compare' => $r21Compare, 'copy' => '', 'siteCopy' => 'live'])['sections'] as $r21Section) {
+    if (str_starts_with($r21Section['title'], 'Busiest codes')) {
+        $r21Busiest = $r21Section['lines'];
+    }
+}
+assertTrue(isset($r21Busiest[0]) && str_contains($r21Busiest[0], '70 scans since 2026-11-01'), 'Info: a total read just now keeps the days it counts (it was shown as all-time): ' . json_encode($r21Busiest));
+assertTrue(isset($r21Busiest[2]) && str_contains($r21Busiest[2], 'only a rough guide'), 'Info: when windowed and all-time totals are listed together, the email says the order is only a rough guide');
+$r21Lock = strpos($r21Minute, 'dynamicQrJobLock(CUERCODE_DYNAMIC_MINUTE_LOCK_PREFIX, true)');
+assertTrue($r21Lock !== false && $r21Lock > $r21At('dynamicQrApplyPendingSuspensions()') && $r21Lock < $r21At('dynamicQrTidyPendingRows()'), 'Info: the every-minute job takes its dynamic-code lock after the takedowns and before the other steps');
+assertEquals(5, substr_count($r21Minute, "if (\$parsedArguments['check'] !== true && \$dynamicStepsRun) {"), 'Info: Steps 10 to 14 run only while this run holds that lock');
+$r21Held = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_held.php');
+$r21Confirm = substr($r21Held, (int) strpos($r21Held, 'function dynamicQrHeldConfirm('), 7000);
+assertTrue(strpos($r21Confirm, 'dynamicQrCheckDestinationSafety(') !== false && strpos($r21Confirm, 'dynamicQrCheckDestinationSafety(') < strpos($r21Confirm, 'go2mylinkSettleFoundLink('), 'Info: "Confirm it exists" checks the destination again before Go2My.Link is told anything');

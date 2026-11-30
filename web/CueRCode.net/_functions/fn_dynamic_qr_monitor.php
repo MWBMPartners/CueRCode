@@ -357,7 +357,8 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         if ($lookup['ok'] === true) {
             $actual     = (string) $lookup['data']['destinationUrl'];
             $difference = dynamicQrRemoteDifference(dynamicQrExpectedRemote($row, dynamicQrUnavailablePageUrl($siteUrl, $shortCode)), $lookup['data']);
-            $summary['totals'][] = ['row' => $row, 'total' => (int) $lookup['data']['clickCount']];
+            // 📊 #212 Info: with the first day a windowed total counts from.
+            $summary['totals'][] = ['row' => $row, 'total' => (int) $lookup['data']['clickCount'], 'since' => (string) $lookup['data']['clickCountSince']];
             // 📊 WP4d (#167): kept for "My dynamic codes" (decision 0033).
             dynamicQrNoteScanTotal((int) $row['redirectID'], (int) $lookup['data']['clickCount'], (string) $lookup['data']['clickCountSince']);
         }
@@ -579,16 +580,29 @@ function dynamicQrMonitorReport(array $runs): array
     if ($busiest === null) {
         $busiest = [];
         foreach ($compare['totals'] as $item) {
-            $busiest[] = ['shortCode' => $item['row']['shortCode'], 'ownerUserID' => $item['row']['ownerUserID'], 'scanTotal' => $item['total'], 'scanTotalSince' => null];
+            // 📊 #212 Info: a windowed total read just now keeps its first day
+            //    (it was shown as an all-time total).
+            $since = null;
+            if (isset($item['since']) && $item['since'] !== '') {
+                $since = $item['since'];
+            }
+            $busiest[] = ['shortCode' => $item['row']['shortCode'], 'ownerUserID' => $item['row']['ownerUserID'], 'scanTotal' => $item['total'], 'scanTotalSince' => $since];
         }
     }
+    $windowed = 0;
     foreach ($busiest as $item) {
         // 📊 #209 M2: a windowed total says which days it counts.
         $span = ' scans in all';
         if (isset($item['scanTotalSince']) && $item['scanTotalSince'] !== null && (string) $item['scanTotalSince'] !== '') {
             $span = ' scans since ' . substr((string) $item['scanTotalSince'], 0, 10) . ' (Go2My.Link counts only that window)';
+            $windowed++;
         }
         $lines[] = dynamicQrPrintedAddress($item) . ' (account ' . (int) $item['ownerUserID'] . '): ' . number_format((int) $item['scanTotal']) . $span;
+    }
+    // 📊 #212 Info: totals over different spans are listed together, so say
+    //    that the order is only a rough guide when they are mixed.
+    if ($windowed > 0 && $windowed < count($busiest)) {
+        $lines[] = 'Some totals above count only recent scans ("since") and others every scan, so they are not counted over the same days: the order is only a rough guide.';
     }
     $sections[] = ['title' => 'Busiest codes (scans counted by Go2My.Link)', 'lines' => $lines];
 

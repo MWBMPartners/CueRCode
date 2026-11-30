@@ -39,7 +39,9 @@
  *      holds a takedown at most 5 minutes, the day's number, the admins'
  *      email), L5 (a held-back scan refresh says "busy") and L6 ("mark as
  *      not made" never records a takedown as done while a link not proved
- *      CueRCode's may still send people on)
+ *      CueRCode's may still send people on); Info: "Confirm it exists"
+ *      checks the destination again, and the every-minute job's dynamic-code
+ *      steps take a per-database lock
  *
  * Nothing is sent to the real Go2My.Link or anywhere else: a scripted
  * stand-in answers in-process.
@@ -1071,6 +1073,31 @@ dynamicQrSuspend($fxLoHeld, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: har
 $fxPage = fxRender($fxDbName, ['page' => 'admin/held-codes/index.php', 'userID' => $fxAdminID, 'token' => $fxToken, 'reauth' => true]);
 fxCheck($fxPage['exit'] === 0 && str_contains($fxPage['html'], 'name="taken_down_by_hand"') && str_contains($fxPage['html'], 'CueRCode cannot take it down'), 'F9 (L6): /admin/held-codes/ offers the "taken down by hand" tick for a suspended held code');
 fxPaceReset();
+
+// 🛡️ F10 (Info). "Confirm it exists" checks the destination again before the code starts working.
+fxFakeModes([], true);
+$fxPia     = fxUser('pia');
+$fxPiaHeld = fxHeldCode($fxPia, 'https://example.com/pia-now-harmful');
+$fxHarmful = fxOptions(['linkSafety' => ['transport' => static function (array $fxRequest, int $fxTimeout): array {
+    $GLOBALS['fxRiskCalls']++;
+    return ['ok' => true, 'status' => 200, 'body' => (string) json_encode(['threat' => ['threatTypes' => ['SOCIAL_ENGINEERING'], 'expireTime' => gmdate('Y-m-d\\TH:i:s\\Z', time() + 600)]]), 'errno' => 0, 'sent' => true];
+}]]);
+fxFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
+$fxRiskBefore = $GLOBALS['fxRiskCalls'];
+$fxConfirm = dynamicQrHeldConfirm($fxPiaHeld, $fxAdmin, 'Look-up proves it', $fxHarmful);
+fxCheck($fxConfirm['ok'] === false && $fxConfirm['outcome'] === 'unsafe' && fxCode($fxPiaHeld)['syncState'] === 'unconfirmed' && $GLOBALS['fxRiskCalls'] === $fxRiskBefore + 1 && !in_array('PUT urls/' . fxCode($fxPiaHeld)['shortCode'], fxFakeSeen(), true), 'F10 (Info): a proved held code whose destination is now listed as harmful is NOT confirmed (still held, nothing changed on Go2My.Link)');
+fxFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
+$fxConfirm = dynamicQrHeldConfirm($fxPiaHeld, $fxAdmin, 'Look-up proves it', fxOptions());
+fxCheck($fxConfirm['ok'] === true && fxCode($fxPiaHeld)['syncState'] === 'active' && fxCode($fxPiaHeld)['safetyVerdict'] === 'safe', 'F10 (Info): with the destination not listed, it is confirmed and its check is noted');
+
+// 🔒 F11 (Info). The every-minute job's dynamic-code steps are one run at a time, per database.
+$fxMinuteLock = dynamicQrJobLock(CUERCODE_DYNAMIC_MINUTE_LOCK_PREFIX, true);
+$fxOther      = new \mysqli(fxEnv('HOST'), fxEnv('USER'), fxEnv('PASS'), $fxDbName, (int) $fxPort);
+$fxOtherGot   = $fxOther->query("SELECT GET_LOCK(CONCAT('cuercode_dynamic_minute:', LEFT(SHA2(COALESCE(DATABASE(), ''), 256), 32)), 0) AS `got`")->fetch_assoc();
+dynamicQrJobLock(CUERCODE_DYNAMIC_MINUTE_LOCK_PREFIX, false);
+$fxOtherAfter = $fxOther->query("SELECT GET_LOCK(CONCAT('cuercode_dynamic_minute:', LEFT(SHA2(COALESCE(DATABASE(), ''), 256), 32)), 0) AS `got`")->fetch_assoc();
+$fxOther->close();
+fxCheck($fxMinuteLock === true && (int) $fxOtherGot['got'] === 0 && (int) $fxOtherAfter['got'] === 1, 'F11 (Info): while one run holds the dynamic-code steps\' lock another cannot take it, and can once it is let go');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up
