@@ -3949,6 +3949,12 @@ function adminSettingsCopyNoteHtml(array $field, array $state): string
         $text = 'The same as live (it follows live until it is changed on the ' . $site . ').';
     }
 
+    // ✉️ #210 round 25 M1: whatever the switch says, a test site sends no
+    //    email at all until decision 0075's list of testers is built.
+    if ($key === 'email_enabled') {
+        $text .= ' Whatever this switch says, the ' . $site . ' sends no email at all until the list of testers it may email is built (decision 0075).';
+    }
+
     return '<p class="small text-body-secondary mt-1 mb-0" id="copy-' . adminEscape($key) . '">'
         . '<i class="fa-solid fa-flask me-1" aria-hidden="true"></i>' . adminEscape($text) . $button . '</p>';
 }

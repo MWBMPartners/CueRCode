@@ -97,6 +97,8 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
 //    site this is, and whether it may run timed jobs. Loaded here for the same
 //    reason (the cron runner loads this file before the start-up code).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
+// 🧪 #210 round 25 M1: siteCopyValuesCopy() (which copy this request acts for).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -599,6 +601,42 @@ function getGraphAccessToken(): ?string
 }
 
 // ==============================================================================
+// 🧪 emailCopyRefusal() - only the live copy sends email (#210 round 25 M1)
+// ==============================================================================
+
+/**
+ * 🧪 Why this copy may not queue or send email: '' on the live copy,
+ *    otherwise one plain sentence (also written to the email log).
+ *
+ *    Every copy shares one database, so one email queue, and only the live
+ *    copy's job sends it - with live's mailbox. A test copy's email would
+ *    therefore go out as live's, to real members. Decision 0075 lets a test
+ *    site email only the testers on a list the owner keeps; that list is not
+ *    built yet, so until it is a test copy sends nothing at all, whatever its
+ *    email switch says. A copy that cannot tell which copy it is sends
+ *    nothing either.
+ *
+ * @param string|null $copy null = this copy (siteCopyValuesCopy())
+ * @return string
+ */
+function emailCopyRefusal(?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+
+    if ($copy === 'live') {
+        return '';
+    }
+
+    if (siteCopyIsTest($copy)) {
+        return 'this is the ' . siteCopyLabel($copy) . ' test site, which sends no email until the list of testers it may email is built (decision 0075)';
+    }
+
+    return 'this copy of the site cannot tell which copy it is, so it sends no email';
+}
+
+// ==============================================================================
 // 📤 sendEmailNow() - Immediate Graph sendMail call
 // ==============================================================================
 
@@ -606,6 +644,7 @@ function getGraphAccessToken(): ?string
  * 📤 Send a single email immediately via Microsoft Graph sendMail.
  *
  * Fails OPEN at every gate, in order:
+ *   0. Not the live copy (#210 round 25 M1)          -> skipped
  *   1. Configuration subsystem not loaded            -> skipped
  *   2. `email_enabled` = 0 (kill-switch off)          -> skipped
  *   3. No Graph access token available (unconfigured
@@ -629,6 +668,13 @@ function getGraphAccessToken(): ?string
  */
 function sendEmailNow(string $to, string $subject, string $htmlBody, ?string $toName = null): array
 {
+    // 🚦 Gate 0 (#210 round 25 M1): only the live copy sends email.
+    $copyRefusal = emailCopyRefusal();
+    if ($copyRefusal !== '') {
+        logEmailAttempt('email_skipped', $to, $subject, $copyRefusal);
+        return [false, 'skipped: ' . $copyRefusal];
+    }
+
     // 🚦 Gate 1: configuration subsystem must be loaded.
     if (!function_exists('getConfig')) {
         return [false, 'skipped: configuration subsystem not loaded'];
@@ -818,6 +864,15 @@ function emailQueuedCount(bool $addOne = false): int
  */
 function queueEmail(string $to, string $templateKey, array $params, ?string $subject = null, ?string $toName = null): int|false
 {
+    // 🧪 #210 round 25 M1: only the live copy queues email. The queue is in
+    //    the shared database and live's job sends it with live's account, so
+    //    a test copy's email would go out as live's, to real members.
+    $copyRefusal = emailCopyRefusal();
+    if ($copyRefusal !== '') {
+        logEmailAttempt('email_skipped', $to, (string) $subject, $copyRefusal);
+        return false;
+    }
+
     // ✅ Reject unknown/invalid template keys up front - never insert a row
     // that the queue runner (runEmailQueueBatch()) could not later render.
     if (!isValidEmailTemplateKey($templateKey)) {

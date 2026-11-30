@@ -624,6 +624,28 @@ $svLivePage = svRenderPage($svDbName, 'live', $svBase);
 svCheck('J', $svLivePage['exit'] === 0 && !str_contains($svLivePage['html'], 'id="copy-') && !str_contains($svLivePage['html'], 'use_live'), 'the live page has no test-site lines or buttons');
 
 // ==============================================================================
+// K. Round 25 M1: only the live copy puts email in the shared queue
+// ==============================================================================
+echo PHP_EOL . 'K. Round twenty-five: email only from live' . PHP_EOL;
+$svQueueBefore = svCount($svServer, 'SELECT COUNT(*) AS `c` FROM `tblEmailQueue`');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+clearConfigCache();
+$svEmailOn = adminSaveSetting(['key' => 'email_enabled'], '1', $svAdmin);
+svCheck('K', $svEmailOn['outcome'] === 'saved' && svAs('alpha', 'email_enabled') === true, 'alpha switches its own email on');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+clearConfigCache();
+$svQueuedAlpha = queueEmail('member@example.invalid', 'verification', ['verificationUrl' => 'https://alpha.example.invalid/v', 'displayName' => 'A']);
+siteCopyValuesPretend('unknown');
+$svQueuedUnknown = queueEmail('member@example.invalid', 'verification', ['verificationUrl' => 'https://example.invalid/v', 'displayName' => 'A']);
+svCheck('K', $svQueuedAlpha === false && $svQueuedUnknown === false && svCount($svServer, 'SELECT COUNT(*) AS `c` FROM `tblEmailQueue`') === $svQueueBefore, 'with its email switch on, alpha still queues nothing (nor does an unknown copy): live\'s job would send it with live\'s account');
+siteCopyValuesPretend('live');
+clearConfigCache();
+$svQueuedLive = queueEmail('member@example.invalid', 'verification', ['verificationUrl' => 'https://example.invalid/v', 'displayName' => 'A']);
+svCheck('K', is_int($svQueuedLive) && svCount($svServer, 'SELECT COUNT(*) AS `c` FROM `tblEmailQueue`') === $svQueueBefore + 1, 'the live copy queues as before');
+
+// ==============================================================================
 // 🏁 Clean up and report
 // ==============================================================================
 siteCopyValuesPretend(null);

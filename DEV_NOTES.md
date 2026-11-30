@@ -194,6 +194,14 @@ committed: `.gitignore`). `tests/bootstrap.php` and
 `tools/ci/run-integration-tests.sh` set `CUERCODE_DEV_SITE_COPY=live` unless it
 is already set, so the tests behave as before.
 
+### Round twenty-five fixes to the per-copy layer (#210)
+
+- **Email (M1):** `emailCopyRefusal()` (fn_email.php) refuses on every copy but
+  live, first thing in `queueEmail()` and `sendEmailNow()`. The queue is shared
+  and only live's job sends it, with live's account. When decision 0075's
+  tester list is built, this is the one place to let a test copy queue email
+  to the listed testers (with [ALPHA]/[BETA] subjects).
+
 ### The upload: one full copy per branch (P2, `tools/deploy/sftp-deploy.sh`)
 
 - `deploy.yml` keeps the three gate jobs (PHP checks, unit tests, real-database

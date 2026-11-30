@@ -71,6 +71,12 @@ $adminEmailEnabled = false;
 if (function_exists('getConfig') && (int) getConfig('email_enabled', 0) === 1) {
     $adminEmailEnabled = true;
 }
+// 🧪 #210 round 25 M1: a test copy (or one that cannot tell which copy it
+//    is) sends no email at all, whatever its switch says. '' on live.
+$adminEmailCopyRefusal = '';
+if (function_exists('emailCopyRefusal')) {
+    $adminEmailCopyRefusal = emailCopyRefusal();
+}
 
 $adminEmailSecrets = [
     'graph_tenant_id'     => 'Microsoft 365 tenant ID',
@@ -246,7 +252,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <dl class="row mb-0">
                                 <dt class="col-sm-5">Sending emails</dt>
                                 <dd class="col-sm-7">
-                                    <?php if ($adminEmailEnabled) { ?>
+                                    <?php if ($adminEmailCopyRefusal !== '') { ?>
+                                        <?php echo adminStatusHtml('bad', 'Off: ' . $adminEmailCopyRefusal . '.'); ?>
+                                    <?php } elseif ($adminEmailEnabled) { ?>
                                         <?php echo adminStatusHtml('good', 'On'); ?>
                                     <?php } else { ?>
                                         <?php echo adminStatusHtml('bad', 'Off - nobody can verify a new account yet'); ?>

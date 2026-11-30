@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-twenty-five check findings (#210, 2026-11-30)
+
+- **M1 - a test site no longer sends email through live:** every copy shares one email queue and only live's job sends it, with live's mailbox, so a test site's email went out as live's. Until the list of testers a test site may email is built (decision 0075), a test site - and a copy that cannot tell which copy it is - queues and sends no email at all, whatever its email switch says (`emailCopyRefusal()` in `queueEmail()` and `sendEmailNow()`). The admin home page and the test site's email switch say so. Tests: `tests/test_round25_review_fixes.php` and section K of `tests/integration/site_copy_values_real_mysql.php` (both fail on the code before).
+
 ### Fixed - Round-twenty-four check findings (#214, 2026-11-30)
 
 - **M1 - a file changed only by a merge now reaches the server:** the upload dates each file by the last commit on its own branch that changed it, merges included. Before, a file changed only in a merge (a conflict settled in the merge, say) kept its older date and, if the same size, was never sent.
