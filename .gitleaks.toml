@@ -75,6 +75,13 @@ regexes = ['''^g2ml_(AbCdEfGh|WrongKey)_$''']
 paths = ['''^tests/test_go2mylink\.php$''']
 
 [[allowlists]]
+description = "Invented Go2My.Link key prefix in the per-copy pacing tag test (never sent anywhere)"
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^g2ml_abcdefgh_$''']
+paths = ['''^tests/test_site_copy_values\.php$''']
+
+[[allowlists]]
 description = "A price group label that looks like a key in the plans test"
 condition = "AND"
 regexTarget = "secret"
