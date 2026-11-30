@@ -566,7 +566,7 @@ function setConfigForTestCopy(string $key, #[\SensitiveParameter] ?string $store
  *
  * @param array<int, string> $keys Setting keys
  * @param string             $lock '' | 'FOR UPDATE' | 'LOCK IN SHARE MODE'
- * @return array{copyState: string, rows: array<string, array{live: array<string, mixed>|null, effective: array<string, mixed>|null, source: string, group: string}>}|null
+ * @return array{copyState: string, rows: array<string, array{live: array<string, mixed>|null, effective: array<string, mixed>|null, source: string, group: string, own: array<string, mixed>|null}>}|null
  *         null when the rows could not be read; copyState: 'not_test', 'ready', 'missing' or 'unreadable'
  */
 function configReadRows(array $keys, string $lock = ''): ?array
@@ -625,11 +625,18 @@ function configReadRows(array $keys, string $lock = ''): ?array
             $liveRow = $liveRows[$key];
         }
         $resolved = siteCopySettingResolve($key, $liveRow, $copy, $copyRows);
+        // 🔒 #210 round 25 M2: 'own' = what this test copy saved for a
+        //    'stricter' setting (which may not be the value that applies).
+        $ownRow = null;
+        if (isset($resolved['ownRow'])) {
+            $ownRow = $resolved['ownRow'];
+        }
         $outcome['rows'][$key] = [
             'live'      => $liveRow,
             'effective' => $resolved['row'],
             'source'    => $resolved['source'],
             'group'     => $resolved['group'],
+            'own'       => $ownRow,
         ];
     }
 

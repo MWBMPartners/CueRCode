@@ -40,7 +40,7 @@ foreach (['site_url', 'dynamic_redirect_base_url', 'go2mylink_api_key', 'go2myli
 foreach (['link_check_cap_per_day', 'link_check_recheck_share_percent', 'link_check_allowance_member_per_day', 'email_queue_retention_days', 'error_log_retention_days', 'link_check_queue_keep_days', 'activity_visitor_details_cleared_to'] as $svcKey) {
     assertEquals('shared', siteCopySettingGroup($svcKey), 'group shared (live only): ' . $svcKey);
 }
-foreach (['email_from_name', 'bot_protection_provider', 'go2mylink_calls_per_minute', 'billing_currencies', 'sso_enabled', 'sso_microsoft_discovery_url', 'site_name'] as $svcKey) {
+foreach (['email_from_name', 'go2mylink_timeout_seconds', 'billing_currencies', 'sso_enabled', 'sso_microsoft_discovery_url', 'site_name'] as $svcKey) {
     assertEquals('follow', siteCopySettingGroup($svcKey), 'group follow (live until changed): ' . $svcKey);
 }
 

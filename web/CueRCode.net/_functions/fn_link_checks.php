@@ -1194,6 +1194,16 @@ function linkTrustNoteFailure(int $userId, ?array $settings = null): bool
  */
 function adminLinkTrustChange(array $admin, int $userId, string $action, string $reason): array
 {
+    // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
+    //    code, report and account is a real member's.
+    if (!function_exists('siteCopyMemberActionRefusal')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+    }
+    $memberRefusal = siteCopyMemberActionRefusal();
+    if ($memberRefusal !== '') {
+        return ['ok' => false, 'message' => $memberRefusal];
+    }
+
     if (!in_array($action, ['grant', 'remove'], true)) {
         return ['ok' => false, 'message' => 'That change was not understood, so nothing was saved.'];
     }
@@ -2607,6 +2617,16 @@ function adminLinkReviewFlagsOpen(): ?array
  */
 function adminLinkReviewFlagClose(array $admin, int $flagId, string $note): array
 {
+    // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
+    //    code, report and account is a real member's.
+    if (!function_exists('siteCopyMemberActionRefusal')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+    }
+    $memberRefusal = siteCopyMemberActionRefusal();
+    if ($memberRefusal !== '') {
+        return ['ok' => false, 'message' => $memberRefusal];
+    }
+
     $note = trim($note);
     if ($note === '' || mb_strlen($note, 'UTF-8') > 500 || preg_match('/[\p{Cc}\p{Cf}\x{2028}\x{2029}]/u', $note) !== 0) {
         return ['ok' => false, 'message' => 'Write what you found on one line (up to 500 characters). It is kept in the admin change log.', 'userID' => 0];

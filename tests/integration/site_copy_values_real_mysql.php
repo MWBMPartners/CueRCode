@@ -350,6 +350,8 @@ require_once $svSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_admin_settings.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_admin_plans.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_migrations.php';
+require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
+require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
 restore_error_handler();
 restore_exception_handler();
 ini_set('display_errors', 'stderr');
@@ -537,8 +539,10 @@ siteCopyValuesPretend('alpha');
 siteCopyValuesLoad(true);
 $svLiveProvider = (string) svLive($svServer, 'bot_protection_provider')['settingValue'];
 $svCli = humanCheckCliSaveChoice('none', 'cli:it');
-svCheck('G', $svCli['ok'] === true && (string) svCopyRow($svServer, 'alpha', 'bot_protection_provider')['valueText'] === 'none' && (string) svLive($svServer, 'bot_protection_provider')['settingValue'] === $svLiveProvider, 'the human-check command-line switch on alpha writes alpha\'s own value, not live\'s');
-svCheck('G', svCount($svServer, "SELECT COUNT(*) FROM `tblAdminAuditLog` WHERE `actorType` = 'cli' AND `entityKey` = 'alpha:bot_protection_provider'") === 1, '...and its audit row names alpha');
+// 🔒 #210 round 25 M2: the human-check provider is shared (it protects the
+//    shared accounts), so the command-line switch is refused on alpha.
+svCheck('G', $svCli['ok'] === false && svCopyRow($svServer, 'alpha', 'bot_protection_provider') === null && (string) svLive($svServer, 'bot_protection_provider')['settingValue'] === $svLiveProvider, 'the human-check command-line switch on alpha is refused: the provider is shared (round 25 M2), and live\'s is unchanged');
+svCheck('G', svCount($svServer, "SELECT COUNT(*) FROM `tblAdminAuditLog` WHERE `actorType` = 'cli' AND `entityKey` = 'alpha:bot_protection_provider' AND `outcome` = 'success'") === 0, '...and no successful change is recorded for alpha');
 siteCopyValuesPretend('alpha');
 siteCopyValuesLoad(true);
 adminSaveSetting(['key' => 'billing_currencies'], 'GBP,EUR', $svAdmin);
@@ -644,6 +648,38 @@ siteCopyValuesPretend('live');
 clearConfigCache();
 $svQueuedLive = queueEmail('member@example.invalid', 'verification', ['verificationUrl' => 'https://example.invalid/v', 'displayName' => 'A']);
 svCheck('K', is_int($svQueuedLive) && svCount($svServer, 'SELECT COUNT(*) AS `c` FROM `tblEmailQueue`') === $svQueueBefore + 1, 'the live copy queues as before');
+
+// ==============================================================================
+// L. Round 25 M2: a test copy cannot loosen limits on shared data
+// ==============================================================================
+echo PHP_EOL . 'L. Round twenty-five: the stricter limit applies' . PHP_EOL;
+siteCopyValuesPretend('live');
+clearConfigCache();
+svCheck('L', adminSaveSetting(['key' => 'dynamic_code_changes_per_day'], '10', $svAdmin)['outcome'] === 'saved', 'live sets "times one code may be changed a day" to 10');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+clearConfigCache();
+$svLooser = adminSaveSetting(['key' => 'dynamic_code_changes_per_day'], '50', $svAdmin);
+svCheck('L', $svLooser['outcome'] === 'saved' && svAs('alpha', 'dynamic_code_changes_per_day') === 10, 'alpha saves a looser 50, but live\'s stricter 10 applies on alpha (got ' . var_export(svAs('alpha', 'dynamic_code_changes_per_day'), true) . ')');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+clearConfigCache();
+$svStricter = adminSaveSetting(['key' => 'dynamic_code_changes_per_day'], '3', $svAdmin);
+svCheck('L', $svStricter['outcome'] === 'saved' && svAs('alpha', 'dynamic_code_changes_per_day') === 3 && svAs('live', 'dynamic_code_changes_per_day') === 10, 'alpha\'s stricter 3 applies on alpha; live keeps 10');
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+clearConfigCache();
+$svSuspendReports = adminSaveSetting(['key' => 'abuse_auto_suspend_reports'], '1', $svAdmin);
+svCheck('L', $svSuspendReports['outcome'] !== 'saved' && svCopyRow($svServer, 'alpha', 'abuse_auto_suspend_reports') === null, 'alpha cannot set "reports that suspend a code" (shared: it decides about real codes)');
+$svReportsBefore = svCount($svServer, 'SELECT COUNT(*) AS `c` FROM `tblAbuseReports`');
+siteCopyValuesPretend('alpha');
+$svSuspendAlpha = dynamicQrSuspend(999999, ['type' => 'admin', 'admin' => $svAdmin], 'Test from alpha', ['notify' => false, 'applyNow' => false]);
+$svRestoreAlpha = dynamicQrRestore(999999, $svAdmin, 'Test from alpha');
+$svReportAlpha  = abuseReportSubmit(['code' => 'Abc1234', 'category' => 'phishing', 'details' => 'Test from alpha'], ['ip' => '192.0.2.10', 'counted' => true]);
+svCheck('L', $svSuspendAlpha['outcome'] === 'refused' && str_contains($svSuspendAlpha['message'], 'decision 0078') && $svRestoreAlpha['outcome'] === 'refused' && $svReportAlpha['stored'] === false && svCount($svServer, 'SELECT COUNT(*) AS `c` FROM `tblAbuseReports`') === $svReportsBefore, 'on alpha, suspending, lifting and reporting a code are refused (decision 0078: no test accounts yet)');
+siteCopyValuesPretend('live');
+$svSuspendLive = dynamicQrSuspend(999999, ['type' => 'admin', 'admin' => $svAdmin], 'Test from live', ['notify' => false, 'applyNow' => false]);
+svCheck('L', $svSuspendLive['outcome'] !== 'refused' || !str_contains($svSuspendLive['message'], 'decision 0078'), 'on live the same suspension is not refused for being a test site (' . $svSuspendLive['outcome'] . ')');
 
 // ==============================================================================
 // 🏁 Clean up and report

@@ -363,6 +363,16 @@ function dynamicQrHeldNoteResult(int $redirectId, string $result): void
  */
 function dynamicQrHeldRun(int $redirectId, array $admin, ?string $reason, callable $work): array
 {
+    // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
+    //    code, report and account is a real member's.
+    if (!function_exists('siteCopyMemberActionRefusal')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+    }
+    $memberRefusal = siteCopyMemberActionRefusal();
+    if ($memberRefusal !== '') {
+        return ['ok' => false, 'outcome' => 'refused', 'message' => $memberRefusal];
+    }
+
     if (!function_exists('dbQuery') || !dynamicQrUpgrade0008Ready() || !adminTableExists('tblAdminAuditLog')) {
         return ['ok' => false, 'outcome' => 'failed', 'message' => 'Database upgrades are waiting, so nothing was done. Apply them on /admin/upgrades/.'];
     }

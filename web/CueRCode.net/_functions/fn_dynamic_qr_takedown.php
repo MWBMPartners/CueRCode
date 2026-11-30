@@ -85,6 +85,8 @@ if (!function_exists('adminAuditWrite')) {
 }
 // 🏷️ #210 P1: siteCopyCurrent() - which copy of the site this is.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
+// 👥 #210 round 25 M2: siteCopyMemberActionRefusal() (decision 0078).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -594,6 +596,12 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
     if (!function_exists('dbQuery') || !dynamicQrUpgrade0008Ready() || !adminTableExists('tblAdminAuditLog')) {
         return $answer(false, 'failed', 'Database upgrades are waiting, so the code cannot be suspended yet. Apply them on /admin/upgrades/.');
     }
+    // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
+    //    code, report and account is a real member's.
+    $memberRefusal = siteCopyMemberActionRefusal();
+    if ($memberRefusal !== '') {
+        return $answer(false, 'refused', $memberRefusal);
+    }
 
     // 👤 Who is acting. An admin is checked HERE, read fresh from the database.
     $actorType = '';
@@ -813,6 +821,12 @@ function dynamicQrRestore(int $redirectId, array $admin, string $reason, #[\Sens
 
     if (!function_exists('dbQuery') || !dynamicQrUpgrade0008Ready() || !dynamicQrUpgrade0009Ready() || !adminTableExists('tblAdminAuditLog')) {
         return $answer(false, 'failed', 'Database upgrades are waiting, so the suspension cannot be lifted yet.');
+    }
+    // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
+    //    code, report and account is a real member's.
+    $memberRefusal = siteCopyMemberActionRefusal();
+    if ($memberRefusal !== '') {
+        return $answer(false, 'refused', $memberRefusal);
     }
 
     $adminUserId = 0;

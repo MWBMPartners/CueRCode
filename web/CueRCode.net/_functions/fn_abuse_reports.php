@@ -709,6 +709,12 @@ function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context)
     if (!function_exists('dynamicQrSuspend')) {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
     }
+    // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
+    //    code, report and account is a real member's.
+    //    A report filed here would count towards suspending a real code.
+    if (siteCopyMemberActionRefusal() !== '') {
+        return $result;
+    }
     if (!function_exists('dbQuery') || !dynamicQrUpgrade0008Ready() || !dynamicQrUpgrade0009Ready()) {
         if (function_exists('logError')) {
             logError('error', 'An abuse report could not be stored: database upgrades are waiting', '');
@@ -1064,6 +1070,16 @@ function abuseReportOpenCounts(): ?array
  */
 function abuseReportDismissUnknown(array $admin): array
 {
+    // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
+    //    code, report and account is a real member's.
+    if (!function_exists('siteCopyMemberActionRefusal')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+    }
+    $memberRefusal = siteCopyMemberActionRefusal();
+    if ($memberRefusal !== '') {
+        return ['ok' => false, 'message' => $memberRefusal, 'count' => 0];
+    }
+
     if (!adminTableExists('tblAbuseReports') || !adminTableExists('tblAdminAuditLog')) {
         return ['ok' => false, 'message' => 'Database upgrades are waiting, so nothing was changed.', 'count' => 0];
     }
@@ -1119,6 +1135,16 @@ function abuseReportDismissUnknown(array $admin): array
  */
 function abuseReportSetStatus(array $admin, int $reportId, string $status): array
 {
+    // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
+    //    code, report and account is a real member's.
+    if (!function_exists('siteCopyMemberActionRefusal')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+    }
+    $memberRefusal = siteCopyMemberActionRefusal();
+    if ($memberRefusal !== '') {
+        return ['ok' => false, 'message' => $memberRefusal];
+    }
+
     if (!in_array($status, CUERCODE_ABUSE_STATUSES, true)) {
         return ['ok' => false, 'message' => 'That status was not recognised, so nothing was changed.'];
     }

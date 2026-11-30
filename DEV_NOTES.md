@@ -201,6 +201,21 @@ is already set, so the tests behave as before.
   and only live's job sends it, with live's account. When decision 0075's
   tester list is built, this is the one place to let a test copy queue email
   to the listed testers (with [ALPHA]/[BETA] subjects).
+- **Limits (M2):** a fourth group, `stricter` (`siteCopySettingStricterKeys()`,
+  key => 'lower' or 'higher' is stricter). `siteCopySettingResolve()` picks
+  with `siteCopyStricterPick()`; live wins when either value is not a number
+  or live has no saved row (its code default cannot be compared there). The
+  test copy's own row comes back as `ownRow` (and `own` from
+  `configReadRows()`), so the settings screen shows what was saved and says
+  which value applies. `tests/test_round25_review_fixes.php` fails when a
+  number setting on the settings screen is not 'own', 'shared', 'stricter'
+  or on its short not-a-limit list: classify every new limit.
+- **Members (M2, decision 0078):** `siteCopyMemberActionRefusal()` is checked
+  first in `dynamicQrSuspend()`, `dynamicQrRestore()`, `abuseReportSubmit()`,
+  `abuseReportSetStatus()`, `abuseReportDismissUnknown()`,
+  `adminLinkTrustChange()`, `adminLinkReviewFlagClose()`,
+  `adminDynamicCodeEndCoolingOff()` and `dynamicQrHeldRun()`. When test
+  accounts exist, that function is where they are let through.
 
 ### The upload: one full copy per branch (P2, `tools/deploy/sftp-deploy.sh`)
 

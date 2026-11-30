@@ -102,6 +102,10 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST' &
     } elseif (!abuseReportNetworkRateAllowed(getClientIP(), abuseReportSettings()['networkPerHour'])) {
         // 🌐 #183 Medium 6: the wider network too (IPv4 /24, IPv6 /48).
         $reportProblem = 'Too many reports from your network in the last hour. Please try again later, or email us instead (the address is below).';
+    } elseif (function_exists('siteCopyMemberActionRefusal') && siteCopyMemberActionRefusal() !== '') {
+        // 👥 #210 round 25 M2 (decision 0078): a report filed on a test site
+        //    would count towards suspending a real code.
+        $reportProblem = 'This is a test copy of CueRCode, so reports cannot be made here. Please report the code on the live site, cuercode.net, or email us (the address is below).';
     } else {
         // 🤖 The human check decides whether the report COUNTS automatically:
         //    only a real pass does (decision 0048, abuseReportCheckOutcome()).

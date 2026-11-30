@@ -2663,8 +2663,14 @@ function adminSettingsLoadRows(array $keys, bool $forUpdate = false): ?array
     $isTest = siteCopyIsTest($copy);
 
     foreach ($read['rows'] as $key => $found) {
-        if (is_array($found['effective'])) {
-            $states[$key] = adminSettingsStateFromRow(array_merge(['settingKey' => $key, 'isEditable' => 1, 'updatedAt' => null], $found['effective']));
+        // 🔒 #210 round 25 M2: for a 'stricter' setting the box shows what the
+        //    test site saved; its line says which value applies.
+        $shown = $found['effective'];
+        if (isset($found['own']) && is_array($found['own'])) {
+            $shown = $found['own'];
+        }
+        if (is_array($shown)) {
+            $states[$key] = adminSettingsStateFromRow(array_merge(['settingKey' => $key, 'isEditable' => 1, 'updatedAt' => null], $shown));
         }
 
         if (!$isTest) {
@@ -2683,6 +2689,9 @@ function adminSettingsLoadRows(array $keys, bool $forUpdate = false): ?array
             'source'    => $found['source'],
             'copyState' => $read['copyState'],
             'live'      => $liveState,
+            // 🔒 Round 25 M2: whether the test site has a value of its own
+            //    (for a 'stricter' setting it may not be the one that applies).
+            'hasOwn'    => ($found['source'] === 'copy' || (isset($found['own']) && is_array($found['own']))),
         ];
         // 🔖 Where the value comes from is part of what the form showed.
         $states[$key]['marker'] = substr(hash('sha256', (string) $states[$key]['marker'] . "\x1f" . $found['source']), 0, 24);
@@ -3269,7 +3278,7 @@ function adminSettingsUseLiveValue(array $admin, string $key): array
         return ['ok' => false, 'changed' => false, 'message' => $refusal];
     }
 
-    if (siteCopySettingGroup($key) !== 'follow') {
+    if (!in_array(siteCopySettingGroup($key), ['follow', 'stricter'], true)) {
         return ['ok' => false, 'changed' => false, 'message' => 'A test site must have its own value for this setting and never uses live\'s (decision 0083). Change or remove it instead.'];
     }
 
@@ -3293,7 +3302,7 @@ function adminSettingsUseLiveValue(array $admin, string $key): array
             return $failed;
         }
         $state = $lockedRows[$key];
-        if (!isset($state['siteCopy']['source']) || $state['siteCopy']['source'] !== 'copy') {
+        if (!isset($state['siteCopy']['hasOwn']) || $state['siteCopy']['hasOwn'] !== true) {
             getDB()->commit();
             return ['ok' => true, 'changed' => false, 'message' => 'This setting already follows the live value.'];
         }
@@ -3894,6 +3903,18 @@ function adminSettingsRenderField(array $field, array $view): string
 }
 
 /**
+ * ↩️ The "Use live value" button for one setting (#210 P3). PURE.
+ *
+ * @param string $key Setting key
+ * @return string HTML
+ */
+function adminSettingsUseLiveButtonHtml(string $key): string
+{
+    return ' <button type="submit" class="btn btn-sm btn-outline-secondary ms-1" name="use_live" value="' . adminEscape($key) . '">'
+        . '<i class="fa-solid fa-rotate-left me-1" aria-hidden="true"></i>Use live value</button>';
+}
+
+/**
  * 🧪 #210 P3: the "this test site / live" line under one box, and the "Use
  *    live value" button where the test site has its own value for a setting
  *    that follows live. The button submits the section's own form with
@@ -3941,10 +3962,26 @@ function adminSettingsCopyNoteHtml(array $field, array $state): string
         } else {
             $text = 'Not set on the ' . $site . ', so what it controls is off here. Live\'s value is never used here: enter this site\'s own.';
         }
+    } elseif ($group === 'stricter') {
+        // 🔒 #210 round 25 M2: the stricter of the two values applies.
+        $hasOwn = (isset($copyInfo['hasOwn']) && $copyInfo['hasOwn'] === true);
+        $which  = 'a lower number';
+        if (isset(siteCopySettingStricterKeys()[$key]) && siteCopySettingStricterKeys()[$key] === 'higher') {
+            $which = 'a higher number';
+        }
+        if (!$hasOwn) {
+            $text = 'The same as live. This limit protects real accounts and codes, so the ' . $site . ' may set a stricter value (' . $which . ') but never a looser one.';
+        } elseif ($source === 'copy') {
+            $text = 'The ' . $site . '\'s own value applies: it is stricter than live\'s (' . $liveText . '). The stricter of the two (' . $which . ') always applies here.';
+        } else {
+            $text = 'Not used: live\'s value (' . $liveText . ') is stricter, or live has no saved value, so live\'s applies here. The stricter of the two (' . $which . ') always applies.';
+        }
+        if ($hasOwn) {
+            $button = adminSettingsUseLiveButtonHtml($key);
+        }
     } elseif ($source === 'copy') {
         $text = 'The ' . $site . '\'s own value. Live: ' . $liveText . '.';
-        $button = ' <button type="submit" class="btn btn-sm btn-outline-secondary ms-1" name="use_live" value="' . adminEscape($key) . '">'
-            . '<i class="fa-solid fa-rotate-left me-1" aria-hidden="true"></i>Use live value</button>';
+        $button = adminSettingsUseLiveButtonHtml($key);
     } else {
         $text = 'The same as live (it follows live until it is changed on the ' . $site . ').';
     }

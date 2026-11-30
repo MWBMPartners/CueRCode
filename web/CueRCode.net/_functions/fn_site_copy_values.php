@@ -23,7 +23,14 @@
  *              admin screens say so.
  *   'shared' - always the same on every copy, and refused on a test site:
  *              the daily link-safety check limits and shares, and how long
- *              records are kept (plus the jobs' own bookkeeping rows).
+ *              records are kept (plus the jobs' own bookkeeping rows); since
+ *              round 25 M2 also what decides about real codes or switches a
+ *              protection off, and the Go2My.Link pacing numbers.
+ *   'stricter' - #210 round 25 M2: a limit that protects the shared data
+ *              (real accounts, real codes, the shared server). A test site
+ *              may set its own, but the STRICTER of its value and live's
+ *              applies: siteCopySettingStricterKeys() says, per setting,
+ *              whether the lower or the higher number is stricter.
  *   'follow' - everything else: the live value until changed on the test site.
  *
  * 🔒 THE LIVE COPY NEVER READS tblSiteCopyValues. Every function here answers
@@ -132,7 +139,112 @@ function siteCopySettingSharedKeys(): array
         'link_safety_hits_retention_days', 'link_check_queue_keep_days',
         // 📒 Bookkeeping written by the live jobs and the installer
         'activity_visitor_details_cleared_to', 'seed_data_loaded',
+        // 🚫 #210 round 25 M2: what decides that a REAL code is suspended or
+        //    refused, or that a check is skipped. (Test sites cannot suspend
+        //    real codes at all - decision 0078 - but these must not be
+        //    loosened there either.)
+        'abuse_auto_suspend_reports', 'abuse_auto_suspend_window_hours',
+        'dynamic_refused_link_hosts', 'link_safety_providers',
+        // 🔒 #210 round 25 M2: which human check protects the shared accounts
+        //    ("none" would switch it off for sign-in and sign-up on a test site).
+        'bot_protection_provider',
+        // ⏳ #210 round 25 M2: the pacing of calls to Go2My.Link, which a test
+        //    site using live's key shares with live.
+        'go2mylink_calls_per_minute', 'go2mylink_member_reserve_per_minute', 'go2mylink_priority_reserve_per_minute',
+        'go2mylink_calls_per_day', 'go2mylink_priority_reserve_per_day',
     ];
+}
+
+/**
+ * 🔒 #210 round 25 M2: group 'stricter' - limits that protect the shared
+ *    data. A test site may set its own value, but the stricter of its value
+ *    and live's applies. 'lower' = a lower number is stricter (most things
+ *    allowed in a time); 'higher' = a higher number is stricter (waits,
+ *    windows, lengths). Every limit-type setting on the settings screen is in
+ *    this list, 'shared' or 'own', or named in
+ *    tests/test_round25_review_fixes.php as not a limit (so a new limit
+ *    cannot be forgotten).
+ *
+ * @return array<string, string> key => 'lower' or 'higher'
+ */
+function siteCopySettingStricterKeys(): array
+{
+    return [
+        // 🤖 Human check and the no-JavaScript route (shared accounts)
+        'human_check_form_ip_per_hour'          => 'lower',
+        'no_script_route_ip_per_hour'           => 'lower',
+        'no_script_route_email_per_day'         => 'lower',
+        'no_script_route_site_per_hour'         => 'lower',
+        'no_script_route_password_per_day'      => 'lower',
+        // 🔑 Accounts (shared): sign-in, passwords, emailed links, admin
+        'max_login_attempts'                    => 'lower',
+        'lockout_duration'                      => 'higher',
+        'password_min_length'                   => 'higher',
+        'verification_resend_min_gap_seconds'   => 'higher',
+        'verification_resend_daily_cap'         => 'lower',
+        'verification_resend_ip_per_hour'       => 'lower',
+        'password_reset_request_min_gap_seconds' => 'higher',
+        'password_reset_request_daily_cap'      => 'lower',
+        'password_reset_request_ip_per_hour'    => 'lower',
+        'admin_reauth_idle_minutes'             => 'lower',
+        'admin_reauth_max_minutes'              => 'lower',
+        // 🔗 Dynamic codes (real codes, shared)
+        'dynamic_code_changes_per_day'          => 'lower',
+        'dynamic_code_pictures_per_hour'        => 'lower',
+        'dynamic_scan_totals_per_hour'          => 'lower',
+        'dynamic_code_undos_per_day'            => 'lower',
+        'dynamic_code_undo_window_hours'        => 'higher',
+        'dynamic_code_undos_before_cooling_off' => 'lower',
+        'dynamic_code_undo_count_days'          => 'higher',
+        'dynamic_code_cooling_off_days'         => 'higher',
+        'dynamic_compare_per_day'               => 'lower',
+        'dynamic_compare_per_run'               => 'lower',
+        // 🤝 Trusted members (real members, shared)
+        'link_trust_failure_limit'              => 'lower',
+        'link_trust_failure_window_days'        => 'higher',
+        'link_trust_waiting_max'                => 'lower',
+        'link_trust_extra_live_per_day'         => 'lower',
+        // 🚩 Abuse reports (shared reports table)
+        'abuse_report_ip_per_hour'              => 'lower',
+        'abuse_report_emails_per_hour'          => 'lower',
+        'abuse_report_network_per_hour'         => 'lower',
+        'abuse_report_uncounted_per_hour'       => 'lower',
+        // 🖼️ Pictures (the shared server's memory and the shared upload folder)
+        'logo_max_side_px'                      => 'lower',
+        'picture_max_size_px'                   => 'lower',
+    ];
+}
+
+/**
+ * 🔒 Which of two values of a 'stricter' setting applies: 'copy' or 'live'.
+ *    Live wins whenever the two cannot be compared as numbers, and when live
+ *    has no saved value (its code default then applies on the test site
+ *    too: the test site's value cannot be compared with it here). PURE.
+ *
+ * @param string      $direction 'lower' or 'higher'
+ * @param string|null $live      Live's stored value (null = no row)
+ * @param string|null $own       The test copy's stored value
+ * @return string
+ */
+function siteCopyStricterPick(string $direction, ?string $live, ?string $own): string
+{
+    if ($live === null || $own === null || !is_numeric(trim($live)) || !is_numeric(trim($own))) {
+        return 'live';
+    }
+
+    $liveNumber = (float) trim($live);
+    $ownNumber  = (float) trim($own);
+    if ($direction === 'higher') {
+        if ($ownNumber > $liveNumber) {
+            return 'copy';
+        }
+        return 'live';
+    }
+    if ($ownNumber < $liveNumber) {
+        return 'copy';
+    }
+
+    return 'live';
 }
 
 /**
@@ -145,6 +257,10 @@ function siteCopySettingGroup(string $key): string
 {
     if (in_array($key, siteCopySettingSharedKeys(), true)) {
         return 'shared';
+    }
+
+    if (isset(siteCopySettingStricterKeys()[$key])) {
+        return 'stricter';
     }
 
     if (
@@ -452,16 +568,35 @@ function siteCopySettingResolve(string $key, ?array $liveRow, string $copy, arra
         if (is_array($liveRow) && isset($liveRow['isEditable'])) {
             $isEditable = (int) $liveRow['isEditable'];
         }
+        $ownRow = [
+            'settingValue' => $own['valueText'],
+            'settingType'  => $type,
+            'isSensitive'  => (int) $own['isEncrypted'],
+            'isEditable'   => $isEditable,
+            'updatedAt'    => $own['updatedAt'],
+        ];
+
+        // 🔒 #210 round 25 M2: a protecting limit - the stricter value applies.
+        //    'ownRow' tells the settings screen what the test site saved.
+        if ($group === 'stricter') {
+            $liveValue = null;
+            if (is_array($liveRow) && isset($liveRow['settingValue'])) {
+                $liveValue = (string) $liveRow['settingValue'];
+            }
+            $ownValue = null;
+            if ($own['valueText'] !== null) {
+                $ownValue = (string) $own['valueText'];
+            }
+            if (siteCopyStricterPick(siteCopySettingStricterKeys()[$key], $liveValue, $ownValue) === 'copy') {
+                return ['source' => 'copy', 'group' => $group, 'row' => $ownRow, 'ownRow' => $ownRow];
+            }
+            return ['source' => 'live', 'group' => $group, 'row' => $liveRow, 'ownRow' => $ownRow];
+        }
+
         return [
             'source' => 'copy',
             'group'  => $group,
-            'row'    => [
-                'settingValue' => $own['valueText'],
-                'settingType'  => $type,
-                'isSensitive'  => (int) $own['isEncrypted'],
-                'isEditable'   => $isEditable,
-                'updatedAt'    => $own['updatedAt'],
-            ],
+            'row'    => $ownRow,
         ];
     }
 
@@ -489,6 +624,39 @@ function siteCopySettingEffective(string $key, ?array $liveRow): array
     }
 
     return siteCopySettingResolve($key, $liveRow, $copy, siteCopyValuesLoad()['rows']);
+}
+
+// ==============================================================================
+// 👥 Actions on real members' codes, reports and trust (decision 0078)
+// ==============================================================================
+
+/**
+ * 👥 #210 round 25 M2: may this copy act on members' codes, abuse reports
+ *    and trust? '' = yes (live, and a copy that cannot tell which copy it is,
+ *    whose rules are being decided separately); otherwise the plain reason.
+ *
+ *    Decision 0078: on a test site these actions work only for accounts
+ *    marked as test accounts. Those marks do not exist yet, so every account
+ *    is a real member's and a test site refuses them all: suspending or
+ *    lifting a code, filing or settling an abuse report, granting or
+ *    removing trust, closing a review flag, ending a cooling-off, and the
+ *    held-code actions.
+ *
+ * @param string|null $copy null = this copy
+ * @return string
+ */
+function siteCopyMemberActionRefusal(?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+
+    if (!siteCopyIsTest($copy)) {
+        return '';
+    }
+
+    return 'This is the ' . siteCopyLabel($copy) . ' test site, which shares the live database, so every code, report and account here is real. '
+        . 'Actions on members\' codes, reports and trust work on a test site only for test accounts, which do not exist yet: do this on the live site (decision 0078). Nothing was changed.';
 }
 
 // ==============================================================================

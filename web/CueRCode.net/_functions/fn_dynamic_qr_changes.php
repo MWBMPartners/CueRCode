@@ -480,6 +480,16 @@ function dynamicQrRecordMemberChange(array $row, array $plan, bool $undo, ?array
  */
 function adminDynamicCodeEndCoolingOff(array $admin, int $redirectId, string $reason): array
 {
+    // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
+    //    code, report and account is a real member's.
+    if (!function_exists('siteCopyMemberActionRefusal')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+    }
+    $memberRefusal = siteCopyMemberActionRefusal();
+    if ($memberRefusal !== '') {
+        return ['ok' => false, 'message' => $memberRefusal];
+    }
+
     $reason = trim($reason);
     if ($reason === '' || mb_strlen($reason, 'UTF-8') > 500 || preg_match('/[\p{Cc}\p{Cf}\x{2028}\x{2029}]/u', $reason) !== 0) {
         return ['ok' => false, 'message' => 'Write a reason on one line (up to 500 characters). It is kept in the admin change log.'];
