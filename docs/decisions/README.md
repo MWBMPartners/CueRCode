@@ -70,6 +70,9 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0058](0058-trusted-links-go-live-when-the-checker-is-down.md) | 2026-11-29 | Owner: trusted links go live and are checked later when the checking service is down | Current; built in 0a89314; kept and tested in 913f678 |
 | [0059](0059-limit-changing-a-code-back-and-forth.md) | 2026-11-29 | Owner: one undo a day per code; the third in 30 days locks the code for 7 days | Current; built in c1020d8 |
 | [0060](0060-lead-choices-for-change-limits-and-code-styles.md) | 2026-11-29 | Lead (owner may overrule): details of change limits, queue and code drawing | Current (unapproved); built in c1020d8, 84690fd, b0c81ea, 9844165 |
-| [0061](0061-trusted-member-over-own-allowance-goes-live.md) | 2026-11-29 | Owner: a trusted member over their own daily checks still goes live first | Current; not yet built |
+| [0061](0061-trusted-member-over-own-allowance-goes-live.md) | 2026-11-29 | Owner: a trusted member over their own daily checks still goes live first | Current; built in e97fbcc |
 | [0062](0062-switching-off-is-allowed-during-a-cooling-off.md) | 2026-11-29 | Owner: switching a code off stays allowed during its cooling-off | Current; built in c1020d8 |
-| [0063](0063-different-query-string-is-a-different-address.md) | 2026-11-29 | Owner: addresses differing only after the "?" are different addresses for the undo limit | Current; not yet built |
+| [0063](0063-different-query-string-is-a-different-address.md) | 2026-11-29 | Owner: addresses differing only after the "?" are different addresses for the undo limit | Current; built in 611a02b |
+| [0064](0064-open-a-draft-alpha-pull-request-now.md) | 2026-11-30 | Owner: open a draft pull request into `alpha` now; the owner decides when it is merged | Current; #202 |
+| [0065](0065-keep-refusing-see-through-colours.md) | 2026-11-30 | Owner: keep refusing see-through colours, and note it in the developer notes | Current; refusal built, note not yet written |
+| [0066](0066-lead-choices-for-address-comparison-and-replacement-checks.md) | 2026-11-30 | Lead (owner may overrule): address comparison and replacement checks | Current (unapproved); built in 611a02b, 7ef5d83, 0069d98, e97fbcc |
