@@ -101,10 +101,15 @@ if (!defined('CUERCODE_LIBRARIES_DIR')) {
 }
 
 /**
- * @var string Site-specific uploads directory
+ * @var string The stored-pictures folder (decision 0080, #210): on the server
+ *             the ONE folder every copy shares, <service folder>/_uploads/;
+ *             elsewhere (a developer's checkout) the site's own _uploads/, as
+ *             before. Worked out by uploadsRootFor() (_functions/fn_uploads.php,
+ *             pure on loading), never from anything in the request.
  */
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_uploads.php';
 if (!defined('CUERCODE_UPLOADS_DIR')) {
-    define('CUERCODE_UPLOADS_DIR', CUERCODE_SITE_ROOT . '_uploads' . $ds);
+    define('CUERCODE_UPLOADS_DIR', uploadsRootFor(CUERCODE_SITE_ROOT));
 }
 
 // ==============================================================================

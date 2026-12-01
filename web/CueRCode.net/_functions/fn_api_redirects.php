@@ -1060,9 +1060,9 @@ function dynamicQrDrawPictureLocked(array $codeRow, array $customization): array
  * 🧹 Remove the stored files of pictures that have been set aside (#190
  *    Low 5: an earlier picture of a code, and a departed owner's pictures),
  *    and forget their paths. Only a picture already set aside (deletedAt) is
- *    touched, and only a file inside the site's own picture folder
- *    (_uploads/qrcodes/, the same containment rule as the logo and download
- *    paths): a path pointing anywhere else is never deleted. Best effort.
+ *    touched, and only a file inside the uploads folder's qrcodes/ (on the
+ *    server the folder every copy shares, uploadsResolve(), #210): a path
+ *    pointing anywhere else is never deleted. Best effort.
  *
  * @param array<int, int> $pictureIds tblQRCodes.qrID values
  * @return int How many files were removed
@@ -1075,13 +1075,10 @@ function dynamicQrRemovePictureFiles(array $pictureIds): int
             $ids[] = $pictureId;
         }
     }
-    if ($ids === [] || !function_exists('dbQuery') || !defined('CUERCODE_UPLOADS_DIR')) {
+    if ($ids === [] || !function_exists('dbQuery')) {
         return 0;
     }
-    $folder = realpath(CUERCODE_UPLOADS_DIR . 'qrcodes');
-    if ($folder === false) {
-        return 0;
-    }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
 
     try {
         $stmt = dbQuery(
@@ -1097,13 +1094,15 @@ function dynamicQrRemovePictureFiles(array $pictureIds): int
 
     $removed = 0;
     foreach ($rows as $row) {
-        $real = realpath((string) $row['qrFilePath']);
-        if ($real !== false && is_file($real) && str_starts_with($real, rtrim($folder, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR)) {
+        // 🖼️ #210 (decision 0080): found only inside the uploads folder's
+        //    qrcodes/ (uploadsResolve()); anything else is never touched.
+        $real = uploadsResolve((string) $row['qrFilePath'], 'qrcodes');
+        if ($real !== null) {
             if (@unlink($real)) {
                 $removed++;
             }
         }
-        if ($real === false || !is_file($real)) {
+        if ($real === null || !is_file($real)) {
             try {
                 $forget = dbQuery('UPDATE `tblQRCodes` SET `qrFilePath` = NULL WHERE `qrID` = ? AND `deletedAt` IS NOT NULL', 'i', [(int) $row['qrID']]);
                 $forget->close();

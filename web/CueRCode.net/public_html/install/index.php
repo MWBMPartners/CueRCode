@@ -195,8 +195,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$isLocked && $credsAvailable) {
     // folder must refuse here too, with the same plain messages.
     // ----------------------------------------------------------------
     $postFolderChecks = [];
-    foreach (['_uploads' => 'user-uploaded logos and files', '_backups' => 'database and file backups'] as $postFolderName => $postFolderPurpose) {
-        $postFolderChecks[] = installCheckWritableFolder($siteRoot . $postFolderName, $postFolderName, $postFolderPurpose);
+    // 🖼️ #210 (decision 0080): the stored-pictures folder is the service
+    //    folder's shared one on the server (installStorageFolders()).
+    foreach (installStorageFolders($siteRoot) as $postFolderName => $postFolder) {
+        $postFolderChecks[] = installCheckWritableFolder($postFolder['path'], $postFolderName, $postFolder['purpose']);
     }
     // 🔒 Review finding 9: refuse to start unless the lock can be written
     //    afterwards (in _auth_keys/ or, failing that, install/).
@@ -893,12 +895,10 @@ foreach (installRecommendedExtensionChecks(get_loaded_extensions()) as $extCheck
 }
 
 // Storage folders PHP must be able to write to (#113 B7)
-$storageFolders = [
-    '_uploads' => 'user-uploaded logos and files',
-    '_backups' => 'database and file backups',
-];
-foreach ($storageFolders as $folderName => $folderPurpose) {
-    $folderCheck = installCheckWritableFolder($siteRoot . $folderName, $folderName, $folderPurpose);
+// 🖼️ #210 (decision 0080): on the server the stored-pictures folder is the
+//    one in the service folder that every copy shares.
+foreach (installStorageFolders($siteRoot) as $folderName => $storageFolder) {
+    $folderCheck = installCheckWritableFolder($storageFolder['path'], $folderName, $storageFolder['purpose']);
     if ($folderCheck['ok']) {
         $folderCurrentStatus = 'Exists and writable';
     } else {

@@ -848,6 +848,8 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
  * @param string $format    The file extension (png, jpg, gif, webp, svg, pdf)
  *
  * @return string|null The absolute file path on success, or null on failure
+ *                     (kept in the database RELATIVE to the uploads folder,
+ *                     updateQRCodeFilePath(), #210)
  *
  * @see https://www.php.net/manual/en/function.file-put-contents.php
  * @see https://www.php.net/manual/en/function.is-dir.php
@@ -859,18 +861,10 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
  */
 function saveQRToFile(string $imageData, string $uuid, string $format): ?string
 {
-    // 📌 Determine the uploads directory path
-    // @see bootstrap.php - CUERCODE_UPLOADS_DIR constant
-    $uploadsDir = '';
-
-    if (defined('CUERCODE_UPLOADS_DIR')) {
-        $uploadsDir = CUERCODE_UPLOADS_DIR . 'qrcodes' . DIRECTORY_SEPARATOR;
-    } else {
-        // 📌 Fallback: determine path relative to this file
-        $uploadsDir = dirname(__DIR__) . DIRECTORY_SEPARATOR
-            . '_uploads' . DIRECTORY_SEPARATOR
-            . 'qrcodes' . DIRECTORY_SEPARATOR;
-    }
+    // 📌 The stored-pictures folder (decision 0080, #210): on the server the
+    //    ONE folder every copy shares (fn_uploads.php, uploadsFolder()).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+    $uploadsDir = uploadsFolder('qrcodes');
 
     // 📌 Ensure the directory exists
     // @see https://www.php.net/manual/en/function.is-dir.php
@@ -1331,7 +1325,7 @@ function saveQRCodeRecord(
  * the file path in the database for later retrieval and download.
  *
  * @param int    $qrCodeId The tblQRCodes record ID
- * @param string $filePath The absolute file path
+ * @param string $filePath The absolute file path (stored relative to the uploads folder)
  *
  * @return void
  *
@@ -1343,11 +1337,23 @@ function updateQRCodeFilePath(int $qrCodeId, string $filePath): void
         return;
     }
 
+    // 🖼️ #210 (decision 0080): kept relative to the uploads folder
+    //    ("qrcodes/<uuid>.png"), so the same row works on every copy of the
+    //    site. A path outside that folder is never stored.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+    $storedPath = uploadsRelativeFromAbsolute($filePath);
+    if ($storedPath === null) {
+        if (function_exists('logError')) {
+            logError('warning', 'QR code file path not stored: outside the uploads folder', 'ID: ' . $qrCodeId);
+        }
+        return;
+    }
+
     try {
         $stmt = dbQuery(
             "UPDATE `tblQRCodes` SET `qrFilePath` = ? WHERE `qrID` = ?",
             'si',
-            [$filePath, $qrCodeId]
+            [$storedPath, $qrCodeId]
         );
         $stmt->close();
     } catch (\Throwable $e) {

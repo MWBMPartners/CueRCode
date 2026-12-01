@@ -131,20 +131,16 @@ if (dynamicQrPictureNeedsGate($row)) {
     }
 }
 
-$filePath = (string) $row['qrFilePath'];
-
-if ($filePath === '' || !is_file($filePath)) {
-    qrPreviewNotFound();
+// 🛡️ #210 (decision 0080): the stored path is found ONLY inside the uploads
+// folder's qrcodes/ (uploadsResolve(), fn_uploads.php): it is checked as
+// text first, so nothing elsewhere is ever looked at, and the answer is a
+// plain file inside that folder with symlinks resolved.
+$filePathReal = null;
+if (function_exists('uploadsResolve')) {
+    $filePathReal = uploadsResolve((string) $row['qrFilePath'], 'qrcodes');
 }
 
-// 🛡️ Containment check (defence in depth): the stored path must resolve
-// within the qrcodes uploads base directory.
-$qrcodesBaseReal = defined('CUERCODE_UPLOADS_DIR') ? realpath(CUERCODE_UPLOADS_DIR . 'qrcodes') : false;
-$filePathReal    = realpath($filePath);
-
-if ($qrcodesBaseReal === false || $filePathReal === false
-    || !str_starts_with($filePathReal, $qrcodesBaseReal . DIRECTORY_SEPARATOR)
-) {
+if ($filePathReal === null) {
     qrPreviewNotFound();
 }
 

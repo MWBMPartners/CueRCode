@@ -481,7 +481,8 @@ assertContains('handleGenerate($requestBody, $auth);', $dqRouter, 'the router pa
 
 $dqDownload = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_download.php');
 $dqGatePos  = strpos($dqDownload, 'dynamicQrImageGate(');
-$dqFilePos  = strpos($dqDownload, 'realpath($filePath)');
+// 🖼️ #210 (decision 0080): the file is found by the one resolver, uploadsResolve().
+$dqFilePos  = strpos($dqDownload, 'uploadsResolve(');
 assertTrue($dqGatePos !== false && $dqFilePos !== false && $dqGatePos < $dqFilePos, 'download: a dynamic code\'s picture passes the gate before any file is opened');
 
 $dqSave = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_qrcodes.php');

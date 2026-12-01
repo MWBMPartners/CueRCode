@@ -277,6 +277,30 @@ function installCheckWritableFolder(string $path, string $name, string $purpose)
 }
 
 /**
+ * 📁 The storage folders the installer checks, by the name shown to people:
+ *    the stored-pictures folder (on the server the ONE folder every copy
+ *    shares, <service folder>/_uploads, decision 0080; in a checkout the
+ *    site's own, uploadsRootFor()) and the site's own _backups.
+ *
+ * @param string $siteRoot The site folder, ending with a separator
+ * @return array<string, array{path: string, purpose: string}>
+ */
+function installStorageFolders(string $siteRoot): array
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+
+    $uploadsName = '_uploads';
+    if (uploadsServiceFolderFor($siteRoot) !== null) {
+        $uploadsName = '_uploads (in the service folder, shared by every copy)';
+    }
+
+    return [
+        $uploadsName => ['path' => uploadsRootFor($siteRoot), 'purpose' => 'stored QR code pictures, avatars and logos'],
+        '_backups'   => ['path' => $siteRoot . '_backups', 'purpose' => 'database and file backups'],
+    ];
+}
+
+/**
  * 🚦 Everything that must be in place BEFORE the installer touches anything,
  *    as a list of plain-English problems (empty = good to go). PURE.
  *

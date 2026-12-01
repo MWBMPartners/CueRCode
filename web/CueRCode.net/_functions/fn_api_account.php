@@ -277,11 +277,9 @@ function maskTokenForDisplay(string $token, int $visibleSuffix = 8): string
  */
 function deleteUserAvatarFiles(int $userID): void
 {
-    if (!defined('CUERCODE_UPLOADS_DIR')) {
-        return;
-    }
-
-    $avatarsDir = CUERCODE_UPLOADS_DIR . 'avatars' . DIRECTORY_SEPARATOR;
+    // 🖼️ #210 (decision 0080): the shared uploads folder's avatars/.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+    $avatarsDir = uploadsFolder('avatars');
 
     if (!is_dir($avatarsDir)) {
         return;
@@ -322,15 +320,14 @@ function deleteUserAvatarFiles(int $userID): void
  */
 function storeUserAvatarFile(int $userID, string $sourceFilePath, string $extension): ?string
 {
-    if (!defined('CUERCODE_UPLOADS_DIR')) {
-        return null;
-    }
-
     if (!is_file($sourceFilePath)) {
         return null;
     }
 
-    $avatarsDir = CUERCODE_UPLOADS_DIR . 'avatars' . DIRECTORY_SEPARATOR;
+    // 🖼️ #210 (decision 0080): the shared uploads folder's avatars/; the
+    //    stored path ('avatars/42.png') is relative to the uploads folder.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+    $avatarsDir = uploadsFolder('avatars');
 
     if (!is_dir($avatarsDir)) {
         $created = @mkdir($avatarsDir, 0755, true);

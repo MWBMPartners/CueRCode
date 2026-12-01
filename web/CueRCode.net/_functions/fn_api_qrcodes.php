@@ -1632,16 +1632,25 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         }
 
         // 🧹 Best-effort cleanup of a stale file at the OLD path when the
-        // output format (and therefore file extension) changed.
-        $oldPath = $row['qrFilePath'];
-        if (is_string($oldPath) && $oldPath !== '' && $oldPath !== $savedPath && is_file($oldPath)) {
-            @unlink($oldPath);
+        // output format (and therefore file extension) changed. #210: the
+        // old path is found only inside the uploads folder (uploadsResolve()),
+        // so a stored value can never point the removal anywhere else.
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+        $oldStored = null;
+        if (is_string($row['qrFilePath'])) {
+            $oldStored = $row['qrFilePath'];
+        }
+        $oldReal = uploadsResolve($oldStored, 'qrcodes');
+        $newReal = realpath($savedPath);
+        if ($oldReal !== null && $oldReal !== $newReal) {
+            @unlink($oldReal);
         }
 
         // 🖼️ #195 M1: kept without an uploaded logo's picture.
         $newQrOptionsJson = json_encode(qrOptionsForStorage($customization), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $newFormat        = $renderResult['fileExtension'];
-        $newFilePath      = $savedPath;
+        // 🖼️ #210 (decision 0080): kept relative to the uploads folder.
+        $newFilePath      = uploadsRelativeFromAbsolute($savedPath);
         $newFileSize      = strlen($renderResult['output']);
     }
 

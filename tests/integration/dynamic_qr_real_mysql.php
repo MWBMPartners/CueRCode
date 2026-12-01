@@ -542,6 +542,23 @@ function dqCheck(bool $dqPassed, string $dqWhat): void
 }
 
 /**
+ * 🖼️ #210 (decision 0080): the full path of a stored picture. From #210 on a
+ *    path is kept relative to the uploads folder ("qrcodes/<uuid>.png"); an
+ *    empty value stays empty. The file need not exist (the checks below also
+ *    prove a file has gone).
+ *
+ * @param string $dqStored The qrFilePath value
+ * @return string
+ */
+function dqPicturePath(string $dqStored): string
+{
+    if ($dqStored === '' || str_starts_with($dqStored, '/')) {
+        return $dqStored;
+    }
+    return CUERCODE_UPLOADS_DIR . str_replace('/', DIRECTORY_SEPARATOR, $dqStored);
+}
+
+/**
  * 🗄️ Rows from a query.
  *
  * @param string $dqSql
@@ -1277,7 +1294,7 @@ $dqDid = dynamicQrMemberAction($dqOla, ['action' => 'create', 'destination_url' 
 $dqOlaCode = fetchRedirectRowByUuid((string) $dqDid['uuid']);
 dqCheck($dqDid['success'] === true && is_array($dqOlaCode) && $dqOlaCode['syncState'] === 'active' && (int) $dqOlaCode['ownerUserID'] === $dqOla && dqFakeSeen() === ['POST urls'], 'O3: made through the page: active, Ola\'s, Go2My.Link asked once');
 $dqOlaPic = dqRows('SELECT `qrUUID`, `qrFilePath`, `qrOutputFormat`, `deletedAt` FROM `tblQRCodes` WHERE `qrID` = ?', 'i', [(int) $dqOlaCode['qrID']]);
-dqCheck(count($dqOlaPic) === 1 && $dqOlaPic[0]['qrOutputFormat'] === 'png' && is_file((string) $dqOlaPic[0]['qrFilePath']) && $dqOlaPic[0]['deletedAt'] === null, 'O3: its PNG picture was drawn and linked to the code');
+dqCheck(count($dqOlaPic) === 1 && $dqOlaPic[0]['qrOutputFormat'] === 'png' && is_file(dqPicturePath((string) $dqOlaPic[0]['qrFilePath'])) && !str_starts_with((string) $dqOlaPic[0]['qrFilePath'], '/') && $dqOlaPic[0]['deletedAt'] === null, 'O3: its PNG picture was drawn and linked to the code (its path kept relative to the uploads folder, #210)');
 $dqOlaPicUuid = (string) $dqOlaPic[0]['qrUUID'];
 $dqDid = dynamicQrMemberAction($dqOla, ['action' => 'create', 'destination_url' => '', 'picture_format' => 'png'], dqOptions());
 dqCheck($dqDid['success'] === false && $dqDid['errorCode'] === 'MISSING_FIELD' && dynamicQrCountHeldCodes($dqOla) === 1, 'O3: no address typed: refused, nothing made');
@@ -1825,7 +1842,7 @@ dqCheck(dqRows('SELECT `status` FROM `tblUsers` WHERE `userID` = ?', 'i', [$dqEl
 function dqPictureOf(int $dqId): array
 {
     $dqRow = dqRows('SELECT `q`.`qrID`, `q`.`qrFilePath` FROM `tblQRRedirects` AS `r` INNER JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `r`.`qrID` WHERE `r`.`redirectID` = ?', 'i', [$dqId])[0];
-    return [(int) $dqRow['qrID'], (string) $dqRow['qrFilePath']];
+    return [(int) $dqRow['qrID'], dqPicturePath((string) $dqRow['qrFilePath'])];
 }
 $dqFlo  = dqUser('flo');
 $dqF1   = dqMakeCode($dqFlo, 'https://fay.example.net/');
@@ -1878,7 +1895,7 @@ function dqStyleOf(int $dqId): ?array
 function dqPictureFacts(int $dqId): array
 {
     $dqRow = dqRows('SELECT `q`.`qrOptions`, `q`.`qrFilePath`, `q`.`qrOutputFormat`, `q`.`qrPayload` FROM `tblQRRedirects` AS `r` INNER JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `r`.`qrID` WHERE `r`.`redirectID` = ?', 'i', [$dqId])[0];
-    return ['options' => (array) json_decode((string) $dqRow['qrOptions'], true), 'file' => (string) $dqRow['qrFilePath'], 'format' => (string) $dqRow['qrOutputFormat'], 'payload' => (string) $dqRow['qrPayload']];
+    return ['options' => (array) json_decode((string) $dqRow['qrOptions'], true), 'file' => dqPicturePath((string) $dqRow['qrFilePath']), 'format' => (string) $dqRow['qrOutputFormat'], 'payload' => (string) $dqRow['qrPayload']];
 }
 
 /**
@@ -2229,6 +2246,18 @@ if ($dqStandPort > 0) {
     $dqResp = $dqHttp('PATCH', '/api/v1/qrcodes/' . $dqCodeUuid . '/destination', $dqGusKey, ['active' => true]);
     $dqResp2 = $dqHttp('GET', '/api/v1/download/' . $dqPicUuid, $dqGusKey);
     dqCheck($dqResp['status'] === 200 && $dqResp2['status'] === 200, 'switched back on: the owner can download it again');
+    // 🖼️ #210 (decision 0080): a row written before paths were kept relative
+    //    (a full path) still downloads the same file; a stored path pointing
+    //    outside the uploads folder is never opened (404), and putting the
+    //    relative path back works again.
+    $dqStoredPic = (string) dqRows('SELECT `qrFilePath` FROM `tblQRCodes` WHERE `qrUUID` = ?', 's', [$dqPicUuid])[0]['qrFilePath'];
+    dqExec('UPDATE `tblQRCodes` SET `qrFilePath` = ? WHERE `qrUUID` = ?', 'ss', [dqPicturePath($dqStoredPic), $dqPicUuid]);
+    $dqResp = $dqHttp('GET', '/api/v1/download/' . $dqPicUuid, $dqGusKey);
+    dqExec('UPDATE `tblQRCodes` SET `qrFilePath` = ? WHERE `qrUUID` = ?', 'ss', [$dqSiteRoot . '_auth_keys' . DIRECTORY_SEPARATOR . 'auth_creds.example.php.dist', $dqPicUuid]);
+    $dqResp2 = $dqHttp('GET', '/api/v1/download/' . $dqPicUuid, $dqGusKey);
+    dqExec('UPDATE `tblQRCodes` SET `qrFilePath` = ? WHERE `qrUUID` = ?', 'ss', [$dqStoredPic, $dqPicUuid]);
+    $dqResp3 = $dqHttp('GET', '/api/v1/download/' . $dqPicUuid, $dqGusKey);
+    dqCheck(str_starts_with($dqStoredPic, 'qrcodes/') && $dqResp['status'] === 200 && str_starts_with($dqResp['raw'], "\x89PNG") && $dqResp2['status'] === 404 && !str_contains($dqResp2['raw'], 'REPLACE_ME') && $dqResp3['status'] === 200, '#210: stored relative; an older full path still downloads; a path outside the uploads folder is never opened (404)');
     // 🖼️ Round-seven review, Info 5 (#182): a picture whose stored type does
     //    not say dynamic_url (here: pointed at the plain "url" type) is still
     //    a dynamic code's picture while a code is linked to it.
