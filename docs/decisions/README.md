@@ -105,3 +105,6 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0093](0093-setup-wizard-before-the-first-alpha-upload.md) | 2026-12-01 | Owner: the set-up wizard is built before the first upload to `alpha` | Current; not yet built |
 | [0094](0094-keep-the-first-admin-command-as-a-fallback.md) | 2026-12-01 | Owner: keep the first-administrator command as a fallback | Current; built in bdab506 |
 | [0095](0095-the-setup-wizard-also-guides-upgrades.md) | 2026-12-01 | Owner: the set-up wizard is also an upgrade wizard after an update | Current; not yet built |
+| [0096](0096-update-checker-and-installer-before-alpha.md) | 2026-12-01 | Owner: an update checker and an in-site installer, both before the first alpha upload | Current; not yet built |
+| [0097](0097-each-site-is-updated-one-way.md) | 2026-12-01 | Owner: each site is updated one way, by the GitHub upload or from inside the site | Current; not yet built |
+| [0098](0098-updates-must-be-signed-with-the-owners-key.md) | 2026-12-01 | Owner: in-site updates install only if signed with the owner's key | Current; not yet built |
