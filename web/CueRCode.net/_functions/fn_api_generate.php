@@ -60,6 +60,11 @@ if (basename($scriptFilename) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 🔀 #151: cuercodeClampInt() (PHP 8.6 clamp() where it exists, max(min()) otherwise).
+//    Loaded here as well as by bootstrap.php so this file works when loaded on its
+//    own (the tests and the cron runner do that). require_once does nothing twice.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
+
 // ==============================================================================
 // 📏 API request field-length limits (🔐 F-007)
 // ==============================================================================
@@ -125,6 +130,8 @@ if (!defined('CUERCODE_API_MAX_SYMBOLOGY_LEN')) {
  *                     human-readable error message describing the first
  *                     field that exceeded its limit.
  *
+ * 🔤 #206 L2: plain text, escaped by whoever shows it (see validateCustomization()).
+ *
  * @see https://www.php.net/manual/en/function.mb-strlen.php
  */
 function validateRequestFieldLengths(array $requestData): ?string
@@ -147,7 +154,7 @@ function validateRequestFieldLengths(array $requestData): ?string
                         && mb_strlen($nestedValue) > CUERCODE_API_MAX_INPUT_FIELD_LEN
                     ) {
                         return 'Input field "'
-                            . htmlspecialchars((string) $inputKey . '.' . (string) $nestedKey, ENT_QUOTES, 'UTF-8')
+                            . (string) $inputKey . '.' . (string) $nestedKey
                             . '" is too long. Maximum '
                             . CUERCODE_API_MAX_INPUT_FIELD_LEN . ' characters.';
                     }
@@ -159,7 +166,7 @@ function validateRequestFieldLengths(array $requestData): ?string
                 && mb_strlen($inputValue) > CUERCODE_API_MAX_INPUT_FIELD_LEN
             ) {
                 return 'Input field "'
-                    . htmlspecialchars((string) $inputKey, ENT_QUOTES, 'UTF-8')
+                    . (string) $inputKey
                     . '" is too long. Maximum '
                     . CUERCODE_API_MAX_INPUT_FIELD_LEN . ' characters.';
             }
@@ -233,7 +240,12 @@ function validateRequestFieldLengths(array $requestData): ?string
  *    frame overlay guide; 'avery_5160'/'avery_l7160' render an Avery label
  *    sheet with this code filling one label. @see fn_qr_accessible_pdf.php
  *
+ * 🔗 type="dynamic_url" (WP4c, #166) makes a DYNAMIC code instead: input
+ *    {"destination_url": "https://..."}; see handleGenerateDynamic(). It
+ *    needs a signed-in account (session or API key) with a confirmed email.
+ *
  * @param array $requestData The parsed JSON request body
+ * @param array $auth        The router's sign-in details (fn_api_auth.php); only the dynamic_url type reads them
  *
  * @return void (sends JSON/XML response and exits)
  *
@@ -243,9 +255,9 @@ function validateRequestFieldLengths(array $requestData): ?string
  * @example
  *   // Called from the API router:
  *   $body = json_decode(file_get_contents('php://input'), true);
- *   handleGenerate($body);
+ *   handleGenerate($body, $auth);
  */
-function handleGenerate(array $requestData): void
+function handleGenerate(array $requestData, array $auth = []): void
 {
     // ==================================================================
     // 🔐 F-007: enforce per-field length limits before any processing
@@ -308,81 +320,26 @@ function handleGenerate(array $requestData): void
         $rawCustomization = [];
     }
 
-    $customization = buildCustomizationFromRequest($rawCustomization);
-
     // ==================================================================
-    // 📌 Step 3: Load QR generation functions if not already loaded
-    // The QR generation files are not loaded by bootstrap.php by default
-    // since they are only needed for QR code operations. Moved ahead of
-    // validation (was Step 4) because the accessible-preset enforcement
-    // immediately below lives in fn_qr_options.php and must run before the
-    // customisation is validated/generated.
-    // @see fn_qr_payloads.php, fn_qr_options.php, fn_qr_generate.php
+    // 📌 Steps 2-4 (#197 L2): build, apply the accessible preset, screen an
+    //    SVG logo and validate - qrPrepareCustomization(), the SAME steps the
+    //    website's no-JavaScript form uses.
     // ==================================================================
-    loadQRGenerationFunctions();
-
-    // ==================================================================
-    // ♿ Step 3a: Apply the "Accessible QR" preset (E5 / #48)
-    // A complete no-op unless customization['preset'] === 'accessible'. When
-    // active it forces ecc=H + quiet_zone=true + auto version, and evaluates
-    // the chosen fg/bg contrast against WCAG thresholds. A sub-3:1 ratio is
-    // rejected here with a 422 (distinct from the 400s validateCustomization()
-    // returns for malformed values); a 3:1-4.5:1 ratio is allowed through but
-    // recorded as a warning surfaced in the success response metadata below.
-    // @see fn_qr_options.php - applyAccessiblePreset()
-    // ==================================================================
-    if (function_exists('applyAccessiblePreset')) {
-        $customization = applyAccessiblePreset($customization);
+    $prepared = qrPrepareCustomization($rawCustomization);
+    if ($prepared['error'] !== null) {
+        errorResponse($prepared['error'], $prepared['status'], (string) $prepared['errorCode']);
+        return; // @codeCoverageIgnore - errorResponse exits
     }
-
-    $accessibleMeta = null;
-    if (isset($customization['_accessible_meta']) && is_array($customization['_accessible_meta'])) {
-        $accessibleMeta = $customization['_accessible_meta'];
-        // 🧹 Never let the internal bookkeeping key reach buildQROptions()/
-        //    generateQRCode() - it is meaningless to the QR engine.
-        unset($customization['_accessible_meta']);
-
-        if (isset($accessibleMeta['contrast_level']) && $accessibleMeta['contrast_level'] === 'fail') {
-            errorResponse(
-                'Accessible preset rejected: the foreground/background contrast ratio ('
-                    . $accessibleMeta['contrast_ratio']
-                    . ':1) is below the WCAG minimum of 3:1 required for the accessible preset. '
-                    . 'Choose a higher-contrast foreground/background colour pair.',
-                422,
-                'ACCESSIBLE_CONTRAST_TOO_LOW'
-            );
-            return; // @codeCoverageIgnore - errorResponse exits
-        }
-    }
+    $customization  = $prepared['customization'];
+    $accessibleMeta = $prepared['accessibleMeta'];
 
     // ==================================================================
-    // 🛡️ Step 3b: Reject an unsafe base64 SVG logo (F-024, #52)
-    // Checked BEFORE validateCustomization() so a malicious SVG logo gets a
-    // distinct, actionable 422 rather than falling through to a generic 400
-    // INVALID_CUSTOMIZATION or — worse — silently generating a logo-less QR
-    // code (saveBase64LogoToTemp() rejecting the logo further downstream is
-    // a silent no-logo fallback, not a visible error). The ACTUAL security
-    // enforcement (never writing unscreened SVG bytes to disk) lives in
-    // saveBase64LogoToTemp() itself (fn_qr_logo.php) — this is the
-    // API-contract layer on top of that, for a clear caller-facing error.
-    // @see fn_qr_logo.php - rejectUnsafeBase64SvgLogo(), screenBase64LogoDataUri()
+    // 🔗 Step 4b (WP4c, #166): a dynamic code has its own flow. Checked
+    //    AFTER the customisation, so a bad colour or logo never takes up
+    //    one of the person's dynamic-code places.
     // ==================================================================
-    if (function_exists('rejectUnsafeBase64SvgLogo')) {
-        $logoSvgRejection = rejectUnsafeBase64SvgLogo($customization);
-
-        if ($logoSvgRejection !== null) {
-            errorResponse($logoSvgRejection, 422, 'LOGO_SVG_REJECTED');
-            return; // @codeCoverageIgnore - errorResponse exits
-        }
-    }
-
-    // ==================================================================
-    // 📌 Step 4: Validate customization values
-    // ==================================================================
-    $validationError = validateCustomization($customization);
-
-    if ($validationError !== null) {
-        errorResponse($validationError, 400, 'INVALID_CUSTOMIZATION');
+    if (strtolower($typeName) === 'dynamic_url') {
+        handleGenerateDynamic($inputData, $customization, $auth, $accessibleMeta);
         return;
     }
 
@@ -434,6 +391,10 @@ function handleGenerate(array $requestData): void
         'mime_type'    => $result['mimeType'],
         'format'       => $format,
     ];
+    // 🗣️ #195 M3: what the picture could not hold, in plain words.
+    if (isset($result['notes']) && is_array($result['notes']) && $result['notes'] !== []) {
+        $responseData['notes'] = $result['notes'];
+    }
 
     // ♿ Accessible-preset metadata (E5 / #48): only present when the request
     //    used preset=accessible. Surfaces the computed WCAG contrast ratio,
@@ -473,6 +434,163 @@ function handleGenerate(array $requestData): void
     }
 
     successResponse($responseData, 'QR code generated successfully.');
+}
+
+// ==============================================================================
+// 🔗 handleGenerateDynamic() - POST /api/v1/generate with type "dynamic_url"
+// ==============================================================================
+
+/**
+ * 🔗 Make a dynamic code and draw its picture (WP4c, #166).
+ *
+ *   1. The caller must be signed in (session or API key); the account is
+ *      resolved from the sign-in, never from the request (401 otherwise).
+ *   1b. An API key must also have the separate "dynamic" scope (decision
+ *      0047; 403 INSUFFICIENT_SCOPE). A website session is not limited.
+ *   2. input.destination_url is required (400 MISSING_FIELD).
+ *   3. createDynamicRedirectForOwner() (fn_api_redirects.php) does the
+ *      checks, the per-person lock and the Go2My.Link call; any refusal is
+ *      answered as it says (Retry-After when it gives one).
+ *   4. Only a code that came back "active" is drawn: permission to draw this
+ *      one code is granted for the drawing and taken back straight after
+ *      (dynamicQrPayloadPermit()); the picture is linked to the code so the
+ *      download gate can find it.
+ *   5. The answer is the usual generate answer plus "dynamic" (the code's
+ *      id for qrcodes/{uuid}/destination, its short address and its state).
+ *   🎨 Decision 0054 (#167): the customisation is checked as a dynamic code's
+ *      STYLE (dynamicQrStyleCheck(): the style fields only; the logo only the
+ *      site's own, an emoji or an upload; enough contrast) BEFORE the code is
+ *      made, is kept with the code, and the first picture is drawn from the
+ *      checked style - so a later picture (after a waiting link-safety check,
+ *      or "Make a new picture") looks the same.
+ *
+ * @param array      $inputData      The request's "input"
+ * @param array      $customization  Already checked by handleGenerate()
+ * @param array      $auth           The router's sign-in details
+ * @param array|null $accessibleMeta The accessible preset's details, when used
+ *
+ * @return void (sends the response and exits)
+ */
+function handleGenerateDynamic(array $inputData, array $customization, array $auth, ?array $accessibleMeta): void
+{
+    $ownerUserId = null;
+    if (function_exists('resolveUserIdFromAuth')) {
+        $ownerUserId = resolveUserIdFromAuth($auth);
+    }
+    if ($ownerUserId === null) {
+        errorResponse('Dynamic codes need a signed-in account. Sign in, or use an API key that belongs to your account.', 401, 'AUTH_REQUIRED');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    // 🔗 Decision 0047: an API key needs the separate "dynamic" scope as
+    //    well as "generate" (which opened this route). A website session is
+    //    not scope-limited. Checked before anything is read or reserved.
+    $dynamicAllowed = false;
+    if (function_exists('apiKeyAllowsDynamicCodes')) {
+        $dynamicAllowed = apiKeyAllowsDynamicCodes($auth);
+    }
+    if (!$dynamicAllowed) {
+        errorResponse(
+            'This API key does not have the required scope: "dynamic". Making, changing or switching off dynamic codes is a separate permission: create a key with it in your account dashboard.',
+            403,
+            'INSUFFICIENT_SCOPE',
+            ['required_scope' => 'dynamic']
+        );
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    if (!isset($inputData['destination_url']) || !is_string($inputData['destination_url']) || trim($inputData['destination_url']) === '') {
+        errorResponse('Missing required field: input.destination_url. Give the web address the dynamic code should send people to.', 400, 'MISSING_FIELD');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    if (!function_exists('createDynamicRedirectForOwner') || !function_exists('generateQRCode')) {
+        errorResponse('The dynamic-code service is temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    // 🚦 #195 I3: dynamic codes switched off is said first; a style problem
+    //    means nothing while no dynamic code can be made at all.
+    if (function_exists('dynamicQrMasterSwitchOn') && !dynamicQrMasterSwitchOn()) {
+        errorResponse('Dynamic codes are not available yet.', 503, 'DYNAMIC_QR_UNAVAILABLE');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    // 🎨 Decision 0054: the style, checked before any place is taken.
+    if (!function_exists('dynamicQrStyleCheck')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_style.php';
+    }
+    $pictureFormat = 'png';
+    if (isset($customization['format']) && is_string($customization['format'])) {
+        $pictureFormat = strtolower(trim($customization['format']));
+    }
+    $styleCheck = dynamicQrStyleCheck($customization, $pictureFormat);
+    if ($styleCheck['ok'] !== true) {
+        errorResponse($styleCheck['message'] . ' No dynamic code was made.', $styleCheck['httpCode'], $styleCheck['errorCode']);
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    // 🔒 The checks, the lock and Go2My.Link (the lock is let go inside).
+    $outcome = createDynamicRedirectForOwner($ownerUserId, $inputData['destination_url'], ['style' => $styleCheck['style']]);
+    if ($outcome['ok'] !== true) {
+        dynamicQrSendErrorResponse($outcome);
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    $codeRow = $outcome['row'];
+
+    // ⏳ #185: the code waits for its link-safety check (202): no picture is
+    //    drawn until it passes and is made on Go2My.Link.
+    if ((int) $outcome['httpCode'] === 202) {
+        successResponse(['dynamic' => dynamicQrPublicViewWithQueue($codeRow)], (string) $outcome['message'], 202);
+        return; // @codeCoverageIgnore - successResponse exits
+    }
+
+    // 🎫 Draw THIS code only (dynamicQrDrawPicture(): the permission is
+    //    granted for the drawing and taken back at once, and the picture is
+    //    linked to the code so the download gate can find it).
+    $result = dynamicQrDrawPicture($codeRow, $styleCheck['customization']);
+
+    if (!$result['success']) {
+        // ✅ The code exists and works; only its picture failed. Its id and
+        //    short address are given so nothing is lost.
+        errorResponse(
+            'The dynamic code was made, but its picture could not be drawn. Please try again, or use its short address.',
+            500,
+            'GENERATION_FAILED',
+            ['dynamic' => dynamicQrPublicView($codeRow)]
+        );
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    if (isset($customization['format'])) {
+        $format = strtolower(trim($customization['format']));
+    } else {
+        $format = 'png';
+    }
+
+    $responseData = [
+        'uuid'         => $result['uuid'],
+        'image'        => $result['data'],
+        'download_url' => '/api/v1/download/' . $result['uuid'],
+        'mime_type'    => $result['mimeType'],
+        'format'       => $format,
+        'dynamic'      => dynamicQrPublicView($codeRow),
+    ];
+    // 🗣️ #195 M3: what the picture could not hold, in plain words.
+    if (isset($result['notes']) && is_array($result['notes']) && $result['notes'] !== []) {
+        $responseData['notes'] = $result['notes'];
+    }
+
+    if ($accessibleMeta !== null) {
+        $responseData['metadata'] = [
+            'accessible'                => true,
+            'contrast_ratio'            => $accessibleMeta['contrast_ratio'],
+            'recommended_print_size_mm' => $accessibleMeta['recommended_print_size_mm'],
+        ];
+    }
+
+    successResponse($responseData, 'Dynamic QR code created successfully.');
 }
 
 // ==============================================================================
@@ -615,13 +733,13 @@ function handlePreview(array $requestData): void
     // @see fn_qr_logo.php - rejectUnsafeBase64SvgLogo(), screenBase64LogoDataUri()
     // @see handleGenerate() - identical logic, documented in full there
     // ==================================================================
-    if (function_exists('rejectUnsafeBase64SvgLogo')) {
-        $logoSvgRejection = rejectUnsafeBase64SvgLogo($customization);
-
-        if ($logoSvgRejection !== null) {
-            errorResponse($logoSvgRejection, 422, 'LOGO_SVG_REJECTED');
-            return; // @codeCoverageIgnore - errorResponse exits
-        }
+    // 🛂 #208 M2: the same logo checks as /generate (qrUploadedLogoRefusal()),
+    //    so the preview and the code agree: LOGO_SVG_REJECTED, LOGO_TOO_LARGE
+    //    (decision 0068) or LOGO_NOT_USABLE.
+    $logoRefusal = qrUploadedLogoRefusal($customization);
+    if ($logoRefusal !== null) {
+        errorResponse($logoRefusal['message'], 422, $logoRefusal['errorCode']);
+        return; // @codeCoverageIgnore - errorResponse exits
     }
 
     // ==================================================================
@@ -673,6 +791,11 @@ function handlePreview(array $requestData): void
         'image'     => $result['data'],
         'mime_type' => $result['mimeType'],
     ];
+    // 🗣️ #212 L4: what the preview could not hold (for example an SVG logo
+    //    this server cannot draw into a picture), in plain words.
+    if (isset($result['notes']) && is_array($result['notes']) && $result['notes'] !== []) {
+        $responseData['notes'] = $result['notes'];
+    }
 
     // ♿ Accessible-preset metadata (E5 / #48) - identical shape to
     // handleGenerate() so the live preview and the final download agree.
@@ -1038,14 +1161,14 @@ function buildBarcodeOptionsFromRequest(array $raw): array
     } else {
         $scale = 2;
     }
-    $options['scale'] = max(1, min(10, $scale));
+    $options['scale'] = cuercodeClampInt($scale, 1, 10);
 
     // 📌 Height: 1D bar height in px (10-300) OR 2D row multiplier (1-10) -
     // renderBarcodeToOutput() applies the category-specific interpretation
     // and default; absent here means "use that function's own default".
     if (isset($raw['height']) && $raw['height'] !== '' && $raw['height'] !== null) {
         $height = (int) $raw['height'];
-        $options['height'] = max(1, min(300, $height));
+        $options['height'] = cuercodeClampInt($height, 1, 300);
     }
 
     // 📌 Render the human-readable payload text below the symbol (bool,
@@ -1068,6 +1191,219 @@ function buildBarcodeOptionsFromRequest(array $raw): array
 // ==============================================================================
 // 🔧 buildCustomizationFromRequest() - Build customization array from request
 // ==============================================================================
+
+/**
+ * 📝 The generator page's no-JavaScript form, turned into the API's raw
+ *    customisation (#198, #197 L2). PURE.
+ *
+ * The form's field names are older than the API's, so they are mapped here
+ * and then go through qrPrepareCustomization(), the same checks as POST
+ * /generate:
+ *   output_format -> format       output_size -> size      ecc_level -> ecc
+ *   fg_color, bg_color, marker_color, pattern, marker_border, marker_center,
+ *   frame_style, frame_label, frame_color, pdf_layout     (same names)
+ *   logo (a site logo's number) or an uploaded file       -> logo / logo_data / logo_mime
+ *   logo_size -> logo_size_pct    transparent_bg -> transparent
+ *   quiet_zone (a tick box: absent = off, when generator_options was sent)
+ *   qr_version -> version
+ *   preset (a tick box: present = 'accessible')           scan_distance_cm
+ *
+ * A colour picker always sends a colour, so a corner-marker colour left at
+ * the colour the page started with ($startingMarkerColour) means "same as
+ * the code colour", as the page says (the script leaves it empty instead).
+ *
+ * @param array<string, mixed> $post                  The posted fields ($_POST)
+ * @param string|null          $uploadBytes           An uploaded logo's bytes, or null for none
+ * @param int                  $uploadError           Its UPLOAD_ERR_* code (UPLOAD_ERR_NO_FILE when none)
+ * @param string               $startingMarkerColour  The marker colour the page started with
+ * @return array{raw: array<string, mixed>, error: string|null}
+ * @see https://www.php.net/manual/en/features.file-upload.errors.php
+ */
+function noScriptGeneratorRawCustomization(array $post, ?string $uploadBytes, int $uploadError, string $startingMarkerColour): array
+{
+    $raw = [];
+
+    // 🔁 Renamed fields.
+    $renamed = [
+        'output_format' => 'format',
+        'output_size'   => 'size',
+        'ecc_level'     => 'ecc',
+        'logo_size'     => 'logo_size_pct',
+        'qr_version'    => 'version',
+    ];
+    foreach ($renamed as $formName => $apiName) {
+        if (isset($post[$formName]) && is_string($post[$formName]) && trim($post[$formName]) !== '') {
+            $raw[$apiName] = trim($post[$formName]);
+        }
+    }
+    // 🔢 The API takes numbers as numbers; "auto" leaves the version unset.
+    foreach (['size', 'logo_size_pct'] as $numberField) {
+        if (isset($raw[$numberField])) {
+            $raw[$numberField] = (int) $raw[$numberField];
+        }
+    }
+    if (isset($raw['version'])) {
+        if (ctype_digit($raw['version'])) {
+            $raw['version'] = (int) $raw['version'];
+        } else {
+            unset($raw['version']);
+        }
+    }
+
+    // 📋 Fields with the same name.
+    foreach (['fg_color', 'bg_color', 'pattern', 'marker_border', 'marker_center', 'frame_style', 'frame_label', 'frame_color', 'pdf_layout', 'scan_distance_cm'] as $field) {
+        if (isset($post[$field]) && is_string($post[$field]) && trim($post[$field]) !== '') {
+            $raw[$field] = trim($post[$field]);
+        }
+    }
+
+    // 🎨 A marker colour left where the page started follows the code colour.
+    if (isset($post['marker_color']) && is_string($post['marker_color'])) {
+        $markerColour = trim($post['marker_color']);
+        if ($markerColour !== '' && strcasecmp($markerColour, $startingMarkerColour) !== 0) {
+            $raw['marker_color'] = $markerColour;
+        }
+    }
+
+    // ☑️ Tick boxes: a browser sends a tick box only when it is ticked. When
+    //    the page's options came with the form (its hidden generator_options
+    //    field), a missing one means "off"; otherwise it was simply not sent,
+    //    and the API's default stands (the quiet zone stays on).
+    if (isset($post['generator_options'])) {
+        $raw['transparent'] = isset($post['transparent_bg']);
+        $raw['quiet_zone']  = isset($post['quiet_zone']);
+    } else {
+        if (isset($post['transparent_bg'])) {
+            $raw['transparent'] = true;
+        }
+        if (isset($post['quiet_zone'])) {
+            $raw['quiet_zone'] = true;
+        }
+    }
+    if (isset($post['preset'])) {
+        $raw['preset'] = 'accessible';
+    }
+
+    // 🖼️ A logo: an uploaded file wins over a site logo chosen from the list.
+    if ($uploadError !== UPLOAD_ERR_NO_FILE) {
+        // 🗣️ #208: the byte limit is said from its one number (fn_qr_logo.php).
+        loadQRGenerationFunctions();
+        $logoLimitWords = qrPlainBytes(CUERCODE_LOGO_MAX_DECODED_BYTES);
+        if ($uploadError !== UPLOAD_ERR_OK || $uploadBytes === null || $uploadBytes === '') {
+            return ['raw' => $raw, 'error' => 'The logo could not be uploaded. Choose a picture of at most ' . $logoLimitWords . ' and try again.'];
+        }
+        $mime = null;
+        if (function_exists('detectEmbeddableLogoMime')) {
+            $mime = detectEmbeddableLogoMime($uploadBytes);
+        }
+        if ($mime === null) {
+            return ['raw' => $raw, 'error' => 'The logo must be a PNG, JPEG, GIF, WebP or SVG picture.'];
+        }
+        if (strlen($uploadBytes) > CUERCODE_LOGO_MAX_DECODED_BYTES) {
+            return ['raw' => $raw, 'error' => qrLogoTooManyBytesMessage(strlen($uploadBytes))];
+        }
+        $raw['logo']      = 'upload';
+        $raw['logo_data'] = 'data:' . $mime . ';base64,' . base64_encode($uploadBytes);
+        $raw['logo_mime'] = $mime;
+    } elseif (isset($post['logo']) && is_string($post['logo']) && ctype_digit(trim($post['logo']))) {
+        // 📌 A site logo's number (the list, or the script's choice).
+        $raw['logo'] = (int) trim($post['logo']);
+    } elseif (isset($post['logo']) && is_string($post['logo']) && preg_match('/^emoji:[0-9a-f]{2,8}(-[0-9a-f]{2,8}){0,9}$/', trim($post['logo'])) === 1) {
+        // 🙂 An emoji the script chose (the form was sent with JavaScript on).
+        $raw['logo'] = trim($post['logo']);
+    }
+
+    return ['raw' => $raw, 'error' => null];
+}
+
+/**
+ * 🧰 Turn a raw customisation (the API's field names) into the checked one
+ *    generateQRCode() draws from, or say why it is refused (#197 L2).
+ *
+ * The SAME steps for POST /generate and for the website's no-JavaScript
+ * form (public_html/index.php), so both apply the same rules:
+ *   1. buildCustomizationFromRequest() - sensible defaults, clamping;
+ *   2. the "Accessible QR" preset (E5 / #48): forces ECC H, the quiet zone
+ *      and an automatic version, and refuses colours under 3:1 contrast
+ *      (422 ACCESSIBLE_CONTRAST_TOO_LOW);
+ *   3. an unsafe base64 SVG logo is refused (422 LOGO_SVG_REJECTED, F-024);
+ *   4. validateCustomization() - every value checked (400
+ *      INVALID_CUSTOMIZATION).
+ * The QR generation functions are loaded first (the preset lives there).
+ *
+ * @param array<string, mixed> $rawCustomization
+ * @return array{customization: array<string, mixed>, accessibleMeta: array<string, mixed>|null, error: string|null, status: int, errorCode: string|null}
+ * @see fn_qr_options.php - applyAccessiblePreset()
+ * @see fn_qr_logo.php - rejectUnsafeBase64SvgLogo()
+ * @see fn_validation.php - validateCustomization()
+ */
+function qrPrepareCustomization(array $rawCustomization): array
+{
+    $answer = ['customization' => [], 'accessibleMeta' => null, 'error' => null, 'status' => 200, 'errorCode' => null];
+
+    $customization = buildCustomizationFromRequest($rawCustomization);
+
+    // 📌 The preset below lives in fn_qr_options.php, so the QR generation
+    //    functions are loaded before it runs (a no-op once loaded).
+    // @see fn_qr_payloads.php, fn_qr_options.php, fn_qr_generate.php
+    loadQRGenerationFunctions();
+
+    // ♿ The "Accessible QR" preset (E5 / #48): a no-op unless
+    //    customization['preset'] === 'accessible'. Under 3:1 contrast is
+    //    refused; 3:1 to 4.5:1 goes through with a warning in the metadata.
+    if (function_exists('applyAccessiblePreset')) {
+        $customization = applyAccessiblePreset($customization);
+    }
+
+    if (isset($customization['_accessible_meta']) && is_array($customization['_accessible_meta'])) {
+        $answer['accessibleMeta'] = $customization['_accessible_meta'];
+        // 🧹 Never let the internal bookkeeping key reach buildQROptions()/
+        //    generateQRCode() - it is meaningless to the QR engine.
+        unset($customization['_accessible_meta']);
+
+        if (isset($answer['accessibleMeta']['contrast_level']) && $answer['accessibleMeta']['contrast_level'] === 'fail') {
+            $answer['error'] = 'Accessible preset rejected: the foreground/background contrast ratio ('
+                . $answer['accessibleMeta']['contrast_ratio']
+                . ':1) is below the WCAG minimum of 3:1 required for the accessible preset. '
+                . 'Choose a higher-contrast foreground/background colour pair.';
+            $answer['status']    = 422;
+            $answer['errorCode'] = 'ACCESSIBLE_CONTRAST_TOO_LOW';
+
+            return $answer;
+        }
+    }
+
+    // 🛂 #208 M2: every check on an uploaded logo, in one place
+    //    (qrUploadedLogoRefusal(), fn_qr_logo.php): an unsafe SVG (422
+    //    LOGO_SVG_REJECTED, F-024 - the real enforcement, never writing
+    //    unscreened SVG to disk, is in saveBase64LogoToTemp()); a file over
+    //    2 MB or a picture over the pixel limit (422 LOGO_TOO_LARGE,
+    //    decision 0068 - the website shrinks it in the browser first); a
+    //    damaged picture (422 LOGO_NOT_USABLE). Never a code silently
+    //    without its logo.
+    $logoRefusal = qrUploadedLogoRefusal($customization);
+    if ($logoRefusal !== null) {
+        $answer['error']     = $logoRefusal['message'];
+        $answer['status']    = 422;
+        $answer['errorCode'] = $logoRefusal['errorCode'];
+
+        return $answer;
+    }
+
+    // ✅ Every value checked.
+    $validationError = validateCustomization($customization);
+    if ($validationError !== null) {
+        $answer['error']     = $validationError;
+        $answer['status']    = 400;
+        $answer['errorCode'] = 'INVALID_CUSTOMIZATION';
+
+        return $answer;
+    }
+
+    $answer['customization'] = $customization;
+
+    return $answer;
+}
 
 /**
  * 🔧 Build a sanitised customization array from API request data
@@ -1110,7 +1446,7 @@ function buildCustomizationFromRequest(array $raw): array
     } else {
         $size = 800;
     }
-    $customization['size'] = max(100, min(4000, $size));
+    $customization['size'] = cuercodeClampInt($size, 100, 4000);
 
     // 📌 Error correction level (string: L, M, Q, H)
     if (isset($raw['ecc'])) {
@@ -1219,6 +1555,12 @@ function buildCustomizationFromRequest(array $raw): array
         ) {
             $logoData = $logoDataCandidate;
             $customization['logo_data'] = $logoDataCandidate;
+        } elseif (stripos($logoDataCandidate, 'data:') === 0) {
+            // 🗣️ Round twenty, L1 (#208): any other data address is kept
+            //    (never drawn: it is not made the logo) only so that
+            //    qrUploadedLogoRefusal() refuses it in plain words - it used
+            //    to be dropped here, giving a code with no logo and no word.
+            $customization['logo_data'] = $logoDataCandidate;
         }
     }
 
@@ -1258,7 +1600,7 @@ function buildCustomizationFromRequest(array $raw): array
     //    fn_qr_logo.php / fn_qr_options.php and the contract (5-40).
     if (isset($raw['logo_size_pct'])) {
         $logoSizePct = (int) $raw['logo_size_pct'];
-        $customization['logo_size_pct'] = max(5, min(40, $logoSizePct));
+        $customization['logo_size_pct'] = cuercodeClampInt($logoSizePct, 5, 40);
     }
 
     // 📌 Frame style (string)
@@ -1376,13 +1718,12 @@ function buildCustomizationFromRequest(array $raw): array
     // @see cuercode-generator.js - collectCustomization() (scan_distance_cm)
     if (isset($raw['scan_distance_cm']) && $raw['scan_distance_cm'] !== '' && $raw['scan_distance_cm'] !== null) {
         $scanDistanceCm = (int) $raw['scan_distance_cm'];
-        $customization['scan_distance_cm'] = max(1, min(10000, $scanDistanceCm));
+        $customization['scan_distance_cm'] = cuercodeClampInt($scanDistanceCm, 1, 10000);
     }
 
     // 📌 PDF print layout (string enum) - E5 (#49). Only meaningful when
-    //    format=pdf; harmless/ignored for any other format (mirrors how
-    //    frame_style documents "not applied to PDF output" in reverse).
-    //    'standard' (default) preserves today's PDF output byte-for-byte -
+    //    format=pdf; harmless/ignored for any other format.
+    //    'standard' (default) is the code alone, as previewed (#195 M3) -
     //    fn_qr_generate.php only calls into fn_qr_accessible_pdf.php for any
     //    OTHER value. Kept as an inline allowlist (not a call into
     //    fn_qr_accessible_pdf.php's own normalisePdfLayout()) because this
@@ -1416,6 +1757,11 @@ function buildCustomizationFromRequest(array $raw): array
  * are within acceptable ranges. Returns null if all values are valid,
  * or a string error message describing the first validation failure.
  *
+ * 🔤 #206 L2: the message is PLAIN TEXT (it used to be HTML-escaped here,
+ *    and every place that shows it escapes it again, so a visitor saw
+ *    "&amp;quot;"). Whoever shows it escapes it: the website pages with
+ *    htmlspecialchars(), the page scripts with .text(), the API as JSON/XML.
+ *
  * @param array $customization The sanitised customization array
  *
  * @return string|null Null if valid, or an error message string
@@ -1424,11 +1770,26 @@ function buildCustomizationFromRequest(array $raw): array
  */
 function validateCustomization(array $customization): ?string
 {
+    // 🫥 #195 L2: an 8-digit colour can be see-through. The SVG writer uses
+    //    it as given, so a see-through code colour drew an invisible code
+    //    that passed every contrast rule (the raster writers drop that part).
+    //    Only fully solid colours are accepted for the code, its corner
+    //    markers, its background and its frame; a see-through background is
+    //    its own choice ("transparent").
+    foreach (['fg_color' => 'foreground', 'bg_color' => 'background', 'marker_color' => 'marker', 'frame_color' => 'frame'] as $colourKey => $colourName) {
+        if (isset($customization[$colourKey]) && is_string($customization[$colourKey]) && qrColourIsSeeThrough($customization[$colourKey])) {
+            return 'Invalid ' . $colourName . ' colour: '
+                . $customization[$colourKey]
+                . '. See-through colours can make the code invisible, so use a solid colour (for example #000000)'
+                . ', or the transparent background option.';
+        }
+    }
+
     // 📌 Validate foreground colour
     if (isset($customization['fg_color']) && $customization['fg_color'] !== '') {
         if (function_exists('validateColor') && !validateColor($customization['fg_color'])) {
             return 'Invalid foreground colour: '
-                . htmlspecialchars($customization['fg_color'], ENT_QUOTES, 'UTF-8')
+                . $customization['fg_color']
                 . '. Must be a valid hex colour code (e.g., #000000).';
         }
     }
@@ -1437,7 +1798,7 @@ function validateCustomization(array $customization): ?string
     if (isset($customization['bg_color']) && $customization['bg_color'] !== '') {
         if (function_exists('validateColor') && !validateColor($customization['bg_color'])) {
             return 'Invalid background colour: '
-                . htmlspecialchars($customization['bg_color'], ENT_QUOTES, 'UTF-8')
+                . $customization['bg_color']
                 . '. Must be a valid hex colour code (e.g., #ffffff).';
         }
     }
@@ -1446,7 +1807,7 @@ function validateCustomization(array $customization): ?string
     if (isset($customization['marker_color']) && $customization['marker_color'] !== '') {
         if (function_exists('validateColor') && !validateColor($customization['marker_color'])) {
             return 'Invalid marker colour: '
-                . htmlspecialchars($customization['marker_color'], ENT_QUOTES, 'UTF-8')
+                . $customization['marker_color']
                 . '. Must be a valid hex colour code.';
         }
     }
@@ -1455,7 +1816,7 @@ function validateCustomization(array $customization): ?string
     if (isset($customization['frame_color']) && $customization['frame_color'] !== '') {
         if (function_exists('validateColor') && !validateColor($customization['frame_color'])) {
             return 'Invalid frame colour: '
-                . htmlspecialchars($customization['frame_color'], ENT_QUOTES, 'UTF-8')
+                . $customization['frame_color']
                 . '. Must be a valid hex colour code.';
         }
     }
@@ -1484,13 +1845,27 @@ function validateCustomization(array $customization): ?string
                 $versionDisplay = gettype($version);
             }
             return 'Invalid version: '
-                . htmlspecialchars($versionDisplay, ENT_QUOTES, 'UTF-8')
+                . $versionDisplay
                 . '. Must be an integer between 1 and 40, or "auto".';
         }
     }
 
     // ✅ All validations passed
     return null;
+}
+
+/**
+ * 🫥 Is this an 8-digit colour (#rrggbbaa) with a see-through part, that is
+ *    any alpha other than ff (#195 L2)? PURE.
+ *
+ * @param string $hex
+ * @return bool
+ */
+function qrColourIsSeeThrough(string $hex): bool
+{
+    $hex = trim($hex);
+
+    return preg_match('/^#[0-9a-fA-F]{8}$/', $hex) === 1 && strtolower(substr($hex, 7, 2)) !== 'ff';
 }
 
 // ==============================================================================

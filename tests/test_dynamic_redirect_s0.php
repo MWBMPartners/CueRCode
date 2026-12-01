@@ -209,6 +209,15 @@ assertFalse($crlfResult['valid'], 'validateRedirectDestination(): rejects a dest
 $nullByteResult = validateRedirectDestination("https://example.com/\x00hidden");
 assertFalse($nullByteResult['valid'], 'validateRedirectDestination(): rejects a destination containing a NUL byte');
 
+// --- (#183 Medium 4) Only RFC 3986 characters after the website name --------
+foreach (['https://a.example/x{y}', 'https://a.example/x|z', 'https://a.example/x^z', 'https://a.example/x`z', 'https://a.example/%zz', 'https://a.example/%4', 'https://a.example/x\\y', 'https://a.example/a"b', 'https://a.example/a<b>', 'https://a.example/?q=a b', 'https://a.example/#a#b'] as $notRfc3986) {
+    $result = validateRedirectDestination($notRfc3986);
+    assertTrue(!$result['valid'] && str_contains((string) $result['error'], '%XX'), 'validateRedirectDestination(): refuses a character a web address may not hold, so the link-safety check can always read it (#183): ' . $notRfc3986);
+}
+foreach (['https://a.example/ok?a[]=1&b=%20#frag', 'https://a.example/caf%C3%A9', "https://a.example/~u/p;x=1,y=2?k=v&t='q'(1)*!\$@:/"] as $rfc3986) {
+    assertTrue(validateRedirectDestination($rfc3986)['valid'], 'validateRedirectDestination(): RFC 3986 characters and %XX codes are kept: ' . $rfc3986);
+}
+
 // --- Length cap ---------------------------------------------------------
 $tooLongResult = validateRedirectDestination('https://' . str_repeat('a', 2100) . '.com/');
 assertFalse($tooLongResult['valid'], 'validateRedirectDestination(): rejects a destination exceeding the 2048-character cap');
@@ -255,10 +264,16 @@ assertTrue(
 // 📦 Section 5: buildPayload_dynamic_url() - UUID accept/reject + base-host
 // ==============================================================================
 
-assertEquals(
-    'https://QRmy.Link/r/a1b2c3d4-e5f6-4890-abcd-ef1234567890',
-    buildPayload_dynamic_url(['redirect_uuid' => 'a1b2c3d4-e5f6-4890-abcd-ef1234567890']),
-    'buildPayload_dynamic_url(): composes "{default_base}/r/{uuid}" when no tblSettings override is loaded (getConfig() unavailable in this DB-independent harness -> falls back to the hard-coded default \'https://QRmy.Link\')'
+// 📌 WP4c (#166): the code now prints "{base}/{short code}" and is drawn ONLY
+//    for a code the create flow has just allowed and whose row is "active"
+//    (tests/test_dynamic_qr_flows.php and the real-database script cover
+//    the success path). With no database here, every call is refused.
+assertThrows(
+    function () {
+        buildPayload_dynamic_url(['redirect_uuid' => 'a1b2c3d4-e5f6-4890-abcd-ef1234567890']);
+    },
+    'buildPayload_dynamic_url(): a well-formed id typed into a request is refused (WP4c: no dynamic code from typed-in details)',
+    \InvalidArgumentException::class
 );
 
 assertThrows(
@@ -284,14 +299,6 @@ assertThrows(
     },
     'buildPayload_dynamic_url(): throws InvalidArgumentException for a non-v4 UUID (wrong version nibble)',
     \InvalidArgumentException::class
-);
-
-// 📌 A trailing/leading-whitespace UUID is trimmed and accepted (mirrors
-// buildPayload_url()'s own trim()-first convention throughout this file).
-assertEquals(
-    'https://QRmy.Link/r/a1b2c3d4-e5f6-4890-abcd-ef1234567890',
-    buildPayload_dynamic_url(['redirect_uuid' => '  a1b2c3d4-e5f6-4890-abcd-ef1234567890  ']),
-    'buildPayload_dynamic_url(): trims surrounding whitespace from redirect_uuid before validating/encoding'
 );
 
 // ==============================================================================
@@ -322,13 +329,16 @@ assertEquals(
     'install.sql: exactly 29 CREATE TABLE IF NOT EXISTS statements (26 pre-existing + the 3 new Stage S0 tables)'
 );
 
-// 🔢 The ALTER TABLE count stays UNCHANGED at 2 (both from #70) - this
-// delta adds three brand-new tables and NOT ONE ALTER TABLE statement,
-// confirming no existing table was touched.
+// 🔢 The ALTER TABLE count is now 0. This Stage S0 delta added three
+// brand-new tables and NOT ONE ALTER TABLE statement. The only two there ever
+// were (both #70) moved out of install.sql in task 7n Phase 1A, into
+// _includes/sql/migrations/0001_subscription_price_snapshot_columns.php, so
+// that install.sql is safe to run twice (#113 item 5). Every later table
+// change is a numbered migration, never an edit to install.sql.
 assertEquals(
-    2,
+    0,
     substr_count($installSqlSource, 'ALTER TABLE `'),
-    'install.sql: ALTER TABLE count is UNCHANGED at 2 (both pre-existing #70 ALTERs) - this Stage S0 delta adds pure new tables only, no ALTER'
+    'install.sql: ALTER TABLE count is 0 - the two #70 ALTERs now live in migration 0001, and this Stage S0 delta adds pure new tables only'
 );
 
 // 🧮 Balanced-parentheses + balanced-backticks guard over EACH new table's

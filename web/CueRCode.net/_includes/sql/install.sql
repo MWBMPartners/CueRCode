@@ -19,6 +19,13 @@
 -- 📌 Table naming convention: tblTableName (camelCase with tbl prefix)
 -- 📌 Column naming convention: camelCase
 -- 📌 All tables include createdAt and updatedAt timestamp columns
+--
+-- 🧊 FROZEN BASELINE (task 7n Phase 1A, 2026-11): this file is the fixed
+--    starting point. Every schema change after 2026-10 is a numbered
+--    migration in _includes/sql/migrations/ (NNNN_short_name.php), applied by
+--    _functions/fn_migrations.php - never edit the tables below in place.
+--    This file now contains only SET lines and "create the table if it is not
+--    there yet" statements, so it is safe to run any number of times.
 -- ==============================================================================
 
 -- ==============================================================================
@@ -422,24 +429,51 @@ CREATE TABLE IF NOT EXISTS `tblOrganisations` (
 -- 📋 Table 11: tblEmailQueue (Epic E8, #29)
 -- ==============================================================================
 -- Outbound transactional email queue with retry/backoff support. Emails are
--- NEVER sent synchronously inline with a user-facing request beyond the
--- opportunistic ≤2-per-request shutdown hook (see fn_email.php
--- maybeProcessEmailQueueOnShutdown() - gated OFF by default via the
--- email_queue_autoprocess setting; a Dreamhost panel cron job hitting a
--- small processor script is the recommended production path).
+-- NEVER sent synchronously inline with a user-facing request.
+--
+-- 📬 Who sends the queue (#112): the command-line runner
+-- _includes/cron/process_email_queue.php, run by a DreamHost panel cron job
+-- every minute. The page-shutdown hook (fn_email.php
+-- maybeProcessEmailQueueOnShutdown(), up to 2 per request) is an OFF-by-default
+-- fallback, switched on by the email_queue_autoprocess setting.
 --
 -- Rows are inserted by queueEmail() (fn_email.php) and consumed by
--- processEmailQueue(), which claims due rows (status queued/failed AND
--- nextAttemptAt <= NOW() AND attempts < maxAttempts), attempts a Microsoft
--- Graph sendMail call, then transitions status:
+-- runEmailQueueBatch(), which claims each due row with ONE guarded UPDATE that
+-- re-checks everything at once (status queued/failed AND nextAttemptAt <= NOW()
+-- AND attempts < maxAttempts), attempts a Microsoft Graph sendMail call, then
+-- transitions status. Every final update requires status = 'sending', so only
+-- the runner that claimed a row can finish it:
 --   queued  -> sending -> sent              (success)
 --   queued  -> sending -> queued (backoff)   (failure, attempts < maxAttempts)
 --   queued  -> sending -> failed             (failure, attempts reaches maxAttempts)
+--   sending -> queued (put back unchanged when sending is blocked by settings/Graph problems - no attempt used)
+--   sending -> queued/failed (left 'sending' > 10 minutes, e.g. the runner stopped mid-send - counted as one attempt)
+--   queued/failed -> skipped   (its one-time link expired, or had under 2 minutes left, before it could be sent - #123)
+--   sending -> skipped         (its stored details were already removed, or its one-time link is missing - it can never be sent)
+--
+-- updatedAt doubles as "claimed at" for stuck-row detection: it is refreshed
+-- on every change, so for a row in 'sending' it records when it was claimed.
+--
+-- 🧹 Clean-up (#122), done by the queue runner inside its lock, before it
+-- sends anything:
+--   - paramsJSON can hold a one-time sign-up or password-reset link, so it is
+--     set to NULL in the same UPDATE that marks an email sent or skipped, and
+--     24 hours after an email is given up (the window in which the owner may
+--     still re-send it after an outage).
+--   - Finished rows are deleted, counted from createdAt: sent and skipped
+--     rows after email_queue_retention_days (default 30), given-up rows
+--     (failed, no attempts left) after email_queue_failed_retention_days
+--     (default 90).
+--   - Rows still waiting to be sent, or being sent, are never deleted.
+--   - The same two periods apply to the activity log's email entries (#129).
+--   - Existing installs keep their old column comments until the upgrade
+--     mechanism (#113) exists; the code does not read the comments.
 --
 -- Backoff schedule: nextAttemptAt = NOW() + (2 ^ attempts) MINUTES, computed by
 -- the pure/unit-tested computeEmailBackoffMinutes() helper in fn_email.php.
 --
--- @see fn_email.php - queueEmail(), processEmailQueue(), computeEmailBackoffMinutes()
+-- @see fn_email.php - queueEmail(), runEmailQueueBatch(), computeEmailBackoffMinutes()
+-- @see _includes/cron/process_email_queue.php - the scheduled runner (#112)
 -- @see https://dev.mysql.com/doc/refman/8.0/en/enum.html ENUM type
 -- @see https://dev.mysql.com/doc/refman/8.0/en/json.html JSON column type
 -- ==============================================================================
@@ -448,7 +482,7 @@ CREATE TABLE IF NOT EXISTS `tblEmailQueue` (
     `toAddress`       VARCHAR(320)      NOT NULL                 COMMENT '📧 Recipient email address (RFC 5321 max length 320)',
     `toName`          VARCHAR(255)      NULL                     COMMENT '📝 Recipient display name (optional)',
     `templateKey`     VARCHAR(64)       NOT NULL                 COMMENT '🏷️ Template identifier (e.g., verification, password_reset, invitation, receipt) - must match an allowlisted _includes/email_templates/{key}.php file',
-    `paramsJSON`      JSON              NULL                     COMMENT '📦 Template parameters as JSON (rendered fresh at send time; NEVER stores rendered HTML or secrets)',
+    `paramsJSON`      JSON              NULL                     COMMENT '📦 Template parameters as JSON, used only to render the email at send time (never rendered HTML). They can include a one-time sign-up or password-reset link, so they are set to NULL as soon as the email is sent or skipped, and 24 hours after it is given up (#122)',
     `subject`         VARCHAR(255)      NOT NULL                 COMMENT '📝 Email subject line (rendered at queue time for admin visibility)',
     `status`          ENUM(
                           'queued',
@@ -456,12 +490,12 @@ CREATE TABLE IF NOT EXISTS `tblEmailQueue` (
                           'sent',
                           'failed',
                           'skipped'
-                      )                 NOT NULL DEFAULT 'queued' COMMENT '📊 Current lifecycle status of this queued email',
+                      )                 NOT NULL DEFAULT 'queued' COMMENT '📊 Current lifecycle status of this queued email (skipped = deliberately not sent: its one-time link had expired, or its details were already removed - #122/#123)',
     `attempts`        INT UNSIGNED      NOT NULL DEFAULT 0       COMMENT '🔁 Number of send attempts made so far',
     `maxAttempts`     INT UNSIGNED      NOT NULL DEFAULT 5       COMMENT '🔁 Maximum send attempts before permanently marking failed',
     `lastError`       TEXT              NULL                     COMMENT '⚠️ Last error message (HTTP status/Graph error code only - never logs credentials or full response bodies)',
     `nextAttemptAt`   DATETIME          NULL                     COMMENT '⏰ Earliest time this row is eligible to be picked up again (exponential backoff after a failure)',
-    `createdAt`       DATETIME          NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '📅 Row creation (queue) timestamp',
+    `createdAt`       DATETIME          NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '📅 Row creation (queue) timestamp - also the clock for expired links (#123) and for deleting old records (#122)',
     `updatedAt`       DATETIME          NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '📅 Last modification timestamp',
     `sentAt`          DATETIME          NULL                     COMMENT '📅 Timestamp the email was successfully accepted by Microsoft Graph (HTTP 202)',
 
@@ -894,8 +928,11 @@ CREATE TABLE IF NOT EXISTS `tblPayments` (
 -- 💷 Flexible-pricing schema delta (Epic E4, GitHub issue #70) - BUILT BUT
 --    DISABLED, additive-only, inert by default
 -- ==============================================================================
--- Everything in Tables 22-26 below plus the two ALTER TABLE blocks that follow
--- them is ADDITIVE - no existing column on tblSubscriptionPlans/
+-- Everything in Tables 22-26 below plus the three snapshot columns that
+-- migration 0001 adds afterwards (tblSubscriptions.pricePointID/discountID,
+-- tblPayments.pricePointID - see the note after Table 26, and
+-- _includes/sql/migrations/0001_subscription_price_snapshot_columns.php)
+-- is ADDITIVE - no existing column on tblSubscriptionPlans/
 -- tblSubscriptions/tblPayments is touched, no seeded plan row changes, and no
 -- existing gating semantics change. Each new table/column is USELESS until:
 --   (a) an admin inserts rows into it, AND
@@ -1072,7 +1109,7 @@ CREATE TABLE IF NOT EXISTS `tblDiscounts` (
 -- `currentPeriodEnd = NULL`, `status = 'active'` (that column is already
 -- nullable - Table 20 - so no schema change was needed there for the
 -- "never expires" property itself, only for the pricePointID/discountID
--- snapshot columns added by the ALTER TABLE block below).
+-- snapshot columns that migration 0001 adds - see the note after Table 26).
 --
 -- @see Table 21 tblPayments - the recurring-subscription payment ledger this
 --      table deliberately does NOT merge into
@@ -1234,46 +1271,22 @@ CREATE TABLE IF NOT EXISTS `tblCreditLedger` (
   COMMENT='💰 Append-only PAYG credit ledger (#70) - balance = SUM(delta) per (subject, meterKey), inert until billing_payg_enabled=1';
 
 -- ==============================================================================
--- ➕ Additive columns (#70): tblSubscriptions.pricePointID / discountID
+-- ➕ Snapshot columns (#70): tblSubscriptions.pricePointID / discountID and
+--    tblPayments.pricePointID - now added by MIGRATION 0001
 -- ==============================================================================
--- Snapshot which price point and (if any) discount a subscription was bought
--- under - both NULLable so every EXISTING row (and every row a caller inserts
--- without ever touching the flexible-pricing tables) is completely unaffected
--- - `fn_features.php`'s subscription resolution logic never reads either
--- column, so this ALTER cannot change any gating behaviour. Placed via
--- ALTER TABLE (rather than editing Table 20's CREATE TABLE block above)
--- specifically so that block stays byte-for-byte the schema this codebase has
--- already shipped and tested against; these two columns are purely additive.
+-- These three columns (with an index and a foreign-key link each) used to be
+-- added right here by two table-change statements. Those statements failed
+-- when this file was run a second time ("duplicate column"), so this file
+-- could not be re-run (#113 item 5). Since task 7n Phase 1A they live in:
+--
+--     _includes/sql/migrations/0001_subscription_price_snapshot_columns.php
+--
+-- which adds each piece only if it is missing. The web installer and the
+-- command-line tool (_includes/cli/migrate.php --apply) run it straight after
+-- this file and seed_data.sql. The finished tables are exactly the same as
+-- before; a database built by the old version of this file already has the
+-- columns, and migration 0001 then simply skips every step.
 -- ==============================================================================
-ALTER TABLE `tblSubscriptions`
-    ADD COLUMN `pricePointID` INT UNSIGNED NULL COMMENT '🔗 FK tblPlanPricePoints - the specific price point this subscription was purchased under (NULL = legacy priceMonthly/priceYearly checkout, or a manually-granted/comp subscription with no price point)' AFTER `planID`,
-    ADD COLUMN `discountID`   INT UNSIGNED NULL COMMENT '🔗 FK tblDiscounts - the discount (if any) applied at checkout, snapshotted so it survives the discount later expiring/being deactivated' AFTER `pricePointID`,
-    ADD INDEX `idx_subscription_pricepoint` (`pricePointID`),
-    ADD INDEX `idx_subscription_discount` (`discountID`),
-    ADD CONSTRAINT `fk_subscription_pricepoint` FOREIGN KEY (`pricePointID`)
-        REFERENCES `tblPlanPricePoints` (`pricePointID`)
-        ON DELETE SET NULL
-        ON UPDATE CASCADE,
-    ADD CONSTRAINT `fk_subscription_discount` FOREIGN KEY (`discountID`)
-        REFERENCES `tblDiscounts` (`discountID`)
-        ON DELETE SET NULL
-        ON UPDATE CASCADE;
-
--- ==============================================================================
--- ➕ Additive column (#70): tblPayments.pricePointID
--- ==============================================================================
--- Same rationale as tblSubscriptions above - snapshots which price point a
--- recurring-subscription payment corresponds to, NULLable so every existing/
--- legacy payment row is unaffected. Placed via ALTER TABLE for the same
--- "keep Table 21's CREATE TABLE block untouched" reason.
--- ==============================================================================
-ALTER TABLE `tblPayments`
-    ADD COLUMN `pricePointID` INT UNSIGNED NULL COMMENT '🔗 FK tblPlanPricePoints - the price point this payment corresponds to (NULL = legacy priceMonthly/priceYearly billing, no price-point table in use)' AFTER `subscriptionID`,
-    ADD INDEX `idx_payment_pricepoint` (`pricePointID`),
-    ADD CONSTRAINT `fk_payment_pricepoint` FOREIGN KEY (`pricePointID`)
-        REFERENCES `tblPlanPricePoints` (`pricePointID`)
-        ON DELETE SET NULL
-        ON UPDATE CASCADE;
 
 -- ==============================================================================
 -- 🔗 Dynamic-redirect schema delta (E1a, #27/#71/#33) - BUILT BUT DARK/INERT
@@ -1304,8 +1317,9 @@ ALTER TABLE `tblPayments`
 -- `isDualFunction`/`appID`/`resolvePayloadJSON` are Stage S4 (#71) fields,
 -- present now so a later ALTER is never needed for them, but READ/WRITTEN by
 -- NOTHING in S0/S1 - `appID` intentionally has NO FK yet (tblSanctionedApps
--- does not exist until Stage S4; that FK is added additively via ALTER TABLE
--- then, exactly like the #70 delta's own ALTER-after pattern above).
+-- does not exist until Stage S4; that FK will be added then by a numbered
+-- migration in _includes/sql/migrations/, the same way migration 0001 adds
+-- the #70 snapshot columns).
 --
 -- @see _functions/fn_redirects.php     - validateRedirectDestination(), redirectIsWritableBy()
 -- @see _functions/fn_api_redirects.php - createDynamicRedirectForOwner(), the destination CRUD handlers
@@ -1453,10 +1467,11 @@ CREATE TABLE IF NOT EXISTS `tblResolveNonces` (
 --  17. tblOrganisationMembers   - Organisation membership + roles (Epic E3 org stage stub)
 --  18. tblInvitations           - Organisation invitations (Epic E3 org stage stub)
 --  19. tblSubscriptionPlans     - Data-driven premium tier definitions (Epic E4, #25/#26/#53)
---  20. tblSubscriptions         - User/org subscriptions to a plan (Epic E4, #25/#26/#53) +
---                                 pricePointID/discountID snapshot columns (#70)
---  21. tblPayments              - Payment ledger, schema only (Epic E4, #25/#26/#53) +
---                                 pricePointID snapshot column (#70)
+--  20. tblSubscriptions         - User/org subscriptions to a plan (Epic E4, #25/#26/#53);
+--                                 its pricePointID/discountID snapshot columns (#70) are
+--                                 added by migration 0001
+--  21. tblPayments              - Payment ledger, schema only (Epic E4, #25/#26/#53); its
+--                                 pricePointID snapshot column (#70) is added by migration 0001
 --  22. tblPlanPricePoints       - Multi-price-point/multi-currency/lifetime/PAYG-pack pricing
 --                                 per plan (#70 - flexible pricing, BUILT BUT DISABLED)
 --  23. tblDiscounts             - One-off/limited-time/lifetime discounts, coupon or automatic
@@ -1475,7 +1490,7 @@ CREATE TABLE IF NOT EXISTS `tblResolveNonces` (
 --  29. tblResolveNonces         - Single-use dual-function-QR resolve nonces (#71 - BUILT BUT
 --                                 DARK, Stage S0 - inert until Stage S4)
 --
--- ⚠️ Tables 22-26 and the two additive columns above are INERT until the
+-- ⚠️ Tables 22-26 and the migration-0001 snapshot columns are INERT until the
 --    matching `billing_price_points_enabled` / `billing_discounts_enabled` /
 --    `billing_payg_enabled` kill-switches (seed_data.sql, `billing` settings
 --    group) are flipped from their seeded 0 to 1 - see #70.
@@ -1487,5 +1502,7 @@ CREATE TABLE IF NOT EXISTS `tblResolveNonces` (
 --    dual-function QR (gated)" for the full phased build plan and the G-007
 --    owner sign-off this schema is waiting on before Stage S2 goes live.
 --
--- 📌 Next step: Run seed_data.sql to populate initial data.
+-- 📌 Next step: Run seed_data.sql to populate initial data, then the numbered
+--    migrations (_includes/cli/migrate.php --apply; the web installer does
+--    both for you).
 -- ==============================================================================

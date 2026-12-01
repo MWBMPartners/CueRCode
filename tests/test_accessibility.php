@@ -99,7 +99,7 @@ requireFn('fn_response.php');
  * @param string $snippet PHP code to run (WITHOUT a leading "<?php" tag). The
  *                        bootstrap is already required before this code runs.
  *
- * @return string The child process's STDOUT (stderr is discarded).
+ * @return string The child process's STDOUT (stderr is checked for deprecations).
  *
  * @see https://www.php.net/manual/en/function.proc-open.php
  * @see tests/test_core.php - runPhpSnippet() (the sibling this mirrors)
@@ -113,7 +113,7 @@ function runAccessibilitySnippet(string $snippet): string
         . 'require ' . var_export($bootstrapPath, true) . ';' . PHP_EOL
         . $snippet . PHP_EOL;
 
-    $tmpFile = tempnam(sys_get_temp_dir(), 'cuercode_test_a11y_') . '.php';
+    $tmpFile = testTempPath('cuercode_test_a11y_', '.php');
     file_put_contents($tmpFile, $program);
 
     $descriptors = [
@@ -123,6 +123,7 @@ function runAccessibilitySnippet(string $snippet): string
     ];
 
     $stdout  = '';
+    $stderr  = '';
     $command = [PHP_BINARY, $tmpFile];
     $process = proc_open($command, $descriptors, $pipes);
 
@@ -132,8 +133,8 @@ function runAccessibilitySnippet(string $snippet): string
         $stdout = stream_get_contents($pipes[1]);
         fclose($pipes[1]);
 
-        // 🗑️ Drain and discard STDERR.
-        stream_get_contents($pipes[2]);
+        // 📥 Read STDERR; a deprecation marker there fails the test.
+        $stderr = (string) stream_get_contents($pipes[2]);
         fclose($pipes[2]);
 
         proc_close($process);
@@ -143,6 +144,13 @@ function runAccessibilitySnippet(string $snippet): string
     if (is_file($tmpFile)) {
         unlink($tmpFile);
     }
+
+    // 🚨 A deprecation inside the child is a FAILURE (#151). bootstrap.php writes
+    //    a CUERCODE-DEPRECATION: line to STDERR (and exits 255) when one is raised.
+    assertFalse(
+        str_contains($stderr, 'CUERCODE-DEPRECATION:'),
+        'child process raised no PHP deprecation' . ($stderr !== '' ? ' - ' . trim($stderr) : '')
+    );
 
     return $stdout;
 }
@@ -481,3 +489,39 @@ assertContains(
     $regressionOutput,
     'handleGenerate() regression: a request with no "type" and no preset still fails with MISSING_FIELD (unaffected by this feature)'
 );
+
+// ==============================================================================
+// 🎨 #189: links and danger text meet 4.5:1 in dark mode and every palette
+// ==============================================================================
+$a11yCss = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'assets' . DIRECTORY_SEPARATOR . 'css' . DIRECTORY_SEPARATOR . 'cuercode.css');
+$a11yLum = static function (string $hex): float {
+    $hex = ltrim($hex, '#');
+    $channel = static function (int $value): float {
+        $c = $value / 255;
+        if ($c <= 0.03928) {
+            return $c / 12.92;
+        }
+        return (($c + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * $channel((int) hexdec(substr($hex, 0, 2))) + 0.7152 * $channel((int) hexdec(substr($hex, 2, 2))) + 0.0722 * $channel((int) hexdec(substr($hex, 4, 2)));
+};
+$a11yRatio = static function (string $a, string $b) use ($a11yLum): float {
+    $la = $a11yLum($a);
+    $lb = $a11yLum($b);
+    return (max($la, $lb) + 0.05) / (min($la, $lb) + 0.05);
+};
+assertContains('color: var(--cuercode-link-color, var(--cuercode-primary));', $a11yCss, '#189: links take one link colour, set per theme and palette');
+assertContains("--cuercode-link-color: var(--cuercode-accent);", $a11yCss, '#189: dark mode uses the lighter brand accent for links');
+foreach (['protanopia' => '#6cb6ff', 'deuteranopia' => '#6cb4e8', 'tritanopia' => '#f490d0'] as $a11yPalette => $a11yColour) {
+    assertTrue(preg_match('/\[data-bs-theme="dark"\]\[data-cuercode-cvd="' . $a11yPalette . '"\],\s*\[data-cuercode-cvd="' . $a11yPalette . '"\] \[data-bs-theme="dark"\] \{\s*\/\*[^*]*\*\/\s*--cuercode-link-color: ' . preg_quote($a11yColour, '/') . ';/', $a11yCss) === 1, '#189: dark ' . $a11yPalette . ' links are ' . $a11yColour . ' (also inside the dark navigation bar)');
+    foreach (['#212529', '#2b3035', '#343a40', '#332701', '#032830'] as $a11yBackground) {
+        assertTrue($a11yRatio($a11yColour, $a11yBackground) >= 4.5, '#189: ' . $a11yPalette . ' dark link ' . $a11yColour . ' on ' . $a11yBackground . ' is at least 4.5:1 (' . round($a11yRatio($a11yColour, $a11yBackground), 2) . ')');
+    }
+}
+foreach (['#212529', '#2b3035', '#343a40', '#332701', '#032830'] as $a11yBackground) {
+    assertTrue($a11yRatio('#4fd1c5', $a11yBackground) >= 4.5, '#189: the normal dark link #4fd1c5 on ' . $a11yBackground . ' is at least 4.5:1');
+}
+assertContains("[data-bs-theme=\"dark\"] #cuercode-cookie-banner a.text-cuercode-primary {\n    color: var(--cuercode-link-color) !important;", $a11yCss, '#189: the cookie notice link uses the link colour in dark mode (it was 3.1:1)');
+assertContains("[data-bs-theme=\"dark\"] .text-danger {\n    color: var(--bs-danger-text-emphasis) !important;", $a11yCss, '#189: red text uses Bootstrap\'s lighter emphasis red in dark mode (it was 3.4:1)');
+$a11yAccount = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'account' . DIRECTORY_SEPARATOR . 'index.php');
+assertContains('<a href="/privacy#retention" class="alert-link">Section&nbsp;7 of our Privacy Policy</a>', $a11yAccount, '#189: the "Section 7" link in the delete warning uses the alert\'s own link colour (7.2:1; it was 4.1:1)');

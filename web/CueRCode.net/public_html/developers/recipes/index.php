@@ -8,10 +8,12 @@
  *
  * Task-oriented "how do I..." recipes that combine the endpoints documented
  * elsewhere on the portal into complete workflows: embedding a QR code on a
- * website/CMS, bulk-generating from a spreadsheet (CSV -> ZIP), and generating
- * an accessible QR code via the API (preset=accessible). A "dynamic QR via
- * API" recipe is stubbed as coming soon, pending the in-house redirect layer
- * (Epic E1a) and the Go2My.Link integration (#137).
+ * website/CMS, bulk-generating from a spreadsheet (CSV -> ZIP), generating
+ * an accessible QR code via the API (preset=accessible), and generating a
+ * non-QR barcode via /barcode (#69). A "dynamic QR via API" recipe is stubbed
+ * as coming soon: the foundation (database tables, destination-check rules,
+ * and an owner-only destination API) is already built but switched off,
+ * pending owner approval gate G-007, and the Go2My.Link integration (#137).
  *
  * @package     CueRCode
  * @subpackage  Developer Portal
@@ -25,6 +27,11 @@
 // 🚀 Load Application Bootstrap
 // ==============================================================================
 require_once __DIR__ . '/../../../_includes/bootstrap.php';
+
+// 🔗 WP4i (#171, decisions 0022 and 0028): dynamic QR codes are described as
+//    available only while they are switched on (dynamic_qr_enabled).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
+$developersDynamicOn = dynamicQrMasterSwitchOn();
 
 // ==============================================================================
 // ⚙️ Page Variables
@@ -77,7 +84,6 @@ $siteURLEscaped = htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8');
 
                 <div class="col-lg-9">
                     <h1 class="h2 fw-bold mb-3">
-                        <i class="fa-solid fa-flask me-2" aria-hidden="true"></i>
                         Integration Recipes
                     </h1>
                     <p class="text-body-secondary mb-4">
@@ -93,13 +99,14 @@ $siteURLEscaped = htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8');
                                 <li><a href="#website">1. QR for your website or CMS</a></li>
                                 <li><a href="#spreadsheet">2. Bulk generate from a spreadsheet (CSV &rarr; ZIP)</a></li>
                                 <li><a href="#accessible">3. Accessible QR via the API</a></li>
-                                <li><a href="#dynamic">4. Dynamic QR via API - coming soon</a></li>
+                                <li><a href="#dynamic">4. Dynamic QR via API<?php if (!$developersDynamicOn) { ?> - coming soon<?php } ?></a></li>
+                                <li><a href="#barcode">5. Non-QR barcodes via the API</a></li>
                             </ul>
                         </nav>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              1. QR for your website / CMS
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="website" class="h5 mt-4 mb-3">1. QR for Your Website or CMS</h2>
                         <p>
                             The lowest-effort way to put a live QR code on a page you control: generate it
@@ -110,7 +117,7 @@ $siteURLEscaped = htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8');
                         <pre class="bg-body-tertiary p-3 rounded"><code>&lt;?php
 declare(strict_types=1);
 
-// Run this ONCE (e.g. when the page/post is saved in your CMS), not per page view.
+// Run this once (e.g. when the page/post is saved in your CMS), not per page view.
 $curlHandle = curl_init('<?php echo $siteURLEscaped; ?>/api/v1/generate');
 curl_setopt_array($curlHandle, [
     CURLOPT_POST           => true,
@@ -127,7 +134,7 @@ curl_setopt_array($curlHandle, [
 ]);
 
 $result = json_decode((string) curl_exec($curlHandle), true, 512, JSON_THROW_ON_ERROR);
-curl_close($curlHandle);
+// No curl_close() needed: PHP 8.0+ frees the handle automatically (and PHP 8.5 warns if you call it).
 
 // Store $result['data']['download_url'] against the page/post in your CMS's own
 // database, then render it on every subsequent page view as a normal image tag:
@@ -138,15 +145,15 @@ curl_close($curlHandle);
                             full <code>Customization</code> schema (colours, patterns, logos, frames).
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              2. Bulk from spreadsheet
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="spreadsheet" class="h5 mt-4 mb-3">2. Bulk Generate From a Spreadsheet (CSV &rarr; ZIP)</h2>
                         <p>
                             <code>/bulk-generate</code> accepts a raw CSV body directly - export your
                             spreadsheet to CSV and post it as-is, no client-side parsing required. The
                             header row must include a <code>type</code> column and at least one input
-                            column; any column NOT recognised as a shared customisation field (see the
+                            column; any column that is not recognised as a shared customisation field (see the
                             reserved-column list on <a href="/developers/reference/">Endpoint Reference</a>
                             under <code>BulkGenerateRequest.csv</code>) becomes an <code>input.&lt;field&gt;</code>
                             value for that row.
@@ -175,16 +182,16 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
                             equivalent, and easier to validate client-side before sending.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              3. Accessible QR via API
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="accessible" class="h5 mt-4 mb-3">3. Accessible QR via the API (<code>preset=accessible</code>)</h2>
                         <p>
                             Set <code>customization.preset</code> to <code>accessible</code> to
                             automatically enforce ECC level H, force the quiet zone on, and drop any pinned
                             QR version so the smallest auto-fit version is used (ISO/IEC 18004 + WCAG 2.1
                             practice). The request is validated server-side: a foreground/background pair
-                            below WCAG's 3:1 minimum contrast is REJECTED with <code>422
+                            below WCAG's 3:1 minimum contrast is rejected with <code>422
                             ACCESSIBLE_CONTRAST_TOO_LOW</code>; a pair between 3:1 and 4.5:1 is allowed but
                             flagged as a non-blocking <code>contrast_warning</code> in the response.
                         </p>
@@ -219,34 +226,90 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
     }
 }</code></pre>
                         <p class="mb-0">
-                            For PRINT output, pair this with <code>customization.format = "pdf"</code> and
+                            For print output, pair this with <code>customization.format = "pdf"</code> and
                             <code>pdf_layout = "accessible_caption"</code> or <code>"tactile"</code> to add a
                             large-print + Braille caption and a tactile locator-frame page - see the
                             <a href="/accessibility/">Accessible &amp; Tactile QR Printing Guide</a> for the
                             full print/embossing workflow those layouts are designed for.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              4. Dynamic QR - coming soon
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="dynamic" class="h5 mt-4 mb-3">4. Dynamic QR via API</h2>
-                        <div class="alert alert-secondary" role="note">
-                            <p>
-                                <i class="fa-solid fa-hourglass-half me-1" aria-hidden="true"></i>
-                                <strong>Coming soon</strong> - a QR code whose PRINTED image never changes
-                                while its destination stays editable requires an indirection layer that does
-                                not exist in the API yet.
-                            </p>
+                        <?php if (!$developersDynamicOn) { ?>
+                        <div class="alert alert-secondary" role="note" id="dynamic-coming-soon">
                             <p class="mb-0">
-                                Per PROJECT_ROADMAP.md Epic E1, this ships in two stages: an in-house
-                                redirect layer (<code>/r/{uuid}</code> + a new <code>dynamic_url</code> QR
-                                type + a destination-update endpoint), pending an owner approval gate, and
-                                then an optional Go2My.Link-backed driver once their public short-link API
-                                ships (tracked upstream as
-                                <a href="https://github.com/MWBMPartners/Go2My.Link/issues/137" class="alert-link" rel="noopener noreferrer">Go2My.Link&nbsp;#137</a>).
-                                This recipe will be filled in once either lands.
+                                <i class="fa-solid fa-hourglass-half me-1" aria-hidden="true"></i>
+                                <strong>Coming soon</strong> - dynamic QR codes, whose destination you can
+                                change after the code has been printed. This recipe will be added when they
+                                are available.
                             </p>
                         </div>
+                        <?php } else { ?>
+                        <p>
+                            A dynamic QR code prints a short QRmy.Link address whose destination you can change
+                            later without reprinting. Your API key needs the <code>dynamic</code> scope as well
+                            as <code>generate</code> (see <a href="/developers/authentication/">Authentication</a>);
+                            your account needs a confirmed email address, and each code uses up one of your plan's
+                            dynamic codes for good (switched-off codes still count).
+                        </p>
+                        <p class="mb-2"><strong>Make one</strong> - the answer's <code>data.dynamic.uuid</code> is the code's id for the calls below:</p>
+                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/generate \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: cuercode_your_api_key_here" \
+  -d '{"type": "dynamic_url", "input": {"destination_url": "https://example.com/menu"}, "customization": {"format": "png"}}'</code></pre>
+                        <p class="mb-2"><strong>Change where it goes</strong> (the printed code stays the same):</p>
+                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X PATCH <?php echo $siteURLEscaped; ?>/api/v1/qrcodes/YOUR-CODE-UUID/destination \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: cuercode_your_api_key_here" \
+  -d '{"destination_url": "https://example.com/new-menu"}'</code></pre>
+                        <p class="mb-2"><strong>Switch it off</strong> (<code>true</code> switches it back on):</p>
+                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X PATCH <?php echo $siteURLEscaped; ?>/api/v1/qrcodes/YOUR-CODE-UUID/destination \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: cuercode_your_api_key_here" \
+  -d '{"active": false}'</code></pre>
+                        <p>
+                            <code>GET /api/v1/qrcodes/YOUR-CODE-UUID/destination</code> shows its state
+                            (<code>active</code>, <code>switched_off</code>, <code>suspended</code>,
+                            <code>not_ready</code>, <code>held</code>) and short address. Destinations on other
+                            short-link services are refused, every destination is checked for known harmful pages,
+                            and a suspended code cannot be changed (<code>409 REDIRECT_SUSPENDED</code>). The scan
+                            total is on the <a href="/account/dynamic-codes/">My dynamic codes</a> page. Full details
+                            are in the <a href="/api/docs/">API reference</a>.
+                        </p>
+                        <?php } ?>
+
+                        <?php /* ============================================================
+                             5. Non-QR barcodes via the API
+                             ============================================================ */ ?>
+                        <h2 id="barcode" class="h5 mt-4 mb-3">5. Non-QR Barcodes via the API</h2>
+                        <p>
+                            Need a traditional 1D or 2D barcode (not a QR code) - e.g. a product barcode for
+                            a label, or a PDF417 boarding-pass-style code? <code>POST /barcode</code>
+                            generates 8 linear (1D) symbologies (<code>code128</code>, <code>code39</code>,
+                            <code>ean13</code>, <code>ean8</code>, <code>upca</code>, <code>upce</code>,
+                            <code>itf</code>, <code>codabar</code>) and 3 matrix (2D) symbologies
+                            (<code>datamatrix</code>, <code>pdf417</code>, <code>aztec</code>). It needs
+                            authentication the same way as <code>/generate</code> (API key or CSRF token,
+                            <code>generate</code> scope), and the generated barcode is saved and downloadable
+                            through the same <code>/download/{uuid}</code> endpoint as a QR code.
+                        </p>
+                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/barcode \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: cuercode_your_api_key_here" \
+  -d '{
+        "symbology": "ean13",
+        "data": "400638133393",
+        "options": { "format": "svg" }
+      }'</code></pre>
+                        <p class="mb-0">
+                            Check digits are verified server-side: EAN-13/EAN-8/UPC-A codes with a wrong
+                            check digit are rejected with <code>422 GENERATION_FAILED</code> naming the
+                            specific problem, never silently coerced. For <code>pdf417</code> codes containing
+                            long runs of digits, the server's PHP <code>bcmath</code> extension is required
+                            for the numeric-compaction encode mode to work.
+                        </p>
 
                     </div>
                 </div>

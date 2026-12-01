@@ -168,6 +168,81 @@ function handleGetTypes(): void
 // ==============================================================================
 
 /**
+ * 📋 The QR output formats GET /formats lists, with what each can show
+ *    (#197 L1: kept in one place so a test can hold it to what the
+ *    generator really does). PURE.
+ *
+ * These correspond to the output classes in chillerlan/php-qrcode.
+ *
+ * @return array<int, array{format: string, mime_type: string, extension: string, description: string, supports_transparency: bool, supports_logo: bool, supports_frame: bool}>
+ * @see https://php-qrcode.readthedocs.io/en/main/Usage/Output.html
+ */
+function apiQrOutputFormats(): array
+{
+    return [
+        [
+            'format'                 => 'png',
+            'mime_type'              => 'image/png',
+            'extension'              => 'png',
+            'description'            => 'PNG image (lossless compression, transparent background support)',
+            'supports_transparency'  => true,
+            'supports_logo'          => true,
+            'supports_frame'         => true,
+        ],
+        [
+            'format'                 => 'jpg',
+            'mime_type'              => 'image/jpeg',
+            'extension'              => 'jpg',
+            'description'            => 'JPEG image (lossy compression, smaller file size, no transparency)',
+            'supports_transparency'  => false,
+            'supports_logo'          => true,
+            'supports_frame'         => true,
+        ],
+        [
+            'format'                 => 'gif',
+            'mime_type'              => 'image/gif',
+            'extension'              => 'gif',
+            'description'            => 'GIF image (lossless, limited colour palette)',
+            'supports_transparency'  => true,
+            'supports_logo'          => true,
+            'supports_frame'         => true,
+        ],
+        [
+            'format'                 => 'webp',
+            'mime_type'              => 'image/webp',
+            'extension'              => 'webp',
+            'description'            => 'WebP image (modern format, excellent compression)',
+            'supports_transparency'  => true,
+            'supports_logo'          => true,
+            'supports_frame'         => true,
+        ],
+        [
+            'format'                 => 'svg',
+            'mime_type'              => 'image/svg+xml',
+            'extension'              => 'svg',
+            'description'            => 'SVG vector graphic (scalable, ideal for print)',
+            'supports_transparency'  => true,
+            'supports_logo'          => true,
+            'supports_frame'         => true,
+        ],
+        [
+            'format'                 => 'pdf',
+            'mime_type'              => 'application/pdf',
+            'extension'              => 'pdf',
+            // 📄 #197 L1: a PDF looks like the preview (#195 M3). Colours and
+            //    shapes are sharp vector shapes; with a logo, a frame or a
+            //    see-through background the preview's picture is placed on
+            //    the page (at most CUERCODE_QR_PDF_PICTURE_MAX_PX wide,
+            //    enlarged to the size asked for).
+            'description'            => 'PDF document (ideal for print): colours and shapes are drawn as sharp shapes; with a logo, a frame or a see-through background the same picture as the preview is placed on the page',
+            'supports_transparency'  => true,
+            'supports_logo'          => true,
+            'supports_frame'         => true,
+        ],
+    ];
+}
+
+/**
  * 📄 Handle the GET /api/v1/formats endpoint
  *
  * Returns a static list of supported QR code output formats with their
@@ -228,65 +303,9 @@ function handleGetTypes(): void
  */
 function handleGetFormats(): void
 {
-    // 📋 Static list of supported output formats
-    // These correspond to the output classes in chillerlan/php-qrcode.
-    // @see https://php-qrcode.readthedocs.io/en/main/Usage/Output.html
-    $formats = [
-        [
-            'format'                 => 'png',
-            'mime_type'              => 'image/png',
-            'extension'              => 'png',
-            'description'            => 'PNG image (lossless compression, transparent background support)',
-            'supports_transparency'  => true,
-            'supports_logo'          => true,
-            'supports_frame'         => true,
-        ],
-        [
-            'format'                 => 'jpg',
-            'mime_type'              => 'image/jpeg',
-            'extension'              => 'jpg',
-            'description'            => 'JPEG image (lossy compression, smaller file size, no transparency)',
-            'supports_transparency'  => false,
-            'supports_logo'          => true,
-            'supports_frame'         => true,
-        ],
-        [
-            'format'                 => 'gif',
-            'mime_type'              => 'image/gif',
-            'extension'              => 'gif',
-            'description'            => 'GIF image (lossless, limited colour palette)',
-            'supports_transparency'  => true,
-            'supports_logo'          => true,
-            'supports_frame'         => true,
-        ],
-        [
-            'format'                 => 'webp',
-            'mime_type'              => 'image/webp',
-            'extension'              => 'webp',
-            'description'            => 'WebP image (modern format, excellent compression)',
-            'supports_transparency'  => true,
-            'supports_logo'          => true,
-            'supports_frame'         => true,
-        ],
-        [
-            'format'                 => 'svg',
-            'mime_type'              => 'image/svg+xml',
-            'extension'              => 'svg',
-            'description'            => 'SVG vector graphic (scalable, ideal for print)',
-            'supports_transparency'  => true,
-            'supports_logo'          => true,
-            'supports_frame'         => true,
-        ],
-        [
-            'format'                 => 'pdf',
-            'mime_type'              => 'application/pdf',
-            'extension'              => 'pdf',
-            'description'            => 'PDF document (vector-based, ideal for print)',
-            'supports_transparency'  => false,
-            'supports_logo'          => false,
-            'supports_frame'         => false,
-        ],
-    ];
+    // 📋 Static list of supported output formats (#197 L1: one list, read
+    //    by this answer and by its test).
+    $formats = apiQrOutputFormats();
 
     // 📋 Static list of supported BARCODE output formats (#69) - a small,
     // DELIBERATELY separate list from $formats above; see this function's

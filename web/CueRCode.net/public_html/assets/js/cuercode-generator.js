@@ -51,6 +51,15 @@
     var uploadedLogoMimeType = null;
 
     /**
+     * 🎫 #208 L1: which logo choice is the latest. Every choice (an upload
+     * starting, a site logo, an emoji, "remove") adds one; a picture that
+     * finishes shrinking after a later choice was made is then ignored, so
+     * it can no longer replace the logo the visitor chose afterwards.
+     * @type {number}
+     */
+    var logoChoiceNumber = 0;
+
+    /**
      * 📌 Reference to the current preview AJAX request (for aborting stale calls)
      * @type {jqXHR|null}
      */
@@ -583,6 +592,36 @@
     // ==========================================================================
 
     /**
+     * 🗣️ Pick the most useful error text out of an API error body.
+     *
+     * The API sends its explanation in `message` (errorResponse() in
+     * fn_response.php). Some older code paths used `error`, so that is read
+     * second. If neither holds readable text the caller's plain fallback is
+     * used. Always returns a string.
+     *
+     * @param {Object|undefined} body     Parsed JSON body (xhr.responseJSON), if any
+     * @param {string}           fallback Plain-English text to use when the body has none
+     * @returns {string} The text to show the visitor
+     */
+    function getApiErrorText(body, fallback) {
+        if (body && typeof body.message === 'string' && body.message !== '') {
+            return body.message;
+        }
+        if (body && typeof body.error === 'string' && body.error !== '') {
+            return body.error;
+        }
+        return fallback;
+    }
+
+    /**
+     * 🌐 Plain-English text for a request that never got an answer
+     * (offline, dropped connection). Used when xhr.status is 0.
+     *
+     * @type {string}
+     */
+    var UNREACHABLE_TEXT = 'We couldn\'t reach CueRCode just now. Check your connection and try again.';
+
+    /**
      * 👁️ Execute the live preview AJAX call
      *
      * Sends the current form data and customisation options to the preview
@@ -638,7 +677,7 @@
                        previously rendered a broken "[object Object]" <img
                        src>. See handleGenerate()'s identical `data.image`
                        shape in fn_api_generate.php. */
-                    showPreviewImage(response.data.image);
+                    showPreviewImage(response.data.image, response.data.notes);
                     previewReady = true;
 
                     /* 📌 Enable the download + save-to-account buttons */
@@ -655,13 +694,8 @@
                         $('#preview-status').addClass('d-none');
                     }, 2000);
                 } else {
-                    /* 📌 API returned an error in the response */
-                    var errorMsg;
-                    if (response && response.error) {
-                        errorMsg = response.error;
-                    } else {
-                        errorMsg = 'Failed to generate preview.';
-                    }
+                    /* 📌 API returned an error in the response (text is in `message`) */
+                    var errorMsg = getApiErrorText(response, 'We couldn\'t create a preview. Please try again.');
                     showPreviewError(errorMsg);
                     previewReady = false;
                     $('#btn-download').prop('disabled', true);
@@ -677,10 +711,12 @@
                 }
 
                 /* 📌 Show error state in preview panel */
-                var errorMsg = 'Failed to generate preview. Please try again.';
-                if (xhr.responseJSON && xhr.responseJSON.error) {
-                    errorMsg = xhr.responseJSON.error;
+                var errorMsg = 'We couldn\'t create a preview. Please try again.';
+                if (xhr.status === 0) {
+                    errorMsg = UNREACHABLE_TEXT;
                 }
+                /* 🐛 The API's explanation is in `message`, not `error` */
+                errorMsg = getApiErrorText(xhr.responseJSON, errorMsg);
                 showPreviewError(errorMsg);
                 previewReady = false;
                 $('#btn-download').prop('disabled', true);
@@ -689,7 +725,7 @@
                 /* 📌 Update status badge to error */
                 $('#preview-status').removeClass('d-none bg-secondary bg-success')
                     .addClass('bg-danger')
-                    .text('Error');
+                    .text('Not generated');
             }
         });
     }
@@ -720,6 +756,7 @@
      */
     function showPreviewPlaceholder() {
         $('#qr-preview-placeholder').removeClass('d-none');
+        $('#qr-preview-note').addClass('d-none').text('');
         $('#qr-preview-loading').addClass('d-none');
         $('#qr-preview-image').addClass('d-none');
         $('#qr-preview-error').addClass('d-none');
@@ -737,6 +774,7 @@
      */
     function showPreviewLoading() {
         $('#qr-preview-placeholder').addClass('d-none');
+        $('#qr-preview-note').addClass('d-none').text('');
         $('#qr-preview-loading').removeClass('d-none');
         $('#qr-preview-image').addClass('d-none');
         $('#qr-preview-error').addClass('d-none');
@@ -750,8 +788,9 @@
      * the generated QR code image using the provided data URI or URL.
      *
      * @param {string} imageSrc - The image source (data URI or URL)
+ * @param {Array<string>} [notes] - Plain-words notes from the server (#212 L4)
      */
-    function showPreviewImage(imageSrc) {
+    function showPreviewImage(imageSrc, notes) {
         $('#qr-preview-placeholder').addClass('d-none');
         $('#qr-preview-loading').addClass('d-none');
         $('#qr-preview-error').addClass('d-none');
@@ -759,6 +798,14 @@
             .attr('src', imageSrc)
             .attr('alt', 'Generated QR code preview')
             .removeClass('d-none');
+
+        /* 🗣️ #212 L4: what the preview could not hold (for example an SVG
+           logo this server cannot draw into a picture), said under it. */
+        if (Array.isArray(notes) && notes.length > 0) {
+            $('#qr-preview-note').text(notes.join(' ')).removeClass('d-none');
+        } else {
+            $('#qr-preview-note').addClass('d-none').text('');
+        }
     }
 
     /**
@@ -771,6 +818,7 @@
      */
     function showPreviewError(message) {
         $('#qr-preview-placeholder').addClass('d-none');
+        $('#qr-preview-note').addClass('d-none').text('');
         $('#qr-preview-loading').addClass('d-none');
         $('#qr-preview-image').addClass('d-none');
         $('#qr-preview-error').removeClass('d-none').attr('role', 'alert');
@@ -779,7 +827,7 @@
         /* 📌 Update status badge to error state */
         $('#preview-status').removeClass('d-none bg-secondary bg-success')
             .addClass('bg-danger')
-            .text('Error');
+            .text('Not generated');
     }
 
     // ==========================================================================
@@ -1132,9 +1180,11 @@
     /**
      * 🖼️ Handle custom logo file upload
      *
-     * Validates the selected file type and size, reads it as a base64
-     * data URI using FileReader, displays a preview, and stores the
-     * base64 data for inclusion in API requests.
+     * Validates the selected file type, then hands it to
+     * CueRCodeLogoShrink.prepare() (decision 0068), which checks the byte
+     * limit and makes a picture over the pixel limit smaller in the
+     * browser, then shows a preview and stores the base64 data for
+     * inclusion in API requests.
      *
      * @param {jQuery.Event} e - The change event from the file input
      *
@@ -1149,6 +1199,13 @@
         } else {
             file = null;
         }
+
+        /* 🎫 #208 L1, round twenty L3: EVERY change of the file box is a new
+           choice - also a cancelled dialog (no file) or a file of the wrong
+           kind - so an earlier picture still being made smaller is dropped
+           when it finishes, instead of appearing after the visitor moved on. */
+        logoChoiceNumber += 1;
+        var thisChoice = logoChoiceNumber;
 
         /* 📌 No file selected - do nothing */
         if (!file) {
@@ -1166,40 +1223,49 @@
             return;
         }
 
-        /* 📌 Validate file size */
+        /* 📌 Decision 0068 (#205): the byte and pixel limits. A picture
+           wider or taller than max_logo_side is made smaller here, in the
+           browser, keeping its shape and see-through parts; SVG is never
+           changed (cuercode-logo-shrink.js). */
         var maxSize;
         if (CueRCodeConfig.defaults.max_logo_size) {
             maxSize = CueRCodeConfig.defaults.max_logo_size;
         } else {
             maxSize = 5242880;
         }
-        if (file.size > maxSize) {
-            CueRCode.notify(
-                'File too large. Maximum size is ' + CueRCode.formatFileSize(maxSize) + '.',
-                'danger'
-            );
-            $(fileInput).val('');
-            return;
+        var maxSide;
+        if (CueRCodeConfig.defaults.max_logo_side) {
+            maxSide = CueRCodeConfig.defaults.max_logo_side;
+        } else {
+            maxSide = 2000;
         }
 
-        /* 📌 Read file as data URI using FileReader */
-        /* @see https://developer.mozilla.org/en-US/docs/Web/API/FileReader/readAsDataURL */
-        var reader = new FileReader();
-
-        reader.onload = function (readerEvent) {
-            var dataUrl = readerEvent.target.result;
+        window.CueRCodeLogoShrink.prepare(file, { maxSide: maxSide, maxBytes: maxSize }, function (answer) {
+            /* 🎫 #208 L1: another logo was chosen while this one was being
+               made smaller (a large photo can take a second or two): the
+               later choice stands, and this result is dropped quietly. */
+            if (thisChoice !== logoChoiceNumber) {
+                return;
+            }
+            if (!answer.ok) {
+                CueRCode.notify(answer.message, 'danger', 9000);
+                $(fileInput).val('');
+                return;
+            }
+            if (answer.message) {
+                CueRCode.notify(answer.message, answer.level, 9000);
+            }
 
             /* 📌 Store the base64 data and MIME type */
-            uploadedLogoBase64 = dataUrl;
-            uploadedLogoMimeType = file.type;
+            uploadedLogoBase64 = answer.dataUrl;
+            uploadedLogoMimeType = answer.mime;
 
             /* 📌 Show the upload preview with descriptive alt text */
-            $('#logo-upload-img').attr('src', dataUrl).attr('alt', 'Preview of uploaded logo: ' + file.name);
+            $('#logo-upload-img').attr('src', answer.dataUrl).attr('alt', 'Preview of uploaded logo: ' + file.name);
             $('#logo-upload-preview').removeClass('d-none');
 
             /* 📌 Deselect any predefined logo */
             $('#predefined-logo-grid .logo-btn').removeClass('active');
-            /* 📌 Re-activate "None" button is not appropriate here - we have an upload */
 
             /* 📌 Deselect any emoji centre-icon too (Issue #67 - shares #opt-logo) */
             $('#emoji-logo-grid .emoji-btn').removeClass('active').attr('aria-pressed', 'false');
@@ -1209,13 +1275,7 @@
 
             /* 📌 Trigger preview update with the new logo */
             triggerPreview();
-        };
-
-        reader.onerror = function () {
-            CueRCode.notify('Failed to read the logo file. Please try again.', 'danger');
-        };
-
-        reader.readAsDataURL(file);
+        });
     }
 
     /**
@@ -1226,6 +1286,9 @@
      * the "None" predefined logo button.
      */
     function removeUploadedLogo() {
+        /* 🎫 #208 L1: a later choice than any upload still being shrunk. */
+        logoChoiceNumber += 1;
+
         /* 📌 Clear the file input */
         $('#opt-logo-upload').val('');
 
@@ -1260,6 +1323,9 @@
      * @param {jQuery}  $btn     - The clicked button element
      */
     function handlePredefinedLogoSelect(logoValue, $btn) {
+        /* 🎫 #208 L1: a later choice than any upload still being shrunk. */
+        logoChoiceNumber += 1;
+
         /* 📌 Clear any uploaded logo when selecting a predefined one */
         if (uploadedLogoBase64) {
             $('#opt-logo-upload').val('');
@@ -1289,6 +1355,9 @@
      * @param {jQuery}  $btn     - The clicked button element
      */
     function handleEmojiLogoSelect(logoValue, $btn) {
+        /* 🎫 #208 L1: a later choice than any upload still being shrunk. */
+        logoChoiceNumber += 1;
+
         /* 📌 Clear any uploaded logo when selecting an emoji */
         if (uploadedLogoBase64) {
             $('#opt-logo-upload').val('');
@@ -1405,14 +1474,18 @@
                     downloadFile(response.data.image, filename, mimeType);
 
                     CueRCode.notify('QR code downloaded successfully!', 'success');
-                } else {
-                    /* 📌 API returned an error */
-                    var errorMsg;
-                    if (response && response.error) {
-                        errorMsg = response.error;
-                    } else {
-                        errorMsg = 'Failed to generate QR code.';
+
+                    /* 🗣️ #195 M3: anything the file could not hold (for
+                       example a PDF print layout leaves the logo out), said
+                       in plain words and kept on screen until closed. */
+                    if (response.data.notes && Array.isArray(response.data.notes)) {
+                        response.data.notes.forEach(function (note) {
+                            CueRCode.notify(note, 'warning', 0);
+                        });
                     }
+                } else {
+                    /* 📌 API returned an error (text is in `message`) */
+                    var errorMsg = getApiErrorText(response, 'We couldn\'t create your QR code. Please try again.');
                     CueRCode.notify(errorMsg, 'danger');
                 }
             },
@@ -1422,10 +1495,12 @@
                     return;
                 }
 
-                var errorMsg = 'Failed to generate QR code. Please try again.';
-                if (xhr.responseJSON && xhr.responseJSON.error) {
-                    errorMsg = xhr.responseJSON.error;
+                var errorMsg = 'We couldn\'t create your QR code. Please try again.';
+                if (xhr.status === 0) {
+                    errorMsg = UNREACHABLE_TEXT;
                 }
+                /* 🐛 The API's explanation is in `message`, not `error` */
+                errorMsg = getApiErrorText(xhr.responseJSON, errorMsg);
                 CueRCode.notify(errorMsg, 'danger');
             },
             complete: function () {
@@ -1593,7 +1668,37 @@
             $('#pdf-layout-panel').addClass('d-none');
         }
 
+        applySizeLimitForFormat(format);
+
         triggerPreview();
+    }
+
+    /**
+     * 📐 Decision 0070 (#207): the size slider goes up to the picture cap
+     * for PNG, JPEG, GIF and WebP, and to the full limit for SVG and PDF. A
+     * size above the new top is brought down to it (the server does the
+     * same, and says so, for anyone who sends more).
+     *
+     * @param {string} format The chosen output format
+     */
+    function applySizeLimitForFormat(format) {
+        var $size = $('#opt-size');
+        var fullMax = parseInt($size.attr('data-max-all'), 10);
+        var pictureMax = parseInt($size.attr('data-max-picture'), 10);
+        if (!fullMax || !pictureMax) {
+            return;
+        }
+        var top = fullMax;
+        if (format === 'png' || format === 'jpg' || format === 'jpeg' || format === 'gif' || format === 'webp') {
+            top = pictureMax;
+        }
+        $size.attr('max', top);
+        $('#size-max-label').text(top.toLocaleString('en-GB') + 'px');
+        if (parseInt($size.val(), 10) > top) {
+            $size.val(top);
+            $('#size-value').text(top);
+            $('#download-size-label').text(top + 'px');
+        }
     }
 
     // ==========================================================================
@@ -1741,6 +1846,26 @@
     }
 
     /**
+     * 🗣️ Plain-English text for a failed bulk request, chosen by HTTP status.
+     * Visitors never see a raw status number.
+     *
+     * @param {number} status The HTTP status of the failed response
+     * @returns {string} A short sentence saying what happened and what to do
+     */
+    function bulkErrorTextForStatus(status) {
+        if (status === 413) {
+            return 'That is too many rows to create in one go. Split your list into smaller batches and try again.';
+        }
+        if (status === 429) {
+            return 'Too many requests just now. Please wait a minute and try again.';
+        }
+        if (status >= 500) {
+            return 'Something went wrong on our side while creating your ZIP. Please try again in a few minutes.';
+        }
+        return 'We couldn\'t create your ZIP. Please check your data and try again.';
+    }
+
+    /**
      * 📦 Submit the bulk request and trigger a ZIP download.
      *
      * Uses the native fetch() API because the response is a binary ZIP blob
@@ -1812,21 +1937,53 @@
                 });
             }
 
-            /* 📌 Error: try to parse a JSON error body for a useful message. */
+            /* 📌 Error: try to parse a JSON error body for a useful message.
+               Two statuses always get a plain-English sentence of our own
+               (too many rows / too many requests); everything else shows the
+               server's own explanation when there is one, else a generic line. */
             return response.json().then(function (data) {
-                var message = 'Bulk generation failed (HTTP ' + response.status + ').';
-                if (data && data.message) {
-                    message = data.message;
+                var message = bulkErrorTextForStatus(response.status);
+                /* 📦 #208 M1: a request too large in bytes (not too many rows)
+                   has the server's own plain explanation. */
+                var tooManyBytes = response.status === 413 && data && data.error_code === 'PAYLOAD_TOO_LARGE';
+                if ((response.status !== 413 || tooManyBytes) && response.status !== 429) {
+                    message = getApiErrorText(data, message);
                 }
                 showBulkError(message);
             }).catch(function () {
-                showBulkError('Bulk generation failed (HTTP ' + response.status + ').');
+                /* 📌 The error body was not JSON - use the status-based sentence */
+                showBulkError(bulkErrorTextForStatus(response.status));
             });
         }).catch(function () {
-            showBulkError('Network error — could not reach the bulk endpoint.');
+            showBulkError('We couldn\'t reach CueRCode to create your ZIP. Check your connection and try again.');
         }).then(function () {
             $btn.prop('disabled', false).html(originalHtml);
         });
+    }
+
+    /**
+     * 🏷️ The bulk input mode a file's name suggests: 'json' for a name ending
+     *    in .json, 'csv' for .csv (in any capitals), otherwise '' (leave the
+     *    mode as it is).
+     *
+     * #162: this used to compare lastIndexOf() with the name's length minus
+     * the ending's length. For a name with no such ending lastIndexOf() gives
+     * -1, so a four-letter name such as "list" counted as ".json" and a
+     * three-letter one as ".csv" (the code scanner's "incorrect suffix check").
+     * A pattern anchored to the end of the name has no such edge.
+     *
+     * @param {string} fileName
+     * @returns {string} 'json', 'csv' or ''
+     */
+    function bulkInputModeForFileName(fileName) {
+        var name = String(fileName || '');
+        if (/\.json$/i.test(name)) {
+            return 'json';
+        }
+        if (/\.csv$/i.test(name)) {
+            return 'csv';
+        }
+        return '';
     }
 
     /**
@@ -1841,13 +1998,11 @@
         }
 
         var file = input.files[0];
-        var name = (file.name || '').toLowerCase();
 
         /* 📌 Auto-select the input mode from the file extension. */
-        if (name.lastIndexOf('.json') === name.length - 5) {
-            $('#bulk-input-mode').val('json');
-        } else if (name.lastIndexOf('.csv') === name.length - 4) {
-            $('#bulk-input-mode').val('csv');
+        var detectedMode = bulkInputModeForFileName(file.name);
+        if (detectedMode !== '') {
+            $('#bulk-input-mode').val(detectedMode);
         }
 
         var reader = new FileReader();
@@ -2046,6 +2201,12 @@
             triggerPreview();
         });
 
+        /* 📌 #206 (older finding): the QR version list - choosing a version
+           (or "auto") used to leave the old preview on screen. */
+        $('#opt-version').on('change', function () {
+            triggerPreview();
+        });
+
         /* 📌 Logo size slider */
         $('#opt-logo-size').on('input', handleLogoSizeChange);
 
@@ -2076,6 +2237,24 @@
         $('#btn-save-account').on('click', handleSaveToAccount);
 
         // ======================================================================
+        // 🔗 Dynamic (editable) link: send the chosen style (decision 0054, #167)
+        // ======================================================================
+
+        /* 📌 As the "Make a dynamic code" form is sent, it carries the SAME
+           settings the preview uses (colours, logo - including an emoji or an
+           uploaded picture - and frame) as one JSON field, and the picture
+           format chosen here (PNG, SVG or PDF; any other choice becomes PNG).
+           The server checks the style again before the code is made. */
+        $('#qr-dynamic-form').on('submit', function () {
+            $('#qr-dynamic-style').val(JSON.stringify(collectCustomization()));
+            var dynamicFormat = $('#opt-format').val();
+            if (['png', 'svg', 'pdf'].indexOf(dynamicFormat) === -1) {
+                dynamicFormat = 'png';
+            }
+            $('#qr-dynamic-format').val(dynamicFormat);
+        });
+
+        // ======================================================================
         // 🔄 Initialise Default State
         // ======================================================================
 
@@ -2097,10 +2276,8 @@
                 var defaultFields = JSON.parse(defaultFieldsJSON);
                 renderFormFields(defaultFields);
             } catch (e) {
-                /* 📌 Keep the server-rendered fields if JSON parsing fails */
-                if (typeof console !== 'undefined' && console.warn) {
-                    console.warn('CueRCode: Using server-rendered default fields.');
-                }
+                /* 📌 Keep the server-rendered fields if JSON parsing fails.
+                   This is a normal fallback, so nothing is written to the console. */
             }
 
             /* 📌 Update the content header label */
@@ -2125,6 +2302,9 @@
             initFormatDisplay = 'PNG';
         }
         $('#download-format-label').text(initFormatDisplay);
+
+        /* 📐 Decision 0070: the size slider's top for the starting format. */
+        applySizeLimitForFormat($('#opt-format').val());
 
         /* ♿ PDF print layout panel (E5 / #49): initial visibility mirrors
            handleFormatChange()'s toggle, without triggering a redundant

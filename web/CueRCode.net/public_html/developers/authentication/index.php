@@ -8,10 +8,11 @@
  *
  * Explains the two supported authentication modes (X-API-Key header for
  * server-to-server integrations; session CSRF token for the web UI's own
- * AJAX calls), the anonymous fallback and its limits, and how API keys will
- * be issued once self-service key management ships with the accounts system
- * (Epic E3) - which is explicitly OUT OF SCOPE for this pass (issue #50,
- * scope item 3, deferred).
+ * AJAX calls), the anonymous fallback and its limits, and how self-service
+ * API keys work now that accounts and key management have shipped (Epic
+ * E7 stage 1, #54) - a signed-in user creates, names, scopes, rotates, and
+ * revokes their own keys from the account dashboard, no team involvement
+ * needed.
  *
  * Content here is narrative/explanatory by design; the exact per-endpoint
  * auth requirement is also rendered LIVE from openapi.json on the
@@ -21,10 +22,11 @@
  * @package     CueRCode
  * @subpackage  Developer Portal
  * @copyright   2025–2026 MWBM Partners Ltd
- * @version     1.0.0
- * @since       Phase 2 (E6 developer portal cycle, #50)
+ * @version     1.1.0
+ * @since       Phase 2 (E6 developer portal cycle, #50); self-service key
+ *              management section rewritten for Epic E7 stage 1, #54
  * @see         web/CueRCode.net/_functions/fn_api_auth.php - authenticateAPIRequest(), validateAPIKey()
- * @see         PROJECT_ROADMAP.md - Epic E3 (Accounts & Organisations) and Epic E6 (this portal)
+ * @see         PROJECT_ROADMAP.md - Epic E7 (Self-Service API Keys) and Epic E6 (this portal)
  */
 
 // ==============================================================================
@@ -70,11 +72,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
 
                 <div class="col-lg-9">
                     <h1 class="h2 fw-bold mb-3">
-                        <i class="fa-solid fa-key me-2" aria-hidden="true"></i>
                         Authentication
                     </h1>
                     <p class="text-body-secondary mb-4">
-                        Every protected endpoint accepts EITHER of two credential types - there is no
+                        Every protected endpoint accepts either of two credential types - there is no
                         "primary" mode, both are first-class.
                     </p>
 
@@ -85,15 +86,15 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <ul>
                                 <li><a href="#modes">1. The two authentication modes</a></li>
                                 <li><a href="#anonymous">2. Anonymous access and its limits</a></li>
-                                <li><a href="#getting-a-key">3. Getting an API key today</a></li>
-                                <li><a href="#self-service">4. Self-service key management (coming with accounts)</a></li>
+                                <li><a href="#getting-a-key">3. Getting an API key</a></li>
+                                <li><a href="#self-service">4. Managing your keys (rotate / revoke / scopes)</a></li>
                                 <li><a href="#which-mode">5. Which mode should I use?</a></li>
                             </ul>
                         </nav>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              1. The two modes
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="modes" class="h5 mt-4 mb-3">1. The Two Authentication Modes</h2>
 
                         <h3 class="h6 mt-3">Mode A - API key (<code>X-API-Key</code> header)</h3>
@@ -108,13 +109,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             your raw key - only an HMAC-SHA256 hash of it - so a leaked database backup does
                             not expose usable keys, and a lost key cannot be recovered (only reissued).
                             An invalid or inactive key is rejected with <code>401 INVALID_API_KEY</code>
-                            immediately - it does NOT silently fall back to anonymous access.
+                            immediately - it does <strong>not</strong> silently fall back to anonymous access.
                         </p>
                         <p>
                             Each key carries its own per-minute and per-day rate limits (independent of the
                             anonymous/CSRF defaults - see <a href="/developers/errors/">Errors &amp; Rate
-                            Limits</a>), and every successful use updates a <code>lastUsedAt</code> timestamp
-                            for the key.
+                            Limits</a>), and the time each key was last used is shown in your account.
                         </p>
 
                         <h3 class="h6 mt-3">Mode B - Session CSRF token (<code>X-CSRF-Token</code> header)</h3>
@@ -133,9 +133,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php echo htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8'); ?> page).
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              2. Anonymous access
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="anonymous" class="h5 mt-4 mb-3">2. Anonymous Access and Its Limits</h2>
                         <p>
                             Four endpoints work with <strong>no credentials at all</strong>:
@@ -146,9 +146,30 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             and output formats without a key.
                         </p>
                         <p>
-                            <code>POST /generate</code>, <code>POST /preview</code>, and
-                            <code>GET /download/{uuid}</code> are NEVER anonymous - one of the two modes
+                            <code>POST /generate</code>, <code>POST /preview</code>,
+                            <code>POST /barcode</code>, <code>POST /barcode/preview</code>, and
+                            <code>GET /download/{uuid}</code> are never anonymous - one of the two modes
                             above is always required, returning <code>401 AUTH_REQUIRED</code> otherwise.
+                            The same is true of the saved-codes routes -
+                            <code>POST /save</code>, <code>GET /qrcodes</code>,
+                            <code>GET/PATCH/DELETE /qrcodes/{uuid}</code>, and
+                            <code>GET/PATCH /qrcodes/{uuid}/destination</code>. <code>GET /qrcodes</code>
+                            (the list) only ever shows the caller's own codes. For a single saved code
+                            (<code>GET/PATCH/DELETE /qrcodes/{uuid}</code>, and
+                            <code>GET /download/{uuid}</code>): <strong>changing or deleting</strong> a
+                            code always needs ownership, but <strong>reading or downloading</strong> it
+                            is also allowed for a caller who does not own it, if the owner has marked
+                            that code public. A code that is neither owned by the caller nor public is
+                            reported as <code>404</code> (never <code>403</code>), so a private code's
+                            existence is never given away.
+                        </p>
+                        <p>
+                            <code>/qrcodes/{uuid}/destination</code> looks similar but is a <strong>different
+                            resource with its own, separate ID</strong>: its <code>{uuid}</code> is the
+                            dynamic redirect's own identifier, not the saved QR code's UUID, and only the
+                            redirect's owner can read or update it - there is no "public" option for a
+                            redirect's destination. Calling this route with a saved code's UUID does not
+                            match a redirect row and returns <code>404</code>.
                         </p>
                         <p class="mb-0">
                             Anonymous requests are rate limited by IP address, more strictly than
@@ -158,55 +179,130 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             limit picture on <a href="/developers/errors/">Errors &amp; Rate Limits</a>.
                         </p>
 
-                        <!-- ============================================================
-                             3. Getting a key today
-                             ============================================================ -->
-                        <h2 id="getting-a-key" class="h5 mt-4 mb-3">3. Getting an API Key Today</h2>
-                        <p class="mb-0">
-                            Self-service key issuance isn't built yet (see the notice below), so today API
-                            keys are provisioned directly by the
-                            <?php echo htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8'); ?> team on request.
-                            Reach out with the intended use case (integration name, expected request volume)
-                            and a key will be issued with sensible default rate limits. In the meantime, the
-                            <a href="/developers/quickstart/">Quickstart</a> guide's anonymous
-                            <code>/bulk-generate</code> path works for evaluation and light/experimental use
-                            without waiting on a key.
+                        <?php /* ============================================================
+                             3. Getting a key
+                             ============================================================ */ ?>
+                        <h2 id="getting-a-key" class="h5 mt-4 mb-3">3. Getting an API Key</h2>
+                        <p>
+                            API keys are self-service - there is no waiting on the
+                            <?php echo htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8'); ?> team. Follow these
+                            steps:
+                        </p>
+                        <ol class="mb-0">
+                            <li>Register a free account, or sign in if you already have one.</li>
+                            <li>Open the API keys section of your account dashboard
+                                (<code>/account/#api-keys-section</code>).</li>
+                            <li>Give the new key a name so you can recognise it later (e.g. "Staging
+                                server").</li>
+                            <li>Choose which scopes it needs (see Section 4 below) - grant only what the
+                                integration actually uses.</li>
+                            <li>Copy the key shown on screen straight away. It is displayed
+                                <strong>exactly once</strong>; after that, only its prefix is visible, and a
+                                lost key cannot be recovered - only rotated for a new one.</li>
+                        </ol>
+                        <p class="mb-0 mt-3">
+                            In the meantime, the <a href="/developers/quickstart/">Quickstart</a> guide's
+                            anonymous <code>/bulk-generate</code> path works for evaluation and
+                            light/experimental use without a key at all.
                         </p>
 
-                        <!-- ============================================================
-                             4. Self-service placeholder
-                             ============================================================ -->
-                        <h2 id="self-service" class="h5 mt-4 mb-3">4. Self-Service Key Management - Coming With Accounts</h2>
-                        <div class="alert alert-info" role="note">
-                            <p>
-                                A full self-service flow - create a key, name it, see its prefix and
-                                last-used timestamp, rotate it, or revoke it - is planned for
-                                <strong>Epic E3 (Accounts &amp; Organisations)</strong> per
-                                PROJECT_ROADMAP.md. The underlying database table
-                                (<code>tblAPIKeys</code>, including per-key rate limits and a JSON
-                                <code>permissions</code>/scopes column) already exists in the schema today;
-                                what's missing is the account login system to gate a "my API keys" screen
-                                behind, and the CRUD UI/API itself.
-                            </p>
-                            <p class="mb-0">
-                                This is intentionally scoped OUT of the current developer-portal pass
-                                (issue #50, item 3) because it has a hard dependency on Epic E3, which has
-                                zero authentication code today (no registration, login, or session
-                                management exists yet). Once E3 ships, this section will be replaced with
-                                the actual self-service flow.
-                            </p>
+                        <?php /* ============================================================
+                             4. Managing your keys
+                             ============================================================ */ ?>
+                        <h2 id="self-service" class="h5 mt-4 mb-3">4. Managing Your Keys (Rotate / Revoke / Scopes)</h2>
+                        <p>
+                            The account dashboard's API keys section lists every key you own (name, prefix,
+                            scopes, rate limits, last-used timestamp) - never the secret itself, only its
+                            HMAC-SHA256 hash is stored server-side. From there you can:
+                        </p>
+                        <ul>
+                            <li><strong>Rotate</strong> a key to issue it a brand-new secret. The old secret
+                                stops working <strong>immediately</strong>, and the new one is shown only once, at
+                                that moment, so it cannot be put into an integration in advance: anything using
+                                the key <strong>stops working until you give it the new secret</strong>. To avoid
+                                that gap, if your plan lets you hold another key, <strong>create a second key</strong>
+                                with the same scopes, switch your integration to it, and then
+                                <strong>revoke</strong> the old one. If you can hold only one key (the free plan),
+                                rotate at a quiet time and put the new secret in straight away.</li>
+                            <li><strong>Revoke</strong> a key you no longer need. This is a soft-revoke - the
+                                key stops authenticating straight away.</li>
+                        </ul>
+                        <p>
+                            Each key is granted <strong>zero or more</strong> scopes from a fixed
+                            allowlist: <code>generate</code>, <code>preview</code>, <code>download</code>,
+                            <code>bulk</code>, <code>qrcodes:read</code>, <code>qrcodes:write</code>,
+                            <code>save</code>, and <code>dynamic</code>. A request made with a key that lacks the scope an endpoint
+                            needs is rejected with <code>403 INSUFFICIENT_SCOPE</code>, naming the missing
+                            scope. Scope checks only apply to <code>X-API-Key</code> requests - a signed-in
+                            session (Mode B) is never scope-limited.
+                        </p>
+                        <p>
+                            <strong>Dynamic codes need their own scope.</strong> Making a dynamic code
+                            (<code>POST /generate</code> with type <code>dynamic_url</code>) needs
+                            <code>dynamic</code> as well as <code>generate</code>, and changing or switching one
+                            off (<code>PATCH /qrcodes/{uuid}/destination</code>) needs <code>dynamic</code>.
+                            Neither <code>generate</code> nor <code>qrcodes:write</code> includes it, and keys
+                            made before it existed do not have it. Only give it to a program you trust to
+                            manage your printed codes: with it, a key can use up your dynamic-code places
+                            and send every printed copy of a code to a different website.
+                        </p>
+                        <div class="alert alert-warning" role="note">
+                            <strong>A key needs at least one scope to do anything useful.</strong> A key
+                            created with no scopes ticked is accepted, but it cannot call any scoped endpoint
+                            (<code>403 INSUFFICIENT_SCOPE</code>); open endpoints such as <code>/types</code>, <code>/formats</code>, <code>/health</code> and <code>/auth/*</code> still work. For a simple integration that
+                            makes QR codes, tick <code>generate</code> (add <code>download</code> to fetch the
+                            saved image). A key's scopes cannot be edited later, and <strong>rotating a key keeps
+                            its scopes</strong>. On the free plan you may hold only one active key, so if
+                            you made a key with no scopes, <strong>revoke</strong> it first and then create a new one
+                            with the scopes ticked.
                         </div>
+                        <p>
+                            Leaving the scopes list empty when creating a key is allowed - that key still
+                            authenticates normally (its own rate limits and "last used" timestamp still
+                            apply), but it cannot reach any of the scoped endpoints listed above. A
+                            zero-scope key can still call the handful of routes that need no scope at all:
+                            the <code>/auth/*</code> JSON routes (sign in, sign out, verify email, reset
+                            password), <code>GET /types</code>, <code>GET /formats</code> and
+                            <code>GET /health</code>.
+                        </p>
+                        <p>
+                            One route is different: <code>POST /bulk-generate</code> can be called with
+                            <strong>no</strong> key at all, but if you <strong>do</strong> send a key with
+                            it, that key needs the <code>bulk</code> scope. A zero-scope key sent to
+                            <code>/bulk-generate</code> is refused with <code>403 INSUFFICIENT_SCOPE</code>;
+                            leave the key off to use it anonymously (anonymous rate limits then apply).
+                        </p>
+                        <p>
+                            For safety, a key can never manage other keys - any <code>/keys*</code> call made
+                            with an <code>X-API-Key</code> header is refused with
+                            <code>403 API_KEY_MANAGEMENT_FORBIDDEN</code>, even if that key holds every
+                            scope. Key creation, listing, rotation, and revocation are session/CSRF only
+                            (the account dashboard, or an equivalent signed-in AJAX call).
+                        </p>
+                        <p class="mb-0">
+                            Each plan also caps how many keys an account may hold at once (seeded caps:
+                            free 1, pro 5, business 20). The cap counts active keys, so creating another
+                            key once you are at the cap returns <code>402 API_KEY_LIMIT_REACHED</code> -
+                            <strong>revoke</strong> an existing key, or upgrade your plan, to make room.
+                            <strong>Rotating a key does not free a slot</strong> - rotation replaces the
+                            key's secret in place and leaves it active and still counted, it does not
+                            create a new key or remove the old one.
+                        </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              5. Which mode?
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="which-mode" class="h5 mt-4 mb-3">5. Which Mode Should I Use?</h2>
                         <ul class="mb-0">
                             <li><strong>Building a server-side integration, script, or app?</strong> Use an
                                 API key (Mode A).</li>
-                            <li><strong>Embedding the generator inside your own web page via an
-                                <code>&lt;iframe&gt;</code> to <?php echo htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8'); ?>,
-                                or just evaluating the API quickly?</strong> Start with anonymous
+                            <li><strong>Showing QR codes on your own website?</strong> Have your server call the
+                                API with your key (Mode A) and send the image to your page. Never put the key in
+                                the page itself (anyone can read it), and do not try to show
+                                <?php echo htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8'); ?> pages inside an
+                                <code>&lt;iframe&gt;</code> on another website: the site does not allow being shown
+                                inside another website's frame, so the browser will refuse it.</li>
+                            <li><strong>Just evaluating the API quickly?</strong> Start with anonymous
                                 <code>/bulk-generate</code> (Section 2), then move to an API key once you
                                 need <code>/generate</code>, <code>/preview</code>, or higher rate limits.</li>
                             <li><strong>Contributing to the <?php echo htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8'); ?>

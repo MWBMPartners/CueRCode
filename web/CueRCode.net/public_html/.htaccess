@@ -37,7 +37,13 @@
     RewriteRule "(^|/)\." - [F]
 
     # 🚫 Block access to sensitive file types
-    RewriteRule \.(htaccess|htpasswd|ini|log|sh|sql|bak|config|dist|fla|inc|psd|swp|git|svn)$ - [F]
+    RewriteRule \.(htaccess|htpasswd|ini|log|sh|sql|bak|config|dist|fla|inc|psd|swp|git|svn|md)$ - [F]
+
+    # 🖼️ #208 (round-nineteen check): browsers ask for /favicon.ico on their
+    #    own (for example when showing a PDF, an API answer or an error page
+    #    that has no icon tag); it used to be "not found". The site's icon
+    #    lives in /assets/img/branding/, so the request is served from there.
+    RewriteRule ^favicon\.ico$ assets/img/branding/favicon.ico [L]
 
     # 📄 Remove .php extension from URLs (clean URLs)
     # Checks if the requested URL without .php exists as a file
@@ -103,7 +109,19 @@
 
     # 🛡️ Content-Security-Policy - Restrict resource loading sources
     # @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Security-Policy
-    Header set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; font-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'self'; base-uri 'self'; form-action 'self';"
+    #
+    # 🤖 Human check (#163, decision 0024): the addresses each provider's own
+    #    documentation asks for, and nothing wider. Only the provider in use
+    #    is ever loaded (by /assets/js/cuercode-human-check.js), but all three
+    #    are listed so switching provider on /admin/settings/ needs no change here.
+    #    - Cloudflare Turnstile: challenges.cloudflare.com (script, frame)
+    #    - Google reCAPTCHA (FAQ, read 2026-11-27): www.google.com/recaptcha/ and
+    #      www.gstatic.com/recaptcha/ (script), www.google.com/recaptcha/ and
+    #      recaptcha.google.com/recaptcha/ (frame), www.google.com/recaptcha/ (connect)
+    #    - hCaptcha (docs, read 2026-11-27): hcaptcha.com and *.hcaptcha.com for
+    #      script, frame, style and connect (its docs say not to name one sub-address)
+    #    frame-src keeps 'self' so the default for same-site frames is unchanged.
+    Header set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://challenges.cloudflare.com https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/ https://hcaptcha.com https://*.hcaptcha.com; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://hcaptcha.com https://*.hcaptcha.com; font-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; img-src 'self' data: https:; connect-src 'self' https://www.google.com/recaptcha/ https://hcaptcha.com https://*.hcaptcha.com; frame-src 'self' https://challenges.cloudflare.com https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/ https://hcaptcha.com https://*.hcaptcha.com; frame-ancestors 'self'; base-uri 'self'; form-action 'self';"
 
     # 🛡️ HSTS - Strict-Transport-Security (F-002)
     #    Conservative posture: 6 months (15768000s), includeSubDomains, NO preload.
@@ -229,7 +247,15 @@ AddDefaultCharset UTF-8
     ExpiresByType text/html "access plus 0 seconds"
 
     # 🎨 CSS and JavaScript - cache for 1 week
+    #    #206 M1: Apache 2.4's own list of file types (mime.types) now calls
+    #    a .js file "text/javascript", so the application/javascript line
+    #    alone never applied and browsers guessed how long to keep scripts.
+    #    Both names are listed, so the rule applies on old and new Apache.
+    #    Pages name every local script and stylesheet with a version
+    #    (?v=..., _functions/fn_assets.php), so a new deploy is never served
+    #    from a week-old copy.
     ExpiresByType text/css "access plus 1 week"
+    ExpiresByType text/javascript "access plus 1 week"
     ExpiresByType application/javascript "access plus 1 week"
 
     # 🖼️ Images - cache for 1 month
@@ -247,8 +273,49 @@ AddDefaultCharset UTF-8
 </IfModule>
 
 # ==============================================================================
+# 🔧 Offline worker: always checked for a new copy (#206 M1)
+# ==============================================================================
+# sw.js is a JavaScript file, so the one-week rule above would otherwise
+# apply to it. Browsers already look past their cache for the worker itself,
+# but "no-cache" makes sure every route to it asks the server first, so a new
+# deploy's worker is picked up on the next visit.
+# @see https://developer.mozilla.org/en-US/docs/Web/API/ServiceWorkerRegistration/updateViaCache
+# ==============================================================================
+<Files "sw.js">
+    <IfModule mod_expires.c>
+        ExpiresActive Off
+    </IfModule>
+    <IfModule mod_headers.c>
+        Header set Cache-Control "no-cache"
+    </IfModule>
+</Files>
+
+# ==============================================================================
+# 🚫 Half-uploaded files are never served (#214 round 26 L2)
+# ==============================================================================
+# The upload writes each file under a temporary name first
+# (.cuercode-partial.<name>.tmp, tools/deploy/sftp-deploy.sh) and renames it
+# when it is complete. If an upload stops part-way, that file stays until the
+# next upload removes it. The dot-file rule above is a rewrite rule, and a
+# folder with its own "RewriteEngine On" (public_html/api/v1/) switches the
+# rewrite rules of this file off for itself, so such a file there was served
+# as plain text: PHP source. A file match is not a rewrite rule: it applies in
+# this folder and every folder below it, whatever their own .htaccess does.
+# ==============================================================================
+<FilesMatch "^\.cuercode-partial\.">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# ==============================================================================
 # 🔧 Custom Error Pages
 # @see https://httpd.apache.org/docs/2.4/custom-error.html
 # ==============================================================================
+ErrorDocument 403 /error/403.php
 ErrorDocument 404 /error/404.php
 ErrorDocument 500 /error/500.php

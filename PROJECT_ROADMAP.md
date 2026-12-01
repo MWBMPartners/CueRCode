@@ -7,6 +7,30 @@
 
 ---
 
+> ## 📌 Status update 2026-09-23 — read this first
+>
+> This document is a historical plan from 2026-07-09. It is **not rewritten** here — everything below this banner is kept as it was written, for the record — but several of its central claims are no longer true:
+>
+> - **"Zero authentication code" and "7 paths" are no longer true.** Since this plan was written, the following have all been built in code (with tests passing): accounts (E3 stages 1/2a/2b — registration, login, sessions, saved codes, profile), SSO (E2 — Microsoft 365 + Google, switched off pending owner setup), email (E8 — Microsoft Graph sender + queue, switched off), the tiers/gating framework (E4), accessibility (E5 — colourblind toggle, accessible-QR presets, print-size calculator), the developer portal (E6), API platform stage 1 (E7 — self-service API keys, pagination, error catalogue), and barcode generation (#69, 11 symbologies). The OpenAPI spec now has 30 paths, not 7.
+> - **PR #46 and HB-1 are long done.** The branch model has moved on entirely — it is now a four-tier `work-in-progress → alpha → beta → release-candidate → main` cadence (see DEV_NOTES.md "Branch Model & CI/CD Cadence"), not the single-`main`-PR model this document was written against.
+> - **The real blockers today** are the owner/live-server items tracked in `LAUNCH_DECISIONS.md`, plus the fresh gaps found in the 2026-09-23 issue audit and listed in `PROJECT_STATUS.md`'s "Known gaps found in the 2026-09-23 audit" section — not the items this document lists as blockers.
+>
+> **One-line status per epic (E1–E12), 2026-09-23:**
+> - **E1a** (in-house redirect groundwork, Stage S0/S1) — built but switched off; no public `/r/` route yet, gated on owner decision G-007.
+> - **E2** (SSO) — built but switched off; needs the owner to register OAuth apps with Microsoft/Google.
+> - **E3** (accounts & orgs) — partly done; no organisations (#21) and no passkeys (#16) yet.
+> - **E4** (tiers & pricing) — framework plus the #70 flexible-pricing extension are built but disabled; PayPal (#26) not started.
+> - **E5** (accessibility) — built.
+> - **E6** (developer portal) — built; the portal's API-key text was corrected 2026-09-23 (it used to say keys were "coming with accounts"/admin-issued, which is no longer true).
+> - **E7** (platform-grade API, stage 1) — built; idempotency keys and webhooks are not built yet.
+> - **E8** (email) — built; the queue runner was added 2026-09-25 (#112). Needs M365 setup, the DreamHost cron job and a live test.
+> - **E9** — not started.
+> - **E10** — not run (needs the live server).
+> - **E11** (analytics) — schema only, nothing writes to it yet.
+> - **E12** (CI/CD) — partly done; `beta` and `main` still lack `ci.yml` (`beta` tracked in #115), and the SFTP deploy has never actually run (secrets not set, #44).
+
+---
+
 ## Launch Readiness Assessment
 
 ### Verdict
@@ -20,7 +44,7 @@
 | # | Item | Type | Blocks | Evidence |
 | --- | --- | --- | --- | --- |
 | HB-1 | **Merge PR #46 → main** (20 commits, +11,584/−647 across 53 files) | Hard blocker | Everything (deploys track `main`) | `gh pr view 46`: OPEN/BLOCKED; branch `autopilot/2026-06-28` |
-| HB-2 | **Deploy secrets + first live deploy** (`SFTP_HOST/PORT/USER/KEY/PASSWORD/REMOTE_BASE` secrets, `SFTP_ENABLED` var) | Hard blocker | Soft launch | `.github/workflows/deploy.yml:35-41` (triggers on main/beta/alpha); DEV_NOTES.md §CI/CD |
+| HB-2 | **Deploy secrets + first live deploy** (secrets in the `sftp-deploy` environment and the `CUERCODE_DEPLOY_ENABLED` var, docs/INSTALL.md section 1a; never `SFTP_ENABLED`, #210) | Hard blocker | Soft launch | `.github/workflows/deploy.yml:35-41` (triggers on main/beta/alpha); DEV_NOTES.md §CI/CD |
 | HB-3 | **Live-server verification** #13 (DB install), #17 (all QR types/formats), #18 (API), #22 (responsive UI/a11y) | Hard blocker | Soft launch | verdict.json `owner_gated`; milestone 2 |
 | HB-4 | **Legal counsel review** of privacy.php + terms.php (explicitly marked TEMPLATE) | Hard blocker | Public traffic | #38; `public_html/privacy.php`, `public_html/terms.php` |
 | HB-5 | **Accounts + email foundation** (E3 + E8) | Hard blocker | Full-suite launch (accounts, saves, tiers, SSO all depend on it) | install.sql:346-393 stubs; gate ledger G-001/G-005 |
@@ -237,7 +261,7 @@ Rationale: E8 (email) is the true root dependency of Phase 2 — registration ve
 ### E8 — Microsoft Graph email (root Phase-2 dependency)
 
 - **Goal:** Transactional email via M365 shared mailbox with Send-As (ProjectBrief §13 — explicitly NOT `mail()`); blocks E3 stages 3/6 and E4 receipts (#29; FG-028/G-005).
-- **Approach:** `_functions/fn_email.php`: OAuth2 client-credentials grant against Microsoft identity platform (tenant + client ID + secret in tblSettings isSensitive), token cache (tblSettings, expiry-aware), `POST /v1.0/users/{mailbox}/sendMail` via curl; responsive HTML templates in `_includes/email_templates/` (verification, reset, invitation, receipt); send log in tblActivityLog; **queue+retry:** `tblEmailQueue(emailID, toAddr, template, paramsJSON, attempts, nextAttemptAt, status)` — ⚠️ Dreamhost constraint: brief says no CLI, so process the queue opportunistically on request-shutdown (`register_shutdown_function`, ≤2 sends/request) AND document the Dreamhost panel cron option for the owner to enable (owner decision — panel cron exists on shared hosting even without SSH).
+- **Approach:** `_functions/fn_email.php`: OAuth2 client-credentials grant against Microsoft identity platform (tenant + client ID + secret in tblSettings isSensitive), token cache (tblSettings, expiry-aware), `POST /v1.0/users/{mailbox}/sendMail` via curl; responsive HTML templates in `_includes/email_templates/` (verification, reset, invitation, receipt); send log in tblActivityLog; **queue+retry:** `tblEmailQueue(emailID, toAddr, template, paramsJSON, attempts, nextAttemptAt, status)` — ⚠️ Dreamhost constraint: brief says no CLI, so process the queue opportunistically on request-shutdown (`register_shutdown_function`, ≤2 sends/request) AND document the Dreamhost panel cron option for the owner to enable (owner decision — panel cron exists on shared hosting even without SSH). *(Update 2026-09-25, #112: the queue is emptied by a command-line runner from a DreamHost panel cron job every minute; the request-shutdown hook is an off-by-default fallback, now actually wired in.)*
 - **Dependencies:** owner: M365 tenant app registration (Mail.Send application permission, shared mailbox, DKIM/DMARC on sending domain). Nothing in-repo.
 - **Blast radius:** Low-Medium (new subsystem, no existing-code changes). **Effort:** M. **Model:** Sonnet.
 - **DRAFT ISSUE:**
@@ -259,7 +283,7 @@ Rationale: E8 (email) is the true root dependency of Phase 2 — registration ve
 - **Goal:** Execute the owner-gated path: merge → deploy → verify (#13/#17/#18/#22) → soft launch.
 - **Approach / runbook:**
   1. Owner reviews + merges **PR #46** (mergeStateStatus BLOCKED = needs review; content verified PASS at `f5cf408`).
-  2. Owner sets deploy secrets via **GitHub web UI** (Repository → Settings → Secrets and variables → Actions): `SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_KEY` (paste entire PEM incl. BEGIN/END lines) or `SFTP_PASSWORD`, `SFTP_REMOTE_BASE`; Variables: `SFTP_ENABLED=true`. (deploy.yml consumes exactly these — DEV_NOTES.md §CI/CD.)
+  2. Owner sets deploy secrets via **GitHub web UI** (Repository → Settings → Secrets and variables → Actions): `SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_KEY` (paste entire PEM incl. BEGIN/END lines) or `SFTP_PASSWORD`, `SFTP_REMOTE_BASE`; Variables: `SFTP_ENABLED=true`. (**Superseded by #210:** the secrets now go in the `sftp-deploy` environment with `SFTP_SERVICE_PATH`, the switch is `CUERCODE_DEPLOY_ENABLED`, and `SFTP_ENABLED` must never be created; docs/INSTALL.md section 1a.)
   3. Merge push to main fires `deploy.yml` (branch-push-triggered; merging via web UI counts as a push — no GITHUB_TOKEN anti-recursion issue on this path).
   4. Run `install/` on live DB (#13) → delete or verify deny-all on `install/` after (F-020 mitigations already in code).
   5. #17: matrix test 26 types × 6 formats (script the API loop; eyeball SVG/PDF); #18: API auth/rate-limit burst/download round-trip + X-RateLimit headers; #22: responsive+a11y device pass incl. og-image (B-037), colourblind toggle (B-038), VoiceOver/TalkBack smoke (closes the #9 gap).

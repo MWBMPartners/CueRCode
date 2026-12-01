@@ -4,11 +4,15 @@
 # Runs on push/PR to all four tiers (alpha → beta → release-candidate → main).
 # Provides the per-PR quality signal the repo previously lacked
 # (closes #35 / roadmap E12):
-#   1. php -l syntax lint on BOTH PHP 8.4 and 8.5 (target = 8.5, back-compat 8.4)
-#   2. The dependency-free test suite (php tests/run.php) with the vendored
-#      QR/PDF libraries installed at run time (they are gitignored — "downloaded
-#      separately, not committed" — so CI fetches them, mirroring the server).
-#   3. Secret scan via the gitleaks CLI (the org-licensed gitleaks *action*
+#   1. php -l syntax lint on PHP 8.4, 8.5 AND 8.6 (supported versions, decision
+#      0002; lint also fails on compile-time deprecations, #151)
+#   2. The dependency-free test suite (php tests/run.php) on all three versions.
+#      The QR/PDF/barcode libraries are committed in _libraries/ (decision 0011);
+#      a pin check verifies them instead of downloading anything.
+#   3. The real-database tests (tests/integration/, decision 0040) against
+#      throwaway MySQL 8.0, MySQL 8.4 and MariaDB 10.6 servers.
+#   4. Site polish check (php tools/check_site_polish.php, #137).
+#   5. Secret scan via the gitleaks CLI (the org-licensed gitleaks *action*
 #      silently no-ops on private repos without a licence — the CLI does not).
 #
 # @copyright 2025-2026 MWBM Partners Ltd. All rights reserved.
@@ -44,15 +48,27 @@ jobs:
   php-lint:
     name: php -l (PHP ${{ matrix.php }})
     runs-on: ubuntu-latest
+    # ⏱️ A hung job must not hold the queue for the 6-hour default.
+    timeout-minutes: 20
+    # 🧪 PHP 8.6 is due for general availability on 2026-11-19. Until setup-php's
+    #    `latest` is 8.6 or higher it may serve a release candidate or nightly build.
+    #    Its result is REPORTED but must not block merges for now (#151,
+    #    decision 0002). A red 8.6 run is not ignored: the watchdog reports it.
+    #    To make 8.6 blocking: once setup-php's `latest` is 8.6 or higher AND
+    #    8.6 has passed two runs in a row, delete the `continue-on-error` lines
+    #    (here and in the tests job and deploy.yml) in one commit and record a
+    #    new decision.
+    continue-on-error: ${{ matrix.php == '8.6' }}
     strategy:
       fail-fast: false
       matrix:
         php:
           - '8.4'
           - '8.5'
+          - '8.6'
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up PHP ${{ matrix.php }}
         uses: shivammathur/setup-php@v2
@@ -60,59 +76,221 @@ jobs:
           php-version: ${{ matrix.php }}
           coverage: none
 
+      # One shared script (also used by deploy.yml) so the two cannot drift.
+      # It fails on syntax errors AND on compile-time "Deprecated:" output.
       - name: Lint every PHP file
-        run: |
-          set -euo pipefail
-          fail=0
-          while IFS= read -r file; do
-            if ! php -l "$file" > /dev/null 2>&1; then
-              echo "::error file=${file}::PHP syntax error"
-              php -l "$file" || true
-              fail=1
-            fi
-          done < <(find web tests -name '*.php' -type f)
-          if [ "${fail}" -ne 0 ]; then
-            echo "PHP syntax errors found."
-            exit 1
-          fi
-          echo "php -l clean across all tracked PHP files."
+        run: bash tools/ci/php-lint.sh
 
   # ---------------------------------------------------------------------------
-  # 🧪 Dependency-free test suite (libraries vendored at run time)
+  # 🧪 Dependency-free test suite (libraries committed, pin-checked)
   # ---------------------------------------------------------------------------
   tests:
-    name: Test suite (PHP 8.4)
+    name: Test suite (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    # ⏱️ A hung job must not hold the queue for the 6-hour default.
+    timeout-minutes: 20
+    # 🧪 8.6 is allowed to fail for now (see the php-lint job for the rule).
+    continue-on-error: ${{ matrix.php == '8.6' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        php:
+          - '8.4'
+          - '8.5'
+          - '8.6'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # 🔎 Three possible situations here, and they must NOT be treated the
+      #    same way:
+      #      1. tests/run.php exists → the normal case, run the suite.
+      #      2. The tests/ folder exists but tests/run.php does not → the
+      #         test runner has been deleted or renamed on this branch. A
+      #         pull request that deletes tests/run.php must NOT still show
+      #         a green "Test suite" check - that would be a silent failure,
+      #         the check lying about whether the code was tested. Fail.
+      #      3. The tests/ folder does not exist at ALL. Usually that means
+      #         an older tier (e.g. release-candidate before alpha is
+      #         promoted into it) that genuinely predates the test suite:
+      #         skip with a visible notice; the suite switches on by itself
+      #         once tests/ arrives via promotion (#110). BUT git does not
+      #         keep empty folders, so a pull request that deletes the WHOLE
+      #         tests/ folder lands here too. So on a pull request we ask the
+      #         TARGET branch: if it has tests/run.php, this PR is removing
+      #         the suite → fail. (Found by the 2026-09-25 review, round 2.)
+      #         If the target can't be checked, fail rather than guess.
+      #         The fetch names the branch in full (refs/heads/...) because
+      #         for a short name git would prefer a TAG called the same.
+      #         Limit: a direct push (no pull request) that deletes tests/
+      #         still only skips. Nothing stops such a push today: alpha,
+      #         beta and release-candidate only block deleting the branch,
+      #         and repository admins can bypass main's pull-request rule
+      #         (checked 2026-09-25). Stricter branch protection, and making
+      #         "Test suite" a required check, are owner decisions (see
+      #         LAUNCH_DECISIONS.md).
+      - name: Check the test suite is present on this branch
+        id: suite
+        env:
+          # Via env, never ${{ }} inside the script (standard injection guard).
+          # Empty on push events; the PR's target branch on pull requests.
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -f tests/run.php ]; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          elif [ -d tests ]; then
+            echo "::error::tests/run.php is missing but the tests/ folder exists — the test runner has been deleted or renamed. The test suite cannot run; fix the branch rather than letting this check pass silently."
+            exit 1
+          else
+            if [ -n "${BASE_REF}" ]; then
+              if ! git fetch --no-tags --depth=1 origin "refs/heads/${BASE_REF}"; then
+                echo "::error::There is no tests/ folder, and the target branch '${BASE_REF}' could not be fetched to check whether it has the test suite. Re-run the check."
+                exit 1
+              fi
+              if git cat-file -e FETCH_HEAD:tests/run.php 2>/dev/null; then
+                echo "::error::The target branch '${BASE_REF}' has the test suite (tests/run.php), but this pull request removes the whole tests/ folder."
+                exit 1
+              fi
+            fi
+            echo "present=false" >> "${GITHUB_OUTPUT}"
+            echo "::notice::tests/ is not on this branch yet — test suite skipped (it arrives via promotion)."
+          fi
+
+      - name: Set up PHP ${{ matrix.php }}
+        if: steps.suite.outputs.present == 'true'
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: gd, mbstring, zip, fileinfo, bcmath
+          coverage: none
+          # Report everything, so the child processes some tests start also
+          # print deprecations (#151).
+          ini-values: error_reporting=-1, display_errors=On, log_errors=Off
+
+      # One shared script (also used by deploy.yml, #155) so the two cannot
+      # drift. It first proves the committed libraries are the pinned versions
+      # (decision 0011; to upgrade one deliberately, replace the files, run
+      # `php tools/check_vendored_libraries.php --update` and review the diff),
+      # then runs the suite and fails on any PHP deprecation text.
+      - name: Run test suite
+        if: steps.suite.outputs.present == 'true'
+        run: bash tools/ci/run-tests.sh
+
+  # ---------------------------------------------------------------------------
+  # 🗄️ Real-database tests (#174, decision 0040) — BLOCKING. Every script in
+  #     tests/integration/ against a throwaway MySQL 8.0, MySQL 8.4 and
+  #     MariaDB 10.6 server that GitHub starts for this job and deletes after
+  #     it. The same job is in deploy.yml, where it blocks the upload. PHP 8.4
+  #     only: the lowest supported version (decision 0002); 8.6 stays
+  #     report-only in the jobs above (decision 0005).
+  # ---------------------------------------------------------------------------
+  integration:
+    name: Real-database tests (${{ matrix.database }})
+    runs-on: ubuntu-latest
+    # ⏱️ A hung job must not hold the queue for the 6-hour default.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        database:
+          - 'mysql:8.0.36'
+          - 'mysql:8.4'
+          - 'mariadb:10.6'
+    services:
+      # 🧪 Throwaway server: made for this job, empty, removed afterwards. The
+      #    MYSQL_ name is read by the MySQL image, the MARIADB_ one by MariaDB.
+      database:
+        image: ${{ matrix.database }}
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+        ports:
+          - '127.0.0.1:3306:3306'
+    steps:
+      # 📜 Full history: migrations_real_mysql.php builds an "old" database
+      #    from a committed copy of install.sql at commit 76b1af7
+      #    (tests/integration/fixtures/) and, where history holds that
+      #    commit, checks the copy against it (third-round review, Low 2).
+      - name: Checkout (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # 🔎 Same three situations as the test suite job above: present → run;
+      #    script gone but tests/integration/ still there → fail; neither on
+      #    this branch → skip with a notice, unless this pull request's target
+      #    branch has the script (then this pull request removes it → fail).
+      - name: Check the real-database tests are present on this branch
+        id: suite
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          if [ -f tools/ci/run-integration-tests.sh ]; then
+            echo "present=true" >> "${GITHUB_OUTPUT}"
+          elif [ -d tests/integration ]; then
+            echo "::error::tools/ci/run-integration-tests.sh is missing but tests/integration/ exists - the real-database tests cannot run."
+            exit 1
+          else
+            if [ -n "${BASE_REF}" ]; then
+              if ! git fetch --no-tags --depth=1 origin "refs/heads/${BASE_REF}"; then
+                echo "::error::The target branch '${BASE_REF}' could not be fetched to check whether it has the real-database tests. Re-run the check."
+                exit 1
+              fi
+              if git cat-file -e FETCH_HEAD:tools/ci/run-integration-tests.sh 2>/dev/null; then
+                echo "::error::The target branch '${BASE_REF}' has the real-database tests, but this pull request removes them."
+                exit 1
+              fi
+            fi
+            echo "present=false" >> "${GITHUB_OUTPUT}"
+            echo "::notice::The real-database tests are not on this branch yet - skipped (they arrive via promotion)."
+          fi
+
+      - name: Set up PHP 8.4
+        if: steps.suite.outputs.present == 'true'
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: gd, mbstring, zip, fileinfo, bcmath, mysqli, intl, curl
+          coverage: none
+          ini-values: error_reporting=-1, display_errors=On, log_errors=Off
+
+      # One shared script (also used by deploy.yml). It refuses any server
+      # that is not this machine's throwaway one, and fails if a script is
+      # missing, if none ran, or if any failed.
+      - name: Run the real-database tests
+        if: steps.suite.outputs.present == 'true'
+        run: bash tools/ci/run-integration-tests.sh
+
+  # ---------------------------------------------------------------------------
+  # 🔍 Site polish check (#137) — BLOCKING. Source-only checks for the small
+  #     details that make the site look unfinished or machine-made: preview
+  #     addresses, per-page titles/descriptions, share tags, CDN integrity
+  #     hashes vs the committed fallback copies, leftover console.log, missing
+  #     alt text, broken/".php" links, sitemap coverage, custom error pages,
+  #     HTML comments shipped to visitors, stock phrases, en-GB, CSS grid
+  #     overflow. No database or web server needed. Branches that don't have
+  #     the script yet (before promotion) skip with a notice.
+  # ---------------------------------------------------------------------------
+  site-polish:
+    name: Site polish check
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up PHP 8.4
         uses: shivammathur/setup-php@v2
         with:
           php-version: '8.4'
-          extensions: gd, mbstring, zip, fileinfo, bcmath
           coverage: none
 
-      - name: Install vendored libraries (no Composer, mirrors the server)
+      - name: Run the site polish check
         run: |
-          set -euo pipefail
-          LIB="web/CueRCode.net/_libraries"
-          git clone --depth 1 --branch 5.0.5 https://github.com/chillerlan/php-qrcode.git /tmp/php-qrcode
-          git clone --depth 1 --branch 3.2.1 https://github.com/chillerlan/php-settings-container.git /tmp/php-settings-container
-          git clone --depth 1 https://github.com/Setasign/FPDF.git /tmp/fpdf
-          git clone --depth 1 --branch 2.12.0 https://github.com/tecnickcom/tc-lib-barcode.git /tmp/tc-lib-barcode
-          git clone --depth 1 --branch 2.13.1 https://github.com/tecnickcom/tc-lib-color.git /tmp/tc-lib-color
-          mkdir -p "${LIB}/chillerlan/php-qrcode" "${LIB}/chillerlan/php-settings-container" "${LIB}/fpdf" "${LIB}/tecnickcom/tc-lib-barcode" "${LIB}/tecnickcom/tc-lib-color"
-          cp -r /tmp/php-qrcode/src "${LIB}/chillerlan/php-qrcode/src"
-          cp -r /tmp/php-settings-container/src "${LIB}/chillerlan/php-settings-container/src"
-          cp -r /tmp/fpdf/. "${LIB}/fpdf/"
-          cp -r /tmp/tc-lib-barcode/src "${LIB}/tecnickcom/tc-lib-barcode/src"
-          cp -r /tmp/tc-lib-color/src "${LIB}/tecnickcom/tc-lib-color/src"
-          echo "Vendored libraries installed."
-
-      - name: Run test suite
-        run: php tests/run.php
+          if [ ! -f tools/check_site_polish.php ]; then
+            echo "::notice::tools/check_site_polish.php is not on this branch yet - skipping the polish check."
+            exit 0
+          fi
+          php tools/check_site_polish.php
 
   # ---------------------------------------------------------------------------
   # 🔐 Secret scan (gitleaks CLI) — BLOCKING. The baseline is clean under
@@ -125,16 +303,25 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout (full history)
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v6
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
 
-      - name: Run gitleaks (latest release)
+      # 📌 Pinned version + checksum. This used to ask api.github.com for the
+      #    "latest" release without logging in; GitHub rate-limits those
+      #    anonymous calls per runner IP, so the step randomly died with a 403
+      #    before scanning anything (alpha CI, 2026-10-19). Pinning also means
+      #    an unverified new release can't silently change what CI runs.
+      #    Dependabot can't bump this — to upgrade, change both values below,
+      #    taking the SHA-256 from that release's gitleaks_<ver>_checksums.txt.
+      - name: Run gitleaks (pinned release)
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb"
         run: |
           set -euo pipefail
-          VER="$(curl -sSfL https://api.github.com/repos/gitleaks/gitleaks/releases/latest \
-            | python3 -c 'import sys, json; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')"
-          echo "gitleaks version: ${VER}"
-          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v${VER}/gitleaks_${VER}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          echo "gitleaks version: ${GITLEAKS_VERSION}"
+          curl -sSfL --retry 3 "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz" -o /tmp/gitleaks.tar.gz
+          echo "${GITLEAKS_SHA256}  /tmp/gitleaks.tar.gz" | sha256sum --check --strict
           tar -xzf /tmp/gitleaks.tar.gz -C /tmp gitleaks
           /tmp/gitleaks detect --source . --config .gitleaks.toml --redact --no-banner --exit-code 1

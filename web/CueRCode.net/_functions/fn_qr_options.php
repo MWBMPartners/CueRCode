@@ -41,6 +41,11 @@ if (basename($scriptFilenameValue) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 🔀 #151: cuercodeClampInt() (PHP 8.6 clamp() where it exists, max(min()) otherwise).
+//    Loaded here as well as by bootstrap.php so this file works when loaded on its
+//    own (the tests and the cron runner do that). require_once does nothing twice.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
+
 // ==============================================================================
 // 📦 Import QR code library classes
 // ==============================================================================
@@ -53,6 +58,8 @@ use chillerlan\QRCode\QROptions;
 use chillerlan\QRCode\Common\EccLevel;
 use chillerlan\QRCode\Common\Version as QRCodeVersion;
 use chillerlan\QRCode\Data\QRMatrix;
+use chillerlan\QRCode\Data\QRData;
+use chillerlan\QRCode\Common\Mode as QRCodeMode;
 use chillerlan\QRCode\Output\QROutputInterface;
 use chillerlan\QRCode\Output\QRGdImagePNG;
 use chillerlan\QRCode\Output\QRGdImageJPG;
@@ -128,7 +135,7 @@ function buildQROptions(array $customization): QROptions
     } else {
         $targetSize = 800;
     }
-    $targetSize = max(100, min($targetSize, 8000));
+    $targetSize = cuercodeClampInt($targetSize, 100, 8000);
 
     // 📌 Error correction level (L, M, Q, H)
     if (isset($customization['ecc'])) {
@@ -196,7 +203,9 @@ function buildQROptions(array $customization): QROptions
     } else {
         $logoSizePct = 20;
     }
-    $logoSizePct = max(5, min($logoSizePct, 40));
+    $logoSizePct = cuercodeClampInt($logoSizePct, 5, 40);
+    // 🖼️ #194: the size actually drawn (at most 35%).
+    $logoSizePct = qrLogoDrawnSize($logoSizePct, 0)['size'];
 
     // 📌 Transparency
     if (isset($customization['transparent'])) {
@@ -270,6 +279,24 @@ function buildQROptions(array $customization): QROptions
     // @see https://php-qrcode.readthedocs.io/en/main/Usage/Configuration.html
     // ==================================================================
     $scale = calculateScale($targetSize, $eccLevel, strlen($payload));
+
+    // 📐 #207 (decision 0070): the estimate above can be a version or two
+    //    low, so a code asked for at 3,000 pixels was drawn up to 3,485 (and
+    //    4,000 up to 4,640) - 35% more memory than the size asked for, enough
+    //    to run out of 128 MB with a frame and a logo. The scale now comes
+    //    from the code's REAL number of modules, so the picture is never
+    //    larger than the size asked for (it may be a little smaller, as the
+    //    modules must be whole pixels). The estimate stays as the fallback.
+    //    Round twenty, M2 (#208): rounding DOWN drew small codes up to 49%
+    //    smaller than asked (a 362-character vCard asked for at 200 pixels
+    //    came out 105), and some no longer read. The scale is now the NEAREST
+    //    whole number (qrScaleForSize()), and rounded down only where the
+    //    nearest would pass the most this format may be drawn at (decision
+    //    0070's cap), so the memory promise of #207 still holds.
+    $realModulesPerSide = qrRealModulesPerSide($payload, $eccLevel, $qrVersion, $addQuietzone);
+    if ($realModulesPerSide > 0) {
+        $scale = qrScaleForSize($targetSize, $realModulesPerSide, qrDrawingCeiling($format));
+    }
 
     // ==================================================================
     // 🎨 Build the QROptions configuration array
@@ -352,6 +379,32 @@ function buildQROptions(array $customization): QROptions
         }
 
         $optionsArray['keepAsSquare'] = $keepAsSquare;
+
+        // 🧠 #197 M1: below a scale of 20 the library draws round modules on
+        //    a canvas TEN times wider and shrinks it afterwards (smoother
+        //    circles). That canvas grows with the square of the size: a
+        //    1,500-pixel code with a long address needed about 1 GB. The
+        //    larger canvas is used only while it stays within
+        //    CUERCODE_QR_UPSCALE_MAX_SIDE; otherwise the circles are drawn
+        //    at their own size (a little less smooth, same code).
+        if ($realModulesPerSide > 0) {
+            // 📐 #207: the real count when it is known.
+            $upscaleModules = $realModulesPerSide;
+        } elseif ($qrVersion === QRCodeVersion::AUTO) {
+            $upscaleModules = estimateModuleCount($eccLevel, strlen($payload)) + 8;
+        } else {
+            $upscaleModules = 17 + (4 * $qrVersion) + 8;
+        }
+        $optionsArray['gdImageUseUpscale'] = qrCircleUpscaleFits($scale, $upscaleModules);
+
+        // 🔵 #212 L3: two small sizes where the usual dot (0.45 of a module
+        //    across each way from its centre) does not read on a picture:
+        //    at 4 pixels a module drawn without the larger canvas, GD draws
+        //    each dot as a 3-pixel "+" (5 of 16 pixels dark), and at 2 pixels
+        //    the shrunk dot comes out too pale. There the dot fills its whole
+        //    square (0.5). Every other size, and SVG and PDF shapes, look
+        //    exactly as before (qrSmallDotRadius()).
+        $optionsArray['circleRadius'] = qrSmallDotRadius($format, $scale, $optionsArray['gdImageUseUpscale'], 0.45);
     } else {
         // 📌 Default square modules
         $optionsArray['drawCircularModules'] = false;
@@ -401,25 +454,172 @@ function buildQROptions(array $customization): QROptions
     }
 
     // ==================================================================
+    // 🔳 #194: round or dotted modules - the corner markers are drawn as
+    //    SOLID shapes in the chosen style (the library drew each of their
+    //    modules as a separate dot, which phones could not read), and an
+    //    SVG gets one solid background behind the dots. Our small
+    //    subclasses of the library's writers do it
+    //    (fn_qr_finder_shapes_classes.php); every other style keeps the
+    //    library's own writer, so it looks exactly as before.
+    // ==================================================================
+    $optionsClass = QROptions::class;
+    if (!function_exists('qrFinderShapesNeeded')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_finder_shapes.php';
+    }
+    if (qrFinderShapesNeeded($pattern, $markerBorder, $markerCenter, $format) && qrFinderShapeClassesLoad()) {
+        $finderWriters = [
+            'png'  => 'CueRCodeQRGdImagePNG',
+            'jpg'  => 'CueRCodeQRGdImageJPEG',
+            'jpeg' => 'CueRCodeQRGdImageJPEG',
+            'gif'  => 'CueRCodeQRGdImageGIF',
+            'webp' => 'CueRCodeQRGdImageWEBP',
+            'svg'  => 'CueRCodeQRMarkupSVG',
+            'pdf'  => 'CueRCodeQRFpdf',
+        ];
+        if (isset($finderWriters[$format])) {
+            $optionsClass = 'CueRCodeQROptions';
+            $optionsArray['outputInterface']      = $finderWriters[$format];
+            // 🔁 The nearest shapes every reader measured can read.
+            $drawnMarkers = qrFinderShapeChoice($markerBorder, $markerCenter);
+            $optionsArray['cuercodeMarkerBorder'] = $drawnMarkers['border'];
+            $optionsArray['cuercodeMarkerCentre'] = $drawnMarkers['centre'];
+            // 📌 Under the solid shapes the library draws plain squares.
+            $optionsArray['keepAsSquare'] = [QRMatrix::M_FINDER_DARK, QRMatrix::M_FINDER, QRMatrix::M_FINDER_DOT];
+        }
+    }
+
+    // ==================================================================
     // 📦 Create and return the QROptions instance
     // @see https://php-qrcode.readthedocs.io/en/main/Usage/Configuration.html
     // ==================================================================
     try {
-        $options = new QROptions($optionsArray);
+        $options = new $optionsClass($optionsArray);
     } catch (\Throwable $e) {
         // ❌ QROptions creation failed - log and rethrow
+        // 🖼️ #195 M1: never an uploaded logo's picture in the error log.
+        $loggedCustomization = $customization;
+        if (function_exists('qrOptionsForStorage')) {
+            $loggedCustomization = qrOptionsForStorage($customization);
+        } else {
+            unset($loggedCustomization['logo'], $loggedCustomization['logo_data']);
+        }
         if (function_exists('logError')) {
             logError(
                 'error',
                 'QROptions creation failed',
                 $e->getMessage(),
-                ['customization' => $customization]
+                ['customization' => $loggedCustomization]
             );
         }
         throw new \RuntimeException('Failed to create QR code options: ' . $e->getMessage(), 0, $e);
     }
 
     return $options;
+}
+
+// ==============================================================================
+// 🖼️ qrLogoDrawnSize() - the logo size actually drawn (#194)
+// ==============================================================================
+
+/**
+ * @var int The widest canvas (in pixels) the QR library may use to draw
+ *          round or dotted modules more smoothly (#197 M1). A canvas this
+ *          wide needs about 64 MB, which keeps a request inside a 128 MB
+ *          PHP memory limit.
+ */
+if (!defined('CUERCODE_QR_UPSCALE_MAX_SIDE')) {
+    define('CUERCODE_QR_UPSCALE_MAX_SIDE', 4000);
+}
+
+/**
+ * 🧠 May the QR library draw round or dotted modules on its ten-times-wider
+ *    canvas (#197 M1)? It does so only below a scale of 20, and the canvas
+ *    side is about modules x scale x 10. The module count is an ESTIMATE
+ *    (estimateModuleCount() can be a version or two low), so a 30% margin is
+ *    added before comparing with CUERCODE_QR_UPSCALE_MAX_SIDE. PURE.
+ *
+ * @param int $scale        Pixels per module
+ * @param int $totalModules Estimated modules per side, quiet zone included
+ * @return bool
+ */
+function qrCircleUpscaleFits(int $scale, int $totalModules): bool
+{
+    if ($scale >= 20) {
+        // 📌 The library does not enlarge at this scale; nothing to limit.
+        return true;
+    }
+    $upscaledSide = (int) ceil($totalModules * $scale * 10 * 1.3);
+
+    return $upscaledSide <= CUERCODE_QR_UPSCALE_MAX_SIDE;
+}
+
+/**
+ * 🔵 #212 L3: how far a round or dotted module reaches from its centre, in
+ *    modules. The usual is $usual (0.45). Measured with two QR readers
+ *    (zxing-cpp and OpenCV 5.1, 2026-11-30) on codes of 40 to 900
+ *    characters: on a PICTURE (PNG, JPEG, GIF, WebP) drawn at 4 pixels a
+ *    module without the ten-times canvas, zxing-cpp read none of them (GD
+ *    draws a 3-pixel "+"), and at 2 pixels a module 2 of 10; with the dot
+ *    filling its whole square (0.5) it read all of them. At 3 pixels the
+ *    size made no difference, so it is left alone, as is every other size
+ *    and every SVG or PDF (drawn as true shapes). PURE.
+ *
+ * @param string $format  Output format (png, jpg, jpeg, gif, webp, svg, pdf)
+ * @param int    $scale   Pixels per module
+ * @param bool   $upscale Whether the ten-times canvas is used (qrCircleUpscaleFits())
+ * @param float  $usual   The usual radius
+ * @return float
+ */
+function qrSmallDotRadius(string $format, int $scale, bool $upscale, float $usual): float
+{
+    if (!in_array(strtolower($format), ['png', 'jpg', 'jpeg', 'gif', 'webp'], true)) {
+        return $usual;
+    }
+    if ($scale === 2 || ($scale === 4 && !$upscale)) {
+        return 0.5;
+    }
+
+    return $usual;
+}
+
+/** @var int The widest a centre logo is drawn, in per cent of the code's width (#194, measured). */
+if (!defined('CUERCODE_QR_LOGO_MAX_DRAWN_PCT')) {
+    define('CUERCODE_QR_LOGO_MAX_DRAWN_PCT', 35);
+}
+/** @var int The widest the logo AND its white space may cover together, in per cent (#194, measured). */
+if (!defined('CUERCODE_QR_LOGO_MAX_COVER_PCT')) {
+    define('CUERCODE_QR_LOGO_MAX_COVER_PCT', 39);
+}
+/** @var string What the generator says about large logos (#194). */
+if (!defined('CUERCODE_QR_LOGO_ADJUSTED_NOTE')) {
+    // 🗣️ #196 L4: measured with plain logos only, so a busy logo is not promised to read.
+    define('CUERCODE_QR_LOGO_ADJUSTED_NOTE', 'Large logos are drawn at most 35% of the code\'s width, and above 30% the white space round the logo is made smaller, which helps phones read the code. A busy or detailed logo can still make a code harder to read: scan it with a phone before you print it.');
+}
+
+/**
+ * 🖼️ The logo size and the white space round it that are actually DRAWN
+ *    (#194). Measured with two independent QR readers (zxing-cpp and
+ *    OpenCV) on PNG and SVG: a code stays readable while the logo with its
+ *    white space covers at most 39% of the code's width, and the logo itself
+ *    at most 35%. A larger choice keeps its look as far as it can: the logo
+ *    is drawn at most 35% wide, and the white space round it is made smaller
+ *    until the two together fit. Choices up to 30% with the usual 15% white
+ *    space are unchanged. PURE.
+ *
+ * @param int $sizePct    The chosen logo size (per cent of the code's width)
+ * @param int $paddingPct The chosen white space on each side (per cent of the logo's width)
+ * @return array{size: int, padding: int, adjusted: bool}
+ */
+function qrLogoDrawnSize(int $sizePct, int $paddingPct): array
+{
+    $size = min($sizePct, CUERCODE_QR_LOGO_MAX_DRAWN_PCT);
+    $padding = max(0, $paddingPct);
+    if ($size > 0 && $size * (100 + 2 * $padding) > CUERCODE_QR_LOGO_MAX_COVER_PCT * 100) {
+        // 📏 The most white space (whole per cent) that still fits.
+        $padding = max(0, intdiv(CUERCODE_QR_LOGO_MAX_COVER_PCT * 100 - $size * 100, 2 * $size));
+    }
+
+    return ['size' => $size, 'padding' => $padding, 'adjusted' => ($size !== $sizePct || $padding !== max(0, $paddingPct))];
 }
 
 // ==============================================================================
@@ -501,14 +701,108 @@ function rgbToHex(int $r, int $g, int $b): string
     // 📌 Clamp values to 0-255 range
     // @see https://www.php.net/manual/en/function.max.php
     // @see https://www.php.net/manual/en/function.min.php
-    $r = max(0, min(255, $r));
-    $g = max(0, min(255, $g));
-    $b = max(0, min(255, $b));
+    $r = cuercodeClampInt($r, 0, 255);
+    $g = cuercodeClampInt($g, 0, 255);
+    $b = cuercodeClampInt($b, 0, 255);
 
     // 📌 Format as 6-digit hex string with '#' prefix
     // %02x pads each value to 2 hex digits with leading zero if needed
     // @see https://www.php.net/manual/en/function.sprintf.php
     return sprintf('#%02x%02x%02x', $r, $g, $b);
+}
+
+// ==============================================================================
+// 📐 qrRealModulesPerSide() - the code's real width in modules (#207)
+// ==============================================================================
+
+/**
+ * 📐 Pixels per module for a code of $modules modules a side asked for at
+ *    $targetSize pixels (round twenty, M2, #208): the NEAREST whole number,
+ *    so the picture is as close to the size asked for as whole pixels allow
+ *    (at most half a module bigger or smaller); rounded down only when the
+ *    nearest would make the picture larger than $ceiling (the most this
+ *    format may be drawn at, decision 0070). At least 1, at most 50. PURE.
+ *
+ * @param int $targetSize Pixels asked for (already within the cap)
+ * @param int $modules    Modules a side, quiet zone included (> 0)
+ * @param int $ceiling    The largest side allowed for this format
+ * @return int
+ */
+function qrScaleForSize(int $targetSize, int $modules, int $ceiling): int
+{
+    if ($modules <= 0) {
+        return 1;
+    }
+
+    $scale = (int) round($targetSize / $modules);
+    if ($scale * $modules > $ceiling) {
+        $scale = intdiv($ceiling, $modules);
+    }
+
+    return cuercodeClampInt($scale, 1, 50);
+}
+
+/**
+ * 📏 The largest side a code may be drawn at in this format (decision 0070):
+ *    the picture-format cap (qrPictureMaxSize(), 3,000 by default) for PNG,
+ *    JPEG, GIF and WebP, and 4,000 for SVG and PDF. PURE apart from reading
+ *    the cap setting.
+ *
+ * @param string $format
+ * @return int
+ */
+function qrDrawingCeiling(string $format): int
+{
+    if (!function_exists('qrFormatIsPicture')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_limits.php';
+    }
+    if (qrFormatIsPicture($format)) {
+        return qrPictureMaxSize();
+    }
+
+    return CUERCODE_PICTURE_MAX_SIZE_MAX;
+}
+
+/**
+ * 📐 How many modules wide the code for this payload really is, quiet zone
+ *    included (#207): the version the QR library will choose (the same data
+ *    mode as QRCode::render(), the same error correction, a pinned version
+ *    kept), without drawing anything. 0 when it cannot be worked out (an
+ *    empty payload, or data too long for the version - drawing then reports
+ *    that itself), and the caller falls back to the estimate.
+ *
+ * @param string $payload      The text the code holds
+ * @param int    $eccLevel     EccLevel constant
+ * @param int    $qrVersion    1-40, or Version::AUTO
+ * @param bool   $addQuietzone Whether the 4-module margin is drawn
+ * @return int
+ * @see \chillerlan\QRCode\QRCode::render() - the same choice of data mode
+ * @see \chillerlan\QRCode\Data\QRData::getMinimumVersion()
+ */
+function qrRealModulesPerSide(string $payload, int $eccLevel, int $qrVersion, bool $addQuietzone): int
+{
+    if ($payload === '') {
+        return 0;
+    }
+
+    try {
+        $options = new QROptions(['eccLevel' => $eccLevel, 'version' => $qrVersion]);
+        foreach (QRCodeMode::INTERFACES as $dataInterface) {
+            if ($dataInterface::validateString($payload)) {
+                $data = new QRData($options, [new $dataInterface($payload)]);
+                $side = $data->getMinimumVersion()->getDimension();
+                if ($addQuietzone) {
+                    $side += 2 * 4;
+                }
+
+                return $side;
+            }
+        }
+    } catch (\Throwable $e) {
+        return 0;
+    }
+
+    return 0;
 }
 
 // ==============================================================================
@@ -562,7 +856,7 @@ function calculateScale(int $targetSize, int $eccLevel, int $dataLength): int
 
     // 📌 Clamp scale to a reasonable range
     // Minimum 1 (1px per module), maximum 50 (50px per module)
-    return max(1, min(50, $scale));
+    return cuercodeClampInt($scale, 1, 50);
 }
 
 // ==============================================================================
@@ -770,10 +1064,13 @@ function mapOutputFormat(string $format): array
 
         // 📄 PDF: Portable Document Format (via FPDF library)
         // Requires the FPDF library to be available.
+        // 🐛 #195 M3: the library picks its writer from outputType (it reads
+        //    outputInterface only for "custom"), and this was null, so every
+        //    "PDF" was really SVG text. FPDF is the library's PDF writer.
         // @see http://www.fpdf.org/
         'pdf' => [
             'outputInterface' => QRFpdf::class,
-            'outputType'      => null,
+            'outputType'      => QROutputInterface::FPDF,
             'mimeType'        => 'application/pdf',
             'fileExtension'   => 'pdf',
         ],
@@ -929,6 +1226,11 @@ function buildModuleValues(
         QRMatrix::M_VERSION_DARK => $darkColor,
         QRMatrix::M_VERSION      => $lightColor,
 
+        // ⬛ The one fixed dark module beside the bottom-left corner marker.
+        //    #195: it was left out, so the library drew it black whatever
+        //    colour was chosen (one odd black dot on every coloured code).
+        QRMatrix::M_DARKMODULE => $darkColor,
+
         // ⬜ Separator (white border around finder patterns)
         QRMatrix::M_SEPARATOR => $lightColor,
 
@@ -1070,7 +1372,7 @@ function qrLineariseSrgbChannel(int $channel): float
     // 📌 Clamp defensively - callers always pass 0-255 (from hexToRgb()), but a
     //    stray out-of-range value must never reach the fractional exponent
     //    below with a negative base (undefined in real arithmetic).
-    $channel = max(0, min(255, $channel));
+    $channel = cuercodeClampInt($channel, 0, 255);
 
     // 📌 Normalise the 0-255 channel to the 0.0-1.0 range the WCAG formula uses.
     $normalisedChannel = $channel / 255.0;

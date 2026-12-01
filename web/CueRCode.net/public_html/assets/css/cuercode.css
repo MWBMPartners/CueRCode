@@ -96,15 +96,21 @@ main {
 }
 
 /**
- * 🔗 Links inherit the brand primary colour by default.
+ * 🔗 Links use the brand colour (--cuercode-link-color), which is the brand
+ * primary on light backgrounds (5.1:1 to 6.4:1 on white in the normal and
+ * the three colour-blind palettes). #189: on the DARK background the primary
+ * is too dark (2.0:1 to 3.1:1), so dark mode sets a lighter tint of the same
+ * hue for each palette (section 15 and the dark block below), every one at
+ * least 5.3:1 on the dark page, card and alert backgrounds. Kept as a
+ * variable so buttons and navigation links keep their own colours.
  */
 a {
-    color: var(--cuercode-primary);
+    color: var(--cuercode-link-color, var(--cuercode-primary));
     transition: var(--cuercode-transition);
 }
 
 a:hover {
-    color: var(--cuercode-primary-dark);
+    color: var(--cuercode-link-hover-color, var(--cuercode-primary-dark));
 }
 
 /**
@@ -138,11 +144,39 @@ a:hover {
 }
 
 /**
+ * 🎨 Brand navbar (#137). Was an inline teal gradient that ignored the
+ * colourblind palettes; now follows the palette variables. It runs from the
+ * dark to the standard primary so white text keeps >= 4.5:1 everywhere
+ * (the old light end, #38a89d, was 2.9:1), and links use near-white instead
+ * of Bootstrap's 55% white (about 2.7:1 on teal).
+ */
+.navbar.navbar-cuercode,
+.navbar.navbar-cuercode[data-bs-theme="dark"] {
+    background: linear-gradient(135deg, var(--cuercode-primary-dark), var(--cuercode-primary));
+    --bs-navbar-color: rgba(255, 255, 255, 0.92);
+    --bs-navbar-hover-color: #ffffff;
+    --bs-navbar-active-color: #ffffff;
+    --bs-navbar-brand-color: #ffffff;
+    --bs-navbar-brand-hover-color: #ffffff;
+}
+
+/**
  * 🏠 Brand text styling. Uses slightly larger weight for prominence.
  */
 .navbar-brand {
     font-size: 1.25rem;
     letter-spacing: 0.02em;
+}
+
+/**
+ * 🏷️ Logo mark in the navbar brand (#137). A small white tile keeps the
+ * navy/cyan mark legible on the teal gradient in both light and dark mode.
+ */
+.navbar-logo-mark {
+    background-color: #ffffff;
+    border-radius: 6px;
+    padding: 2px;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
 }
 
 /**
@@ -240,7 +274,7 @@ a:hover {
  */
 .qr-type-grid {
     display: grid;
-    grid-template-columns: repeat(2, 1fr);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0.5rem;
 }
 
@@ -283,10 +317,13 @@ a:hover {
  */
 .qr-type-btn span {
     display: block;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
     max-width: 100%;
+    /* ↩️ Long labels ("vCard (Business Card)", "GS1 Product (Digital Link)")
+       wrap onto a second line instead of being cut off with "…" (#137). */
+    white-space: normal;
+    overflow-wrap: break-word;
+    text-align: center;
+    line-height: 1.25;
 }
 
 /**
@@ -346,7 +383,7 @@ a:hover {
  * Mobile default: 3 per row.
  */
 .pattern-grid {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 /**
@@ -354,14 +391,14 @@ a:hover {
  * Mobile default: 4 per row (markers are smaller, 4 fits comfortably).
  */
 .marker-grid {
-    grid-template-columns: repeat(4, 1fr);
+    grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 /**
  * 🖼️ Logo grid: 3 per row on mobile (see responsive overrides for larger).
  */
 .logo-grid {
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
 /**
@@ -376,7 +413,7 @@ a:hover {
  * @see https://developer.mozilla.org/en-US/docs/Web/CSS/CSS_overflow/Overflow
  */
 .logo-grid.emoji-grid {
-    grid-template-columns: repeat(5, 1fr);
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     max-height: 18rem;
     overflow-y: auto;
     overflow-x: hidden;
@@ -530,7 +567,7 @@ a:hover {
  */
 .frame-grid {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 0.5rem;
 }
 
@@ -835,26 +872,28 @@ a:hover {
    ============================================================================= */
 
 /**
- * ⬇️ Primary download button uses the brand colour for a cohesive look.
+ * 🎨 Primary buttons use the brand colour on EVERY page (#137 - this used to
+ * apply only to the generator page, so sign-in, register, pricing, error and
+ * account buttons fell back to Bootstrap's stock blue).
  *
  * @see https://getbootstrap.com/docs/5.3/components/buttons/
  */
-.page-generator .btn-primary {
+.btn-primary {
     background-color: var(--cuercode-primary);
     border-color: var(--cuercode-primary);
     transition: var(--cuercode-transition);
 }
 
-.page-generator .btn-primary:hover {
+.btn-primary:hover {
     background-color: var(--cuercode-primary-dark);
     border-color: var(--cuercode-primary-dark);
 }
 
-.page-generator .btn-primary:focus-visible {
+.btn-primary:focus-visible {
     box-shadow: 0 0 0 0.25rem rgba(44, 122, 123, 0.4);
 }
 
-.page-generator .btn-primary:active {
+.btn-primary:active {
     background-color: var(--cuercode-primary-dark);
     border-color: var(--cuercode-primary-dark);
 }
@@ -863,7 +902,7 @@ a:hover {
  * ⬇️ Disabled download button reduced opacity and no pointer events
  * (Bootstrap handles this, but we ensure brand consistency).
  */
-.page-generator .btn-primary:disabled {
+.btn-primary:disabled {
     background-color: var(--cuercode-primary);
     border-color: var(--cuercode-primary);
     opacity: 0.55;
@@ -872,19 +911,19 @@ a:hover {
 /**
  * ⬇️ Outline variants for secondary actions.
  */
-.page-generator .btn-outline-primary {
+.btn-outline-primary {
     color: var(--cuercode-primary);
     border-color: var(--cuercode-primary);
     transition: var(--cuercode-transition);
 }
 
-.page-generator .btn-outline-primary:hover {
+.btn-outline-primary:hover {
     background-color: var(--cuercode-primary);
     border-color: var(--cuercode-primary);
     color: #fff;
 }
 
-.page-generator .btn-outline-primary:focus-visible {
+.btn-outline-primary:focus-visible {
     box-shadow: 0 0 0 0.25rem rgba(44, 122, 123, 0.4);
 }
 
@@ -1064,6 +1103,11 @@ footer a:hover {
  * @see https://getbootstrap.com/docs/5.3/customize/color-modes/
  */
 [data-bs-theme="dark"] {
+    /* 🔗 #189: links on the dark background - the brand accent (8.3:1 on
+       #212529, 7.1:1 on the card colour); hover goes lighter, never darker. */
+    --cuercode-link-color: var(--cuercode-accent);
+    --cuercode-link-hover-color: var(--bs-body-color, #dee2e6);
+
     /* 🖼️ Checkerboard pattern colours for dark mode */
     --cuercode-checker-light: #2a2a2a;
     --cuercode-checker-dark: #222222;
@@ -1167,16 +1211,54 @@ footer a:hover {
 }
 
 /**
- * 🌙 Primary button in dark mode uses the lighter primary.
+ * 🌙 Primary button in dark mode (contrast-safe, see below).
  */
-[data-bs-theme="dark"] .page-generator .btn-primary {
-    background-color: var(--cuercode-primary-light);
-    border-color: var(--cuercode-primary-light);
-}
-
-[data-bs-theme="dark"] .page-generator .btn-primary:hover {
+[data-bs-theme="dark"] .btn-primary {
+    /* ♿ White text needs >= 4.5:1 (WCAG 2.1 AA). The lighter primary
+       (#38a89d) gave only 2.9:1, so dark mode keeps the standard primary
+       (5.0:1) and darkens on hover (#137). */
     background-color: var(--cuercode-primary);
     border-color: var(--cuercode-primary);
+}
+
+[data-bs-theme="dark"] .btn-primary:hover {
+    background-color: var(--cuercode-primary-dark);
+    border-color: var(--cuercode-primary-dark);
+}
+
+/**
+ * 🌙 Outline buttons in dark mode (WCAG 2.1 AA, found by the WP4d browser
+ *    pass, #167). On the dark page (#212529) the light-mode text colours give
+ *    only about 3.1-3.4:1 (teal #2c7a7b 3.1:1, grey #6c757d 3.3:1, red, green
+ *    and blue about 3.4:1), and the colour-blind palettes' blues 2.3-2.6:1;
+ *    normal-size text needs 4.5:1. Dark mode uses Bootstrap's own dark
+ *    "text-emphasis" colours for grey, red and green (6.1-6.7:1) and the
+ *    near-white body colour for the primary outline, whose border keeps the
+ *    palette's colour - so every palette passes. Hover is unchanged (filled,
+ *    white text, already 4.5:1 or more).
+ */
+[data-bs-theme="dark"] .btn-outline-primary {
+    color: var(--bs-emphasis-color);
+}
+
+[data-bs-theme="dark"] .btn-outline-primary:hover,
+[data-bs-theme="dark"] .btn-outline-primary:focus-visible {
+    color: #fff;
+}
+
+[data-bs-theme="dark"] .btn-outline-secondary {
+    --bs-btn-color: var(--bs-secondary-text-emphasis);
+    --bs-btn-border-color: var(--bs-secondary-text-emphasis);
+}
+
+[data-bs-theme="dark"] .btn-outline-danger {
+    --bs-btn-color: var(--bs-danger-text-emphasis);
+    --bs-btn-border-color: var(--bs-danger-text-emphasis);
+}
+
+[data-bs-theme="dark"] .btn-outline-success {
+    --bs-btn-color: var(--bs-success-text-emphasis);
+    --bs-btn-border-color: var(--bs-success-text-emphasis);
 }
 
 /**
@@ -1279,6 +1361,24 @@ footer a:hover {
  * subtle hover/active backgrounds match the active CVD accent rather than
  * the original teal. The hue variables above are inherited unchanged.
  */
+[data-bs-theme="dark"][data-cuercode-cvd="protanopia"],
+[data-cuercode-cvd="protanopia"] [data-bs-theme="dark"] {
+    /* 🔗 #189: a light blue link (7.2:1 on #212529); the accent here is orange. */
+    --cuercode-link-color: #6cb6ff;
+}
+
+[data-bs-theme="dark"][data-cuercode-cvd="deuteranopia"],
+[data-cuercode-cvd="deuteranopia"] [data-bs-theme="dark"] {
+    /* 🔗 #189: a light blue link (6.9:1 on #212529). */
+    --cuercode-link-color: #6cb4e8;
+}
+
+[data-bs-theme="dark"][data-cuercode-cvd="tritanopia"],
+[data-cuercode-cvd="tritanopia"] [data-bs-theme="dark"] {
+    /* 🔗 #189: a light magenta link (7.2:1 on #212529); the accent here is teal. */
+    --cuercode-link-color: #f490d0;
+}
+
 [data-bs-theme="dark"][data-cuercode-cvd="protanopia"],
 [data-bs-theme="dark"][data-cuercode-cvd="deuteranopia"] {
     --cuercode-btn-hover-bg: rgba(0, 114, 224, 0.1);
@@ -1398,6 +1498,31 @@ footer a:hover {
 }
 
 /**
+ * 🔗 #189: the banner's link is marked .text-cuercode-primary (the brand
+ * colour, forced), which on the dark background is only 2.0:1 to 3.1:1. In
+ * dark mode it takes the site's link colour instead (5.3:1 or more in every
+ * palette, see the "a" rule). It is always underlined, so it is never told
+ * apart from the text by colour alone.
+ */
+#cuercode-cookie-banner a {
+    text-decoration: underline;
+}
+
+[data-bs-theme="dark"] #cuercode-cookie-banner a.text-cuercode-primary {
+    color: var(--cuercode-link-color) !important;
+}
+
+/**
+ * 🔴 #189: Bootstrap's .text-danger keeps its strong red in dark mode, only
+ * 3.4:1 on the dark background (the "Delete my account" heading). Dark mode
+ * uses Bootstrap's own lighter "emphasis" red (6.4:1), as the outline
+ * buttons do.
+ */
+[data-bs-theme="dark"] .text-danger {
+    color: var(--bs-danger-text-emphasis) !important;
+}
+
+/**
  * ⌨️ Visible focus ring on all banner interactive elements for keyboard users.
  */
 #cuercode-cookie-banner a:focus-visible,
@@ -1476,12 +1601,12 @@ footer a:hover {
 @media (min-width: 576px) {
     /* 📱 QR type grid: 3 columns on small tablets */
     .qr-type-grid {
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(3, minmax(0, 1fr));
     }
 
     /* 🖼️ Frame grid: 4 columns on small tablets */
     .frame-grid {
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 }
 
@@ -1492,27 +1617,27 @@ footer a:hover {
 @media (min-width: 768px) {
     /* 📱 QR type grid: 3 columns on tablet */
     .qr-type-grid {
-        grid-template-columns: repeat(3, 1fr);
+        grid-template-columns: repeat(3, minmax(0, 1fr));
     }
 
     /* 🔲 Pattern grid: 6 columns on tablet */
     .pattern-grid {
-        grid-template-columns: repeat(6, 1fr);
+        grid-template-columns: repeat(6, minmax(0, 1fr));
     }
 
     /* 🖼️ Logo grid: 4 columns on tablet */
     .logo-grid {
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 
     /* 🙂 Emoji grid: 7 columns on tablet (Issue #67) */
     .logo-grid.emoji-grid {
-        grid-template-columns: repeat(7, 1fr);
+        grid-template-columns: repeat(7, minmax(0, 1fr));
     }
 
     /* 🖼️ Frame grid: 4 columns on tablet (unchanged but explicit) */
     .frame-grid {
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 }
 
@@ -1524,22 +1649,22 @@ footer a:hover {
 @media (min-width: 992px) {
     /* 📱 QR type grid: 4 columns on desktop */
     .qr-type-grid {
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 
     /* 🖼️ Logo grid: 5 columns on desktop */
     .logo-grid {
-        grid-template-columns: repeat(5, 1fr);
+        grid-template-columns: repeat(5, minmax(0, 1fr));
     }
 
     /* 🙂 Emoji grid: 8 columns on desktop (Issue #67) */
     .logo-grid.emoji-grid {
-        grid-template-columns: repeat(8, 1fr);
+        grid-template-columns: repeat(8, minmax(0, 1fr));
     }
 
     /* 🖼️ Frame grid: 4 columns on desktop (unchanged but explicit) */
     .frame-grid {
-        grid-template-columns: repeat(4, 1fr);
+        grid-template-columns: repeat(4, minmax(0, 1fr));
     }
 
     /* 👁️ Preview container minimum height is larger on desktop */
@@ -1614,4 +1739,58 @@ footer a:hover {
         max-width: 100% !important;
         filter: none !important;
     }
+}
+
+/**
+ * ↩️ API schema lists (#137) - rendered from openapi.json on /developers/errors/
+ * and /developers/reference/. Long identifiers and addresses wrap instead of
+ * pushing the page sideways on small phones (it overflowed by 3px at 320px).
+ */
+.oapi-schema dt,
+.oapi-schema dd {
+    overflow-wrap: anywhere;
+}
+
+/**
+ * 📣 Abuse reports (#169) - what a reporter wrote keeps its own line breaks
+ * on /admin/abuse/, and long words wrap instead of widening the page.
+ */
+.cuercode-keep-lines {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+/**
+ * 🚫 The generator without JavaScript (#198). cuercode-head.js marks the page
+ * "cuercode-js" when scripts run; when that mark is missing:
+ *   - the option tabs cannot switch, so every tab's options are shown one
+ *     after another and the tab row is hidden;
+ *   - controls that only work through a script (the picture-button pickers,
+ *     the live preview, the Download and Save buttons) are hidden - lists in
+ *     <noscript> take their place;
+ *   - the frame label and colour, which the script reveals for frames that
+ *     use them, and the PDF print layout box are simply shown.
+ */
+html:not(.cuercode-js) #customize-tabs,
+html:not(.cuercode-js) .cuercode-needs-js {
+    display: none !important;
+}
+
+html:not(.cuercode-js) #customize-tab-content > .tab-pane {
+    display: block;
+    opacity: 1;
+}
+
+html:not(.cuercode-js) #customize-tab-content > .tab-pane + .tab-pane {
+    margin-top: 1.5rem;
+    padding-top: 1.5rem;
+    border-top: 1px solid var(--bs-border-color);
+}
+
+html:not(.cuercode-js) #pdf-layout-panel {
+    display: block !important;
+}
+
+html.cuercode-js .cuercode-js-starts-hidden {
+    display: none;
 }

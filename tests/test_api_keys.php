@@ -252,16 +252,32 @@ assertEquals([], $emptyArray['value'], 'validateApiKeyScopesInput(): an explicit
 // ==============================================================================
 
 assertTrue(
-    is_array(CUERCODE_API_KEY_SCOPE_ALLOWLIST) && count(CUERCODE_API_KEY_SCOPE_ALLOWLIST) === 7,
-    'CUERCODE_API_KEY_SCOPE_ALLOWLIST defines exactly the 7 scopes from PROJECT_ROADMAP.md / the E7 stage 1 task scope'
+    is_array(CUERCODE_API_KEY_SCOPE_ALLOWLIST) && count(CUERCODE_API_KEY_SCOPE_ALLOWLIST) === 8,
+    'CUERCODE_API_KEY_SCOPE_ALLOWLIST defines exactly 8 scopes: the 7 from PROJECT_ROADMAP.md / the E7 stage 1 task scope, plus "dynamic" (decision 0047)'
 );
 
-foreach (['generate', 'preview', 'download', 'bulk', 'qrcodes:read', 'qrcodes:write', 'save'] as $expectedScope) {
+foreach (['generate', 'preview', 'download', 'bulk', 'qrcodes:read', 'qrcodes:write', 'save', 'dynamic'] as $expectedScope) {
     assertTrue(
         in_array($expectedScope, CUERCODE_API_KEY_SCOPE_ALLOWLIST, true),
         'CUERCODE_API_KEY_SCOPE_ALLOWLIST includes "' . $expectedScope . '"'
     );
 }
+
+// 🔗 Decision 0047: the separate permission for dynamic codes.
+assertTrue(defined('CUERCODE_API_KEY_DYNAMIC_SCOPE') && CUERCODE_API_KEY_DYNAMIC_SCOPE === 'dynamic', 'decision 0047: the dynamic-code scope is "dynamic"');
+assertTrue(apiKeyAllowsDynamicCodes(['method' => 'csrf', 'scopes' => []]), 'decision 0047: a signed-in website session is not scope-limited');
+assertTrue(apiKeyAllowsDynamicCodes(['method' => 'api_key', 'scopes' => ['generate', 'dynamic']]), 'decision 0047: a key given "dynamic" may');
+assertFalse(apiKeyAllowsDynamicCodes(['method' => 'api_key', 'scopes' => ['generate', 'preview', 'download', 'bulk', 'qrcodes:read', 'qrcodes:write', 'save']]), 'decision 0047: a key with every OTHER scope (as every key made before it) may not');
+assertFalse(apiKeyAllowsDynamicCodes(['method' => 'api_key']), 'decision 0047: a key whose scopes cannot be read may not');
+assertFalse(apiKeyAllowsDynamicCodes(['method' => 'api_key', 'scopes' => ['DYNAMIC', 'dynamic ']]), 'decision 0047: only the exact scope counts');
+$akGenerateSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_generate.php');
+$akDynamicBody    = substr($akGenerateSource, (int) strpos($akGenerateSource, 'function handleGenerateDynamic('));
+$akScopeAt        = strpos($akDynamicBody, 'apiKeyAllowsDynamicCodes($auth)');
+$akCreateAt       = strpos($akDynamicBody, 'createDynamicRedirectForOwner(');
+assertTrue($akScopeAt !== false && $akCreateAt !== false && $akScopeAt < $akCreateAt, 'decision 0047: making a dynamic code checks the "dynamic" scope before anything is reserved');
+$akAccountPage = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'account' . DIRECTORY_SEPARATOR . 'index.php');
+assertTrue(str_contains($akAccountPage, 'if ($scopeOption === CUERCODE_API_KEY_DYNAMIC_SCOPE) {') && str_contains($akAccountPage, 'value="<?php echo htmlspecialchars(CUERCODE_API_KEY_DYNAMIC_SCOPE'), 'decision 0047: the account screen shows the dynamic permission on its own, with what it allows');
+assertFalse(preg_match('/api-key-scope-[^"]*"[^>]*\bchecked\b/', $akAccountPage) === 1, 'decision 0047: ...and no scope box (the dynamic one included) is ticked in advance');
 
 foreach (CUERCODE_API_KEY_SCOPE_ALLOWLIST as $allowlistedScope) {
     assertTrue(
@@ -393,3 +409,46 @@ assertTrue(is_string($authSource) && $authSource !== '', 'sanity check: fn_api_a
 assertContains('`permissions`', $authSource, 'F-054 regression guard: validateAPIKey() SELECTs the permissions column (scope decoding)');
 assertContains('`expiresAt`', $authSource, 'F-054 regression guard: validateAPIKey() SELECTs the expiresAt column (expiry enforcement)');
 assertContains('function apiKeyRequestHasScope(', $authSource, 'F-054 regression guard: apiKeyRequestHasScope() is defined in fn_api_auth.php');
+
+// ------------------------------------------------------------------------
+// ⚠️ #113 B9 (finding 9): a key with no scopes gets a plain warning; the default is NOT widened.
+// ------------------------------------------------------------------------
+$b9KeysSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_keys.php');
+assertContains("if (\$scopesValidation['value'] === []) {", $b9KeysSource, 'B9-9: the create message checks for an empty scope list');
+assertContains('this key has no scopes, so it cannot call any scoped endpoint (403 INSUFFICIENT_SCOPE)', $b9KeysSource, 'B9-9: ...and warns in plain words');
+assertTrue(validateApiKeyScopesInput(null)['value'] === [], 'B9-9: omitting scopes still gives NO scopes (fail-closed default kept, not widened)');
+$b9SiteRoot = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'web' . DIRECTORY_SEPARATOR . 'CueRCode.net' . DIRECTORY_SEPARATOR . 'public_html' . DIRECTORY_SEPARATOR;
+$b9AccountPage = (string) file_get_contents($b9SiteRoot . 'account' . DIRECTORY_SEPARATOR . 'index.php');
+assertContains('Tick at least one. A key with no scopes ticked cannot call any scoped endpoint', $b9AccountPage, 'B9-9: the account page says a key needs a scope');
+$b9DevGuide = (string) file_get_contents($b9SiteRoot . 'developers' . DIRECTORY_SEPARATOR . 'authentication' . DIRECTORY_SEPARATOR . 'index.php');
+assertContains('A key needs at least one scope to do anything useful.', $b9DevGuide, 'B9-9: the developer guide says a key needs a scope');
+assertContains('revoke</strong> it first and then create a new one', $b9DevGuide, 'B9-9: the developer guide says what to do with a zero-scope key on a one-key plan');
+
+// ==============================================================================
+// 📖 Independent review (Codex C6 findings 1-4, 2026-11-25): developer pages
+// ==============================================================================
+$c6Samples = (string) file_get_contents($b9SiteRoot . 'developers' . DIRECTORY_SEPARATOR . 'samples' . DIRECTORY_SEPARATOR . 'index.php');
+// C6-1: no JavaScript sample sends an API key except one that says it runs on a server.
+preg_match_all('#<h3 class="h6 mt-3">(JavaScript[^<]*)</h3>\s*(?:<p>.*?</p>\s*)?<pre[^>]*><code>(.*?)</code></pre>#s', $c6Samples, $c6JsBlocks, PREG_SET_ORDER);
+assertTrue(count($c6JsBlocks) >= 5, 'C6-1: the samples page still has its JavaScript samples (' . count($c6JsBlocks) . ')');
+foreach ($c6JsBlocks as $c6Block) {
+    if (str_contains($c6Block[2], 'X-API-Key')) {
+        assertContains('on your server', $c6Block[1], 'C6-1: a JavaScript sample that sends an API key is labelled as server code ("' . $c6Block[1] . '")');
+        assertContains('process.env.CUERCODE_API_KEY', $c6Block[2], 'C6-1: ...and reads the key from the environment, not from the code');
+        assertFalse(str_contains($c6Block[2], 'cuercode_your_api_key_here'), 'C6-1: ...with no key written into the code');
+    }
+}
+assertContains('Never put an API key in code that runs in a visitor\'s browser.', $c6Samples, 'C6-1: the samples page says plainly never to put a key in browser code');
+assertContains("'X-CSRF-Token': document.querySelector('meta[name=\"csrf-token\"]').content", $c6Samples, 'C6-1: the browser sample uses the page\'s CSRF token instead');
+// C6-2: rotation says there will be a gap, and how to avoid it.
+assertContains('stops working until you give it the new secret', $b9DevGuide, 'C6-2: the guide says a rotated key stops working until the new secret is put in');
+assertContains('create a second key', $b9DevGuide, 'C6-2: ...and suggests a second key, then revoking the old one');
+assertFalse(str_contains($b9DevGuide, 'update any integration using it' . "\n" . '                                before rotating'), 'C6-2: the impossible "update before rotating" advice is gone');
+// C6-3: no advice to put the site in another website's frame.
+assertFalse(str_contains($b9DevGuide, 'Embedding the generator inside your own web page'), 'C6-3: the iframe-embedding advice is gone');
+assertContains('does not allow being shown', $b9DevGuide, 'C6-3: the guide says the site cannot be shown inside another website\'s frame');
+$c6Htaccess = (string) file_get_contents($b9SiteRoot . '.htaccess');
+assertContains("frame-ancestors 'self'", $c6Htaccess, 'C6-3: (the reason) the site really does refuse other websites\' frames');
+// C6-4: the Swagger page needs both libraries before starting.
+$c6Swagger = (string) file_get_contents($b9SiteRoot . 'api' . DIRECTORY_SEPARATOR . 'docs' . DIRECTORY_SEPARATOR . 'index.php');
+assertContains("if (typeof SwaggerUIBundle !== 'undefined' && typeof SwaggerUIStandalonePreset !== 'undefined') {", $c6Swagger, 'C6-4: the docs page checks BOTH Swagger libraries before using them (else the raw-spec link shows)');

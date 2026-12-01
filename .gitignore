@@ -11,16 +11,22 @@
 **/auth_creds.php
 **/_auth_keys/*.php
 !**/_auth_keys/.htaccess
+# 🔒 The installer's "already installed" lock (review finding 9). It is made on
+#    the server and must never be committed: a committed lock would switch the
+#    installer off on a brand-new server before anything was installed.
+**/_auth_keys/.installed.lock
+# 🏷️ #210: which copy of the site a folder is (live, alpha, beta, rc). The
+#    upload writes it into each copy on the server; a developer may make one
+#    in their own checkout. Never committed: a committed marker would tell
+#    every checkout and every copy it was the same copy.
+**/.cuercode-copy
+**/.cuercode-service-folder
 
 # ==============================================================================
-# 📦 Third-party libraries (downloaded separately, not committed)
+# 📦 Third-party libraries ARE committed (decision 0011, #113)
+# The QR/PDF/barcode libraries live in web/CueRCode.net/_libraries/ so the normal
+# deploy ships them. tools/check_vendored_libraries.php verifies the pinned versions.
 # ==============================================================================
-web/CueRCode.net/_libraries/chillerlan/
-web/CueRCode.net/_libraries/fpdf/
-web/CueRCode.net/_libraries/tecnickcom/
-web/_libraries/chillerlan/
-web/_libraries/fpdf/
-web/_libraries/tecnickcom/
 
 # ==============================================================================
 # 📁 Uploaded files and backups
@@ -37,14 +43,12 @@ web/**/_backups/*
 !web/**/_backups/.htaccess
 
 # ==============================================================================
-# 🌐 CDN fallback vendor libraries (downloaded separately)
+# 🌐 CDN fallback vendor libraries
 # ==============================================================================
-web/CueRCode.net/public_html/assets/vendor/bootstrap/*
-!web/CueRCode.net/public_html/assets/vendor/bootstrap/.gitkeep
-web/CueRCode.net/public_html/assets/vendor/fontawesome/*
-!web/CueRCode.net/public_html/assets/vendor/fontawesome/.gitkeep
-web/CueRCode.net/public_html/assets/vendor/jquery/*
-!web/CueRCode.net/public_html/assets/vendor/jquery/.gitkeep
+# Bootstrap 5.3.3, FontAwesome 6.5.1 and jQuery 3.7.1 local fallbacks under
+# public_html/assets/vendor/ are COMMITTED (owner decision 2026-10-05, #137),
+# like the Swagger UI fallback (#111), so the automatic deploy uploads them and
+# the site still works when a CDN is slow or blocked. Nothing to ignore here.
 
 # ==============================================================================
 # ⚙️ Environment files
@@ -213,3 +217,6 @@ logs/
 
 # dev-team autopilot transient lock
 .dev-team/loop.lock/
+
+# 🌳 Private working copies made by AI helper agents (git worktrees) - never commit these
+.claude/worktrees/

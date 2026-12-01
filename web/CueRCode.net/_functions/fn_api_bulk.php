@@ -944,6 +944,12 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
     $tmpDir  = sys_get_temp_dir();
     $tmpFile = tempnam($tmpDir, 'cuercode-bulk-');
 
+    // 🧹 #197 M1: gone at the end of the request even if PHP stops part-way
+    //    (for example out of memory while drawing an item).
+    if ($tmpFile !== false && function_exists('qrDeleteTempFileAtShutdown')) {
+        qrDeleteTempFileAtShutdown($tmpFile);
+    }
+
     if ($tmpFile === false) {
         errorResponse(
             'Failed to allocate a temporary file for the bulk archive.',
@@ -1039,6 +1045,22 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
                 $type,
                 'Accessible preset rejected: contrast ratio ' . $accessibleMeta['contrast_ratio']
                     . ':1 is below the WCAG minimum of 3:1.'
+            );
+            continue;
+        }
+
+        // 🛂 #208 M2: an item's uploaded logo gets the same checks as any
+        //    code's (qrUploadedLogoRefusal(), fn_qr_logo.php). A logo that
+        //    is refused used to be left out of the item's code while the
+        //    manifest said "OK"; now the item is a FAILED line saying why.
+        $logoRefusal = bulkItemLogoRefusal($customization);
+        if ($logoRefusal !== null) {
+            $failureCount++;
+            $manifestLines[] = sprintf(
+                '[%03d] FAILED  type=%s  reason=%s',
+                $oneBased,
+                $type,
+                $logoRefusal
             );
             continue;
         }
@@ -1145,6 +1167,14 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
             $type,
             $entryName
         );
+        // 🗣️ Decision 0070 (#207) and #195 M3: what the picture could not
+        //    hold as asked (for example drawn at the picture-size cap), in
+        //    plain words under its line.
+        if (isset($result['notes']) && is_array($result['notes'])) {
+            foreach ($result['notes'] as $itemNote) {
+                $manifestLines[] = '      note: ' . (string) $itemNote;
+            }
+        }
 
         // ♿ FG-033/#57: when this item went through the accessible preset,
         //    append an ADDITIONAL indented detail line reporting the contrast
@@ -1237,6 +1267,33 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
 }
 
 // ==============================================================================
+// 🛂 bulkItemLogoRefusal() - one item's uploaded logo, checked (#208 M2)
+// ==============================================================================
+
+/**
+ * 🛂 The plain reason one bulk item's uploaded logo is refused, or null
+ *    (#208 M2). The same checks as making one code (qrUploadedLogoRefusal(),
+ *    fn_qr_logo.php): an unsafe SVG, a file over 2 MB or a picture over the
+ *    pixel limit (decision 0068), or a damaged picture. Before this, bulk
+ *    generation drew a refused logo as no logo and reported the item "OK".
+ *
+ * @param array<string, mixed> $customization The item's built customisation
+ * @return string|null "Logo refused (CODE): ..." or null
+ */
+function bulkItemLogoRefusal(array $customization): ?string
+{
+    if (!function_exists('qrUploadedLogoRefusal')) {
+        return null;
+    }
+    $refusal = qrUploadedLogoRefusal($customization);
+    if ($refusal === null) {
+        return null;
+    }
+
+    return 'Logo refused (' . $refusal['errorCode'] . '): ' . $refusal['message'];
+}
+
+// ==============================================================================
 // 📄 handleBulkAverySheet() - stream a combined Avery label-sheet PDF (E5 / #49)
 // ==============================================================================
 
@@ -1285,6 +1342,9 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
 {
     $sheetItems       = [];
     $failureCount     = 0;
+    // 🗣️ #208 M2: which items failed and why (a label sheet has no manifest).
+    $failedItems      = [];
+    $failureReasons   = [];
 
     foreach ($items as $index => $item) {
         if (isset($item['type'])) {
@@ -1346,6 +1406,20 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
             && $accessibleMeta['contrast_level'] === 'fail'
         ) {
             $failureCount++;
+            $failedItems[]    = (int) $index + 1;
+            $failureReasons[] = 'Item ' . ((int) $index + 1) . ': the colours are too close for the accessible preset (' . $accessibleMeta['contrast_ratio'] . ' to 1; at least 3 to 1 is needed).';
+            continue;
+        }
+
+        // 🛂 #208 M2: an item's uploaded logo is checked as on every other
+        //    path, and a refused one fails the item in plain words (a label
+        //    leaves logos out, but the request asked for one that cannot be
+        //    used, so the item is not quietly made as if it were fine).
+        $logoRefusal = bulkItemLogoRefusal($customization);
+        if ($logoRefusal !== null) {
+            $failureCount++;
+            $failedItems[]    = (int) $index + 1;
+            $failureReasons[] = 'Item ' . ((int) $index + 1) . ': ' . $logoRefusal;
             continue;
         }
 
@@ -1362,6 +1436,8 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
 
         if ($customizationError !== null) {
             $failureCount++;
+            $failedItems[]    = (int) $index + 1;
+            $failureReasons[] = 'Item ' . ((int) $index + 1) . ': ' . $customizationError;
             continue;
         }
 
@@ -1371,6 +1447,8 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
             $matrix    = buildQrMatrixForAccessiblePdf($qrOptions, $payload);
         } catch (\Throwable $e) {
             $failureCount++;
+            $failedItems[]    = (int) $index + 1;
+            $failureReasons[] = 'Item ' . ((int) $index + 1) . ': it could not be made (check its type and its details).';
             if (function_exists('logError')) {
                 logError('warning', 'Bulk Avery item generation failed', $e->getMessage(), [
                     'index' => (int) $index,
@@ -1389,8 +1467,10 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
 
     // ❌ Every item failed - nothing to render.
     if (count($sheetItems) === 0) {
+        // 🗣️ #208 M2: say why (the first five reasons).
         errorResponse(
-            'None of the requested items could be generated for the Avery label sheet.',
+            'None of the requested items could be generated for the Avery label sheet. '
+                . implode(' ', array_slice($failureReasons, 0, 5)),
             422,
             'BULK_AVERY_ALL_FAILED'
         );
@@ -1437,6 +1517,10 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
         // 📌 Surface batch counts in headers for non-UI consumers.
         header('X-Bulk-Succeeded: ' . count($sheetItems));
         header('X-Bulk-Failed: ' . $failureCount);
+        // 🗣️ #208 M2: which items were left off the sheet (1 = the first).
+        if ($failedItems !== []) {
+            header('X-Bulk-Failed-Items: ' . implode(',', $failedItems));
+        }
         if (function_exists('emitCorsHeaders')) {
             emitCorsHeaders();
         }

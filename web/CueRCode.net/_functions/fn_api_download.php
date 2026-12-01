@@ -140,7 +140,8 @@ function handleDownload(string $uuid, array $auth = []): void
         $stmt = dbQuery(
             "SELECT `q`.`qrID`, `q`.`qrUUID`, `t`.`typeName`, "
             . "`q`.`qrOutputFormat`, `q`.`qrFilePath`, "
-            . "`q`.`userID`, `q`.`isPublic`, `q`.`deletedAt` "
+            . "`q`.`userID`, `q`.`isPublic`, `q`.`deletedAt`, "
+            . "(SELECT COUNT(*) FROM `tblQRRedirects` AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` "
             . "FROM `tblQRCodes` AS `q` "
             . "LEFT JOIN `tblQRCodeTypes` AS `t` ON `q`.`qrTypeID` = `t`.`typeID` "
             . "WHERE `q`.`qrUUID` = ? "
@@ -206,6 +207,36 @@ function handleDownload(string $uuid, array $auth = []): void
     }
 
     // ==================================================================
+    // 🔗 Step 2b (WP4c, #166): a DYNAMIC code's picture is for its owner
+    // only, and only while the code is "active" - the only state whose
+    // picture any route may give out. Not the owner, or no code linked to
+    // the picture: the same 404. Suspended, switched off or not ready: 409.
+    // Checked before any file is opened. Without the gate (an older copy of
+    // fn_api_redirects.php), a dynamic picture is never given out.
+    // Round-seven review, Info 5 (#182): a picture is a dynamic code's when
+    // its type says so OR a code is linked to it (linkedDynamicCodes), so a
+    // picture saved without its type name still meets the gate.
+    // @see fn_api_redirects.php - dynamicQrImageGate()
+    // @see fn_redirects.php     - dynamicQrPictureNeedsGate()
+    // ==================================================================
+    if (dynamicQrPictureNeedsGate($row)) {
+        $dynamicCallerId = null;
+        if (function_exists('resolveUserIdFromAuth')) {
+            $dynamicCallerId = resolveUserIdFromAuth($auth);
+        }
+
+        $dynamicGate = ['allowed' => false, 'httpCode' => 404, 'errorCode' => 'NOT_FOUND', 'message' => 'QR code not found. The identifier may be invalid or the code may have been deleted.'];
+        if (function_exists('dynamicQrImageGate')) {
+            $dynamicGate = dynamicQrImageGate((int) $row['qrID'], $dynamicCallerId);
+        }
+
+        if ($dynamicGate['allowed'] !== true) {
+            errorResponse((string) $dynamicGate['message'], (int) $dynamicGate['httpCode'], (string) $dynamicGate['errorCode']);
+            return;
+        }
+    }
+
+    // ==================================================================
     // 📌 Step 3: Locate the file on the filesystem
     // ==================================================================
     if (isset($row['qrFilePath'])) {
@@ -219,64 +250,25 @@ function handleDownload(string $uuid, array $auth = []): void
         $format = 'png';
     }
 
-    // 📌 If no file path is stored, try to construct it from the UUID
+    // 📌 #210 (decision 0080): the ONE way a stored picture is found,
+    //    uploadsResolve() (fn_uploads.php). The stored path is checked as
+    //    text first (relative to the uploads folder, or an older full path
+    //    with an "_uploads" folder in it), so nothing outside the uploads
+    //    folder's qrcodes/ is ever looked at; the answer is a plain file
+    //    inside it, with symlinks resolved. With no stored path, the file is
+    //    looked for by the code's id and format.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
     if ($filePath === '' || $filePath === null) {
-        $uploadsDir = '';
-
-        if (defined('CUERCODE_UPLOADS_DIR')) {
-            $uploadsDir = CUERCODE_UPLOADS_DIR . 'qrcodes' . DIRECTORY_SEPARATOR;
-        } else {
-            $uploadsDir = dirname(__DIR__) . DIRECTORY_SEPARATOR
-                . '_uploads' . DIRECTORY_SEPARATOR
-                . 'qrcodes' . DIRECTORY_SEPARATOR;
-        }
-
-        $filePath = $uploadsDir . $uuid . '.' . $format;
+        $filePath = 'qrcodes/' . $uuid . '.' . $format;
     }
+    $realPath = uploadsResolve((string) $filePath, 'qrcodes');
 
-    // 📌 Resolve the real path to prevent symlink attacks and path traversal
-    // @see https://www.php.net/manual/en/function.realpath.php
-    $realPath = realpath($filePath);
-
-    if ($realPath === false) {
+    if ($realPath === null) {
         if (function_exists('logError')) {
             logError(
                 'warning',
-                'QR code file not found on disk',
-                'UUID: ' . $uuid . ' | Expected path: ' . $filePath
-            );
-        }
-
-        errorResponse(
-            'QR code file is no longer available for download.',
-            404,
-            'FILE_NOT_FOUND'
-        );
-        return;
-    }
-
-    // 📌 Verify the resolved path is within the expected uploads directory
-    // This prevents directory traversal and symlink attacks
-    $uploadsBase = '';
-    if (defined('CUERCODE_UPLOADS_DIR')) {
-        $uploadsBase = realpath(CUERCODE_UPLOADS_DIR . 'qrcodes');
-    } else {
-        $uploadsBase = realpath(
-            dirname(__DIR__) . DIRECTORY_SEPARATOR
-            . '_uploads' . DIRECTORY_SEPARATOR
-            . 'qrcodes'
-        );
-    }
-
-    if ($uploadsBase === false
-        || strpos($realPath, $uploadsBase . DIRECTORY_SEPARATOR) !== 0
-    ) {
-        if (function_exists('logError')) {
-            logError(
-                'error',
-                'QR code download path traversal attempt blocked',
-                'UUID: ' . $uuid . ' | Resolved: ' . $realPath
-                . ' | Expected base: ' . ($uploadsBase !== false ? $uploadsBase : 'N/A')
+                'QR code file not found in the uploads folder',
+                'UUID: ' . $uuid
             );
         }
 

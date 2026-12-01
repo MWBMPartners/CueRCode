@@ -88,35 +88,17 @@ if (!is_string($avatarPath) || trim($avatarPath) === '') {
 // 🔒 Resolve + contain the absolute file path
 // ==============================================================================
 
-if (!defined('CUERCODE_UPLOADS_DIR')) {
-    defaultAvatarRedirect();
+// 🛡️ #210 (decision 0080): the ONE resolver for stored pictures,
+// uploadsResolve() (fn_uploads.php, loaded by the start-up file). It checks
+// the stored value as text first (only "avatars/<name>" inside the uploads
+// folder; never a "../" part), then returns the real path of a plain file
+// inside the avatars folder, or null. Nothing elsewhere is ever looked at.
+$candidateReal = null;
+if (function_exists('uploadsResolve')) {
+    $candidateReal = uploadsResolve($avatarPath, 'avatars');
 }
 
-$avatarsBaseReal = realpath(CUERCODE_UPLOADS_DIR . 'avatars');
-
-if ($avatarsBaseReal === false) {
-    defaultAvatarRedirect();
-}
-
-$candidateAbs = CUERCODE_UPLOADS_DIR . $avatarPath;
-$candidateReal = realpath($candidateAbs);
-
-if ($candidateReal === false) {
-    defaultAvatarRedirect();
-}
-
-// 🛡️ Containment check: the resolved real path must live INSIDE the
-// avatars base directory (defence in depth against a future bad avatarPath
-// value ever containing '../' segments).
-// @see https://www.php.net/manual/en/function.str-starts-with.php
-if (!str_starts_with($candidateReal, $avatarsBaseReal . DIRECTORY_SEPARATOR)) {
-    if (function_exists('logError')) {
-        logError('warning', 'Avatar path containment check failed', 'userID: ' . $user['userID']);
-    }
-    defaultAvatarRedirect();
-}
-
-if (!is_file($candidateReal)) {
+if ($candidateReal === null) {
     defaultAvatarRedirect();
 }
 

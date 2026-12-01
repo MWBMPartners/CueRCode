@@ -171,6 +171,18 @@ assertEquals([], $emptyExport['sessions'], 'collectAccountExportData(): sessions
 assertEquals([], $emptyExport['subscriptions'], 'collectAccountExportData(): subscriptions is an empty array when dbQuery() is unavailable');
 assertEquals([], $emptyExport['linked_sso_providers'], 'collectAccountExportData(): linked_sso_providers is an empty array (listLinkedOAuthProvidersForUser() is not even loaded in this harness)');
 assertEquals([], $emptyExport['api_keys'], 'collectAccountExportData(): api_keys is an empty array (listApiKeysForUser() is not even loaded in this harness)');
+assertEquals([], $emptyExport['dynamic_qr_codes'], '#188 collectAccountExportData(): dynamic_qr_codes is an empty array when dbQuery() is unavailable');
+$adMember = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php');
+// 📤 #197 M2: the codes are read one at a time by dynamicQrMemberExportCodesEach().
+$adExportFn = substr($adMember, (int) strpos($adMember, 'function dynamicQrMemberExportCodesEach('), 6000);
+assertContains("WHERE `ownerUserID` = ? ORDER BY", $adExportFn, '#188: the export of dynamic codes is scoped to the member\'s own codes only');
+assertContains('dynamicQrPublicView($row, $entry, $until)', $adExportFn, '#188: each code is shown exactly as the API shows it to its owner (one view, no extra internal fields)');
+foreach (['suspensionNote', 'tblAbuseReports', 'reporterEmail', 'lastSyncError'] as $adNever) {
+    assertFalse(str_contains($adExportFn, $adNever), '#188: the export of dynamic codes never reads ' . $adNever);
+}
+$adAccount = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php');
+assertContains("\$export['dynamic_qr_codes'] = dynamicQrMemberExportCodes(\$userID, \$exportLogos);", $adAccount, '#188: "Download my data" includes the dynamic codes');
+assertContains('foreach (dynamicQrMemberExportCodesEach($userID, $logos) as $code) {', $adAccount, '#197 M2: ...and the written-a-piece-at-a-time download too');
 
 assertTrue(
     (new \ReflectionFunction('collectAccountExportData'))->getNumberOfParameters() === 1,
@@ -212,12 +224,25 @@ assertFalse($noDbResult['success'], 'eraseUserAccount(): confirm=true with no DB
 assertEquals(503, $noDbResult['httpCode'], 'eraseUserAccount(): confirm=true with no DB returns 503');
 assertEquals('SERVICE_UNAVAILABLE', $noDbResult['errorCode'], 'eraseUserAccount(): confirm=true with no DB uses SERVICE_UNAVAILABLE');
 
-// 📌 Own-account-only by construction: exactly 3 parameters
-// (userID, currentPassword, confirm) - no "target user" parameter exists
-// anywhere in this function's signature.
-assertTrue(
-    (new \ReflectionFunction('eraseUserAccount'))->getNumberOfParameters() === 3,
-    'eraseUserAccount() takes exactly 3 parameters (userID, currentPassword, confirm) - there is no 4th "target user" parameter'
+// 📌 Own-account-only by construction: no "target user" parameter exists
+// anywhere in this function's signature. Decision 0050 (#184) added two
+// OPTIONAL parameters - the dynamic-code choice (a word) and test options -
+// neither of which can name an account: userID stays the only number, and
+// the switch-off after the transaction always uses the caller's own userID
+// (it is merged in LAST, so nothing in the options can replace it).
+$eraseParameters = [];
+foreach ((new \ReflectionFunction('eraseUserAccount'))->getParameters() as $eraseParameter) {
+    $eraseParameters[] = $eraseParameter->getName() . ':' . (string) $eraseParameter->getType() . ':' . ($eraseParameter->isOptional() ? 'optional' : 'required');
+}
+assertEquals(
+    ['userID:int:required', 'currentPassword:string:required', 'confirm:bool:required', 'dynamicCodesChoice:string:optional', 'options:array:optional'],
+    $eraseParameters,
+    'eraseUserAccount() parameters: userID is the only account number; the decision 0050 choice and the options are optional and name no account - there is no "target user" parameter'
+);
+assertContains(
+    "array_merge(\$options, ['userId' => \$userID,",
+    (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php'),
+    'eraseUserAccount(): the switch-off after the transaction is for the caller\'s own userID, merged last so the options cannot replace it'
 );
 
 $eraseParams = (new \ReflectionFunction('eraseUserAccount'))->getParameters();
@@ -364,7 +389,7 @@ assertContains('WHERE s.`userID` = ?', $exportFnBody, 'collectAccountExportData(
 // ------------------------------------------------------------------------
 $exportHandlerStart = strpos($accountSource, 'function handleAccountDataExport(');
 assertTrue($exportHandlerStart !== false, 'sanity check: function handleAccountDataExport() is found');
-$exportHandlerBody = substr($accountSource, $exportHandlerStart, 1600);
+$exportHandlerBody = substr($accountSource, $exportHandlerStart, 2600); // #206: the XML name choice made the body longer
 assertContains(
     'Content-Disposition: attachment; filename="cuercode-data-export.json"',
     $exportHandlerBody,

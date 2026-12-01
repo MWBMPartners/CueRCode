@@ -738,7 +738,7 @@ assertTrue(
 
 // 📦 Write the captured bytes to a real file so ZipArchive (which needs a
 //    path, not a string) can open and inspect it in-process.
-$bulkZipTmpFile = tempnam(sys_get_temp_dir(), 'cuercode_test_bulk_zip_') . '.zip';
+$bulkZipTmpFile = testTempPath('cuercode_test_bulk_zip_', '.zip');
 file_put_contents($bulkZipTmpFile, $bulkZipOutput);
 
 $bulkZip       = new \ZipArchive();

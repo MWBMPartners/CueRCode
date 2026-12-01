@@ -9,6 +9,18 @@
 -- @subpackage  Database
 -- @version     1.0.0
 -- @since       Phase 1
+--
+-- 🧊 FROZEN BASELINE (task 7n Phase 1A, 2026-11): this file is the fixed set
+--    of starting data for a brand-new database. New starting data (settings,
+--    plans, prices, discounts ...) lives in the numbered migrations in
+--    _includes/sql/migrations/ instead, which only ever insert a row if it is
+--    missing - so a value the owner has edited is never overwritten.
+--    ⚠️ Unlike install.sql, this file is NOT safe to run twice: it uses plain
+--    INSERTs, so a second run stops at the first row that already exists.
+--    Run it once, on a new database only (the web installer does this, as
+--    ONE transaction, so a failure part-way leaves nothing behind). Only the
+--    settings insert and the completion marker at the very end skip rows
+--    that already exist (see the notes there).
 -- ==============================================================================
 
 SET NAMES utf8mb4;
@@ -23,8 +35,8 @@ INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settin
 -- 🌐 General Settings
 ('general', 'site_name', 'CueRCode', 'string', 0, 1, 'The public-facing name of the service'),
 ('general', 'site_url', 'https://cuercode.net', 'url', 0, 1, 'The base URL of the website'),
-('general', 'site_tagline', 'Professional QR Code Generator', 'string', 0, 1, 'Tagline displayed alongside the site name'),
-('general', 'site_description', 'Create beautiful, customisable QR codes for any purpose.', 'string', 0, 1, 'Meta description for SEO'),
+('general', 'site_tagline', 'Advanced QR Code Generator', 'string', 0, 1, 'Tagline displayed alongside the site name'),
+('general', 'site_description', 'Free QR codes and barcodes with your own logo, colours and frames, plus print-ready accessible and tactile versions.', 'string', 0, 1, 'Meta description for SEO'),
 ('general', 'site_email', 'hello@cuercode.net', 'email', 0, 1, 'Primary contact email address'),
 ('general', 'site_timezone', 'UTC', 'string', 0, 1, 'Default timezone (PHP timezone identifier)'),
 ('general', 'app_version', '1.0.0', 'string', 0, 0, 'Current application version number'),
@@ -75,7 +87,12 @@ INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settin
 ('security', 'turnstile_secret_key', '', 'string', 1, 1, 'CloudFlare Turnstile secret key'),
 ('security', 'recaptcha_site_key', '', 'string', 1, 1, 'Google reCAPTCHA site key'),
 ('security', 'recaptcha_secret_key', '', 'string', 1, 1, 'Google reCAPTCHA secret key'),
-('security', 'bot_protection_provider', 'none', 'string', 0, 1, 'Active bot protection provider (none, turnstile, recaptcha)'),
+-- 📝 Independent review, Codex round 2 finding R1-3 (2026-11-25): this wording
+--    already names hcaptcha, the same as migration 0002's update. Before,
+--    running the upgrade tool first (migrate.php --apply on an empty
+--    database) applied 0002 while this row did not exist yet, so the seed
+--    then wrote the old wording and nothing ever corrected it.
+('security', 'bot_protection_provider', 'none', 'string', 0, 1, 'Active bot protection provider (none, turnstile, recaptcha, hcaptcha)'),
 
 -- 🎨 Branding Settings
 ('branding', 'primary_color', '#2c7a7b', 'color', 0, 1, 'Primary brand colour'),
@@ -106,6 +123,14 @@ INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settin
 -- 🐘 Google Workspace (#30) is intentionally NOT seeded here yet - fn_email.php
 --     is written driver-shaped (email_provider selects the active driver) so a
 --     future Workspace driver can slot in without a schema change.
+--
+-- 🧹 Clean-up settings (#122): email_queue_retention_days (default 30) and
+--     email_queue_failed_retention_days (default 90) say how many days the
+--     queue runner keeps sent/skipped and given-up email records before it
+--     deletes them. Existing installs do NOT get these two rows (there is no
+--     upgrade script yet, #113); the code uses the same defaults when the rows
+--     are missing, and DEV_NOTES.md ("Email queue clean-up and privacy") has
+--     the SQL to add them so the owner can change the values.
 ('email', 'email_enabled', '0', 'boolean', 0, 1, 'Master kill-switch for the email subsystem - 0 = fully inert, no sends attempted regardless of other settings'),
 ('email', 'email_provider', 'graph', 'string', 0, 1, 'Active email driver (graph = Microsoft Graph client-credentials sendMail; workspace = future Google Workspace driver, #30)'),
 ('email', 'email_from_name', '', 'string', 0, 1, 'Display name used as the From name on outgoing email (e.g. "CueRCode Notifications") - owner-set, seeded empty'),
@@ -114,7 +139,9 @@ INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settin
 ('email', 'graph_client_id', '', 'string', 1, 1, 'Microsoft Entra ID app registration (client) ID - ENCRYPTED, owner-set via admin only, never commit'),
 ('email', 'graph_client_secret', '', 'string', 1, 1, 'Microsoft Entra ID app registration client secret value - ENCRYPTED, owner-set via admin only, never commit'),
 ('email', 'graph_token_cache', '', 'json', 1, 0, 'Runtime OAuth2 access-token cache (access_token + expires_at), auto-managed by getGraphAccessToken() - ENCRYPTED, not owner-editable, do not populate manually'),
-('email', 'email_queue_autoprocess', '0', 'boolean', 0, 1, 'Opportunistic shutdown-hook queue processing (≤2 sends/request) - 0 = OFF (recommended: use a Dreamhost panel cron job hitting the queue processor instead); 1 = ON'),
+('email', 'email_queue_autoprocess', '0', 'boolean', 0, 1, 'Page-visit fallback for sending queued email (up to 2 per page request) - 0 = OFF (recommended: use the DreamHost cron job that runs _includes/cron/process_email_queue.php, #112); 1 = ON'),
+('email', 'email_queue_retention_days', '30', 'integer', 0, 1, 'Days to keep a SENT or SKIPPED email record in tblEmailQueue before the queue runner deletes it (#122), counted from when it was queued. Whole number 1-3650; anything else means the default of 30 is used.'),
+('email', 'email_queue_failed_retention_days', '90', 'integer', 0, 1, 'Days to keep a GIVEN-UP (failed) email record before the queue runner deletes it (#122) - longer than sent ones, because support is asked about these. Whole number 1-3650; anything else means the default of 90 is used.'),
 
 -- 💳 Billing / Premium Tier Settings (Epic E4 - #25/#26/#53)
 -- ------------------------------------------------------------------------------
@@ -233,7 +260,16 @@ INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settin
 -- @see .dev-team/dynamic_dualfn_design.md - the full design spec, §9 owner decisions
 ('redirects', 'dynamic_qr_enabled', '0', 'boolean', 0, 1, 'Master kill-switch for the dynamic-redirect subsystem (E1a, #27) - 0 = the public /r/{uuid} route is not built this stage regardless of this flag; exists now so Stage S2 has a switch to check on day one'),
 ('redirects', 'dynamic_redirect_base_url', 'https://QRmy.Link', 'url', 0, 1, 'Base URL prefixed to /r/{uuid} when building a dynamic QR payload (buildPayload_dynamic_url(), fn_qr_payloads.php) - owner-confirmable before any code is printed for real; see LAUNCH_DECISIONS.md O-11 (defaults to the tertiary domain QRmy.Link to partition redirect-abuse reputation away from the primary product domain)'),
-('redirects', 'redirect_allow_http', '0', 'boolean', 0, 1, 'O-2: whether http:// (in addition to https://) is an acceptable dynamic-redirect destination scheme - 0 = https-only (recommended default, LAUNCH_DECISIONS.md O-2); validateRedirectDestination() (fn_redirects.php) stays a pure/DB-independent function and only honours this via its own $opts[''allow_http''] parameter, never by reading tblSettings itself');
+('redirects', 'redirect_allow_http', '0', 'boolean', 0, 1, 'O-2: whether http:// (in addition to https://) is an acceptable dynamic-redirect destination scheme - 0 = https-only (recommended default, LAUNCH_DECISIONS.md O-2); validateRedirectDestination() (fn_redirects.php) stays a pure/DB-independent function and only honours this via its own $opts[''allow_http''] parameter, never by reading tblSettings itself')
+-- ➕ Independent review follow-up (2026-11-25): "insert if missing" for the
+--    settings ONLY. Migration 0002 adds some of these same settings, so when
+--    the upgrade tool has run first (`migrate.php --apply` on an empty
+--    database, or an installer retry after a failed first attempt), a plain
+--    INSERT stopped here with a duplicate-key error and the starting data
+--    could never load. A setting that is already there keeps its value. The
+--    other tables below stay plain INSERTs: the installer only runs this file
+--    when all three of them are empty (migrationDbSeedDataState()).
+ON DUPLICATE KEY UPDATE `settingKey` = `settingKey`;
 
 -- ==============================================================================
 -- 📱 QR Code Type Definitions (tblQRCodeTypes)
@@ -650,7 +686,7 @@ VALUES
 
 -- 🆓 Free - a registered, unpaid account. Adds persistence (saved codes),
 -- a small dynamic-QR allowance, and one API key, still no premium features.
-('free', 'Free', 'Create a free account to save your codes and unlock a few extras.', 0.00, 0.00, 'GBP',
+('free', 'Free', 'Create a free account to save your codes and create an API key.', 0.00, 0.00, 'GBP',
  '{"expiry_scheduling": false, "password_protected_qr": false, "sso": false, "organisations": false, "webhooks": false, "csv_export": false, "barcode_generation": true, "dynamic_qr": true, "dual_function_qr": false}',
  '{"saved_codes": 25, "bulk_batch_size": 50, "dynamic_codes": 3, "api_keys": 1, "analytics_days": 0, "api_rate_limit_per_min": 30, "api_rate_limit_per_day": 2000}',
  1, 1),
@@ -670,11 +706,30 @@ VALUES
  1, 3);
 
 -- ==============================================================================
+-- 🏁 Completion marker (independent review, Codex round 2 finding R1-1,
+--    2026-11-25) - ⚠️ MUST STAY THE VERY LAST STATEMENT IN THIS FILE
+-- ==============================================================================
+-- Written last, so it only exists once every insert above has succeeded (the
+-- installer loads this file as one transaction; the mysql command-line client
+-- stops at the first error). The installer reads it to tell "all the starting
+-- data loaded" from "only some of it is here" (migrationDbSeedDataState(),
+-- fn_migrations.php). Not editable and not on the admin settings screen; do
+-- not delete it. "Insert if missing", so a reload after the three starting
+-- tables were emptied still works.
+-- ==============================================================================
+INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settingType`, `isSensitive`, `isEditable`, `description`) VALUES
+('system', 'seed_data_loaded', '1', 'boolean', 0, 0, 'Written as the very last step of seed_data.sql, so it only exists when all the starting data loaded. The installer reads it; do not delete it.')
+ON DUPLICATE KEY UPDATE `settingKey` = `settingKey`;
+
+-- ==============================================================================
 -- ✅ Seed Data Complete
 -- ==============================================================================
 -- Inserted:
---   - 78 default settings across 9 groups (email group is Microsoft Graph -
---     based settings, Epic E8/#29; billing group, Epic E4/#25/#26/#53 plus the
+--   - 1 completion marker setting (`system` group, seed_data_loaded - the
+--     very last statement, Codex round 2 finding R1-1)
+--   - 80 default settings across 9 groups (email group is Microsoft Graph -
+--     based settings, Epic E8/#29 (the email group gained the two #122
+--     clean-up settings); billing group, Epic E4/#25/#26/#53 plus the
 --     3 flexible-pricing kill-switches added by #70 - billing_price_points_
 --     enabled/billing_discounts_enabled/billing_payg_enabled, all seeded 0/
 --     INERT; sso group - 16 settings, Epic E2/#55/#19/#20/#28 - every provider
@@ -692,7 +747,8 @@ VALUES
 --     Stage S0) - seeded `isActive=0` via its OWN separate INSERT statement
 --     (BUILT BUT DARK - invisible to GET /api/v1/types until Stage S2 ships
 --     and an owner flips it live, G-007 sign-off)
---   - 25 predefined logo entries
+--   - 26 predefined logo entries (the count here said 25 until Codex round 2,
+--     when migrationSeedExpectedRows() listed them one by one)
 --   - 4 subscription plan tiers (anonymous/free/pro/business, Epic E4/#53) -
 --     each gained the additive `barcode_generation` featuresJSON key (#69),
 --     seeded TRUE on every plan (barcodes are a core, always-on offering this

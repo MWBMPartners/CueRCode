@@ -1,33 +1,63 @@
 # =============================================================================
-# 🚀 CueRCode - Deploy via SFTP
+# 🚀 CueRCode - Deploy via SFTP, one full copy per branch (#210 P2)
 # =============================================================================
-# Automatically deploys files to the web server via SFTP on push to
-# alpha, beta, or main branches.
+# After every check has passed, uploads web/ over SFTP into that branch's OWN
+# copy on the server. The upload itself is tools/deploy/sftp-deploy.sh, so it
+# can be run and tested outside GitHub (tools/deploy/test-sftp-deploy.sh).
+# The owner's set-up steps are in docs/INSTALL.md, section 1.
 #
-# 📁 Deployment logic:
-#   ALL branches upload:
-#     - web/ shared folders (excluding web/CueRCode.net/ and web/QRmy.Link/)
-#     - web/CueRCode.net/ private folders (no public_html/private_html in name)
-#     - web/QRmy.Link/ private folders (when it exists)
+# 🗺️ WHERE EACH BRANCH GOES (decisions 0071, 0072, 0079-0082)
+#   secrets.SFTP_SERVICE_PATH is a folder used only by CueRCode. It holds the
+#   marker file .cuercode-service-folder, the ONE shared picture folder
+#   _uploads/ (decision 0080), and one whole copy of web/ per branch:
 #
-#   Branch-specific public_html:
-#     alpha → public_html_dev_alpha/
-#     beta  → public_html_dev_beta/
-#     main  → public_html/
+#     main              ->  <service folder>/live/
+#     alpha             ->  <service folder>/alpha/
+#     beta              ->  <service folder>/beta/
+#     release-candidate ->  <service folder>/rc/     (manual run only, 0081)
 #
-# 🔐 Authentication:
-#   Primary:  SSH key (SFTP_KEY secret)
-#   Fallback: Password (SFTP_PASSWORD secret)
+#   Any other branch or tag is refused; nothing falls back to live. Each copy
+#   gets a .cuercode-copy file naming it (fn_site_copy.php reads it). The test
+#   copies (alpha, beta, rc) are uploaded locked to everyone and marked
+#   noindex, until testers are let in by a tick on their account (0077).
+#   The public_html_dev_* folders are no longer uploaded.
 #
-# 📋 Required GitHub Secrets:
-#   SFTP_HOST, SFTP_PORT, SFTP_USER, SFTP_KEY, SFTP_PASSWORD,
-#   SFTP_REMOTE_BASE
+# 🛡️ SAFETY (all in the script)
+#   * The server's identity is pinned (SFTP_KNOWN_HOSTS); the service folder
+#     must hold its marker and the shared _uploads folder.
+#   * Credentials, the installer lock, password files, uploaded pictures,
+#     backups, logs, marker files and .well-known are never uploaded or
+#     removed. Server files are removed only inside the code folders, and
+#     never when the source folder is empty.
+#   * The installer goes only to alpha, and only until alpha is installed
+#     (decision 0082); everywhere else the upload removes it.
+#   * A manual run is a dry run unless its dry_run box is unticked.
 #
-# 📋 Required GitHub Variables:
-#   SFTP_ENABLED = 'true'
+# 🔐 SECRETS live ONLY in the GitHub Environment "sftp-deploy" (Settings,
+#    Environments), which should allow only main, alpha, beta and
+#    release-candidate. They must NOT also exist as repository or organisation
+#    secrets: older copies of this file on other branches have no
+#    `environment:` line and so can never read environment secrets.
+#      SFTP_HOST          the SFTP server name
+#      SFTP_PORT          optional (22 if unset or blank)
+#      SFTP_USER          the SFTP user name
+#      SFTP_SERVICE_PATH  the full path of the folder used only by CueRCode
+#      SFTP_KNOWN_HOSTS   the server's pinned host key line(s) (#127)
+#      SFTP_KEY           the private SSH key (preferred)
+#      SFTP_PASSWORD      used only when SFTP_KEY is empty
 #
-# @see https://github.com/MWBMPartners/phpWhoIs/blob/main/.github/workflows/deploy.yml
-# @copyright 2025 MWBM Partners Ltd. All rights reserved.
+# 📋 VARIABLE (Settings, Secrets and variables, Actions, Variables)
+#   CUERCODE_DEPLOY_ENABLED = 'true' arms this workflow. It must be a
+#   REPOSITORY variable: a job's `if:` is read before the environment is.
+#
+#   🚫 NEVER create the old switch SFTP_ENABLED. The copies of this file still
+#   on main, beta, alpha and release-candidate read SFTP_ENABLED, and they
+#   upload alpha's and beta's code into the folders the LIVE site runs from.
+#   Only CUERCODE_DEPLOY_ENABLED arms this workflow (#210 P0).
+#
+# RUNNER: every job runs on ubuntu-latest (house rule, .claude/CLAUDE.md).
+#
+# @copyright 2025-2026 MWBM Partners Ltd. All rights reserved.
 # =============================================================================
 
 name: Deploy via SFTP
@@ -38,378 +68,280 @@ on:
       - main
       - beta
       - alpha
+  # 🖐️ A manual run: any of the four branches (release-candidate ONLY this
+  #    way). A dry run unless the box is unticked.
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run (list what would be uploaded or removed; change nothing)'
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# 🚦 One deploy per branch at a time (recheck finding 8 of the 7n Phase 2
+#    review). A second push to the same branch waits for the running deploy
+#    to finish instead of uploading over it at the same moment, and a deploy
+#    is never cancelled part-way (a half-finished upload could leave the
+#    site with a mix of old and new files). GitHub keeps one run waiting per
+#    group: if a third push arrives, the newest replaces the one still
+#    WAITING (it has not started, and the newest has every change in it).
+#    Different branches (alpha, beta, main) never wait for each other.
+concurrency:
+  group: deploy-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  deploy:
+  # ===========================================================================
+  # ✅ Gate: PHP checks on every supported version BEFORE anything is uploaded
+  # ===========================================================================
+  # (#151, decision 0002) Supported PHP versions are 8.4, 8.5 and 8.6, and all
+  # three are checked before deploy. A failure on 8.4, 8.5 or the 8.6
+  # compatibility scan blocks the deploy. The 8.6 job is allowed to fail for
+  # now (continue-on-error), a provisional choice (decision 0002); see ci.yml for
+  # the rule on making it blocking. The unit test suite runs in the `tests` job
+  # below.
+  php-checks:
+    name: PHP checks (PHP ${{ matrix.php }})
     runs-on: ubuntu-latest
+    if: ${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}
+    # ⏱️ A hung job must not hold the queue for the 6-hour default.
+    timeout-minutes: 20
+    continue-on-error: ${{ matrix.php == '8.6' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        php:
+          - '8.4'
+          - '8.5'
+          - '8.6'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # 🔑 Round 22 M4: the GitHub token is not left in the checkout.
+          persist-credentials: false
 
-    # =========================================================================
-    # 🔒 Only run if SFTP deployment is explicitly enabled
-    # =========================================================================
-    if: ${{ vars.SFTP_ENABLED == 'true' }}
+      - name: Set up PHP ${{ matrix.php }}
+        uses: shivammathur/setup-php@b604ade2a87db23f8871b7182e69ec5e75effb45 # v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+
+      # A deploy with the checks missing must fail, never skip silently.
+      - name: Check the check scripts are present
+        run: |
+          for f in tools/ci/php-lint.sh tools/php86-compat-scan.php; do
+            if [ ! -f "${f}" ]; then
+              echo "::error::${f} is missing - the pre-deploy checks cannot run."
+              exit 1
+            fi
+          done
+
+      - name: Lint every PHP file (syntax and deprecations)
+        run: bash tools/ci/php-lint.sh
+
+      - name: PHP 8.6 compatibility scan
+        run: php tools/php86-compat-scan.php
+
+  # ===========================================================================
+  # 🧪 Gate: the unit test suite must pass BEFORE anything is uploaded
+  # ===========================================================================
+  # (#155, decision 0025) Runs the same script as ci.yml. 8.4 and 8.5 block the
+  # deploy; 8.6 is report-only for now (decision 0005). The real-database tests
+  # in tests/integration/ run in the `integration` job below. This job is
+  # repeated here instead of calling ci.yml, because ci.yml cancels an earlier
+  # run of the same branch and a called copy would collide with the one the
+  # push starts.
+  tests:
+    name: Test suite (PHP ${{ matrix.php }})
+    runs-on: ubuntu-latest
+    if: ${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}
+    # ⏱️ A hung job must not hold the queue for the 6-hour default.
+    timeout-minutes: 20
+    continue-on-error: ${{ matrix.php == '8.6' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        php:
+          - '8.4'
+          - '8.5'
+          - '8.6'
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # 🔑 Round 22 M4: the GitHub token is not left in the checkout.
+          persist-credentials: false
+
+      - name: Set up PHP ${{ matrix.php }}
+        uses: shivammathur/setup-php@b604ade2a87db23f8871b7182e69ec5e75effb45 # v2
+        with:
+          php-version: ${{ matrix.php }}
+          extensions: gd, mbstring, zip, fileinfo, bcmath
+          coverage: none
+          ini-values: error_reporting=-1, display_errors=On, log_errors=Off
+
+      # A missing script must fail the deploy, never skip silently.
+      - name: Run test suite
+        run: bash tools/ci/run-tests.sh
+
+  # ===========================================================================
+  # 🗄️ Gate: the real-database tests must pass BEFORE anything is uploaded
+  # ===========================================================================
+  # (#174, decision 0040) Every script in tests/integration/ against a
+  # throwaway MySQL 8.0, MySQL 8.4 and MariaDB 10.6 server that GitHub starts
+  # for this job and deletes after it. Same job and same shared script as
+  # ci.yml. Every database blocks: there is no continue-on-error here, and the
+  # shared script fails (never skips) when a script is missing.
+  integration:
+    name: Real-database tests (${{ matrix.database }})
+    runs-on: ubuntu-latest
+    if: ${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}
+    # ⏱️ A hung job must not hold the queue for the 6-hour default.
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        database:
+          - 'mysql:8.0.36'
+          - 'mysql:8.4'
+          - 'mariadb:10.6'
+    services:
+      # 🧪 Throwaway server: made for this job, empty, removed afterwards.
+      database:
+        image: ${{ matrix.database }}
+        env:
+          MYSQL_ALLOW_EMPTY_PASSWORD: 'yes'
+          MARIADB_ALLOW_EMPTY_ROOT_PASSWORD: '1'
+        ports:
+          - '127.0.0.1:3306:3306'
+    steps:
+      # 📜 Full history: migrations_real_mysql.php reads a committed copy of
+      #    the old install.sql (commit 76b1af7, tests/integration/fixtures/)
+      #    and, where history holds that commit, checks the copy against it.
+      - name: Checkout code (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # 🔑 Round 22 M4: the GitHub token is not left in the checkout.
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Set up PHP 8.4
+        uses: shivammathur/setup-php@b604ade2a87db23f8871b7182e69ec5e75effb45 # v2
+        with:
+          php-version: '8.4'
+          extensions: gd, mbstring, zip, fileinfo, bcmath, mysqli, intl, curl
+          coverage: none
+          ini-values: error_reporting=-1, display_errors=On, log_errors=Off
+
+      # A missing script must fail the deploy, never skip silently.
+      - name: Run the real-database tests
+        run: bash tools/ci/run-integration-tests.sh
+
+  deploy:
+    name: Upload this branch's copy
+    runs-on: ubuntu-latest
+    # 🚦 Nothing is uploaded unless the PHP checks, the test suite AND the
+    #    real-database tests passed (decisions 0025 and 0040). A failure on
+    #    the 8.6 jobs alone does not block (continue-on-error).
+    needs: [php-checks, tests, integration]
+
+    # 🔒 Only when the NEW switch is on (#210 P0), never SFTP_ENABLED.
+    if: ${{ vars.CUERCODE_DEPLOY_ENABLED == 'true' }}
+
+    # 🔐 The SFTP secrets live in this GitHub Environment, which hands them
+    #    only to the branches it allows (owner set-up, docs/INSTALL.md).
+    environment: sftp-deploy
+
+    # ⏱️ A stalled upload must not hang near the 6-hour ceiling.
+    timeout-minutes: 30
 
     steps:
-
-      # =======================================================================
-      # 📥 Step 1: Checkout the repository
-      # =======================================================================
-      - name: Checkout code
-        uses: actions/checkout@v7
+      # 📜 Full history: the upload dates each unchanged file by the commit
+      #    that last changed it, so files the server already has are not
+      #    sent again (round 22 L1).
+      - name: Checkout code (full history)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # 🔑 Round 22 M4: the GitHub token is not left in the checkout.
+          persist-credentials: false
           fetch-depth: 0
 
       # =======================================================================
-      # 🎯 Step 2: Determine which public_html variant to deploy
+      # 🔢 Build information into infoAppVer.php (the runner's copy only)
       # =======================================================================
-      - name: Determine deployment target
-        id: target
-        run: |
-          BRANCH="${{ github.ref_name }}"
-
-          # 🔀 Map branch to the public_html directory suffix
-          if [[ "$BRANCH" == "main" ]]; then
-            echo "public_html_suffix=public_html" >> $GITHUB_OUTPUT
-            echo "channel=production" >> $GITHUB_OUTPUT
-          elif [[ "$BRANCH" == "beta" ]]; then
-            echo "public_html_suffix=public_html_dev_beta" >> $GITHUB_OUTPUT
-            echo "channel=beta" >> $GITHUB_OUTPUT
-          elif [[ "$BRANCH" == "alpha" ]]; then
-            echo "public_html_suffix=public_html_dev_alpha" >> $GITHUB_OUTPUT
-            echo "channel=alpha" >> $GITHUB_OUTPUT
-          fi
-
-          echo "Branch: $BRANCH → deploying public_html variant: $(grep public_html_suffix $GITHUB_OUTPUT | cut -d= -f2)"
-
-      # =======================================================================
-      # 📂 Step 3: Prepare deployment staging area
-      # Builds a clean staging directory containing only the files that
-      # should be uploaded for this branch.
-      # =======================================================================
-      - name: Prepare deployment staging area
-        id: staging
-        run: |
-          STAGING_DIR="$(pwd)/.deploy_staging"
-          rm -rf "$STAGING_DIR"
-          mkdir -p "$STAGING_DIR"
-
-          PUBLIC_SUFFIX="${{ steps.target.outputs.public_html_suffix }}"
-          HAS_FILES="false"
-
-          # =================================================================
-          # 📦 Part A: Server-wide shared folders
-          # Everything in web/ EXCEPT web/CueRCode.net/ and web/QRmy.Link/
-          # =================================================================
-          echo "📦 Copying server-wide shared folders..."
-          if [[ -d "web/" ]]; then
-            for item in web/*/; do
-              dir_name=$(basename "$item")
-
-              # ⏭️ Skip the site-specific directories (handled separately)
-              if [[ "$dir_name" == "CueRCode.net" ]] || [[ "$dir_name" == "QRmy.Link" ]]; then
-                echo "  ⏭️ Skipping web/$dir_name/ (handled separately)"
-                continue
-              fi
-
-              # ✅ Copy server-wide shared folders
-              echo "  ✅ Copying web/$dir_name/"
-              mkdir -p "$STAGING_DIR/web/$dir_name"
-              cp -r "$item"* "$STAGING_DIR/web/$dir_name/" 2>/dev/null || true
-              HAS_FILES="true"
-            done
-          fi
-
-          # =================================================================
-          # 📦 Part B: Site-specific private folders (CueRCode.net)
-          # All subfolders that do NOT contain 'public_html' or 'private_html'
-          # in the directory name, PLUS the branch-specific public_html
-          # =================================================================
-          echo ""
-          echo "📦 Processing web/CueRCode.net/..."
-          if [[ -d "web/CueRCode.net/" ]]; then
-            for item in web/CueRCode.net/*/; do
-              dir_name=$(basename "$item")
-
-              if [[ "$dir_name" == *"public_html"* ]] || [[ "$dir_name" == *"private_html"* ]]; then
-                # 🎯 Only copy the branch-specific public_html variant
-                if [[ "$dir_name" == "$PUBLIC_SUFFIX" ]]; then
-                  echo "  🎯 Copying web/CueRCode.net/$dir_name/ (branch target)"
-                  mkdir -p "$STAGING_DIR/web/CueRCode.net/$dir_name"
-                  cp -r "$item"* "$STAGING_DIR/web/CueRCode.net/$dir_name/" 2>/dev/null || true
-                  HAS_FILES="true"
-                else
-                  echo "  ⏭️ Skipping web/CueRCode.net/$dir_name/ (not for this branch)"
-                fi
-              else
-                # ✅ Copy private/shared folders (_functions, _includes, etc.)
-                echo "  ✅ Copying web/CueRCode.net/$dir_name/"
-                mkdir -p "$STAGING_DIR/web/CueRCode.net/$dir_name"
-                cp -r "$item"* "$STAGING_DIR/web/CueRCode.net/$dir_name/" 2>/dev/null || true
-                HAS_FILES="true"
-              fi
-            done
-
-            # 📄 Also copy any root-level files in web/CueRCode.net/ (README, CHANGELOG, etc.)
-            find "web/CueRCode.net/" -maxdepth 1 -type f | while read -r file; do
-              echo "  📄 Copying $(basename "$file")"
-              cp "$file" "$STAGING_DIR/web/CueRCode.net/" 2>/dev/null || true
-            done
-          fi
-
-          # =================================================================
-          # 📦 Part C: Site-specific private folders (QRmy.Link)
-          # Same logic as CueRCode.net but for QRmy.Link (when it exists)
-          # =================================================================
-          echo ""
-          echo "📦 Processing web/QRmy.Link/..."
-          if [[ -d "web/QRmy.Link/" ]]; then
-            for item in web/QRmy.Link/*/; do
-              dir_name=$(basename "$item")
-
-              if [[ "$dir_name" == *"public_html"* ]] || [[ "$dir_name" == *"private_html"* ]]; then
-                if [[ "$dir_name" == "$PUBLIC_SUFFIX" ]]; then
-                  echo "  🎯 Copying web/QRmy.Link/$dir_name/ (branch target)"
-                  mkdir -p "$STAGING_DIR/web/QRmy.Link/$dir_name"
-                  cp -r "$item"* "$STAGING_DIR/web/QRmy.Link/$dir_name/" 2>/dev/null || true
-                  HAS_FILES="true"
-                else
-                  echo "  ⏭️ Skipping web/QRmy.Link/$dir_name/ (not for this branch)"
-                fi
-              else
-                echo "  ✅ Copying web/QRmy.Link/$dir_name/"
-                mkdir -p "$STAGING_DIR/web/QRmy.Link/$dir_name"
-                cp -r "$item"* "$STAGING_DIR/web/QRmy.Link/$dir_name/" 2>/dev/null || true
-                HAS_FILES="true"
-              fi
-            done
-
-            # 📄 Root-level files in web/QRmy.Link/
-            find "web/QRmy.Link/" -maxdepth 1 -type f | while read -r file; do
-              cp "$file" "$STAGING_DIR/web/QRmy.Link/" 2>/dev/null || true
-            done
-          else
-            echo "  ℹ️ web/QRmy.Link/ does not exist yet — skipping"
-          fi
-
-          # =================================================================
-          # 📊 Summary
-          # =================================================================
-          echo ""
-          echo "has_files=$HAS_FILES" >> $GITHUB_OUTPUT
-          echo "staging_dir=$STAGING_DIR" >> $GITHUB_OUTPUT
-
-          if [[ "$HAS_FILES" == "true" ]]; then
-            echo "📊 Staging area contents:"
-            find "$STAGING_DIR" -type f | head -50
-            FILE_COUNT=$(find "$STAGING_DIR" -type f | wc -l)
-            echo "📊 Total files staged: $FILE_COUNT"
-          else
-            echo "⚠️ No files to deploy"
-          fi
-
-      # =======================================================================
-      # 🔢 Step 3b: Inject build/commit info into infoAppVer.php
-      # Populates $app["Application"]["Version"]["Repo"]["Commit"] keys
-      # and sets Development Status to NULL for production (main) builds
-      # =======================================================================
+      # Marker-based (DEV_NOTES "deploy.yml Build-Info Injection"): each of the
+      # four Repo->Commit lines carries a `// @build-info: <key>` anchor. The
+      # "Alpha"/"Beta"/"Release Candidate" label is worked out on the server
+      # from the copy itself (fn_site_copy.php, #210 P1), so nothing else is
+      # changed here.
       - name: Inject commit info into infoAppVer.php
-        if: steps.staging.outputs.has_files == 'true'
+        env:
+          COMMIT_SHA: ${{ github.sha }}
+          REPO_URL: ${{ github.server_url }}/${{ github.repository }}
         run: |
-          STAGING_DIR="${{ steps.staging.outputs.staging_dir }}"
-          COMMIT_SHA="${{ github.sha }}"
-          SHORT_SHA=$(echo "$COMMIT_SHA" | cut -c1-7)
-          COMMIT_DATE=$(git log -1 --format="%cd" --date=format:"%Y-%m-%d %H:%M")
-          REPO_URL="https://github.com/${{ github.repository }}"
-          BRANCH="${{ github.ref_name }}"
+          set -euo pipefail
+          SHORT_SHA="${COMMIT_SHA:0:7}"
+          COMMIT_DATE="$(git log -1 --format="%cd" --date=format:"%Y-%m-%d %H:%M")"
+          VERFILE="web/CueRCode.net/public_html/infoAppVer.php"
+          sed -i "s|= null; // @build-info: commit-sha-full|= \"${COMMIT_SHA}\"; // @build-info: commit-sha-full|" "${VERFILE}"
+          sed -i "s|= null; // @build-info: commit-sha-short|= \"${SHORT_SHA}\"; // @build-info: commit-sha-short|" "${VERFILE}"
+          sed -i "s|= null; // @build-info: commit-date|= \"${COMMIT_DATE}\"; // @build-info: commit-date|" "${VERFILE}"
+          sed -i "s|= null; // @build-info: commit-url|= \"${REPO_URL}/commit/${COMMIT_SHA}\"; // @build-info: commit-url|" "${VERFILE}"
+          echo "Build info: ${SHORT_SHA} @ ${COMMIT_DATE}"
 
-          # 🔍 Find all infoAppVer.php files in the staging area
-          #
-          # ⚙️ Marker-based injection (replaces the old fragile literal
-          #    `' = NULL'` (UPPERCASE) string-match): each of the four
-          #    Repo→Commit assignments in infoAppVer.php carries a stable
-          #    trailing anchor comment (`// @build-info: <key>`) instead of
-          #    relying on the exact casing/spacing of the right-hand side
-          #    value. This means the assignments can be house-standard
-          #    lowercase `null` (matching every other null in the file) and
-          #    the file can be reflowed/reindented without silently breaking
-          #    the injection — only the anchor comment text is load-bearing.
-          #    See web/CueRCode.net/public_html/infoAppVer.php header comment.
-          find "$STAGING_DIR" -name "infoAppVer.php" -type f | while read -r VERFILE; do
-            echo "📝 Injecting build info into: ${VERFILE#$STAGING_DIR/}"
+      # 🚫 Decision 0084: no file is shrunk (minified) or otherwise rewritten
+      #    before upload. The files on the server are exactly the ones the
+      #    tests ran on, and no outside tool runs in this job. Only the
+      #    build-information lines above are filled in.
 
-            # 🔗 Inject full commit SHA
-            sed -i "s|= null; // @build-info: commit-sha-full|= \"${COMMIT_SHA}\"; // @build-info: commit-sha-full|" "$VERFILE"
-
-            # 🔗 Inject short SHA
-            sed -i "s|= null; // @build-info: commit-sha-short|= \"${SHORT_SHA}\"; // @build-info: commit-sha-short|" "$VERFILE"
-
-            # 📅 Inject commit date
-            sed -i "s|= null; // @build-info: commit-date|= \"${COMMIT_DATE}\"; // @build-info: commit-date|" "$VERFILE"
-
-            # 🔗 Inject commit URL
-            sed -i "s|= null; // @build-info: commit-url|= \"${REPO_URL}/commit/${COMMIT_SHA}\"; // @build-info: commit-url|" "$VERFILE"
-
-            # 🏷️ For production (main) builds, clear the Development Status
-            if [[ "$BRANCH" == "main" ]]; then
-              sed -i '/\["Development"\]\["Status"\]/{ s/= "Alpha"/= null/; s/= "Beta"/= null/ }' "$VERFILE"
-              echo "  🏷️ Development Status set to null (production)"
-            fi
-
-            # ✅ Verify
-            echo "  ✅ Commit: ${SHORT_SHA} @ ${COMMIT_DATE}"
-          done
-
-      # =======================================================================
-      # 🗜️ Step 4: Minify JS, CSS, and HTML before upload
-      # =======================================================================
-      - name: Install minification tools
-        if: steps.staging.outputs.has_files == 'true'
-        run: |
-          npm install -g terser clean-css-cli html-minifier-terser
-
-      - name: Minify files before upload
-        if: steps.staging.outputs.has_files == 'true'
-        run: |
-          STAGING_DIR="${{ steps.staging.outputs.staging_dir }}"
-
-          # 🟡 Minify JavaScript files
-          find "$STAGING_DIR" -name "*.js" -type f 2>/dev/null | while read -r file; do
-            echo "🟡 Minifying JS: ${file#$STAGING_DIR/}"
-            terser "$file" --compress --mangle --output "$file" 2>/dev/null || echo "  ⚠️ Warning: failed to minify $file"
-          done
-
-          # 🔵 Minify CSS files
-          find "$STAGING_DIR" -name "*.css" -type f 2>/dev/null | while read -r file; do
-            echo "🔵 Minifying CSS: ${file#$STAGING_DIR/}"
-            cleancss -o "$file" "$file" 2>/dev/null || echo "  ⚠️ Warning: failed to minify $file"
-          done
-
-          # 🟠 Minify HTML files
-          find "$STAGING_DIR" \( -name "*.html" -o -name "*.htm" \) -type f 2>/dev/null | while read -r file; do
-            echo "🟠 Minifying HTML: ${file#$STAGING_DIR/}"
-            html-minifier-terser --collapse-whitespace --remove-comments --minify-css true --minify-js true -o "$file" "$file" 2>/dev/null || echo "  ⚠️ Warning: failed to minify $file"
-          done
-
-          # 🟣 Minify XML files (strip whitespace between tags)
-          find "$STAGING_DIR" -name "*.xml" -type f 2>/dev/null | while read -r file; do
-            echo "🟣 Minifying XML: ${file#$STAGING_DIR/}"
-            sed -i 's/>[[:space:]]*</></g' "$file" 2>/dev/null || echo "  ⚠️ Warning: failed to minify $file"
-          done
-
-      # =======================================================================
-      # 🔐 Step 5: Determine authentication method
-      # Primary: SSH key | Fallback: Password
-      # =======================================================================
-      - name: Check auth method
-        if: steps.staging.outputs.has_files == 'true'
-        id: auth
-        run: |
-          if [[ -n "${{ secrets.SFTP_KEY }}" ]]; then
-            echo "method=key" >> $GITHUB_OUTPUT
-            echo "🔑 Using SSH key authentication"
-          else
-            echo "method=password" >> $GITHUB_OUTPUT
-            echo "🔒 Using password authentication (SSH key not set)"
-          fi
-
-      # =======================================================================
-      # 🚀 Step 6a: Deploy via SFTP using SSH key (primary)
-      # =======================================================================
       - name: Install lftp
-        if: steps.staging.outputs.has_files == 'true'
-        run: sudo apt-get install -y lftp
+        run: sudo apt-get update && sudo apt-get install -y lftp
 
-      - name: Deploy via SFTP (SSH key)
-        if: steps.staging.outputs.has_files == 'true' && steps.auth.outputs.method == 'key'
+      # =======================================================================
+      # 🚀 The upload (every check and the upload itself are in the script)
+      # =======================================================================
+      # Values reach the script as environment variables only, never pasted
+      # into the command text, so they never appear in the expanded log.
+      - name: Upload
+        id: upload
         env:
-          SFTP_USER: ${{ secrets.SFTP_USER }}
+          DEPLOY_REF: ${{ github.ref }}
+          DEPLOY_EVENT: ${{ github.event_name }}
+          DEPLOY_DRY_INPUT: ${{ github.event.inputs.dry_run }}
           SFTP_HOST: ${{ secrets.SFTP_HOST }}
           SFTP_PORT: ${{ secrets.SFTP_PORT }}
+          SFTP_USER: ${{ secrets.SFTP_USER }}
+          SFTP_SERVICE_PATH: ${{ secrets.SFTP_SERVICE_PATH }}
+          SFTP_KNOWN_HOSTS: ${{ secrets.SFTP_KNOWN_HOSTS }}
           SFTP_KEY: ${{ secrets.SFTP_KEY }}
-          STAGING_DIR: ${{ steps.staging.outputs.staging_dir }}
-          REMOTE_BASE: ${{ secrets.SFTP_REMOTE_BASE }}
-        run: |
-          # 🔑 Write SSH key to file
-          mkdir -p ~/.ssh
-          echo "$SFTP_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
+          SFTP_PASSWORD: ${{ secrets.SFTP_PASSWORD }}
+        run: bash tools/deploy/sftp-deploy.sh
 
-          # 🚀 Upload using lftp mirror
-          cat > /tmp/lftp_script.txt <<LFTP_EOF
-          set sftp:connect-program "ssh -o StrictHostKeyChecking=no -i $HOME/.ssh/deploy_key"
-          open sftp://${SFTP_USER}@${SFTP_HOST}:${SFTP_PORT}
-          mirror --reverse --verbose --only-newer --no-empty-dirs \
-            --exclude .DS_Store \
-            --exclude .gitkeep \
-            --exclude .gitignore \
-            --exclude README.md \
-            --exclude CHANGELOG.md \
-            --exclude DEV_NOTES.md \
-            ${STAGING_DIR}/web/ ${REMOTE_BASE}
-          bye
-          LFTP_EOF
-
-          echo "🚀 Deploying to ${SFTP_HOST}:${REMOTE_BASE}..."
-          lftp -f /tmp/lftp_script.txt
-
-          # 🧹 Clean up SSH key
-          rm -f ~/.ssh/deploy_key
-
-      # =======================================================================
-      # 🚀 Step 6b: Deploy via SFTP using password (fallback)
-      # =======================================================================
-      - name: Deploy via SFTP (password)
-        if: steps.staging.outputs.has_files == 'true' && steps.auth.outputs.method == 'password'
+      - name: Deploy summary
+        if: ${{ !cancelled() }}
         env:
-          SFTP_USER: ${{ secrets.SFTP_USER }}
-          SFTP_PASS: ${{ secrets.SFTP_PASSWORD }}
-          SFTP_HOST: ${{ secrets.SFTP_HOST }}
-          SFTP_PORT: ${{ secrets.SFTP_PORT }}
-          STAGING_DIR: ${{ steps.staging.outputs.staging_dir }}
-          REMOTE_BASE: ${{ secrets.SFTP_REMOTE_BASE }}
+          BRANCH: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+          COPY: ${{ steps.upload.outputs.copy }}
+          METHOD: ${{ steps.upload.outputs.auth }}
+          DRY: ${{ steps.upload.outputs.dry }}
+          INSTALLER: ${{ steps.upload.outputs.installer }}
+          RESULT: ${{ steps.upload.outcome }}
         run: |
-          echo "🚀 Deploying to ${SFTP_HOST}:${REMOTE_BASE}..."
-          lftp -u "${SFTP_USER},${SFTP_PASS}" \
-            -e "set sftp:auto-confirm yes; set ssl:verify-certificate no; \
-            mirror --reverse --verbose --only-newer --no-empty-dirs \
-            --exclude .DS_Store \
-            --exclude .gitkeep \
-            --exclude .gitignore \
-            --exclude README.md \
-            --exclude CHANGELOG.md \
-            --exclude DEV_NOTES.md \
-            ${STAGING_DIR}/web/ ${REMOTE_BASE}; \
-            bye" \
-            "sftp://${SFTP_HOST}:${SFTP_PORT}"
-
-      # =======================================================================
-      # 📊 Step 7: Deployment summary
-      # =======================================================================
-      - name: Deployment summary
-        if: steps.staging.outputs.has_files == 'true'
-        run: |
-          FILE_COUNT=$(find "${{ steps.staging.outputs.staging_dir }}" -type f | wc -l)
-          echo "### 🚀 Deployed to ${{ steps.target.outputs.channel }}" >> $GITHUB_STEP_SUMMARY
-          echo "" >> $GITHUB_STEP_SUMMARY
-          echo "| Detail | Value |" >> $GITHUB_STEP_SUMMARY
-          echo "| --- | --- |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Branch** | \`${{ github.ref_name }}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Channel** | ${{ steps.target.outputs.channel }} |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Commit** | \`${{ github.sha }}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Public HTML** | \`${{ steps.target.outputs.public_html_suffix }}/\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Files uploaded** | $FILE_COUNT |" >> $GITHUB_STEP_SUMMARY
-          echo "| **Auth method** | ${{ steps.auth.outputs.method }} |" >> $GITHUB_STEP_SUMMARY
-
-      - name: Skip summary
-        if: steps.staging.outputs.has_files == 'false'
-        run: |
-          echo "### ⏭️ No deployment needed" >> $GITHUB_STEP_SUMMARY
-          echo "No deployable files found for branch \`${{ github.ref_name }}\`" >> $GITHUB_STEP_SUMMARY
-
-      # =======================================================================
-      # 🧹 Step 8: Cleanup staging area
-      # =======================================================================
-      - name: Cleanup staging area
-        if: always()
-        run: |
-          rm -rf "${{ steps.staging.outputs.staging_dir }}" 2>/dev/null || true
-          rm -f /tmp/lftp_script.txt 2>/dev/null || true
+          {
+            echo "### Deploy via SFTP"
+            echo ""
+            echo "| Detail | Value |"
+            echo "| --- | --- |"
+            echo "| Branch | \`${BRANCH}\` |"
+            echo "| Commit | \`${COMMIT}\` |"
+            echo "| Copy on the server | ${COPY} |"
+            echo "| Sign-in method | ${METHOD} |"
+            echo "| Dry run | ${DRY} |"
+            echo "| Installer included | ${INSTALLER} |"
+            echo "| Result | ${RESULT} |"
+          } >> "${GITHUB_STEP_SUMMARY}"

@@ -101,10 +101,15 @@ if (!defined('CUERCODE_LIBRARIES_DIR')) {
 }
 
 /**
- * @var string Site-specific uploads directory
+ * @var string The stored-pictures folder (decision 0080, #210): on the server
+ *             the ONE folder every copy shares, <service folder>/_uploads/;
+ *             elsewhere (a developer's checkout) the site's own _uploads/, as
+ *             before. Worked out by uploadsRootFor() (_functions/fn_uploads.php,
+ *             pure on loading), never from anything in the request.
  */
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_uploads.php';
 if (!defined('CUERCODE_UPLOADS_DIR')) {
-    define('CUERCODE_UPLOADS_DIR', CUERCODE_SITE_ROOT . '_uploads' . $ds);
+    define('CUERCODE_UPLOADS_DIR', uploadsRootFor(CUERCODE_SITE_ROOT));
 }
 
 // ==============================================================================
@@ -144,7 +149,32 @@ if (file_exists($dbConnectPath)) {
     // Cannot proceed without database connection capabilities
     if (php_sapi_name() !== 'cli') {
         header('HTTP/1.1 503 Service Unavailable');
-        echo '<h1>Service Unavailable</h1><p>Database configuration is missing.</p>';
+
+        // 🛟 Show the small self-contained fallback page (inline CSS only, no
+        // database or config needed). The real reason is in the error_log()
+        // line above, never on screen. If the helper cannot load, a minimal
+        // inline page is printed instead.
+        $fallbackHelper = CUERCODE_INCLUDES_DIR . 'fallback_page.php';
+        if (is_file($fallbackHelper)) {
+            require_once $fallbackHelper;
+        }
+
+        if (function_exists('cuercodeFallbackPageHtml')) {
+            echo cuercodeFallbackPageHtml(
+                'Technical problem',
+                'We\'re having a technical problem',
+                'Please try again in a few minutes.'
+            );
+        } else {
+            echo '<!DOCTYPE html><html lang="en-GB"><head><meta charset="UTF-8">'
+                . '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                . '<title>Technical problem | CueRCode</title></head>'
+                . '<body><h1>We\'re having a technical problem</h1>'
+                . '<p>Please try again in a few minutes.</p>'
+                . '<p><a href="/">Go to the CueRCode home page</a></p>'
+                . '<p>If this keeps happening, email <a href="mailto:hello@cuercode.net">hello@cuercode.net</a>.</p>'
+                . '</body></html>';
+        }
     }
     exit(1);
 }
@@ -153,6 +183,7 @@ if (file_exists($dbConnectPath)) {
 // ⚙️ Step 3: Load Function Files
 // ==============================================================================
 // Functions are loaded in dependency order:
+// 0. Log masking (no dependencies - #126)
 // 1. Encryption (needed by config)
 // 2. Config (needed by most other functions)
 // 3. Error handler (needs config for debug mode check)
@@ -162,6 +193,35 @@ if (file_exists($dbConnectPath)) {
 
 // 📋 Function files to load (in dependency order)
 $functionFiles = [
+    // 🙈 #126: hides email addresses in text before it is written to PHP's
+    //    error log. It has no dependencies, so it loads first. fn_error_handler.php,
+    //    fn_activity_log.php and fn_email.php ALSO require_once it themselves,
+    //    because each can be loaded without this file (the cron runner loads
+    //    fn_email.php before bootstrap; the tests load single files). require_once
+    //    resolves the real path, so the repeat loads do nothing.
+    'fn_log_mask.php',
+    // 🔀 #151: cuercodeClampInt() and other version helpers. No dependencies, so it
+    //    loads early; the files that use it also require_once it themselves.
+    'fn_compat.php',
+    // 🏷️ #206 M1: cuercodeAssetUrl() (versioned addresses for the site's own
+    //    scripts and styles) and the inline "scripts run" mark. No dependencies.
+    'fn_assets.php',
+    // 📧 Fourth-round review, Medium 1: emailExactMatchSql(), the one rule for
+    //    finding an email address in the database exactly. No dependencies;
+    //    the files that use it also require_once it themselves.
+    'fn_email_match.php',
+    // 🌍 Decision 0014: getClientIP() - the visitor's address, trusting
+    //    Cloudflare's header only from Cloudflare's own ranges and other
+    //    forwarders only when listed in trusted_proxy_ips. Loaded on EVERY page
+    //    (it used to live only in the API's fn_api_auth.php, so sign-in,
+    //    forgot password and the logs silently used REMOTE_ADDR). No
+    //    dependencies at load time; it reads the setting only when called.
+    'fn_client_ip.php',
+    // 🏷️ #210 P1: siteCopyCurrent() - which copy of the site this is (live,
+    //    alpha, beta, rc or unknown), from the copy's folder name or marker
+    //    file, never from the request. No dependencies; loaded before the
+    //    email functions because the page-shutdown sending asks it.
+    'fn_site_copy.php',
     'fn_encryption.php',     // 🔐 Encryption utilities (no dependencies)
     'fn_config.php',         // ⚙️ Configuration manager (depends on encryption)
     'fn_error_handler.php',  // 🚨 Error/exception handling (depends on config for debug mode)
@@ -187,6 +247,8 @@ $functionFiles = [
     // bug caught during this stage's scratch-DB verification: without this,
     // the no-JS registration path silently created the account but never
     // queued a verification email (queueEmail() was undefined on that page).
+    // It also provides the email queue runner functions (#112) used by
+    // _includes/cron/process_email_queue.php and by Step 7 below.
     'fn_email.php',
     'fn_auth.php',           // 🔐 currentUser()/requireAuth()/session engine (Epic E3)
     'fn_features.php',       // 💳 planForUser()/limitFor()/featureEnabled() (Epic E4 framework, used by the account dashboard + generator "Save" gating)
@@ -198,6 +260,19 @@ $functionFiles = [
     // INERT by default (sso_enabled + sso_<provider>_enabled both seed 0),
     // so loading this file globally attempts zero outbound network calls.
     'fn_oauth.php',
+    // 🤖 #163 (decision 0024): the human check (Turnstile, reCAPTCHA or
+    // hCaptcha) for the sign-up, sign-in, forgot-password and new-link forms,
+    // and the privacy page's "which provider" wording. Loaded after
+    // fn_oauth.php (it reuses oauthApplyCurlSafety()). Off until a Global
+    // Admin enters a provider's keys, so loading it makes no outbound call.
+    'fn_human_check.php',
+    // ✉️ #163 (decision 0038): the email-confirmed route for visitors without
+    // JavaScript (strict limits; the email sign-in link). Loaded after
+    // fn_human_check.php and fn_auth.php, whose functions it uses.
+    'fn_no_script_route.php',
+    // 🧪 #210 P8: test accounts, testers and the test-site gate (Step 4b).
+    //    Pure on loading; fn_site_copy_values.php loads it too.
+    'fn_site_copy_accounts.php',
 ];
 
 foreach ($functionFiles as $functionFile) {
@@ -238,6 +313,18 @@ if (session_status() === PHP_SESSION_NONE && php_sapi_name() !== 'cli') {
         }
     }
 
+    // 🔒 Strict session mode + cookies-only sessions, set in PHP itself (#151).
+    //    PHP 8.6 turns strict mode on by default; 8.4 and 8.5 do not. The
+    //    `php_value` lines in public_html/.htaccess are skipped when PHP runs
+    //    under FastCGI (the usual Dreamhost set-up), so the .htaccess copy alone
+    //    cannot be relied on. ini_set() must run BEFORE session_start().
+    //    - use_strict_mode: PHP refuses a session ID it did not issue, which
+    //      blocks session fixation.
+    //    - use_only_cookies: the session ID is never accepted from the URL.
+    // @see https://www.php.net/manual/en/session.configuration.php
+    ini_set('session.use_strict_mode', '1');
+    ini_set('session.use_only_cookies', '1');
+
     // 🍪 Set session cookie parameters
     if (isset($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') {
         $isSecure = true;
@@ -253,11 +340,48 @@ if (session_status() === PHP_SESSION_NONE && php_sapi_name() !== 'cli') {
         'samesite' => 'Lax',    // CSRF protection: Lax allows top-level GET navigations
     ]);
 
-    // 🔑 Set session name (avoid default PHPSESSID which reveals PHP usage)
-    session_name('CUERCODE_SID');
+    // 🔑 Set session name (avoid default PHPSESSID which reveals PHP usage).
+    //    #210 P6: each copy of the site has its own name - live keeps
+    //    CUERCODE_SID exactly as before; a test site uses CUERCODE_SID_ALPHA
+    //    (and so on, with "__Host-" in front over HTTPS), so the copies' sign-ins
+    //    never mix (siteCopySessionCookieName(), fn_site_copy.php).
+    $sessionCopy = 'unknown';
+    if (function_exists('siteCopyCurrent')) {
+        $sessionCopy = siteCopyCurrent();
+    }
+    if (function_exists('siteCopySessionCookieName')) {
+        session_name(siteCopySessionCookieName($sessionCopy, $isSecure));
+    } else {
+        session_name('CUERCODE_SID');
+    }
+
+    // 🚫 Fourth-round review, Medium 2: every page is sent with "Cache-Control:
+    //    no-store" (PHP's "nocache" setting), so no browser, and not the
+    //    offline worker (sw.js mayKeepCopy()), keeps a copy of a page that can
+    //    hold a signed-in person's details or a one-time security token. It is
+    //    PHP's own default, set here so a host's php.ini cannot change it.
+    // @see https://www.php.net/manual/en/function.session-cache-limiter.php
+    session_cache_limiter('nocache');
 
     // ▶️ Start the session
     session_start();
+}
+
+// ==============================================================================
+// 🚪 Step 4b: the test-site gate (#210 P8, decisions 0073 and 0077)
+// ==============================================================================
+// On a test copy (alpha, beta, rc) only Global Admins and the people ticked
+// for that test site get past this point; anyone else sees the sign-in pages
+// only. Every page, the API, downloads, the report page and redirects load
+// this file, so all of them are covered. It does nothing on live, on an
+// unknown copy (decisions 0085, 0086) and on the command line, except that
+// an unknown copy showing any sign of being a test copy is closed to
+// everyone. It fails closed (siteCopyTesterGate(), fn_site_copy_accounts.php).
+// The upload lets visitors reach a test copy's PHP pages only because of
+// this gate (tools/deploy/sftp-deploy.sh checks the program has it).
+// ==============================================================================
+if (php_sapi_name() !== 'cli' && function_exists('siteCopyTesterGate')) {
+    siteCopyTesterGate();
 }
 
 // ==============================================================================
@@ -307,6 +431,32 @@ if (function_exists('isDebugMode') && isDebugMode()) {
 ini_set('log_errors', '1');
 
 // ==============================================================================
+// 📬 Step 7: Optional page-shutdown email sending (OFF by default, #112)
+// ==============================================================================
+// The dependable way to send queued emails is the command-line runner
+// _includes/cron/process_email_queue.php, run by a DreamHost cron job every
+// minute. This hook is a FALLBACK for hosts without cron: when the owner sets
+// BOTH `email_queue_autoprocess` and `email_enabled` to 1, it sends up to 2
+// queued emails at the end of a page request.
+//
+// 🔌 WHY it is wired in here: before #112 nothing called it, so setting
+//    email_queue_autoprocess to 1 silently did nothing - a documented switch
+//    that does nothing is the worst kind of failure.
+// 🚫 WHY it is still OFF by default: it adds work to ordinary page visits,
+//    only runs when people visit (so retries stall on a quiet site), and on a
+//    server without fastcgi_finish_request() the visitor waits while emails
+//    send. When off it costs one cached settings read per request.
+// 🌐 WHY web requests only: command-line scripts (including the cron runner
+//    itself) must never pick up extra work from a shutdown hook.
+// It is safe alongside cron: both use the same locked, duplicate-proof batch.
+// @see fn_email.php - maybeProcessEmailQueueOnShutdown()
+// ==============================================================================
+
+if (php_sapi_name() !== 'cli' && function_exists('maybeProcessEmailQueueOnShutdown')) {
+    maybeProcessEmailQueueOnShutdown();
+}
+
+// ==============================================================================
 // ✅ Bootstrap Complete
 // ==============================================================================
 // The application is now fully initialised with:
@@ -316,6 +466,7 @@ ini_set('log_errors', '1');
 //   - Session started with secure settings
 //   - Timezone configured
 //   - Error reporting configured
+//   - Optional page-shutdown email sending registered (only when switched on, #112)
 //
 // Entry points can now use any function or class from the application.
 // ==============================================================================

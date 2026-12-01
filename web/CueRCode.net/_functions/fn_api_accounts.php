@@ -21,6 +21,17 @@
  *   - POST /api/v1/auth/request-password-reset -> handleAuthRequestPasswordReset()
  *   - POST /api/v1/auth/reset-password         -> handleAuthResetPassword()
  *
+ * 🤖 HUMAN CHECK (#163, decision 0024): register, login and
+ * request-password-reset also call requireHumanCheckForApi() - the SAME
+ * humanCheckVerifyRequest() the web pages call - after the field checks and
+ * BEFORE the auth engine runs. An API key does NOT skip it, so there is no
+ * way round the check through the API. The other three routes are exempt on
+ * purpose: logout needs a signed-in session, and verify-email and
+ * reset-password need the secret link from an email (64 random hex
+ * characters - nothing to guess), so none of them can create accounts or
+ * send emails for a script. The check is off until a Global Admin enters a
+ * provider's keys.
+ *
  * CSRF / API-key model: the router's generic 'auth' route flag (which gates
  * on EITHER a valid CSRF token OR a valid API key, per fn_api_auth.php) is
  * intentionally NOT used for these six routes (they are registered with
@@ -38,8 +49,9 @@
  * @see         fn_auth.php      - the auth engine these handlers call into
  * @see         fn_password.php  - validatePasswordPolicy()
  * @see         fn_validation.php - validateEmail()
- * @see         fn_api_auth.php  - validateAPIKey(), getClientIP()
+ * @see         fn_api_auth.php  - validateAPIKey(); fn_client_ip.php - getClientIP()
  * @see         fn_csrf.php      - validateCSRFToken()
+ * @see         fn_human_check.php - humanCheckVerifyRequest()
  * @see         https://www.php.net/manual/en/function.json-decode.php
  */
 
@@ -139,6 +151,53 @@ function requireCsrfOrApiKey(): void
 }
 
 // ==============================================================================
+// 🤖 requireHumanCheckForApi() - The human check for the JSON routes (#163)
+// ==============================================================================
+
+/**
+ * 🤖 Require a passed human check (Turnstile, reCAPTCHA or hCaptcha), or
+ * nothing at all while the check is off.
+ *
+ * The token comes from the JSON body's "human_check_token" field (the
+ * website's own script sends it). Every caller is checked, including one
+ * with an API key: the routes that use this create accounts, sign people in
+ * or send emails, so an API key must not be a way round it.
+ *
+ * "human_check_provider" may name which CONFIGURED provider made the token
+ * (the website's script sends it when it had to use a fallback provider);
+ * naming one that is not set up is refused.
+ *
+ * Refusals: 400 HUMAN_CHECK_REQUIRED (no token), 403 HUMAN_CHECK_FAILED
+ * (failed, expired, already used, or made on another website), 503
+ * HUMAN_CHECK_UNAVAILABLE (the provider could not be reached, our keys are
+ * wrong or cannot be read, or the token could not be recorded). Decision
+ * 0037: on 'login' only, while EVERY configured provider is down by the
+ * server's own test, the sign-in goes ahead without the check (logged).
+ *
+ * @param array  $requestBody The parsed JSON request body
+ * @param string $purpose     login | register | forgot (only 'login' can use the outage rule)
+ *
+ * @return array The check's result (terminates via errorResponse() on refusal)
+ *
+ * @see fn_human_check.php - humanCheckVerifyRequest()
+ */
+function requireHumanCheckForApi(array $requestBody, string $purpose): array
+{
+    if (!function_exists('humanCheckVerifyRequest')) {
+        // 🛑 The check file is missing: refuse rather than silently skip it.
+        errorResponse('The human check could not be completed just now. Please try again in a few minutes.', 503, 'HUMAN_CHECK_UNAVAILABLE');
+    }
+
+    $check = humanCheckVerifyRequest($requestBody, ['purpose' => $purpose]);
+
+    if (!$check['ok']) {
+        errorResponse($check['message'], $check['httpCode'], $check['errorCode']);
+    }
+
+    return $check;
+}
+
+// ==============================================================================
 // 📥 requestString() - Safely extract a trimmed string field from the JSON body
 // ==============================================================================
 
@@ -211,6 +270,10 @@ function handleAuthRegister(array $requestBody): void
         errorResponse((string) $policy['error'], 422, 'WEAK_PASSWORD');
     }
 
+    // 🤖 #163: the human check, after the cheap field checks (a token works
+    //    only once) and before an account is made or an email is queued.
+    requireHumanCheckForApi($requestBody, 'register');
+
     $result = registerUser($email, $password, $displayName);
 
     successResponse($result['data'], $result['message'], $result['httpCode']);
@@ -258,7 +321,19 @@ function handleAuthLogin(array $requestBody): void
         $userAgent = '';
     }
 
+    // 🤖 #163: the human check, before any password is tried.
+    $humanCheck = requireHumanCheckForApi($requestBody, 'login');
+    // 🧪 Round 29 L1 (#210): a test site without its own human-check keys
+    //    lets only Global Admins sign in (humanCheckAdminOnlyRefusal()).
+    $adminOnlyRefusal = humanCheckAdminOnlyRefusal($humanCheck, (string) $email);
+    if ($adminOnlyRefusal !== '') {
+        errorResponse($adminOnlyRefusal, 401, 'INVALID_CREDENTIALS');
+    }
+
     $result = loginUser($email, $password, $clientIP, $userAgent);
+
+    // 📝 Decision 0037: a sign-in let through during an outage is noted.
+    humanCheckNoteOutageSignIn($humanCheck, $result);
 
     if (!$result['success']) {
         errorResponse($result['message'], $result['httpCode'], (string) $result['errorCode']);
@@ -294,6 +369,11 @@ function handleAuthLogout(): void
 /**
  * ✅ Handle POST /api/v1/auth/verify-email
  *
+ * 🔑 Decision 0013: the body also carries "password" - the password chosen at
+ *    sign-up. It is required whenever the account has a password (every
+ *    account made on the sign-up form); a missing or wrong one gets 400
+ *    VERIFICATION_TOKEN_INVALID with a message pointing to "Forgot password".
+ *
  * @param array $requestBody The parsed JSON request body
  *
  * @return void (terminates via jsonResponse()/errorResponse())
@@ -304,7 +384,8 @@ function handleAuthVerifyEmail(array $requestBody): void
 {
     requireCsrfOrApiKey();
 
-    $token = requestString($requestBody, 'token');
+    $token    = requestString($requestBody, 'token');
+    $password = requestString($requestBody, 'password');
 
     if ($token === null || $token === '') {
         errorResponse('Field "token" is required.', 400, 'INVALID_REQUEST');
@@ -314,7 +395,11 @@ function handleAuthVerifyEmail(array $requestBody): void
         errorResponse('This verification link is invalid or has expired.', 400, 'VERIFICATION_TOKEN_INVALID');
     }
 
-    $result = verifyEmailToken($token);
+    if ($password !== null && mb_strlen($password) > CUERCODE_ACCOUNTS_MAX_PASSWORD_LEN) {
+        errorResponse('Field "password" is too long. Maximum ' . CUERCODE_ACCOUNTS_MAX_PASSWORD_LEN . ' characters.', 400, 'INVALID_REQUEST');
+    }
+
+    $result = verifyEmailToken($token, $password);
 
     if (!$result['success']) {
         errorResponse($result['message'], $result['httpCode'], (string) $result['errorCode']);
@@ -361,6 +446,9 @@ function handleAuthRequestPasswordReset(array $requestBody): void
     } else {
         $clientIP = 'unknown';
     }
+
+    // 🤖 #163: the human check, before any email is looked up or queued.
+    requireHumanCheckForApi($requestBody, 'forgot');
 
     $result = requestPasswordReset($email, $clientIP);
 

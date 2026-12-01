@@ -102,7 +102,7 @@ if ($qrLibraryLoaded) {
  * @param string $snippet PHP code to run (WITHOUT a leading "<?php" tag). The
  *                        bootstrap is already required before this code runs.
  *
- * @return string The child process's STDOUT (stderr is discarded).
+ * @return string The child process's STDOUT (stderr is checked for deprecations).
  *
  * @see https://www.php.net/manual/en/function.proc-open.php
  * @see https://www.php.net/manual/en/reserved.constants.php (PHP_BINARY)
@@ -122,7 +122,7 @@ function runPhpSnippet(string $snippet): string
 
     // 💾 Write the program to a unique temp file.
     // @see https://www.php.net/manual/en/function.tempnam.php
-    $tmpFile = tempnam(sys_get_temp_dir(), 'cuercode_test_') . '.php';
+    $tmpFile = testTempPath('cuercode_test_', '.php');
     file_put_contents($tmpFile, $program);
 
     // ▶️ Spawn the child PHP process using the SAME interpreter as the runner.
@@ -134,6 +134,7 @@ function runPhpSnippet(string $snippet): string
     ];
 
     $stdout  = '';
+    $stderr  = '';
     $command = [PHP_BINARY, $tmpFile];
     $process = proc_open($command, $descriptors, $pipes);
 
@@ -145,8 +146,8 @@ function runPhpSnippet(string $snippet): string
         $stdout = stream_get_contents($pipes[1]);
         fclose($pipes[1]);
 
-        // 🗑️ Drain and discard STDERR.
-        stream_get_contents($pipes[2]);
+        // 📥 Read STDERR; a deprecation marker there fails the test.
+        $stderr = (string) stream_get_contents($pipes[2]);
         fclose($pipes[2]);
 
         proc_close($process);
@@ -158,6 +159,13 @@ function runPhpSnippet(string $snippet): string
     if ($stdout === false) {
         return '';
     }
+
+    // 🚨 A deprecation inside the child is a FAILURE (#151). bootstrap.php writes
+    //    a CUERCODE-DEPRECATION: line to STDERR (and exits 255) when one is raised.
+    assertFalse(
+        str_contains($stderr, 'CUERCODE-DEPRECATION:'),
+        'child process raised no PHP deprecation' . ($stderr !== '' ? ' - ' . trim($stderr) : '')
+    );
 
     return $stdout;
 }
@@ -195,6 +203,28 @@ assertEquals(
 assertTrue(
     encryptValue('same-input') !== encryptValue('same-input'),
     'encryptValue uses a random IV (same plaintext -> different ciphertext)'
+);
+
+// 🔐 Independent review (Codex C4 finding 2, 2026-11-25): an encrypted EMPTY
+//    string must decrypt back to an empty string. decryptValue() used to
+//    demand at least one byte of ciphertext, so it threw "too short".
+$emptyCiphertext = encryptValue('');
+assertEquals('', decryptValue($emptyCiphertext), 'C4-2: encryptValue(\'\') round-trips back to an empty string');
+// ...while a blob missing part of its salt, IV or tag is still refused.
+assertThrows(
+    static function () use ($emptyCiphertext): void {
+        decryptValue(base64_encode(substr((string) base64_decode($emptyCiphertext, true), 0, -1)));
+    },
+    'C4-2: a blob one byte short of salt + IV + tag is still refused'
+);
+// ...and tampering with an empty value's tag is caught.
+$emptyPacked = (string) base64_decode($emptyCiphertext, true);
+$emptyPacked[strlen($emptyPacked) - 1] = chr(ord($emptyPacked[strlen($emptyPacked) - 1]) ^ 1);
+assertThrows(
+    static function () use ($emptyPacked): void {
+        decryptValue(base64_encode($emptyPacked));
+    },
+    'C4-2: a changed tag on an empty value is refused (the value is still authenticated)'
 );
 
 // ==============================================================================

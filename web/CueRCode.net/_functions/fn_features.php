@@ -60,6 +60,10 @@ if (basename($scriptFilename) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 🧪 #210 package B: a test copy's own plans (siteCopyKindRows(),
+//    siteCopyStricterPlan()). Pure on loading.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_plans.php';
+
 // ==============================================================================
 // 🏷️ Fallback plan keys
 // ==============================================================================
@@ -203,6 +207,16 @@ function planByKey(string $planKey): ?array
 {
     $cacheKey = 'plan:' . $planKey;
 
+    // 🧪 #210 package B: on a test copy the plan is the stricter of its own
+    //    and live's (decision 0073, Go2My.Link D-086), cached apart from live's.
+    $siteCopy = 'live';
+    if (function_exists('siteCopyValuesCopy')) {
+        $siteCopy = siteCopyValuesCopy();
+    }
+    if (siteCopyIsTest($siteCopy)) {
+        $cacheKey = 'plan:' . $siteCopy . ':' . $planKey;
+    }
+
     if (featuresCacheStore('has', $cacheKey)) {
         return featuresCacheStore('get', $cacheKey);
     }
@@ -263,6 +277,19 @@ function planByKey(string $planKey): ?array
         'limits'       => $limitsDecoded,
         'isActive'     => (int) $row['isActive'],
     ];
+
+    // ⚖️ #210 package B: what a member may make or use on a test copy: a
+    //    feature only when on in both, each limit the stricter number. The
+    //    name shown is the test copy's; 'liveLimits' keeps live's numbers
+    //    (the admin limits page shows both). Live: unchanged.
+    if (siteCopyIsTest($siteCopy)) {
+        $ownRows = siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN)['rows'];
+        $ownChanges = [];
+        if (isset($ownRows[$planKey])) {
+            $ownChanges = $ownRows[$planKey];
+        }
+        $plan = siteCopyStricterPlan($plan, $ownChanges);
+    }
 
     featuresCacheStore('set', $cacheKey, $plan);
 
@@ -666,11 +693,115 @@ function limitFor(string $limitKey, ?int $userID = null): int
 {
     $plan = effectivePlanForGating($userID);
 
-    if (!array_key_exists($limitKey, $plan['limits'])) {
-        return 0;
+    $planLimit = 0;
+    if (array_key_exists($limitKey, $plan['limits'])) {
+        $planLimit = (int) $plan['limits'][$limitKey];
     }
 
-    return (int) $plan['limits'][$limitKey];
+    // 🎚️ Decision 0031: a Global Admin may set this one person's own number
+    //    for a limit (tblUserLimitOverrides, upgrade 0007). Decision 0045: it
+    //    only ever RAISES the plan's number, and is ignored while a payment
+    //    is overdue (past_due keeps blocking new gated objects).
+    if ($userID === null) {
+        return $planLimit;
+    }
+
+    $pastDue = ($plan['subscriptionStatus'] === 'past_due');
+
+    return resolveLimitWithOverride($planLimit, userLimitOverrideFor($userID, $limitKey), $pastDue);
+}
+
+/**
+ * 🎚️ The limit that applies (decisions 0031 and 0045). PURE.
+ *
+ *   - no own number, or a payment overdue -> the plan's number;
+ *   - otherwise the HIGHER of the two, where -1 (no limit) is highest.
+ *     A person's own number never lowers their allowance, so someone
+ *     raised to 10 who later buys a plan with 100 gets 100.
+ *
+ * @param int      $planLimit The plan's number (-1 = no limit)
+ * @param int|null $override  The person's own number, or null when none is set
+ * @param bool     $pastDue   True while the person's payment is overdue
+ * @return int
+ */
+function resolveLimitWithOverride(int $planLimit, ?int $override, bool $pastDue = false): int
+{
+    if ($override === null || $pastDue) {
+        return $planLimit;
+    }
+
+    if ($planLimit === -1 || $override === -1) {
+        return -1;
+    }
+
+    return max($planLimit, $override);
+}
+
+/**
+ * 🎚️ The number a Global Admin set for one person for one limit, or null
+ *    when none is set (decision 0031). Cached for the request.
+ *
+ * Before upgrade 0007 the table does not exist; then, and on any other
+ * failure to read it, the answer is "none set", so the plan's number is used
+ * (it is the starting rule; an override only ever replaces it on purpose).
+ *
+ * @param int    $userID   The person
+ * @param string $limitKey A plan limit key, for example dynamic_codes
+ * @return int|null
+ */
+function userLimitOverrideFor(int $userID, string $limitKey): ?int
+{
+    $cacheKey = 'limit_override:' . $userID . ':' . $limitKey;
+    if (featuresCacheStore('has', $cacheKey)) {
+        return featuresCacheStore('get', $cacheKey);
+    }
+
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+
+    // 🧱 Asked once per request: is upgrade 0007's table there? (Without
+    //    this, every page would write an "SQL Prepare Failed" line to the
+    //    error log until the upgrade is applied.)
+    if (!featuresCacheStore('has', 'limit_override_table')) {
+        $tableThere = false;
+        try {
+            $tableStmt = dbQuery(
+                'SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ?',
+                's',
+                ['tblUserLimitOverrides']
+            );
+            $tableRow = $tableStmt->get_result()->fetch_assoc();
+            $tableStmt->close();
+            $tableThere = (is_array($tableRow) && (int) $tableRow['found'] === 1);
+        } catch (\Throwable $e) {
+            $tableThere = false;
+        }
+        featuresCacheStore('set', 'limit_override_table', $tableThere);
+    }
+    if (featuresCacheStore('get', 'limit_override_table') !== true) {
+        return null;
+    }
+
+    $override = null;
+    try {
+        $stmt = dbQuery(
+            'SELECT `limitValue` FROM `tblUserLimitOverrides` WHERE `userID` = ? AND `limitKey` = ? LIMIT 1',
+            'is',
+            [$userID, $limitKey]
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (is_array($row) && isset($row['limitValue'])) {
+            $override = (int) $row['limitValue'];
+        }
+    } catch (\Throwable $e) {
+        $override = null;
+    }
+
+    featuresCacheStore('set', $cacheKey, $override);
+
+    return $override;
 }
 
 // ==============================================================================
@@ -848,8 +979,11 @@ function syncApiKeyLimitsForUser(int $userID): bool
         return false;
     }
 
-    $perMin = limitFor('api_rate_limit_per_min', $userID);
-    $perDay = limitFor('api_rate_limit_per_day', $userID);
+    // 🔑 Round 27 L2: the key rows are shared by every copy, so they always
+    //    hold LIVE's numbers (liveLimitFor()); a test copy applies its own
+    //    stricter number when the key is used (apiKeyCopyRateLimits()).
+    $perMin = liveLimitFor('api_rate_limit_per_min', $userID);
+    $perDay = liveLimitFor('api_rate_limit_per_day', $userID);
 
     // 📌 tblAPIKeys.rateLimitPerMin/PerDay are INT UNSIGNED columns with no
     // "unlimited" sentinel (unlike the -1 convention used in limitsJSON) -
@@ -888,6 +1022,68 @@ function syncApiKeyLimitsForUser(int $userID): bool
 // ==============================================================================
 // 📞 onSubscriptionPlanChanged() - STUB caller for the (deferred) plan-change hook
 // ==============================================================================
+
+/**
+ * 🔑 Round 27 L2: limitFor() as the LIVE copy would answer it, on any copy.
+ *    On live it is limitFor() itself. On a test copy the plan carries live's
+ *    numbers in 'liveLimits' (siteCopyStricterPlan()), which are used
+ *    instead of the stricter ones, so a value written into a row every copy
+ *    shares (an API key's rate limits) is never a test copy's.
+ *
+ * @param string $limitKey The limit
+ * @param int    $userID   The member
+ * @return int -1 = no limit
+ */
+function liveLimitFor(string $limitKey, int $userID): int
+{
+    $plan = effectivePlanForGating($userID);
+    if (!isset($plan['liveLimits']) || !is_array($plan['liveLimits'])) {
+        return limitFor($limitKey, $userID);
+    }
+
+    $planLimit = 0;
+    if (array_key_exists($limitKey, $plan['liveLimits'])) {
+        $planLimit = (int) $plan['liveLimits'][$limitKey];
+    }
+    $pastDue = ($plan['subscriptionStatus'] === 'past_due');
+
+    return resolveLimitWithOverride($planLimit, userLimitOverrideFor($userID, $limitKey), $pastDue);
+}
+
+/**
+ * 🔑 Round 27 L2: the rate limits an API key really has on THIS copy. Live:
+ *    the numbers stored on the key, exactly as before. A test copy: for each,
+ *    the stricter of the stored number (live's) and this copy's own
+ *    limitFor() (already the stricter of its plan and live's), so a test
+ *    site never lets a key do more than either allows. -1 (no limit) is
+ *    read as the same large ceiling the key rows use.
+ *
+ * @param int $userID The key's owner
+ * @param int $perMin The stored per-minute number
+ * @param int $perDay The stored per-day number
+ * @return array{0: int, 1: int} [perMin, perDay]
+ */
+function apiKeyCopyRateLimits(int $userID, int $perMin, int $perDay): array
+{
+    $copy = 'live';
+    if (function_exists('siteCopyValuesCopy')) {
+        $copy = siteCopyValuesCopy();
+    }
+    if (!siteCopyIsTest($copy)) {
+        return [$perMin, $perDay];
+    }
+
+    $ownMin = limitFor('api_rate_limit_per_min', $userID);
+    $ownDay = limitFor('api_rate_limit_per_day', $userID);
+    if ($ownMin < 0) {
+        $ownMin = 1000000;
+    }
+    if ($ownDay < 0) {
+        $ownDay = 100000000;
+    }
+
+    return [min($perMin, $ownMin), min($perDay, $ownDay)];
+}
 
 /**
  * 📞 React to a subscription's plan/status changing (STUB - not yet called).
