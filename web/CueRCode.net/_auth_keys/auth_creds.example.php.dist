@@ -43,11 +43,20 @@ define('DB_PASS', 'REPLACE_ME');       // the database password
 //    passwords) cannot be read back and must be entered again.
 define('ENCRYPTION_KEY', 'REPLACE_ME_WITH_64_RANDOM_HEX_CHARACTERS');
 
-// 🏷️ Optional: which copy of the site uses THIS file - 'live', 'alpha' or
-//    'beta' (#181). Only set it when this credentials file is used by one
-//    copy alone. When the copies share one file (the standard layout), leave
-//    it out and declare the copy in each cron line instead, for example:
+// 🏷️ Optional: which copy of the site uses THIS file - 'live', 'alpha', 'beta' or 'rc'
+//    (#181, #210). Each copy (<service folder>/live/, alpha/, beta/, rc/)
+//    has its OWN credentials file in its own CueRCode.net/_auth_keys/
+//    folder, with the same database lines and the same ENCRYPTION_KEY. Each
+//    copy already knows which copy it is from its folder name; this line is
+//    an extra check and may be left out.
+//
+//    ⚠️ If you set it, it must name the copy whose folder holds this file.
+//    When copying this file from one copy to another, change or delete
+//    this line: a copy whose file names a different copy cannot tell which
+//    copy it is (decisions 0085 and 0086). A test copy (alpha, beta, rc) is
+//    then closed to everyone; the live copy still shows its pages, but
+//    nobody can sign in, sign up, reset a password or report abuse, and it
+//    sends no email, until the line is put right (docs/INSTALL.md, section 2).
+//    Cron lines may also start CUERCODE_SITE_COPY=<copy>, for example:
 //        CUERCODE_SITE_COPY=live php .../_includes/cron/process_email_queue.php
-//    Without a declaration the cron job never calls Go2My.Link (it cannot
-//    tell an alpha or beta run from the live one).
 // define('CUERCODE_SITE_COPY', 'live');

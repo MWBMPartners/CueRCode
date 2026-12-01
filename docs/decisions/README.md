@@ -89,10 +89,10 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0077](0077-testers-are-ticked-on-their-account.md) | 2026-11-30 | Owner: testers are let into test sites by a tick on their account | Current; not yet built |
 | [0078](0078-real-member-actions-on-test-sites-only-for-test-accounts.md) | 2026-11-30 | Owner: on a test site, actions on members work only for test accounts | Current; not yet built |
 | [0079](0079-test-site-addresses.md) | 2026-11-30 | Owner: alpha.cuercode.net and beta.cuercode.net, beta short links on beta.QRmy.Link | Current; not yet built |
-| [0080](0080-one-shared-folder-for-uploaded-pictures.md) | 2026-11-30 | Owner: one shared folder for uploaded pictures | Current; not yet built |
-| [0081](0081-release-candidate-gets-its-own-test-site.md) | 2026-11-30 | Owner: release-candidate gets its own test site, uploaded by hand | Current; not yet built |
-| [0082](0082-shared-database-is-first-set-up-from-alpha.md) | 2026-11-30 | Owner: the shared database is first set up from alpha, once, while empty | Current; not yet built |
-| [0083](0083-settings-groups-for-test-sites.md) | 2026-11-30 | Owner: which settings are per test site, always shared, or follow live | Current; not yet built |
+| [0080](0080-one-shared-folder-for-uploaded-pictures.md) | 2026-11-30 | Owner: one shared folder for uploaded pictures | Current; built in 13ca128 (the upload needs it), 209f5f8 (every copy uses it) |
+| [0081](0081-release-candidate-gets-its-own-test-site.md) | 2026-11-30 | Owner: release-candidate gets its own test site, uploaded by hand | Current; built in 13ca128 |
+| [0082](0082-shared-database-is-first-set-up-from-alpha.md) | 2026-11-30 | Owner: the shared database is first set up from alpha, once, while empty | Current; built in 13ca128 (installer to alpha only), 4371b31 (empty database only) |
+| [0083](0083-settings-groups-for-test-sites.md) | 2026-11-30 | Owner: which settings are per test site, always shared, or follow live | Current; built in 8316379, 3efc262 |
 | [0084](0084-stop-shrinking-files-before-upload.md) | 2026-11-30 | Owner: stop shrinking script and style files before upload | Current; built in 6e5ea15 |
 | [0085](0085-a-copy-that-cannot-tell-which-it-is-sends-and-takes-nothing.md) | 2026-11-30 | Owner: a copy that cannot tell which it is sends no email, takes no payments and calls no outside service | Current; built in 7309496, 5a50380 |
 | [0086](0086-protected-forms-stay-closed-on-a-copy-that-cannot-tell.md) | 2026-12-01 | Owner: protected forms stay closed on a copy that cannot tell which copy it is | Current; built in 5a50380 |

@@ -162,3 +162,13 @@ assertContains('siteCopyApiSpecUrl(', $r30Docs, 'L5: it asks which address to re
 assertFalse($r30Facts(1, '', 'pending')['isGlobalAdmin'], 'Info: a Global Admin whose account is not active yet does not pass the gate as one');
 assertTrue($r30Facts(1, '', 'active')['isGlobalAdmin'], 'Info: an active one does');
 
+// ==============================================================================
+// Docs The credentials template and the installer's last page
+// ==============================================================================
+$r30Template = (string) file_get_contents(CUERCODE_SITE_ROOT . '_auth_keys' . $r30Ds . 'auth_creds.example.php.dist');
+assertContains("'live', 'alpha', 'beta' or 'rc'", $r30Template, 'Info: the template names all four copies');
+assertFalse(str_contains($r30Template, 'When the copies share one file'), 'Info: it no longer describes copies sharing one credentials file');
+assertContains('copying', $r30Template, 'Info: it warns about copying the file between copies');
+$r30Installer = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . $r30Ds . 'install' . $r30Ds . 'index.php');
+assertFalse(str_contains($r30Installer, 'Do not delete the folder: the next deploy puts it back.'), 'INSTALL: after a successful install the page no longer says the next upload puts the folder back (on alpha, with the lock written, it removes it)');
+assertContains('first-admin', $r30Installer, 'INSTALL: its last page names the first-admin step');

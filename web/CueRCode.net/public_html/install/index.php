@@ -1097,12 +1097,30 @@ foreach ($prerequisites as $prereq) {
                                 The installer is now locked for security.
                             </p>
                             <hr>
-                            <p class="mb-0">
-                                <strong>Next steps:</strong> Put the <code>.htaccess</code> file back in the
-                                <code>/install/</code> folder (rename <code>.htaccess.off</code> to
-                                <code>.htaccess</code>) and keep the folder, then visit your site.
-                                Do not delete the folder: the next deploy puts it back.
-                            </p>
+                            <?php /* 🧭 Round 30 (#210): the steps docs/INSTALL.md gives
+                                     (section 3, then section 5a). The folder is no
+                                     longer "put back" by an upload: on alpha the next
+                                     upload sees the lock and REMOVES install/. */ ?>
+                            <p class="mb-2"><strong>Next steps:</strong></p>
+                            <ol class="mb-0">
+                                <li>
+                                    Close this folder again straight away: make
+                                    <code>Require all denied</code> the only line of
+                                    <code>install/.htaccess</code>.
+                                </li>
+                                <li>
+                                    On the alpha copy, upload alpha again (a push to <code>alpha</code>,
+                                    or a run you start by hand with "Dry run" unticked). The upload
+                                    sees the lock file and removes the whole <code>install/</code>
+                                    folder. Keep the lock file.
+                                </li>
+                                <li>
+                                    Make the first Global Admin over SSH with
+                                    <code>php .../CueRCode.net/_includes/cli/admin_access.php first-admin you@example.com</code>
+                                    (your command-line PHP and this copy's folder; the exact line is in
+                                    docs/INSTALL.md, section 5a). Then sign in at <code>/login/</code>.
+                                </li>
+                            </ol>
                         </div>
                         <div class="text-center mt-3">
                             <a href="/" class="btn btn-primary btn-lg">Go to CueRCode</a>

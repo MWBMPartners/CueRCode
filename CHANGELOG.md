@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-thirty check findings (#210, 2026-12-01)
+
+- **M1 - a folder named `live` is never closed as a test site:** a live copy whose `.cuercode-copy`, cron line or (copied) credentials file named a test copy was closed to everyone and called itself a test site. It now keeps decisions 0085 and 0086 (pages show, protected forms closed, red warning for Global Admins); a test-named folder that cannot tell which copy it is stays closed to everyone.
+- **M2 - MultiViews off in the testers-only lock:** on a host with Apache's MultiViews on, an address with no file (such as `/members-export`) was answered with a file of that name and any ending (`members-export.csv`).
+- **L1 - the gate judges the owner of an `X-API-Key` header too,** not only the person signed in (the API acts for the key's owner).
+- **L2 - the add-only upgrade check** also stops a new column with a bare `KEY`, a generated column and an index on a worked-out value (they wait for the live site).
+- **L3 - an upload closes a test copy first and writes its final lock last,** so a program without the testers-only gate is never served under the previous upload's testers lock; an upload that stops half-way leaves the copy closed.
+- **L4 - a test site without its own human-check keys** says on its sign-in page that only Global Admins can sign in there for now (the same note for everyone, whatever is typed).
+- **L5 - `/api/docs/` works on a test site for testers:** it reads the description through `/api/docs/openapi.php`, which runs the gate first; live is unchanged.
+- **Info:** a Global Admin's account must be active to pass the test-site gate as one; the credentials template names all four copies and warns about copying the file between copies; the installer's last page gives the real next steps (close `install/`, upload alpha again, `first-admin`); `docs/INSTALL.md` fixed in sections 1a, 2, 3, 10 and 11 and steps 11, 15, 16, 21 and 22; the decision index names the commits that built 0080 to 0083.
+- Tests: `tests/test_round30_review_fixes.php` (new), `tests/test_test_site_lock.php`, and real Apache with PHP (now with MultiViews on, a signed-in session and a watcher during uploads) in `tools/deploy/test-sftp-deploy.sh`.
+
 ### Added - The first Global Admin on a brand-new shared database (#210, 2026-12-01)
 
 - **`admin_access.php first-admin <email>`:** on a brand-new shared database nobody could become the first Global Admin (a test site's sign-up is closed, `grant` needs an existing account on live, and live is not uploaded yet). This server-only command makes a NEW account and makes it the first Global Admin, on any copy that knows which copy it is, only while no account holds the role (whatever its status) and never for an address that already has an account. The owner types a name, the address again and a password (hidden, twice, the site's own rules) in a real terminal; the address is marked as checked, so no email is needed. One run at a time (a database lock), and the account, role and audit row (`admin.grant`, never the password) are written in one transaction.
