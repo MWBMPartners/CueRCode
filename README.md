@@ -88,7 +88,7 @@ In short:
 2. **Credentials.** Copy `_auth_keys/auth_creds.example.php.dist` to `auth_creds.php` on the server and fill it in.
 3. **Installer.** `public_html/install/` is deny-all by default: rename its `.htaccess` to `.htaccess.off`, run `/install/`, then rename it back. Never delete the folder.
 4. **Database upgrades** later: `php web/CueRCode.net/_includes/cli/migrate.php --apply`, or `/admin/upgrades/`. Apply them straight after every deploy.
-5. **First Global Admin:** register at `/register/`, then `php web/CueRCode.net/_includes/cli/admin_access.php grant you@example.com --activate` (you type a new password; decision 0010).
+5. **First Global Admin:** on a brand-new shared database, over SSH in alpha's folder, `CUERCODE_SITE_COPY=alpha php web/CueRCode.net/_includes/cli/admin_access.php first-admin you@example.com` makes your account and the first Global Admin in one step (only while nobody holds the role; you type your name and a password, hidden; #210). Later admins: register on live, then `... admin_access.php grant you@example.com --activate` on the live copy (you type a new password; decision 0010). Detail: `docs/INSTALL.md` section 5.
 6. **Email:** enter the Microsoft 365 details on `/admin/settings/`, check the connection, turn email on, then add the cron job under "The email queue job (DreamHost cron)" below.
 7. **HTTPS redirect:** off until go-live; the switch-on and rollback steps are in INSTALL.md step 8.
 

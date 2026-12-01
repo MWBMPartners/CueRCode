@@ -1414,7 +1414,40 @@ PayPal keys is the next phase (1C). Plan: `.claude/plans/7n-admin-commerce-plan.
 
 No web page can create the first admin: a "first visitor becomes admin" page
 would let a stranger claim a fresh site before you do. So the first one is
-made on the server:
+made on the server.
+
+**On a brand-new shared database: `first-admin` (#210, 2026-12-01).** The
+shared database is set up once from alpha (decision 0082). Nobody can sign up
+on a test site and the live copy is not uploaded yet, so `grant` (below) has
+no account to work on. `php _includes/cli/admin_access.php first-admin
+you@example.com`, run in any copy's folder that knows which copy it is,
+makes a NEW account and makes it the first Global Admin:
+
+- only while **no account holds the role** (any status: a waiting, suspended
+  or deleted holder counts too), and never for an address that already has an
+  account (`adminFirstAdminDecision()`); after that it always refuses;
+- only in a real terminal: name (shown), the email address again, then the
+  password hidden, twice, with the site's own rules
+  (`adminCliAskNewPasswordHash()`, shared with `grant`); the address is
+  marked as checked, so no email is needed;
+- one run at a time: a database named lock (`cuercode_first_admin`, named for
+  the database by `migrationLockNameSqlExpression()`), then in ONE transaction
+  the count and the address are read again with `FOR UPDATE`, the account is
+  inserted with the role, and an `admin.grant` audit row (by `cli:<user>`,
+  tagged with the copy, "account_created", never the password, its hash or
+  the address) is written (`adminCliCreateFirstAdmin()`). The lock matters
+  where the database uses "read committed": there the locked read alone let
+  four simultaneous runs make four admins (proved by removing the lock in a
+  scratch copy).
+
+Tests: `tests/test_first_admin.php` (no database) and
+`tests/integration/first_admin_real_mysql.php` (the real command in a pretend
+terminal on alpha, refusals, a forced failure, the lock, four runs at once
+under both isolation levels, no secret in any log). The pretend-terminal
+helper is shared with `admin_access_real_mysql.php` in
+`tests/lib/pretend_terminal.php`.
+
+**On a site that already has accounts: register, then `grant` (live copy only).**
 
 1. Install as usual (`/install/`, which also applies the database upgrades),
    or on an existing site run `php _includes/cli/migrate.php --apply`.

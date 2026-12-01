@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - The first Global Admin on a brand-new shared database (#210, 2026-12-01)
+
+- **`admin_access.php first-admin <email>`:** on a brand-new shared database nobody could become the first Global Admin (a test site's sign-up is closed, `grant` needs an existing account on live, and live is not uploaded yet). This server-only command makes a NEW account and makes it the first Global Admin, on any copy that knows which copy it is, only while no account holds the role (whatever its status) and never for an address that already has an account. The owner types a name, the address again and a password (hidden, twice, the site's own rules) in a real terminal; the address is marked as checked, so no email is needed. One run at a time (a database lock), and the account, role and audit row (`admin.grant`, never the password) are written in one transaction.
+- `docs/INSTALL.md`: checklist step 14 and section 5 (now 5a `first-admin`, 5b `grant` for later admins) give the steps; section 3 no longer says the installer accepts a database that holds tables.
+- Tests: `tests/test_first_admin.php` (new) and `tests/integration/first_admin_real_mysql.php` (new, required by `tools/ci/run-integration-tests.sh`); the pretend-terminal helper moved to `tests/lib/pretend_terminal.php`.
+
 ### Fixed - Round-twenty-nine check findings (#210, 2026-12-01)
 
 - **H1 - the test-site gate and the API router read the route the same way:** the router now takes its route from the address's path (`apiRouteFromRequestUri()`), never from `?route=` in the query, which Apache put after its own and PHP preferred; `/api/v1/auth/login?route=generate` had passed the gate as the sign-in route. A test site opens to testers only with a program that has this fix.

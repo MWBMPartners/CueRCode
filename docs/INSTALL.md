@@ -18,7 +18,7 @@ Written 2026-11-25 (queue task B8, #113). One ordered list, from an empty DreamH
 >
 > 1. Choose and pay for the DreamHost plan; create the domain, database and SSH user (steps 0 to 2).
 > 2. Make the service folder with its marker file and shared `_uploads` folder, create the GitHub Environment `sftp-deploy` holding the secrets `SFTP_HOST`, `SFTP_PORT`, `SFTP_USER`, `SFTP_KEY` (or `SFTP_PASSWORD`), `SFTP_SERVICE_PATH` and `SFTP_KNOWN_HOSTS`, and later the repository variable `CUERCODE_DEPLOY_ENABLED` (the checklist in step 1). **Never create the old variable `SFTP_ENABLED`** (#210).
-> 3. Put `auth_creds.php` in each copy on the server, with your own database password and encryption key (step 2), and run the installer once from alpha (step 3).
+> 3. Put `auth_creds.php` in each copy on the server, with your own database password and encryption key (step 2), run the installer once from alpha (step 3), then make the first Global Admin over SSH with `first-admin` (step 5a).
 > 4. Set the website address, then create the Microsoft 365 app registration and shared mailbox, and type the details into `/admin/settings/` (step 6).
 > 5. Add the DreamHost cron job (step 7).
 > 6. Decide when to switch on the HTTPS redirect (step 8).
@@ -126,7 +126,13 @@ Any other branch is refused; nothing ever falls back to the live copy. The old f
 - [ ] 11. **alpha's credentials file** (section 2): one database for every copy, and the **same** `ENCRYPTION_KEY` in every copy. Optionally add `define('CUERCODE_SITE_COPY', 'alpha');`.
 - [ ] 12. **The installer, once, on an empty database** (section 3), then close `install/.htaccess` again.
 - [ ] 13. **Upload alpha again.** The installer folder is removed and alpha now **admits testers only** ("Test copy: open to testers only"). Until someone is ticked as a tester, only Global Admins get in.
-- [ ] 14. **The first Global Admin** (section 5). **Known gap (#210):** section 5 needs an account registered on the site, but a test site's registration is closed to everyone who is not already let in, and the live copy cannot be uploaded until `main` holds this program (step 15). Ask in #210 before you start: the lead's suggestion is a server-only command that makes the first account.
+- [ ] 14. **The first Global Admin**, over SSH in **alpha's** folder (section 5 has the detail). Nobody can sign up on a test site and live is not uploaded yet, so this command makes your account **and** makes it the first Global Admin, in one step:
+
+   ```bash
+   CUERCODE_SITE_COPY=alpha /usr/local/php84/bin/php ~/cuercode/alpha/CueRCode.net/_includes/cli/admin_access.php first-admin you@example.com
+   ```
+
+   It works only while **no account holds the Global Admin role** (so only once), in a real terminal. Type your name, your email address again and a new password twice (hidden). Then sign in at `https://alpha.cuercode.net/login/`: a Global Admin always gets into a test site. Later Global Admins are made with `grant` on the live copy (section 5).
 - [ ] 15. **The live copy**: once `main` holds this program, push to `main`; add live's `auth_creds.php` (section 2, the same key; optionally `define('CUERCODE_SITE_COPY', 'live');`). The upload refuses a program older than `e0455dd` (section 4).
 - [ ] 16. **beta and rc** the same way: push to `beta` (rc: a run by hand, decision 0081), then each copy's `auth_creds.php`. Neither ever gets the installer.
 
@@ -183,7 +189,7 @@ Prefer section 1a. If you must upload by hand: make the service folder as in ste
 The shared database is set up **once, from the alpha copy** (decision 0082): the installer is uploaded only to alpha, and only until alpha's lock file exists. The live, beta and rc copies never get it. The whole alpha site is locked to visitors, and `public_html/install/` has its own `.htaccess` that **denies all web access** as well. To run the installer from your own computer only:
 
 1. Find your computer's internet address (search the web for "what is my IP"). On the server, replace the contents of `~/cuercode/alpha/CueRCode.net/public_html/install/.htaccess` with this one line (your address in place of the example): `Require ip 203.0.113.7`. A folder's own `Require` line replaces the lock above it, for that folder only.
-2. Open `https://alpha.cuercode.net/install/`. The database must be **completely empty** (decision 0082). Check this yourself in the DreamHost panel (phpMyAdmin): the installer does not yet refuse a database that already holds tables; that check is part of #210 P7. Every prerequisite line must be green: PHP version, the eight extensions, the credentials file, `_uploads` and `_backups` writable, and the lock file location. A "!" line (the recommended `intl` extension) is a warning only: ask DreamHost to switch it on if you will use dynamic codes, but it does not stop the install. Press **Install Database**. It checks the database version, creates the tables, loads the starting data, **applies the numbered database upgrades** (so step 4 is already done on a brand-new install), and writes a lock file at alpha's `_auth_keys/.installed.lock`.
+2. Open `https://alpha.cuercode.net/install/`. The database must be **completely empty** (decision 0082): on a test copy the installer counts the database's tables when you press the button and changes nothing if there are any (#210 P7). Every prerequisite line must be green: PHP version, the eight extensions, the credentials file, `_uploads` and `_backups` writable, and the lock file location. A "!" line (the recommended `intl` extension) is a warning only: ask DreamHost to switch it on if you will use dynamic codes, but it does not stop the install. Press **Install Database**. It checks the database version, creates the tables, loads the starting data, **applies the numbered database upgrades** (so step 4 is already done on a brand-new install), and writes a lock file at alpha's `_auth_keys/.installed.lock`.
 3. **Close it again straight away:** put `Require all denied` back as the only line of `install/.htaccess`.
 4. The next upload to alpha (a push, or a run you start by hand with "Dry run" unticked) sees the lock and **removes the whole `install/` folder**. Keep `_auth_keys/.installed.lock`: it is what keeps the installer away.
 
@@ -211,11 +217,36 @@ The upgrades so far are `0001` (price snapshot columns), `0002` (admin change lo
 
 ---
 
-## 5. Register, then make the first Global Admin
+## 5. The first Global Admin, and later ones
 
-No web page can make the first admin (a "first visitor becomes admin" page would let a stranger claim a fresh site before you). It is done on the server.
+No web page can make the first admin (a "first visitor becomes admin" page would let a stranger claim a fresh site before you). It is done on the server, over SSH.
 
-**Why the command line is the way in (read this once).** On a fresh install email is off, so no verification email reaches you. The verification link exists only inside the waiting email's row in the email queue table (`tblEmailQueue`), and the queue wipes a link as soon as the email is sent or skipped (#122), so it cannot be fetched from there later. **If you cannot read `tblEmailQueue` (no phpMyAdmin), the owner reaches the first admin only through the command line** (SSH, step 5.2). With phpMyAdmin but no SSH, see the last-resort route at the end of this step.
+### 5a. The very first one: `first-admin` (a brand-new shared database)
+
+On a brand-new shared database nobody can sign up yet: the test sites' sign-up is closed to everyone not already let in, and the live copy is uploaded only once `main` holds this program (#210). So the first Global Admin is **made** by the server command, not registered.
+
+1. Upload alpha again after the installer (checklist step 13), then log in over SSH.
+2. In **alpha's** folder, run (your command-line PHP, see step 7; your own address):
+
+   ```bash
+   CUERCODE_SITE_COPY=alpha /usr/local/php84/bin/php ~/cuercode/alpha/CueRCode.net/_includes/cli/admin_access.php first-admin you@example.com
+   ```
+
+   It works from any copy that knows which copy it is (live, alpha, beta or rc: they all share one database), but only while **no account holds the Global Admin role**, whatever that account's state. Once anyone holds it, the command refuses and changes nothing, so it can be used only once. A copy that cannot tell which copy it is refuses it too (decision 0085).
+3. It checks first that no Global Admin exists and that the address has no account yet (it never takes over an existing account: for that, use `grant` in 5b on the live copy). It also refuses at once if it is not running in a real terminal (an SSH session you are typing in): from a script, a pipe or a scheduled job it stops before asking anything.
+4. Type **your name** (shown on the site and in the admin area, at most 100 characters).
+5. Type **your email address again** to confirm. **No email is sent and the address is marked as checked**, so make sure it is yours and spelt correctly.
+6. Type a **new password twice**. Your typing is hidden; the same rules as sign-up apply (at least 8 characters unless the `password_min_length` setting says otherwise, not a common password, not one character repeated), and you get three tries. The password is never shown, stored in a file or written to any log: only its secure hash is kept.
+7. It makes the account (active, email checked, your password) and gives it the Global Admin role, with one record in the admin change log (`admin.grant`, saying the account was created and on which copy; never the password), all in one step: if anything fails, nothing at all is kept. Only one `first-admin` can run at a time; a second one started at the same moment waits, then refuses.
+8. Check with `CUERCODE_SITE_COPY=alpha /usr/local/php84/bin/php ~/cuercode/alpha/CueRCode.net/_includes/cli/admin_access.php list` (addresses are partly hidden), then sign in at `https://alpha.cuercode.net/login/`. A Global Admin always gets into a test site (decision 0077); until alpha's human-check keys are entered only Global Admins can sign in there (checklist step 18).
+
+Exit codes, as for the rest of the tool: 0 done, 1 failed (nothing was kept; run it again), 2 refused (the message says why; nothing was changed).
+
+### 5b. A site that already has accounts: register, then `grant` (live copy only)
+
+For every Global Admin after the first, and for a site whose owner registered before this command existed. `grant` and `revoke` work on the **live** copy only (a test site shares the live database, #210).
+
+**Why the command line is the way in (read this once).** On a fresh install email is off, so no verification email reaches you. The verification link exists only inside the waiting email's row in the email queue table (`tblEmailQueue`), and the queue wipes a link as soon as the email is sent or skipped (#122), so it cannot be fetched from there later. **If you cannot read `tblEmailQueue` (no phpMyAdmin), the owner reaches the first admin only through the command line** (SSH, step 5b.2). With phpMyAdmin but no SSH, see the last-resort route at the end of this step.
 
 1. Open `https://your-domain/register/` and sign up with **your own** email address and a password. The account stays **pending**. Signing up also **queues** a "please verify your email" email for that address. Nothing sends it yet because email is off.
 2. Over SSH, run (replace the address with yours):
