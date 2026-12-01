@@ -525,6 +525,12 @@ site_get live /login/
 check "L4 live /login/ says nothing of the kind (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "only Global Admins can sign in here"'
 site_get alpha /register/
 check "alpha /register/ for a visitor: 403, registration closed (got ${SITE_CODE})" [ "${SITE_CODE}" == "403" ]
+# 🧭 Round 31 L3 (#217): "//x/login/" is /x/login/ to Apache, so the gate
+#    must not read it as the open sign-in page; "//login/" is the sign-in page.
+site_get alpha '//x/login/'
+check "L3 alpha //x/login/ for a visitor: refused by the gate, not read as /login/ (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_has "This test site is for testers only"'
+site_get alpha '//login/'
+check "L3 alpha //login/ for a visitor: the sign-in page (got ${SITE_CODE})" [ "${SITE_CODE}" == "200" ]
 site_get alpha /api/v1/qrcodes
 check "alpha API for a visitor: 403 JSON (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_has TEST_SITE_TESTERS_ONLY && site_has "\"success\":false"'
 site_get alpha / "${MEMBER_KEY}"

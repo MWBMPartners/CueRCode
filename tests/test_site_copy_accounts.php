@@ -74,12 +74,15 @@ assertContains('has not been ticked', siteCopyAccountMayEnterRefusal('alpha', $s
 // 3️⃣ The gate, request by request
 // ==============================================================================
 $saTester = $saFacts(['testerSites' => 'alpha']);
+// 🧭 Round 31 L3 (#217): "//login/" is the sign-in page (Apache merges the
+//    slashes and serves /login/), and "//x/login/" is /x/login/, never the
+//    sign-in page (before, the first was refused and the second let in).
 $saCases = [
     ['/', null, false], ['/login/', null, true], ['/login', null, true], ['/login/confirm/?t=1', null, true],
     ['/auth/callback/?code=x', null, true], ['/api/v1/auth/login', null, true], ['/api/v1/auth/logout', null, true],
     ['/api/v1/auth/register', null, false], ['/register/', null, false], ['/api/v1/generate', null, false],
     ['/report/', null, false], ['/admin/', null, false], ['/account/', null, false],
-    ['/login/../admin/', null, false], ['/login/%2e%2e/admin/', null, false], ['//login/', null, false], ['/LOGIN/', null, false],
+    ['/login/../admin/', null, false], ['/login/%2e%2e/admin/', null, false], ['//login/', null, true], ['//x/login/', null, false], ['/LOGIN/', null, false],
     ['/api/v1/auth/login/extra', null, false], ['/error/403.php', null, true],
     ['/', $saTester, true], ['/api/v1/generate', $saTester, true], ['/admin/', $saTester, true],
 ];

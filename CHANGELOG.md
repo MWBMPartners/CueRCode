@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-thirty-one check findings (#217, 2026-12-01)
+
+- **L1 - the add-only upgrade check** also stops an index whose worked-out part is not the first one (`(\`a\`, (expr))`) and a `SERIAL` column (as a type or as `SERIAL DEFAULT VALUE`); both wait for the live site. A prefix length (`\`a\`(10)`) is still an ordinary index.
+- **L2 - a folder named `Live` (capital L) is not the live folder:** the live-folder exemption now uses exactly the name copy identity accepts (`live`), so such a folder with a test copy's cron line or credentials file is closed like any other unsure test copy.
+- **L3 - the test-site gate reads `//x/login/` as `/x/login/`** (what Apache serves), not as the open sign-in page; `//login/` is the sign-in page. `parse_url()` is used only for a full address.
+- **L4 - the README's `first-admin` line** is the server command (`docs/INSTALL.md` section 5a), not a checkout path.
+- **Info:** the decision index marks 0091 as approved by 0094 and its web part superseded by 0092. Not changed: the shared decisions checker expects `# D-NNN ·` headings, which this project's records do not use (records are append-only, so this needs an owner choice).
+- Tests: `tests/test_round31_review_fixes.php` (new), `tests/test_site_copy_accounts.php` (`//login/` is now the sign-in page), and real Apache in `tools/deploy/test-sftp-deploy.sh` (two L3 checks).
+
 ### Fixed - Round-thirty check findings (#210, 2026-12-01)
 
 - **M1 - a folder named `live` is never closed as a test site:** a live copy whose `.cuercode-copy`, cron line or (copied) credentials file named a test copy was closed to everyone and called itself a test site. It now keeps decisions 0085 and 0086 (pages show, protected forms closed, red warning for Global Admins); a test-named folder that cannot tell which copy it is stays closed to everyone.

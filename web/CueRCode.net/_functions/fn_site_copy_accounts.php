@@ -256,7 +256,16 @@ function siteCopyTesterOpenPaths(): array
  */
 function siteCopyTesterRequestPath(string $requestUri): ?string
 {
-    $path = parse_url($requestUri, PHP_URL_PATH);
+    // 🧭 Round 31 L3 (#217): a request line's path is everything before the
+    //    first "?" or "#". parse_url() is used ONLY for a full address
+    //    ("http://host/path", which a client may send); for an ordinary path
+    //    it read "//x/login/" as the server "x" and the path "/login/" (an
+    //    open page), while Apache serves "/x/login/".
+    if (preg_match('#^[A-Za-z][A-Za-z0-9+.\-]*://#', $requestUri) === 1) {
+        $path = parse_url($requestUri, PHP_URL_PATH);
+    } else {
+        $path = (string) preg_replace('/[?#].*$/s', '', $requestUri);
+    }
     if (!is_string($path) || $path === '' || $path[0] !== '/') {
         return null;
     }

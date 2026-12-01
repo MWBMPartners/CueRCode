@@ -314,11 +314,19 @@ if (!defined('CUERCODE_TEST_COPY_LOCK_WORDS')) {
  */
 function siteCopyTestHints(string $copyRoot, array $declared): array
 {
-    $hints  = [];
-    $folder = strtolower(basename(rtrim($copyRoot, '/\\')));
+    $hints      = [];
+    $folderName = basename(rtrim($copyRoot, '/\\'));
+    $folder     = strtolower($folderName);
 
     // 🟢 Round 30 M1: the live folder is never a test copy.
-    if ($folder === 'live') {
+    // 🔠 Round 31 L2 (#217): "the live folder" means exactly the name
+    //    siteCopyWorkOut() accepts as live (lower case, as the upload makes
+    //    it). The server's file system tells capitals apart, so a folder
+    //    named "Live" is not the live folder: it is judged like any other
+    //    unsure copy and closes on any sign below. Before, this test ignored
+    //    capitals while copy identity did not, so "Live" with a test copy's
+    //    declarations was neither known nor closed.
+    if ($folderName === 'live') {
         return $hints;
     }
 

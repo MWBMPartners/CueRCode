@@ -100,7 +100,7 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0088](0088-test-sites-get-a-small-share-of-the-daily-link-checks.md) | 2026-12-01 | Owner: test sites together get a small share (10%, adjustable) of the daily link checks | Current; built in 0cb8fed |
 | [0089](0089-test-site-takedowns-by-their-own-jobs-are-enough.md) | 2026-12-01 | Owner: takedowns on test sites by their own jobs are enough | Current; built in 63d4b91 |
 | [0090](0090-a-test-site-may-settle-codes-made-on-it.md) | 2026-12-01 | Owner: a test site may act on codes made on it, even a real member's | Current; built in 5178fe0 |
-| [0091](0091-first-global-admin-made-by-a-server-command.md) | 2026-12-01 | Lead (owner may overrule): the first Global Admin is made by a server command | Current (unapproved); built in bdab506, df840b0 |
+| [0091](0091-first-global-admin-made-by-a-server-command.md) | 2026-12-01 | Lead (owner may overrule): the first Global Admin is made by a server command | Current; approved by 0094 (kept as the fallback); its "no account through the web setup page" part superseded by 0092; built in bdab506, df840b0 |
 | [0092](0092-first-version-has-a-core-step-by-step-setup-wizard.md) | 2026-12-01 | Owner: a step-by-step web set-up wizard for the core steps, including the first administrator | Current; not yet built |
 | [0093](0093-setup-wizard-before-the-first-alpha-upload.md) | 2026-12-01 | Owner: the set-up wizard is built before the first upload to `alpha` | Current; not yet built |
 | [0094](0094-keep-the-first-admin-command-as-a-fallback.md) | 2026-12-01 | Owner: keep the first-administrator command as a fallback | Current; built in bdab506 |
