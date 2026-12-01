@@ -92,6 +92,10 @@ if (basename($abuseReportsScriptFilename) === basename(__FILE__)) {
 }
 unset($abuseReportsScriptFilename);
 
+// 🏷️ #210 P4: siteCopyRowTag() - every report says which copy of the site it
+//    was made on (upgrade 0042). Pure on loading.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
+
 // 🌍 The one counting rule for visitor addresses (pure on loading).
 if (!function_exists('clientAddressCountingKey')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_client_ip.php';
@@ -721,6 +725,17 @@ function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context)
         }
         return $result;
     }
+    // 🏷️ #210 P4: the report says which copy it was made on (upgrade 0042).
+    //    A copy that cannot tell which copy it is stores none (decision 0085:
+    //    it would count towards suspending a real code), and is logged so the
+    //    administrators see it next to the red warning.
+    $copyTag = siteCopyRowTag('tblAbuseReports');
+    if ($copyTag['refusal'] !== '') {
+        if (function_exists('logError')) {
+            logError('error', 'An abuse report could not be stored on this copy of the site', $copyTag['refusal']);
+        }
+        return $result;
+    }
 
     $ip = '';
     if (isset($context['ip']) && is_string($context['ip'])) {
@@ -779,10 +794,10 @@ function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context)
         }
 
         $insert = dbQuery(
-            'INSERT INTO `tblAbuseReports` (`redirectID`, `shortCode`, `category`, `details`, `reporterEmailEncrypted`, `reporterAddressHash`, `reporterNetworkHash`, `countedForSuspension`, `status`, `createdAt`) '
-            . "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'new', UTC_TIMESTAMP())",
-            'issssssi',
-            [$redirectId, substr($report['code'], 0, 50), $report['category'], $details, $encryptedEmail, abuseReporterAddressHash($ip), abuseReporterNetworkHash($ip), $countedFlag]
+            'INSERT INTO `tblAbuseReports` (' . $copyTag['column'] . '`redirectID`, `shortCode`, `category`, `details`, `reporterEmailEncrypted`, `reporterAddressHash`, `reporterNetworkHash`, `countedForSuspension`, `status`, `createdAt`) '
+            . 'VALUES (' . $copyTag['mark'] . "?, ?, ?, ?, ?, ?, ?, ?, 'new', UTC_TIMESTAMP())",
+            $copyTag['types'] . 'issssssi',
+            array_merge($copyTag['params'], [$redirectId, substr($report['code'], 0, 50), $report['category'], $details, $encryptedEmail, abuseReporterAddressHash($ip), abuseReporterNetworkHash($ip), $countedFlag])
         );
         $result['reportID'] = (int) $insert->insert_id;
         $insert->close();

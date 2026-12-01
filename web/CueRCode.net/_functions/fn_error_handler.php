@@ -53,6 +53,10 @@ if (basename($scriptFilename) === basename(__FILE__)) {
 //    so when bootstrap.php has already loaded it this does nothing.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_log_mask.php';
 
+// 🏷️ #210 P4: siteCopyRowTag() - every error line says which copy of the site
+//    wrote it (upgrade 0042). Loaded here for the same reason.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
+
 // ==============================================================================
 // 📋 PHP Error Code to Severity Mapping
 // ==============================================================================
@@ -529,15 +533,21 @@ function logError(
         } else {
             $serverName = 'unknown';
         }
+        // 🏷️ #210 P4: which copy wrote the line (upgrade 0042; before it,
+        //    every copy writes as before - a log line is never acted on).
+        $copyTag = siteCopyRowTag('tblErrorLog');
+
         $stmt = dbQuery(
             "INSERT INTO `tblErrorLog` ("
+            . $copyTag['column']
             . "`errorSeverity`, `errorCode`, `errorTitle`, `errorDetail`, `errorBacktrace`, "
             . "`requestURL`, `requestMethod`, `requestHeaders`, `requestIP`, `userAgent`, "
             . "`userID`, `sessionID`, `fileName`, `lineNumber`, `phpVersion`, "
             . "`serverName`, `additionalData`"
-            . ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            'ssssssssssisssiss',
+            . ") VALUES (" . $copyTag['mark'] . "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            $copyTag['types'] . 'ssssssssssisssiss',
             [
+                ...$copyTag['params'],           // siteCopy (upgrade 0042), or nothing
                 $severity,                       // errorSeverity (ENUM)
                 $errorCode,                      // errorCode
                 mb_substr($title, 0, 500),       // errorTitle (VARCHAR 500)

@@ -196,14 +196,10 @@ function dynamicQrMemberListCodes(int $userId, int $limit, int $offset): ?array
         $scanColumns .= ', 0 AS `styled`';
     }
 
-    $columns = [];
-    foreach (explode(',', CUERCODE_DYNAMIC_ROW_COLUMNS) as $column) {
-        $columns[] = '`r`.' . trim($column);
-    }
-
     try {
         $stmt = dbQuery(
-            'SELECT ' . implode(', ', $columns) . ', ' . $scanColumns . ', `q`.`qrUUID` AS `pictureUUID`, `q`.`qrOutputFormat` AS `pictureFormat` '
+            // 🏷️ #210 P4: with which copy made each code (dynamicQrRowColumns()).
+            'SELECT ' . dynamicQrRowColumns('r') . ', ' . $scanColumns . ', `q`.`qrUUID` AS `pictureUUID`, `q`.`qrOutputFormat` AS `pictureFormat` '
             . 'FROM `tblQRRedirects` AS `r` '
             . 'LEFT JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `r`.`qrID` AND `q`.`deletedAt` IS NULL '
             . "WHERE `r`.`ownerUserID` = ? AND `r`.`syncState` <> 'failed' "
@@ -297,7 +293,7 @@ function dynamicQrMemberExportCodesEach(int $userId, \ArrayObject $logos): \Gene
 
     try {
         $stmt = dbQuery(
-            'SELECT ' . CUERCODE_DYNAMIC_ROW_COLUMNS . ', ' . implode(', ', $extra) . ' FROM `tblQRRedirects` WHERE `ownerUserID` = ? ORDER BY `createdAt`, `redirectID`',
+            'SELECT ' . dynamicQrRowColumns() . ', ' . implode(', ', $extra) . ' FROM `tblQRRedirects` WHERE `ownerUserID` = ? ORDER BY `createdAt`, `redirectID`',
             'i',
             [$userId]
         );
@@ -762,13 +758,17 @@ function dynamicQrRefreshScanTotals(int $userId, #[\SensitiveParameter] array $o
         return $summary;
     }
 
+    // 🏷️ #210 P4: only the codes this copy of the site made (another copy's
+    //    are counted by that copy, with its own Go2My.Link details).
+    $ownCopy = siteCopyRowOwnSql();
+
     try {
         $stmt = dbQuery(
             "SELECT `redirectID`, `shortCode` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `syncState` = 'active' AND `suspendedAt` IS NULL "
-            . 'AND (`scanTotalAt` IS NULL OR `scanTotalAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? MINUTE)) '
+            . 'AND (`scanTotalAt` IS NULL OR `scanTotalAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? MINUTE))' . $ownCopy['sql'] . ' '
             . 'ORDER BY `scanTotalAt` IS NOT NULL, `scanTotalAt`, `redirectID` LIMIT ?',
-            'iii',
-            [$userId, CUERCODE_DYNAMIC_SCAN_FRESH_MINUTES, CUERCODE_DYNAMIC_SCAN_REFRESH_BATCH]
+            'ii' . $ownCopy['types'] . 'i',
+            array_merge([$userId, CUERCODE_DYNAMIC_SCAN_FRESH_MINUTES], $ownCopy['params'], [CUERCODE_DYNAMIC_SCAN_REFRESH_BATCH])
         );
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
@@ -857,6 +857,13 @@ function dynamicQrDrawPictureForOwner(int $callerUserId, string $uuid, string $f
     $row = fetchRedirectRowByUuid($uuid);
     if ($row === null || !redirectIsWritableBy(dynamicQrOwnerOf($row), null, $callerUserId)) {
         return dynamicQrOutcome(false, ['httpCode' => 404, 'errorCode' => 'NOT_FOUND', 'message' => 'That dynamic code could not be found.']);
+    }
+
+    // 🏷️ #210 P4: only the copy of the site that made a code draws it (its
+    //    short-link address and Go2My.Link link are that copy's).
+    $foreign = dynamicQrForeignCopyFacts($row);
+    if ($foreign !== null) {
+        return dynamicQrOutcome(false, $foreign);
     }
 
     if (!dynamicQrAccountMayChangeCodes(dynamicQrLoadAccount($callerUserId))) {
@@ -1415,7 +1422,7 @@ function dynamicQrErasureMarkSwitchedOff(int $redirectId, bool $removeDestinatio
 function dynamicQrLoadErasureRow(int $redirectId): ?array
 {
     $stmt = dbQuery(
-        'SELECT ' . CUERCODE_DYNAMIC_ROW_COLUMNS . ', `ownerErasedAt`, `erasureChoice`, `erasureSwitchOffDueAt`, `erasureSwitchedOffAt`, '
+        'SELECT ' . dynamicQrRowColumns() . ', `ownerErasedAt`, `erasureChoice`, `erasureSwitchOffDueAt`, `erasureSwitchedOffAt`, '
         . '(`erasureSwitchOffDueAt` IS NOT NULL AND `erasureSwitchOffDueAt` <= UTC_TIMESTAMP()) AS `erasureDue` '
         . 'FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1',
         'i',

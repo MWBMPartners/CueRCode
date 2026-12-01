@@ -209,10 +209,6 @@ function dynamicQrHeldList(int $limit = CUERCODE_HELD_CODES_LIST_MAX): ?array
         return null;
     }
 
-    $columns = [];
-    foreach (explode(',', CUERCODE_DYNAMIC_ROW_COLUMNS) as $column) {
-        $columns[] = '`r`.' . trim($column);
-    }
     $extra = 'NULL AS `heldCheckedAt`, NULL AS `heldCheckResult`';
     if (dynamicQrUpgrade0023Ready()) {
         $extra = '`r`.`heldCheckedAt`, `r`.`heldCheckResult`';
@@ -225,7 +221,8 @@ function dynamicQrHeldList(int $limit = CUERCODE_HELD_CODES_LIST_MAX): ?array
 
     try {
         $stmt = dbQuery(
-            'SELECT ' . implode(', ', $columns) . ', ' . $extra . ', `u`.`email` AS `ownerEmail`, `u`.`status` AS `ownerStatus` '
+            // 🏷️ #210 P4: with which copy made each code (dynamicQrRowColumns()).
+            'SELECT ' . dynamicQrRowColumns('r') . ', ' . $extra . ', `u`.`email` AS `ownerEmail`, `u`.`status` AS `ownerStatus` '
             . 'FROM `tblQRRedirects` AS `r` LEFT JOIN `tblUsers` AS `u` ON `u`.`userID` = `r`.`ownerUserID` '
             . "WHERE `r`.`syncState` = 'unconfirmed' ORDER BY `r`.`createdAt`, `r`.`redirectID` LIMIT ?",
             'i',
@@ -391,6 +388,12 @@ function dynamicQrHeldRun(int $redirectId, array $admin, ?string $reason, callab
     $row = fetchRedirectRowById($redirectId);
     if ($row === null || (string) $row['syncState'] !== 'unconfirmed') {
         return ['ok' => false, 'outcome' => 'not_held', 'message' => 'That code is not held (any more), so nothing was done. Reload the page.'];
+    }
+    // 🏷️ #210 P4: a code another copy of the site made is looked up and
+    //    settled there (with that copy's Go2My.Link details), never here.
+    $foreign = siteCopyRowForeignRefusal($row);
+    if ($foreign !== '') {
+        return ['ok' => false, 'outcome' => 'refused', 'message' => $foreign];
     }
 
     $ownerId = dynamicQrOwnerOf($row);

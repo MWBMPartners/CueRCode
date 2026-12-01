@@ -599,6 +599,14 @@ function itLaterUpgrades(): array
         '0040_site_copy_values'               => ['steps' => 2, 'redirectPieces' => [], 'tables' => ['tblSiteCopyValues'], 'otherPieces' => ['tblGo2MyLinkCalls' => ['paceKey']]],
         // ⏱️ #214 M2: when a takedown started waiting again (its back-off counts from it).
         '0041_takedown_waiting_since'         => ['steps' => 1, 'redirectPieces' => ['suspensionWaitingSince'], 'tables' => []],
+        // 🏷️ #210 P4: which copy wrote each row, the stored short-link address and two indexes.
+        '0042_site_copy_row_tags'             => ['steps' => 9, 'redirectPieces' => ['siteCopy', 'shortLinkBase', 'idx_redirect_site_copy'], 'tables' => [], 'otherPieces' => [
+            'tblEmailQueue'    => ['siteCopy', 'idx_email_site_copy'],
+            'tblActivityLog'   => ['siteCopy'],
+            'tblErrorLog'      => ['siteCopy'],
+            'tblAdminAuditLog' => ['siteCopy'],
+            'tblAbuseReports'  => ['siteCopy'],
+        ]],
     ];
 }
 

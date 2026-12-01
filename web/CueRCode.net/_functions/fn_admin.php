@@ -88,6 +88,10 @@ if (basename($adminScriptFilename) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 🏷️ #210 P4: siteCopyRowTag() - every admin change-log row says which copy of
+//    the site the change was made on (upgrade 0042). Pure on loading.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
+
 // ==============================================================================
 // 🔧 Constants
 // ==============================================================================
@@ -2748,13 +2752,19 @@ function adminAuditWrite(array $entry): bool
         return false;
     }
 
+    // 🏷️ #210 P4: which copy the change was made on (upgrade 0042; before
+    //    it, every copy writes as before - a change-log row is never acted on,
+    //    and a test site must still be able to apply 0042 itself).
+    $copyTag = siteCopyRowTag('tblAdminAuditLog');
+
     try {
         $stmt = dbQuery(
             'INSERT INTO `tblAdminAuditLog` '
-            . '(`actorUserID`, `actorType`, `actorLabel`, `action`, `entityType`, `entityKey`, `outcome`, `changesJSON`, `reason`, `requestIP`, `userAgent`) '
-            . 'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-            'issssssssss',
+            . '(' . $copyTag['column'] . '`actorUserID`, `actorType`, `actorLabel`, `action`, `entityType`, `entityKey`, `outcome`, `changesJSON`, `reason`, `requestIP`, `userAgent`) '
+            . 'VALUES (' . $copyTag['mark'] . '?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+            $copyTag['types'] . 'issssssssss',
             [
+                ...$copyTag['params'],
                 $row['actorUserID'],
                 $row['actorType'],
                 $row['actorLabel'],
@@ -2929,17 +2939,20 @@ function adminRecordFirstSeen(array $admin): void
         //    for this user, not against any old one: a revoked admin who is
         //    later made an admin again by hand needs a NEW first_seen row.
         //    Insert only when there is no such row, or the latest is a revoke.
+        // 🏷️ #210 P4: which copy saw the admin first (upgrade 0042).
+        $copyTag = siteCopyRowTag('tblAdminAuditLog');
         $stmt = dbQuery(
-            'INSERT INTO `tblAdminAuditLog` (`actorUserID`, `actorType`, `actorLabel`, `action`, `entityType`, `entityKey`, `outcome`, `reason`, `requestIP`, `userAgent`) '
-            . 'SELECT NULL, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM DUAL '
+            'INSERT INTO `tblAdminAuditLog` (' . $copyTag['column'] . '`actorUserID`, `actorType`, `actorLabel`, `action`, `entityType`, `entityKey`, `outcome`, `reason`, `requestIP`, `userAgent`) '
+            . 'SELECT ' . $copyTag['mark'] . 'NULL, ?, ?, ?, ?, ?, ?, ?, ?, ? FROM DUAL '
             . 'WHERE COALESCE(('
             . 'SELECT `latest`.`action` FROM `tblAdminAuditLog` AS `latest` '
             . "WHERE `latest`.`entityType` = 'user' AND `latest`.`entityKey` = ? "
             . "AND `latest`.`action` IN ('admin.grant', 'admin.revoke', 'admin.first_seen') "
             . 'ORDER BY `latest`.`auditID` DESC LIMIT 1'
             . "), 'admin.revoke') = 'admin.revoke'",
-            'ssssssssss',
+            $copyTag['types'] . 'ssssssssss',
             [
+                ...$copyTag['params'],
                 $row['actorType'],
                 $row['actorLabel'],
                 $row['action'],

@@ -196,6 +196,25 @@ copy of `web/` on the server, and all of them share the live database.
   (`siteCopyMemberLimitRefusal()`, decision 0078) are live only. Features and
   limits have no edit screen (on live either), so a test copy's own limits
   can only differ once one exists; the reading side is built and tested.
+- **Which copy wrote each row (#210 P4, upgrade 0042, `fn_site_copy_rows.php`):**
+  `siteCopy` (`live`, `alpha`, `beta`, `rc`, `unknown`; default `live`) on
+  `tblEmailQueue`, `tblQRRedirects`, `tblAbuseReports` (rows that are acted
+  on) and `tblActivityLog`, `tblErrorLog`, `tblAdminAuditLog` (log lines).
+  Every INSERT into them takes its column, placeholder, type letter and value
+  from `siteCopyRowTag('<table>')` (`$copyTag['column']` straight after the
+  column list's bracket, `$copyTag['mark']` after VALUES'); a source check in
+  `tests/test_site_copy_rows.php` fails on an INSERT that does not. Before the
+  upgrade live's INSERTs are byte-for-byte as before (the tag is empty) and a
+  test or unknown copy writes no acting row (log lines are still written: they
+  are never acted on, and a test site must be able to apply 0042 itself). A
+  code also keeps `shortLinkBase`, the short-link address it was made with;
+  its picture and short address are printed from it
+  (`dynamicQrShortLinkBaseOf()`), else from the setting (codes made before).
+  Every read of a code uses `dynamicQrRowColumns()` (stand-ins `'live'` and
+  NULL before the upgrade); `siteCopyRowForeignRefusal()` stops a copy
+  changing, drawing, or settling (held codes) another copy's code (409
+  `MADE_ON_OTHER_SITE`), and `siteCopyRowOwnSql()` keeps a query to this
+  copy's rows (scan totals; the jobs in P5).
 
 **An unmarked developer checkout** (folder `web`, no marker) is **unknown**:
 it shows live's values except the 'own' group (decision 0085: no addresses,

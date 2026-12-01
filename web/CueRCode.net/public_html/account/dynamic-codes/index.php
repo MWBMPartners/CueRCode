@@ -381,6 +381,15 @@ function dynamicPageMessageBox(array $message, string $id): void
                         }
                         $codeIdPart = 'code-' . $codeUuid;
                         $codeCanAct = ($dynamicAvailability['switchOn'] && $dynamicAvailability['emailOk']);
+                        // 🏷️ #210 P4: where the code was made. Another copy's code
+                        //    is only listed here: it is changed (and its picture
+                        //    made) on the site that made it.
+                        $codeMadeOn      = siteCopyRowCopyOf($dynamicCode);
+                        $codeShowMadeOn  = siteCopyRowShowMadeOn($codeMadeOn);
+                        $codeForeignNote = siteCopyRowForeignRefusal($dynamicCode);
+                        if ($codeForeignNote !== '') {
+                            $codeCanAct = false;
+                        }
                         $codePicture = '';
                         if (isset($dynamicCode['pictureUUID']) && is_string($dynamicCode['pictureUUID'])) {
                             $codePicture = $dynamicCode['pictureUUID'];
@@ -403,7 +412,16 @@ function dynamicPageMessageBox(array $message, string $id): void
                                     </h3>
                                     <p class="mb-2">
                                         <span class="badge <?php echo htmlspecialchars($codeFacts['badge'], ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($codeFacts['label'], ENT_QUOTES, 'UTF-8'); ?></span>
+                                        <?php if ($codeShowMadeOn) { ?>
+                                        <?php /* 🏷️ #210 P4: which copy of the site made it. */ ?>
+                                        <span class="badge text-bg-light border" id="<?php echo htmlspecialchars($codeIdPart . '-made-on', ENT_QUOTES, 'UTF-8'); ?>"><i class="fa-solid fa-location-dot me-1" aria-hidden="true"></i>Made on <?php echo htmlspecialchars(siteCopyRowMadeOnPlace($codeMadeOn), ENT_QUOTES, 'UTF-8'); ?></span>
+                                        <?php } ?>
                                     </p>
+                                    <?php if ($codeForeignNote !== '') { ?>
+                                    <p class="small text-body-secondary mb-2" id="<?php echo htmlspecialchars($codeIdPart . '-other-site', ENT_QUOTES, 'UTF-8'); ?>">
+                                        <i class="fa-solid fa-circle-info me-1" aria-hidden="true"></i>To change this code or make its picture, use <?php echo htmlspecialchars(siteCopyRowMadeOnPlace($codeMadeOn), ENT_QUOTES, 'UTF-8'); ?>.
+                                    </p>
+                                    <?php } ?>
                                     <p class="small mb-2"><?php echo htmlspecialchars($codeFacts['explanation'], ENT_QUOTES, 'UTF-8'); ?></p>
                                     <?php if ($codeFacts['state'] !== 'suspended' && (string) $dynamicCode['destinationURL'] !== '') { ?>
                                     <p class="small mb-1 text-break">

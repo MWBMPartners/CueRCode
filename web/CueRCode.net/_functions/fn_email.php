@@ -99,6 +99,8 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 // 🧪 #210 round 25 M1: siteCopyValuesCopy() (which copy this request acts for).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+// 🏷️ #210 P4: siteCopyRowTag() - every queued email says which copy queued it.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -913,13 +915,22 @@ function queueEmail(string $to, string $templateKey, array $params, ?string $sub
         $paramsEncoded = '{}';
     }
 
+    // 🏷️ #210 P4: the row says which copy queued it, so only that copy's
+    //    job sends it (upgrade 0042; before it, live queues exactly as before
+    //    and any other copy queues nothing - its email would look like live's).
+    $copyTag = siteCopyRowTag('tblEmailQueue');
+    if ($copyTag['refusal'] !== '') {
+        logEmailAttempt('email_skipped', $to, $finalSubject, $copyTag['refusal']);
+        return false;
+    }
+
     try {
         $stmt = dbQuery(
             'INSERT INTO `tblEmailQueue` '
-            . '(`toAddress`, `toName`, `templateKey`, `paramsJSON`, `subject`, `status`, `nextAttemptAt`) '
-            . "VALUES (?, ?, ?, ?, ?, 'queued', NOW())",
-            'sssss',
-            [$to, $toName, $templateKey, $paramsEncoded, $finalSubject]
+            . '(' . $copyTag['column'] . '`toAddress`, `toName`, `templateKey`, `paramsJSON`, `subject`, `status`, `nextAttemptAt`) '
+            . 'VALUES (' . $copyTag['mark'] . "?, ?, ?, ?, ?, 'queued', NOW())",
+            $copyTag['types'] . 'sssss',
+            array_merge($copyTag['params'], [$to, $toName, $templateKey, $paramsEncoded, $finalSubject])
         );
 
         $newEmailID = (int) $stmt->insert_id;

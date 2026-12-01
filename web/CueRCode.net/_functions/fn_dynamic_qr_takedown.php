@@ -156,6 +156,17 @@ if (!defined('CUERCODE_TAKEDOWN_ROW_COLUMNS')) {
     define('CUERCODE_TAKEDOWN_ROW_COLUMNS', CUERCODE_DYNAMIC_ROW_COLUMNS . ', `suspensionNote`, `suspensionAppliedAt`, `safetyVerdict`, `safetyCheckedAt`');
 }
 
+/**
+ * 📋 #210 P4: CUERCODE_TAKEDOWN_ROW_COLUMNS with which copy of the site made
+ *    the code and its stored short-link address (dynamicQrRowColumns()).
+ *
+ * @return string
+ */
+function dynamicQrTakedownRowColumns(): string
+{
+    return dynamicQrRowColumns() . ', `suspensionNote`, `suspensionAppliedAt`, `safetyVerdict`, `safetyCheckedAt`';
+}
+
 // ==============================================================================
 // 🧠 PURE: words for the notices
 // ==============================================================================
@@ -345,6 +356,12 @@ function dynamicQrTakedownPromise(): string
  */
 function dynamicQrPrintedAddress(array $row): string
 {
+    // 🔗 #210 P4: the address stored with the code when it was made
+    //    (upgrade 0042) - the one really printed in its picture.
+    if (isset($row['shortLinkBase']) && is_string($row['shortLinkBase']) && trim($row['shortLinkBase']) !== '') {
+        return rtrim(trim($row['shortLinkBase']), '/') . '/' . (string) $row['shortCode'];
+    }
+
     // 🔌 #210 part 2: a test copy never falls back to live's short-link
     //    address; without its own, the notice names the bare short code.
     $fallback = siteCopyLiveFallback('https://QRmy.Link');
@@ -455,7 +472,7 @@ function dynamicQrLoadTakedownRow(int $redirectId, bool $forUpdate = false): ?ar
         return null;
     }
 
-    $sql = 'SELECT ' . CUERCODE_TAKEDOWN_ROW_COLUMNS . ' FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1';
+    $sql = 'SELECT ' . dynamicQrTakedownRowColumns() . ' FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1';
     if ($forUpdate) {
         $sql .= ' FOR UPDATE';
     }

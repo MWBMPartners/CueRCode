@@ -68,5 +68,7 @@ siteCopyValuesPretend(null);
 
 $offPayloads = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_qr_payloads.php');
 $offRedirects = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php');
-assertContains("\$baseUrl = siteCopyLiveFallback('https://QRmy.Link');", $offPayloads, 'a dynamic code\'s picture on a test copy has no live short-link fallback (refused as "not set up")');
+// 🔗 #210 P4: the picture uses the stored address, else dynamicQrConfiguredShortLinkBase(), which has no live fallback on a test copy.
+assertContains('$baseUrl = dynamicQrShortLinkBaseOf($row);', $offPayloads, 'a dynamic code\'s picture is printed from dynamicQrShortLinkBaseOf() (#210 P4)');
+assertContains('$base = siteCopyLiveFallback(CUERCODE_GO2MYLINK_DEFAULT_SHORT_LINK_BASE);', (string) substr($offRedirects, (int) strpos($offRedirects, 'function dynamicQrConfiguredShortLinkBase(')), 'a dynamic code\'s picture on a test copy has no live short-link fallback (refused as "not set up")');
 assertContains('$base = siteCopyLiveFallback(CUERCODE_GO2MYLINK_DEFAULT_SHORT_LINK_BASE);', $offRedirects, 'the API\'s short_url on a test copy has no live fallback');

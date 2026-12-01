@@ -63,6 +63,10 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_log_mask.php';
 //    own (the tests and the cron runner do that). require_once does nothing twice.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
 
+// 🏷️ #210 P4: siteCopyRowTag() - every activity line says which copy of the
+//    site wrote it (upgrade 0042). Loaded here for the same reason.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
+
 // ==============================================================================
 // 📝 logActivity() - Log an activity event
 // ==============================================================================
@@ -271,12 +275,17 @@ function logActivityChecked(
             return false;
         }
 
+        // 🏷️ #210 P4: which copy wrote the line (upgrade 0042; before it,
+        //    every copy writes as before - a log line is never acted on).
+        $copyTag = siteCopyRowTag('tblActivityLog');
+
         $stmt = dbQuery(
             "INSERT INTO `tblActivityLog` ("
+            . $copyTag['column']
             . "`activityType`, `activityDetail`, `entityType`, `entityID`, "
             . "`userID`, `sessionID`, `requestIP`, `userAgent`, `requestURL`, "
             . "`additionalData`"
-            . ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            . ") VALUES (" . $copyTag['mark'] . "?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             // 🔗 bind_param type string - one letter per bound parameter, in order.
             // VERIFIED bind mapping (2026-06-28, B-020 fix):
             //   pos  type  param           PHP type   column type
@@ -295,8 +304,10 @@ function logActivityChecked(
             //    (e.g. from session_id()); the previous 'sssiiissss' bound it as an
             //    integer, coercing it to 0 and corrupting the stored value. The
             //    correct type string is 'sssiisssss'.
-            'sssiisssss',
+            //   (#210 P4: the copy's tag, when there is one, goes first.)
+            $copyTag['types'] . 'sssiisssss',
             [
+                ...$copyTag['params'],                // siteCopy (upgrade 0042), or nothing
                 mb_substr($type, 0, 100),            // activityType (VARCHAR 100)
                 $detail,                              // activityDetail (TEXT)
                 $entityType,                          // entityType (VARCHAR 50, nullable)

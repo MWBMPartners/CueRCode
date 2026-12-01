@@ -39,7 +39,7 @@ set -euo pipefail
 
 # 📋 Every script that must exist. Add a new script's name here in the same
 #    commit that adds the script; a missing one fails the run.
-REQUIRED_SCRIPTS="account_erasure_upgrades account_recovery admin_access admin_plans admin_settings dynamic_qr dynamic_qr_abuse dynamic_qr_review_fixes email_queue human_check link_checks logo_uploads migrations resend_verification round_thirteen_fixes site_copy_values site_timezone"
+REQUIRED_SCRIPTS="account_erasure_upgrades account_recovery admin_access admin_plans admin_settings dynamic_qr dynamic_qr_abuse dynamic_qr_review_fixes email_queue human_check link_checks logo_uploads migrations resend_verification round_thirteen_fixes site_copy_rows site_copy_values site_timezone"
 
 export CUERCODE_IT_DB_HOST="${CUERCODE_IT_DB_HOST:-127.0.0.1}"
 export CUERCODE_IT_DB_PORT="${CUERCODE_IT_DB_PORT:-3306}"

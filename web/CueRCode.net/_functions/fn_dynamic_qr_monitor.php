@@ -288,7 +288,7 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         if ($cap > 0) {
             $stmt = dbQuery(
                 // 🔍 #183 Low 5: the codes compared longest ago (never: first).
-                'SELECT ' . CUERCODE_TAKEDOWN_ROW_COLUMNS . " FROM `tblQRRedirects` WHERE `syncState` = 'active' "
+                'SELECT ' . dynamicQrTakedownRowColumns() . " FROM `tblQRRedirects` WHERE `syncState` = 'active' "
                 . 'AND (`monitorComparedAt` IS NULL OR `monitorComparedAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR)) '
                 . 'ORDER BY `monitorComparedAt`, `redirectID` LIMIT ?',
                 'ii',

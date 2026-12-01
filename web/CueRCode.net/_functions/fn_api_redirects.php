@@ -128,6 +128,8 @@ if (!function_exists('go2mylinkCreateLinkSafely')) {
 if (!function_exists('urlReputationCheck')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_url_reputation.php';
 }
+// 🏷️ #210 P4: which copy of the site made each code (upgrade 0042).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -192,6 +194,87 @@ if (!defined('CUERCODE_DYNAMIC_ROW_COLUMNS')) {
         . '`isActive`, `disabledReason`, `suspendedAt`, `suspendedByUserID`, `scheduledStartAt`, `expiresAt`, '
         . '`isDualFunction`, `hitCount`, `createdAt`, `updatedAt`'
     );
+}
+
+/**
+ * 📋 The columns every read of a code uses: CUERCODE_DYNAMIC_ROW_COLUMNS
+ *    plus (#210 P4, upgrade 0042) which copy of the site made it and the
+ *    short-link address it was made with - stand-ins ('live', none) before
+ *    the upgrade, when every code was live's.
+ *
+ * @param string $alias Table alias ('' = none)
+ * @return string
+ */
+function dynamicQrRowColumns(string $alias = ''): string
+{
+    $prefix = '';
+    if ($alias !== '') {
+        $prefix = '`' . str_replace('`', '', $alias) . '`.';
+    }
+
+    $columns = [];
+    foreach (explode(',', CUERCODE_DYNAMIC_ROW_COLUMNS) as $column) {
+        $columns[] = $prefix . trim($column);
+    }
+
+    return implode(', ', $columns) . ', ' . siteCopyRowRedirectColumns($alias);
+}
+
+/**
+ * 🔗 #210 P4: the short-link address this copy prints in a NEW code: the
+ *    dynamic_redirect_base_url setting (https://QRmy.Link on live by
+ *    default; alpha's is https://alpha.QRmy.Link, decision 0030), without a
+ *    trailing "/". '' on a test copy that has not set its own (never live's).
+ *
+ * @return string
+ */
+function dynamicQrConfiguredShortLinkBase(): string
+{
+    $base = siteCopyLiveFallback(CUERCODE_GO2MYLINK_DEFAULT_SHORT_LINK_BASE);
+    if (function_exists('getConfig')) {
+        $configured = getConfig('dynamic_redirect_base_url', $base);
+        if (is_string($configured) && trim($configured) !== '') {
+            $base = trim($configured);
+        }
+    }
+
+    return rtrim($base, '/');
+}
+
+/**
+ * 🔗 #210 P4: the short-link address a code is printed with: the one stored
+ *    with it when it was made (upgrade 0042), so a code made on alpha always
+ *    points at alpha's address; for a code made before the upgrade, the
+ *    setting, as before.
+ *
+ * @param array<string, mixed> $row A code read with dynamicQrRowColumns()
+ * @return string Without a trailing "/"; '' when there is none
+ */
+function dynamicQrShortLinkBaseOf(array $row): string
+{
+    if (isset($row['shortLinkBase']) && is_string($row['shortLinkBase']) && trim($row['shortLinkBase']) !== '') {
+        return rtrim(trim($row['shortLinkBase']), '/');
+    }
+
+    return dynamicQrConfiguredShortLinkBase();
+}
+
+/**
+ * 🚧 #210 P4: the refusal when a code belongs to another copy of the site
+ *    (changing it or making its picture would use this copy's Go2My.Link
+ *    details and short-link address for it). Null = it is this copy's.
+ *
+ * @param array<string, mixed> $row A code read with dynamicQrRowColumns()
+ * @return array<string, mixed>|null An outcome for dynamicQrOutcome()'s facts
+ */
+function dynamicQrForeignCopyFacts(array $row): ?array
+{
+    $refusal = siteCopyRowForeignRefusal($row);
+    if ($refusal === '') {
+        return null;
+    }
+
+    return ['httpCode' => 409, 'errorCode' => 'MADE_ON_OTHER_SITE', 'message' => $refusal];
 }
 
 // ==============================================================================
@@ -523,7 +606,7 @@ function fetchRedirectRowByUuid(string $uuid): ?array
 
     try {
         $stmt = dbQuery(
-            'SELECT ' . CUERCODE_DYNAMIC_ROW_COLUMNS . ' FROM `tblQRRedirects` WHERE `redirectUUID` = ? LIMIT 1',
+            'SELECT ' . dynamicQrRowColumns() . ' FROM `tblQRRedirects` WHERE `redirectUUID` = ? LIMIT 1',
             's',
             [strtolower($uuid)]
         );
@@ -557,7 +640,7 @@ function fetchRedirectRowById(int $redirectId): ?array
 
     try {
         $stmt = dbQuery(
-            'SELECT ' . CUERCODE_DYNAMIC_ROW_COLUMNS . ' FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1',
+            'SELECT ' . dynamicQrRowColumns() . ' FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1',
             'i',
             [$redirectId]
         );
@@ -1576,18 +1659,11 @@ function dynamicQrPublicView(array $row, ?array $waiting = null, ?string $locked
         $shortCode = $row['shortCode'];
         // 🔌 #210 part 2: a test copy without its own short-link address
         //    shows no printed address (never live's QRmy.Link one).
-        if (!function_exists('siteCopyLiveFallback')) {
-            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
-        }
-        $base = siteCopyLiveFallback(CUERCODE_GO2MYLINK_DEFAULT_SHORT_LINK_BASE);
-        if (function_exists('getConfig')) {
-            $configured = getConfig('dynamic_redirect_base_url', $base);
-            if (is_string($configured) && trim($configured) !== '') {
-                $base = trim($configured);
-            }
-        }
+        // 🔗 #210 P4: the address stored with the code when it was made
+        //    (upgrade 0042), else the setting (dynamicQrShortLinkBaseOf()).
+        $base = dynamicQrShortLinkBaseOf($row);
         if ($base !== '') {
-            $shortUrl = rtrim($base, '/') . '/' . $shortCode;
+            $shortUrl = $base . '/' . $shortCode;
         }
     }
 
@@ -1689,6 +1765,12 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     // 🚦 2. Switched on, and Go2My.Link set up.
     if (!dynamicQrMasterSwitchOn()) {
         return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => 'Dynamic codes are not available yet.']);
+    }
+    // 🏷️ #210 P4: this copy can record that it made the code (upgrade 0042;
+    //    before it only live can - any other copy's code would look like live's).
+    $copyRefusal = siteCopyRowTag('tblQRRedirects')['refusal'];
+    if ($copyRefusal !== '') {
+        return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => $copyRefusal]);
     }
     $go2Options = dynamicQrGo2Options($options);
     $settings   = go2mylinkSettingsFromOptions($go2Options);
@@ -2165,6 +2247,28 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, ?string $def
             $styleText = null;
         }
     }
+    // 🏷️ #210 P4: the row says which copy made it and keeps the short-link
+    //    address it is printed with (upgrade 0042; before it, live inserts
+    //    exactly as before and createDynamicRedirectForOwner() has already
+    //    refused on any other copy).
+    $copyTag     = siteCopyRowTag('tblQRRedirects');
+    if ($copyTag['refusal'] !== '') {
+        return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => $copyTag['refusal']]);
+    }
+    $baseColumn  = '';
+    $baseMark    = '';
+    $baseTypes   = '';
+    $baseParams  = [];
+    if ($copyTag['column'] !== '') {
+        $storedBase = dynamicQrConfiguredShortLinkBase();
+        if ($storedBase === '') {
+            $storedBase = null;
+        }
+        $baseColumn = '`shortLinkBase`, ';
+        $baseMark   = '?, ';
+        $baseTypes  = 's';
+        $baseParams = [$storedBase];
+    }
     for ($attempt = 0; $attempt < 3; $attempt++) {
         $uuid      = dynamicQrNewUuid();
         $shortCode = go2mylinkGenerateShortCode();
@@ -2186,17 +2290,17 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, ?string $def
 
             if ($styleText !== null) {
                 $insert = dbQuery(
-                    "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) "
-                    . "VALUES (?, ?, '" . $state . "', ?, ?, 1, ?)",
-                    'ssiss',
-                    [$uuid, $shortCode, $ownerUserId, $destination, $styleText]
+                    "INSERT INTO `tblQRRedirects` (" . $copyTag['column'] . $baseColumn . "`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) "
+                    . "VALUES (" . $copyTag['mark'] . $baseMark . "?, ?, '" . $state . "', ?, ?, 1, ?)",
+                    $copyTag['types'] . $baseTypes . 'ssiss',
+                    array_merge($copyTag['params'], $baseParams, [$uuid, $shortCode, $ownerUserId, $destination, $styleText])
                 );
             } else {
                 $insert = dbQuery(
-                    "INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
-                    . "VALUES (?, ?, '" . $state . "', ?, ?, 1)",
-                    'ssis',
-                    [$uuid, $shortCode, $ownerUserId, $destination]
+                    "INSERT INTO `tblQRRedirects` (" . $copyTag['column'] . $baseColumn . "`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
+                    . "VALUES (" . $copyTag['mark'] . $baseMark . "?, ?, '" . $state . "', ?, ?, 1)",
+                    $copyTag['types'] . $baseTypes . 'ssis',
+                    array_merge($copyTag['params'], $baseParams, [$uuid, $shortCode, $ownerUserId, $destination])
                 );
             }
             $newId = (int) $insert->insert_id;
@@ -2313,6 +2417,12 @@ function dynamicQrChangeForOwner(int $callerUserId, string $uuid, array $body, #
     $row = fetchRedirectRowByUuid($uuid);
     if ($row === null || !redirectIsWritableBy(dynamicQrOwnerOf($row), null, $callerUserId)) {
         return dynamicQrOutcome(false, ['httpCode' => 404, 'errorCode' => 'NOT_FOUND', 'message' => 'QR code not found.']);
+    }
+
+    // 🏷️ #210 P4: only the copy of the site that made a code changes it.
+    $foreign = dynamicQrForeignCopyFacts($row);
+    if ($foreign !== null) {
+        return dynamicQrOutcome(false, $foreign);
     }
 
     // 👤 2. Active account, confirmed email.
@@ -2901,7 +3011,7 @@ function dynamicQrImageGate(int $qrId, ?int $callerUserId): array
     }
 
     try {
-        $stmt = dbQuery('SELECT ' . CUERCODE_DYNAMIC_ROW_COLUMNS . ' FROM `tblQRRedirects` WHERE `qrID` = ? LIMIT 1', 'i', [$qrId]);
+        $stmt = dbQuery('SELECT ' . dynamicQrRowColumns() . ' FROM `tblQRRedirects` WHERE `qrID` = ? LIMIT 1', 'i', [$qrId]);
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {
@@ -3004,7 +3114,7 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
     try {
         $stmt = dbQuery(
             // 🚨 #212 round 23 L2: suspended codes first (their settling is a takedown).
-            'SELECT ' . CUERCODE_DYNAMIC_ROW_COLUMNS . $triedSql . ', (`suspendedAt` IS NOT NULL AND ' . $due['sql'] . ') AS `takedownDue`'
+            'SELECT ' . dynamicQrRowColumns() . $triedSql . ', (`suspendedAt` IS NOT NULL AND ' . $due['sql'] . ') AS `takedownDue`'
             . " FROM `tblQRRedirects` WHERE `syncState` = 'pending' "
             // ⏳ #214 L4: and among them, those whose back-off allows a try now
             //    (so one waiting out its back-off never holds the others back).

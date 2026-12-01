@@ -2713,9 +2713,12 @@ function buildPayload_gs1_product(array $inputData): string
  *   2. the code's row is read fresh from the database and is printable
  *      (dynamicQrRowIsPrintable(): syncState "active", switched on, not
  *      suspended - "active" is the only state ever drawn);
- *   3. the short-link address (dynamic_redirect_base_url, https://QRmy.Link
- *      by default; alpha uses https://alpha.QRmy.Link, decision 0030) is an
- *      https address.
+ *   3. the code was made by this copy of the site (#210 P4,
+ *      siteCopyRowForeignRefusal());
+ *   4. the short-link address - the one stored with the code when it was
+ *      made (#210 P4, upgrade 0042), else dynamic_redirect_base_url,
+ *      https://QRmy.Link by default; alpha uses https://alpha.QRmy.Link,
+ *      decision 0030 - is an https address.
  *
  * @param array $inputData Must contain 'redirect_uuid' (set by the create flow, never typed).
  *
@@ -2763,20 +2766,23 @@ function buildPayload_dynamic_url(array $inputData): string
         throw new \InvalidArgumentException('This dynamic code is not active, so it cannot be drawn.');
     }
 
+    // 🏷️ #210 P4: only the copy of the site that made the code draws it
+    //    (the second lock; the member's picture route refuses first).
+    if (!function_exists('siteCopyRowForeignRefusal')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
+    }
+    $foreign = siteCopyRowForeignRefusal($row);
+    if ($foreign !== '') {
+        throw new \InvalidArgumentException($foreign);
+    }
+
     // 🌐 3. The short-link address (owner-editable, decision 0030).
     // 🔌 #210 part 2: a test copy never falls back to live's short-link
     //    address; without its own the picture is refused below ("not set up").
-    if (!function_exists('siteCopyLiveFallback')) {
-        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
-    }
-    $baseUrl = siteCopyLiveFallback('https://QRmy.Link');
-    if (function_exists('getConfig')) {
-        $configuredBaseUrl = getConfig('dynamic_redirect_base_url', $baseUrl);
-        if (is_string($configuredBaseUrl) && trim($configuredBaseUrl) !== '') {
-            $baseUrl = trim($configuredBaseUrl);
-        }
-    }
-    $baseUrl = rtrim($baseUrl, '/');
+    // 🔗 #210 P4: the address stored with the code when it was made
+    //    (upgrade 0042), else the setting (dynamicQrShortLinkBaseOf(),
+    //    fn_api_redirects.php, which fetchRedirectRowByUuid() above comes from).
+    $baseUrl = dynamicQrShortLinkBaseOf($row);
 
     $baseHost = parse_url($baseUrl, PHP_URL_HOST);
     if (stripos($baseUrl, 'https://') !== 0 || !is_string($baseHost) || $baseHost === '') {

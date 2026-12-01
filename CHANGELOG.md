@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Each row says which copy of the site wrote it (#210 P4, 2026-12-01)
+
+- **Upgrade `0042_site_copy_row_tags`:** the email queue, dynamic codes, abuse reports, activity log, error log and admin change log each get a `siteCopy` column (live, alpha, beta, rc, or unknown for a copy that cannot tell which it is; every row already there is live's). It only adds columns with a default and two indexes, so a test site may apply it (decision 0074).
+- **Every insert names the copy:** all eight places that write to those tables take the copy from one function, and a test reads the whole site's source and fails if a new insert does not.
+- **Dynamic codes stay with the copy that made them:** a code keeps the short-link address it was made with (alpha's codes `alpha.QRmy.Link`, decision 0030) and its picture is always printed from it, whatever the setting says later. A copy never changes, makes the picture of, settles (held codes) or asks scan totals for another copy's code: the API answers 409 `MADE_ON_OTHER_SITE`. The member's list says where each code was made (on live only for codes made on a test site, so live members see nothing new) and hides the change buttons for another site's codes.
+- **Before the upgrade:** the live site writes exactly as before (the server's query log was searched in the test: none of live's statements names the new columns). A test site queues no email, makes no dynamic code and files no abuse report until it is applied - each would look like live's - but still writes its log lines.
+- Tests: `tests/test_site_copy_rows.php` and `tests/integration/site_copy_rows_real_mysql.php` (both fail on the code before).
+
 ### Fixed - Round-twenty-six check findings (#214, 2026-12-01)
 
 - **L1 - codes still being settled no longer hold up takedowns:** a suspended dynamic code whose creation on Go2My.Link is not confirmed yet ("pending") only waits in the takedown step and keeps its place, so 25 or more of them filled every run and the takedowns that were due were never sent. They now go to the back of the queue; the settling step deals with them, then their takedowns are sent in turn.
