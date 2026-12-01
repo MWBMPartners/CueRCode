@@ -511,6 +511,14 @@ check "L2 ...and it was not uploaded" [ "$(on_server "find '${L}/CueRCode.net/pu
 #    is skipped by lftp's mirror on purpose, so such a file was never removed;
 #    the upload now names them .cuercode-partial.<name>.tmp.)
 on_server "printf 'half\n' > '${L}/CueRCode.net/_functions/.cuercode-partial.fn_core.php.tmp' && printf 'half\n' > '${L}/CueRCode.net/public_html/.cuercode-partial.terms.php.tmp' && chown deployer:deployer '${L}/CueRCode.net/_functions/.cuercode-partial.fn_core.php.tmp' '${L}/CueRCode.net/public_html/.cuercode-partial.terms.php.tmp'"
+# 🚫 #214 round 26 L2: until then, such a file is never served - not in the
+#    web root, and not under /api/v1/, whose own "RewriteEngine On" switches
+#    the root's dot-file rewrite rule off - in any folder (real Apache).
+on_server "printf '<?php echo \"source\";\n' > '${L}/CueRCode.net/public_html/api/v1/.cuercode-partial.index.php.tmp' && mkdir -p '${L}/CueRCode.net/public_html/assets/css' && printf 'half\n' > '${L}/CueRCode.net/public_html/assets/css/.cuercode-partial.site.css.tmp' && chown -R deployer:deployer '${L}/CueRCode.net/public_html'"
+for partial in public_html/.cuercode-partial.terms.php.tmp public_html/api/v1/.cuercode-partial.index.php.tmp public_html/assets/css/.cuercode-partial.site.css.tmp; do
+    status="$(web_status "live/CueRCode.net/${partial}")"
+    check "L2 a half-uploaded ${partial}: 403, never served (got ${status})" [ "${status}" == "403" ]
+done
 run_deploy refs/heads/main push ""
 check "Info the next upload: finished (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
 check "Info ...and no part-written file is left anywhere in the live copy" [ "$(on_server "find '${L}' -name '.cuercode-partial.*' | wc -l")" == "0" ]

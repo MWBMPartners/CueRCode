@@ -63,6 +63,9 @@
  *     CUERCODE_IT_DB_NAME=cuercode_it_reviewfixes CUERCODE_IT_DB_USER=root CUERCODE_IT_DB_PASS= \
  *       php tests/integration/dynamic_qr_review_fixes_real_mysql.php
  *
+ * I. Round twenty-six (#214 L1): suspended codes still being settled go to
+ *    the back of the takedown queue, so they cannot starve a due takedown.
+ *
  * Exit codes: 0 all passed | 1 a check failed or crashed | 2 refused.
  *
  * @package     CueRCode
@@ -1340,6 +1343,41 @@ fxPaceReset();
 fxFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
 dynamicQrTidyPendingRows(fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxNoJobs]]));
 fxCheck(fxCode($fxW)['syncState'] !== 'pending', 'H4 (L3): ...so the tidy step settles it in the same minute (state ' . fxCode($fxW)['syncState'] . ')');
+fxExec('UPDATE `tblQRRedirects` SET `suspensionAppliedAt` = UTC_TIMESTAMP() WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL');
+fxPaceReset();
+
+// ==============================================================================
+// I. Round twenty-six (#214 L1): codes still being settled never starve takedowns
+// ==============================================================================
+echo PHP_EOL . 'I. Round twenty-six: suspended codes still being settled go last' . PHP_EOL;
+fxPaceReset();
+
+// 🧱 Three suspended codes still "pending" (being settled), suspended
+//    EARLIER than one ordinary takedown that is due. With a batch of 2, the
+//    pending ones used to fill the run every minute (their step only waits
+//    and puts its last try back), so the due takedown was never sent.
+$fxIPending = [];
+for ($fxI = 0; $fxI < 3; $fxI++) {
+    fxFakeModes([]);
+    $fxIMade = createDynamicRedirectForOwner(fxUser('r26pending' . $fxI), 'https://example.com/r26-pending-' . $fxI, fxOptions());
+    $fxIPending[] = (int) $fxIMade['row']['redirectID'];
+    dynamicQrSuspend((int) $fxIMade['row']['redirectID'], ['type' => 'admin', 'admin' => $fxAdmin], 'Test: pending and suspended ' . $fxI, fxOptions(['notify' => false, 'applyNow' => false]));
+}
+$fxIPendingIn = implode(', ', $fxIPending);
+fxExec("UPDATE `tblQRRedirects` SET `syncState` = 'pending', `suspendedAt` = UTC_TIMESTAMP() - INTERVAL 2 HOUR, `updatedAt` = NOW() - INTERVAL 1 MINUTE WHERE `redirectID` IN (" . $fxIPendingIn . ')');
+fxFakeModes([]);
+$fxIDueMade = createDynamicRedirectForOwner(fxUser('r26due'), 'https://example.com/r26-due', fxOptions());
+$fxIDue     = (int) $fxIDueMade['row']['redirectID'];
+dynamicQrSuspend($fxIDue, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: due takedown behind pending codes', fxOptions(['notify' => false, 'applyNow' => false]));
+fxExec('UPDATE `tblQRRedirects` SET `suspendedAt` = UTC_TIMESTAMP() - INTERVAL 1 HOUR WHERE `redirectID` = ?', 'i', [$fxIDue]);
+for ($fxRun = 1; $fxRun <= 2; $fxRun++) {
+    fxPaceReset();
+    fxFakeModes([]);
+    $fxIStep = dynamicQrApplyPendingSuspensions(fxOptions(['batch' => 2, 'go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxNoJobs]]));
+}
+fxCheck(fxCode($fxIDue)['suspensionAppliedAt'] !== null, 'I (L1): with a batch of 2 and three older codes still being settled, the due takedown is sent and confirmed (last run looked ' . $fxIStep['looked'] . ', applied ' . $fxIStep['applied'] . ', waiting ' . $fxIStep['waiting'] . ')');
+$fxIStillPending = (int) fxRows("SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `syncState` = 'pending' AND `suspensionAppliedAt` IS NULL AND `redirectID` IN (" . $fxIPendingIn . ')')[0]['c'];
+fxCheck($fxIStillPending === 3, 'I (L1): ...and the codes still being settled keep waiting for the tidy step (' . $fxIStillPending . ' pending)');
 fxExec('UPDATE `tblQRRedirects` SET `suspensionAppliedAt` = UTC_TIMESTAMP() WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL');
 fxPaceReset();
 

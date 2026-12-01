@@ -291,6 +291,28 @@ AddDefaultCharset UTF-8
 </Files>
 
 # ==============================================================================
+# 🚫 Half-uploaded files are never served (#214 round 26 L2)
+# ==============================================================================
+# The upload writes each file under a temporary name first
+# (.cuercode-partial.<name>.tmp, tools/deploy/sftp-deploy.sh) and renames it
+# when it is complete. If an upload stops part-way, that file stays until the
+# next upload removes it. The dot-file rule above is a rewrite rule, and a
+# folder with its own "RewriteEngine On" (public_html/api/v1/) switches the
+# rewrite rules of this file off for itself, so such a file there was served
+# as plain text: PHP source. A file match is not a rewrite rule: it applies in
+# this folder and every folder below it, whatever their own .htaccess does.
+# ==============================================================================
+<FilesMatch "^\.cuercode-partial\.">
+    <IfModule mod_authz_core.c>
+        Require all denied
+    </IfModule>
+    <IfModule !mod_authz_core.c>
+        Order allow,deny
+        Deny from all
+    </IfModule>
+</FilesMatch>
+
+# ==============================================================================
 # 🔧 Custom Error Pages
 # @see https://httpd.apache.org/docs/2.4/custom-error.html
 # ==============================================================================

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-twenty-six check findings (#214, 2026-12-01)
+
+- **L1 - codes still being settled no longer hold up takedowns:** a suspended dynamic code whose creation on Go2My.Link is not confirmed yet ("pending") only waits in the takedown step and keeps its place, so 25 or more of them filled every run and the takedowns that were due were never sent. They now go to the back of the queue; the settling step deals with them, then their takedowns are sent in turn.
+- **L2 - a half-uploaded file is never served:** the upload writes each file as `.cuercode-partial.<name>.tmp` first. The web root's rule against dot-files is a rewrite rule, and `/api/v1/` has its own rewrite rules, which switch the root's off there, so such a file under `/api/v1/` was served as plain text (PHP source) until the next upload removed it. The web root's `.htaccess` now refuses those names by file match, which applies in every folder below it.
+- Tests: section I of `tests/integration/dynamic_qr_review_fixes_real_mysql.php` (119 checks on MySQL 8.0; fails on the code before) and three Apache checks in `tools/deploy/test-sftp-deploy.sh` (142 checks; the `/api/v1/` one answered 200 with the old `.htaccess`).
+
 ### Added - Test sites keep their own plans and prices (#210 package B, decision 0073, 2026-12-01)
 
 - **A test site's own plans and prices:** on a test site, a Global Admin can change an existing plan's details (name, description, button, display order, sale dates, most that may be sold, price promise), whether it is on sale, and the amount, dates and "recommended" of its existing prices. They apply on that test site only and are kept in `tblSiteCopyValues` (upgrade `0040`, no new upgrade) as just the values that differ from live, so everything else follows live. Live's plan and price rows are never written - nor locked - from a test site. **Use live values** on the plan's details page puts the plan and its prices back to live's (audited as `plan.use_live`); the change log names the copy (`alpha:pro`).

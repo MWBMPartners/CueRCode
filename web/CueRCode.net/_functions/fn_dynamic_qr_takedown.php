@@ -1378,13 +1378,18 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
     //    #214 round 24 M2: the gap is measured from when the takedown last
     //    STARTED WAITING (dynamicQrTakedownClockSql()), so one that must be
     //    sent again days after its suspension starts again at 1 minute.
-    $orderSql   = '`suspendedAt`, `redirectID`';
+    //    #214 round 26 L1: a code still being SETTLED ('pending': not known
+    //    yet whether Go2My.Link made it) goes LAST. Its step only waits and
+    //    puts its last try back, so it would stay at the front for ever, and
+    //    25 or more of them filled every run and starved the takedowns that
+    //    are due. The tidy step settles them; then they are sent in turn.
+    $orderSql   = "(`syncState` = 'pending'), `suspendedAt`, `redirectID`";
     $triedSql   = '';
     $backOffSql = '';
     $backOffArg = [];
     if (dynamicQrUpgrade0009Ready()) {
         $due        = dynamicQrTakedownDueSql();
-        $orderSql   = '`suspensionTriedAt` IS NOT NULL, `suspensionTriedAt`, `suspendedAt`, `redirectID`';
+        $orderSql   = "(`syncState` = 'pending'), `suspensionTriedAt` IS NOT NULL, `suspensionTriedAt`, `suspendedAt`, `redirectID`";
         $triedSql   = ', `suspensionTriedAt`';
         $backOffSql = 'AND ' . $due['sql'] . ' ';
         $backOffArg = $due['params'];
