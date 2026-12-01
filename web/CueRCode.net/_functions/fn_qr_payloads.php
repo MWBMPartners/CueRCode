@@ -92,6 +92,14 @@ function buildQRPayload(string $typeName, array $inputData): string
         throw new \InvalidArgumentException('QR code type name cannot be empty.');
     }
 
+    // 🌐 Low 5 (#219): a web address cannot hold spaces; one that does makes a
+    //    code that opens nothing.
+    if ($typeName !== 'text' && isset($inputData['url']) && is_string($inputData['url'])
+        && preg_match('/\s/u', trim($inputData['url'])) === 1
+    ) {
+        throw new \InvalidArgumentException('A web address cannot contain spaces. Check the address and try again.');
+    }
+
     // ==================================================================
     // 🗄️ Look up the type in tblQRCodeTypes for its payloadTemplate
     // @see https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
@@ -137,7 +145,11 @@ function buildQRPayload(string $typeName, array $inputData): string
     // 🔗 dynamic_url (WP4c, #166) is here too: its text never comes from a
     //    template filled with typed-in details, even if a template were ever
     //    stored for it, so buildPayload_dynamic_url()'s checks always run.
-    $complexTypes = ['vcard', 'calendar', 'zoom', 'wifi', 'dynamic_url'];
+    // 🧹 Low 5 (#219): email, phone, SMS, WhatsApp, PayPal and Bitcoin use
+    //    their builders too. Filling the stored template left "?subject=&body="
+    //    and "amount=" empty, kept the spaces in phone numbers and did not
+    //    encode the text of an email.
+    $complexTypes = ['vcard', 'calendar', 'zoom', 'wifi', 'dynamic_url', 'email', 'phone', 'sms', 'whatsapp', 'paypal', 'bitcoin'];
 
     if (in_array($typeName, $complexTypes, true)) {
         return buildPayloadByType($typeName, $inputData);

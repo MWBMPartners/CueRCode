@@ -103,7 +103,8 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
             if ($limitsSaved['ok']) {
                 adminReauthTouch($adminUser);
                 adminFlashAdd('success', $limitsSaved['message']);
-                adminRedirect('/admin/limits/?person=' . $limitsPerson . '#person');
+                // ✅ Low 15 (#219): no "#person" - it jumped past the "saved" message.
+                adminRedirect('/admin/limits/?person=' . $limitsPerson);
             }
             $limitsMessages[] = ['type' => 'danger', 'text' => $limitsSaved['message']];
         }

@@ -776,6 +776,14 @@ function siteCopyTesterGateRefuse(string $reason, bool $api, bool $offerSignIn =
         header('X-Robots-Tag: noindex, nofollow');
     }
 
+    // 📖 Low 14 (#219): /api/docs/ is a page a person opens, so it is refused
+    //    with the plain page and its sign-in link, not with raw JSON.
+    if ($api && isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI'])
+        && preg_match('#^/api/docs(/(index(\.php)?)?)?(\?|$)#', $_SERVER['REQUEST_URI']) === 1
+    ) {
+        $api = false;
+    }
+
     if ($api) {
         if (!headers_sent()) {
             header('Content-Type: application/json; charset=utf-8');

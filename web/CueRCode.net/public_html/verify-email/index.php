@@ -191,6 +191,16 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <p>
                                     Lost the email? <a href="/resend-verification/">Send me a new verification link</a>.
                                 </p>
+                            <?php } elseif ($verifyResult === null && function_exists('accountLinkIsDead') && accountLinkIsDead('verify', $rawToken)) { ?>
+                                <?php /* 🔎 Low 12 (#219): said before anything is typed */ ?>
+                                <div class="alert alert-danger" role="alert" id="verify-link-dead">
+                                    <i class="fa-solid fa-triangle-exclamation me-1" aria-hidden="true"></i>
+                                    This verification link is invalid, has expired or has already been used.
+                                </div>
+                                <p>
+                                    <a href="/resend-verification/">Send me a new verification link</a>, or
+                                    <a href="/login/">sign in</a> if your account is already active.
+                                </p>
                             <?php } else { ?>
                                 <?php if ($needsPassword) { ?>
                                 <p class="text-body-secondary mb-4">

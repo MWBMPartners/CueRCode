@@ -52,7 +52,8 @@ $ecApi  = (string) file_get_contents($ecFunctions . 'fn_api_auth.php');
 
 // 🔢 Early link check, verify, reset, current session and locked re-check
 //    (two statements: with and without upgrade 0003).
-assertEquals(6, preg_match_all('/`expiresAt` > NOW\(\)\) AS `isLive`/', $ecAuth), '#158/#130: every link and session lookup asks the database whether the row is still live');
+// 📌 #219 added two read-only checks (accountLinkIsDead(): reset and confirmation links).
+assertEquals(8, preg_match_all('/`expiresAt` > NOW\(\)\) AS `isLive`/', $ecAuth), '#158/#130: every link and session lookup asks the database whether the row is still live');
 // 🔒 Verification and sign-in.
 assertEquals(2, substr_count($ecAuth, '(`lockedUntil` IS NOT NULL AND `lockedUntil` > NOW()) AS `isLocked`'), '#158/#130: both lock-out checks are asked in SQL');
 assertContains('`lockedUntil` = DATE_ADD(NOW(), INTERVAL ? SECOND)', $ecAuth, '#158/#130: a new lock-out is written with the database clock');

@@ -43,6 +43,16 @@
  */
 
 // ==============================================================================
+// 🚫 Low 13 (#219): opened directly, this file used to answer with a blank
+//    page. It is data for the program only, so a visitor gets "not found".
+// ==============================================================================
+if (PHP_SAPI !== 'cli' && isset($_SERVER['SCRIPT_FILENAME']) && realpath((string) $_SERVER['SCRIPT_FILENAME']) === __FILE__) {
+    http_response_code(404);
+    header('Content-Type: text/plain; charset=utf-8');
+    exit('Not found.');
+}
+
+// ==============================================================================
 // 📦 Application identity
 // ==============================================================================
 $app["Application"]["ID"]   = "Ltd.MWBMPartners.CueRCode";

@@ -1504,6 +1504,51 @@ function emailVerificationTokenNeedsPassword(string $rawToken): bool
 }
 
 // ==============================================================================
+// 🔎 accountLinkIsDead() - is an emailed link already known to be no good?
+// ==============================================================================
+
+/**
+ * 🔎 Is this emailed link certainly unusable (unknown, used or out of date)?
+ *    READ-ONLY, so a mail scanner opening the page changes nothing. It lets
+ *    the page say so at once instead of after the visitor has typed a
+ *    password (Low 12, #219). It says nothing about the account or the
+ *    password. Any doubt (no database, a failed question) answers false, and
+ *    the form is shown; sending it checks everything again.
+ *
+ * @param string $kind     'reset' (password reset) or 'verify' (email confirmation)
+ * @param string $rawToken The raw token from the link
+ * @return bool true only when the database says the link cannot work
+ */
+function accountLinkIsDead(string $kind, #[\SensitiveParameter] string $rawToken): bool
+{
+    if ($rawToken === '' || !function_exists('dbQuery')) {
+        return false;
+    }
+
+    if ($kind === 'reset') {
+        $sql = 'SELECT (`expiresAt` > NOW()) AS `isLive`, `usedAt` FROM `tblPasswordResets` WHERE `tokenHash` = ? LIMIT 1';
+    } elseif ($kind === 'verify') {
+        $sql = 'SELECT (`expiresAt` > NOW()) AS `isLive`, `usedAt` FROM `tblEmailVerifications` WHERE `tokenHash` = ? LIMIT 1';
+    } else {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery($sql, 's', [hashToken($rawToken)]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    if ($row === null) {
+        return true;
+    }
+
+    return ($row['usedAt'] !== null || !isset($row['isLive']) || (int) $row['isLive'] !== 1);
+}
+
+// ==============================================================================
 // ✅ verifyEmailToken() - Consume a single-use email verification token
 // ==============================================================================
 

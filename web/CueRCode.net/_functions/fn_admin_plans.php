@@ -3546,6 +3546,11 @@ function adminPlansErrorSummaryHtml(array $errors, array $labels, string $idPref
             $html .= '<li>' . adminEscape($message) . '</li>';
             continue;
         }
+        // 🗣️ Low 4 (#219): a message that already starts with the box's name
+        //    used to say it twice ("US dollar: US dollar: ...").
+        if (str_starts_with((string) $message, $label . ': ')) {
+            $message = substr((string) $message, strlen($label . ': '));
+        }
         $html .= '<li><a href="#' . adminEscape($idPrefix . $name) . '">' . adminEscape($label) . '</a>: ' . adminEscape($message) . '</li>';
     }
     $html .= '</ul></div>';

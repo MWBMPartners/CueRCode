@@ -336,13 +336,18 @@ function dynamicQrChangeLimitCheck(array $row, array $plan, ?array $settings = n
     }
 
     if ($undosToday >= (int) $settings['undosPerDay']) {
+        // 🗣️ Low 4 (#219): "once a day", not "1 time(s) a day".
+        $timesWords = (int) $settings['undosPerDay'] . ' times';
+        if ((int) $settings['undosPerDay'] === 1) {
+            $timesWords = 'once';
+        }
         return [
             'ok'         => false,
             'undo'       => false,
             'httpCode'   => 429,
             'errorCode'  => 'UNDO_LIMIT_REACHED',
             'message'    => 'This code has already been changed back today (to an address it used in the last ' . $settings['undoWindowHours'] . ' hours, or switched off and on again), and that can be done '
-                . $settings['undosPerDay'] . ' time(s) a day. You can do it again after midnight (UTC). Nothing was changed.',
+                . $timesWords . ' a day. You can do it again after midnight (UTC). Nothing was changed.',
             'retryAfter' => 86400 - (time() % 86400),
         ];
     }
