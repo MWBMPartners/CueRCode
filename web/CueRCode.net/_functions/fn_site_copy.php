@@ -276,6 +276,86 @@ function siteCopyWorkOut(string $copyRoot, array $declared, string $devOverride 
     return ['copy' => $copy, 'reason' => $reason];
 }
 
+/** 🔒 Words the upload writes at the top of a TEST copy's public_html/.htaccess (tools/deploy/sftp-deploy.sh); never in live's. */
+if (!defined('CUERCODE_TEST_COPY_LOCK_WORDS')) {
+    define('CUERCODE_TEST_COPY_LOCK_WORDS', 'TEST COPY LOCK');
+}
+
+/**
+ * 🧪 Signs that a copy which cannot tell which copy it is may be a TEST copy
+ *    (#210 P8): a test copy that is unsure must stay closed to everyone,
+ *    because it shares the live database and its gate cannot tell whose
+ *    ticks apply (siteCopyTesterGate(), fn_site_copy_accounts.php). Reads
+ *    only files in $copyRoot. Any one sign is enough:
+ *
+ *   'folder'      - the copy folder is named alpha, beta or rc;
+ *   'marker'      - the .cuercode-copy file names a test copy (even one that
+ *                   disagrees with the folder);
+ *   'cron', 'credentials' - a declaration names a test copy;
+ *   'lock'        - the web folder's .htaccess starts with the test-copy
+ *                   lock the upload writes into every test copy (so a test
+ *                   folder that was renamed AND lost its marker still counts).
+ *
+ *    A live copy with a broken marker shows none of these and keeps its
+ *    pages (decisions 0085 and 0086), and so does a developer's checkout.
+ *
+ * @param string                $copyRoot The copy folder (on the server <service>/<copy>/)
+ * @param array<string, string> $declared From siteCopyDeclarations()
+ * @return array<int, string> The signs found (empty = none)
+ */
+function siteCopyTestHints(string $copyRoot, array $declared): array
+{
+    $hints = [];
+
+    if (siteCopyIsTest(strtolower(basename(rtrim($copyRoot, '/\\'))))) {
+        $hints[] = 'folder';
+    }
+
+    $marker = siteCopyReadMarker($copyRoot);
+    if ($marker['state'] === 'valid' && siteCopyIsTest($marker['name'])) {
+        $hints[] = 'marker';
+    }
+
+    foreach (['cron', 'credentials'] as $source) {
+        if (isset($declared[$source]) && siteCopyIsTest($declared[$source])) {
+            $hints[] = $source;
+        }
+    }
+
+    // 🔒 Only the start of the file is read: the upload puts the lock first.
+    $htaccess = rtrim($copyRoot, '/\\') . DIRECTORY_SEPARATOR . 'CueRCode.net' . DIRECTORY_SEPARATOR . 'public_html' . DIRECTORY_SEPARATOR . '.htaccess';
+    if (is_file($htaccess) && is_readable($htaccess)) {
+        $start = @file_get_contents($htaccess, false, null, 0, 4096);
+        if (is_string($start) && str_contains($start, CUERCODE_TEST_COPY_LOCK_WORDS)) {
+            $hints[] = 'lock';
+        }
+    }
+
+    return $hints;
+}
+
+/**
+ * 🧪 This run's siteCopyTestHints() when the copy cannot tell which copy it
+ *    is; always empty for a copy that knows. Worked out once per run.
+ *
+ * @return array<int, string>
+ */
+function siteCopyUnknownTestHints(): array
+{
+    static $hints = null;
+
+    if (is_array($hints)) {
+        return $hints;
+    }
+
+    $hints = [];
+    if (!siteCopyIsKnown(siteCopyCurrent())) {
+        $hints = siteCopyTestHints(dirname(__DIR__, 2), siteCopyDeclarations(PHP_SAPI === 'cli'));
+    }
+
+    return $hints;
+}
+
 /**
  * 🏷️ This copy's identity and how it was found, worked out once per run.
  *

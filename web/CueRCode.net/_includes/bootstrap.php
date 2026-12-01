@@ -374,8 +374,11 @@ if (session_status() === PHP_SESSION_NONE && php_sapi_name() !== 'cli') {
 // for that test site get past this point; anyone else sees the sign-in pages
 // only. Every page, the API, downloads, the report page and redirects load
 // this file, so all of them are covered. It does nothing on live, on an
-// unknown copy (decisions 0085, 0086) and on the command line. It fails
-// closed (siteCopyTesterGate(), fn_site_copy_accounts.php).
+// unknown copy (decisions 0085, 0086) and on the command line, except that
+// an unknown copy showing any sign of being a test copy is closed to
+// everyone. It fails closed (siteCopyTesterGate(), fn_site_copy_accounts.php).
+// The upload lets visitors reach a test copy's PHP pages only because of
+// this gate (tools/deploy/sftp-deploy.sh checks the program has it).
 // ==============================================================================
 if (php_sapi_name() !== 'cli' && function_exists('siteCopyTesterGate')) {
     siteCopyTesterGate();

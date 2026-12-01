@@ -28,8 +28,10 @@
  *    closed: anything that cannot be read or worked out means "no". The
  *    setup page does not load the start-up code; its own rule (decision
  *    0082: a completely empty database only) is in fn_install_checks.php.
- *    Live and a copy that cannot tell which copy it is are not gated here
- *    (decisions 0085 and 0086 decide what an unsure copy may do).
+ *    Live is not gated. A copy that cannot tell which copy it is is not
+ *    gated either (decisions 0085 and 0086 decide what it may do), UNLESS
+ *    it shows any sign of being a test copy (siteCopyTestHints(),
+ *    fn_site_copy.php): then it is closed to everyone (#210 P8).
  *
  * 🔒 Before upgrade 0043 a test site treats nobody as a tester or a test
  *    account, so only Global Admins get in and no member action works there.
@@ -596,7 +598,9 @@ function siteCopyApiKeyOwner(#[\SensitiveParameter] string $apiKey): ?int
 /**
  * 🚪 The test-site gate, run by _includes/bootstrap.php for every web
  *    request once the session is open (see the file header). Does nothing on
- *    live and on an unknown copy. On a test copy it lets the request carry on,
+ *    live, nor on an unknown copy with no sign of being a test copy; an
+ *    unknown copy WITH such a sign is closed to everyone (#210 P8). On a
+ *    test copy it lets the request carry on,
  *    or answers 403 (JSON under /api/, a plain page otherwise) and stops.
  *    Anything unexpected stops the request too (fails closed).
  *
@@ -604,14 +608,29 @@ function siteCopyApiKeyOwner(#[\SensitiveParameter] string $apiKey): ?int
  */
 function siteCopyTesterGate(): void
 {
-    $copy = siteCopyCurrent();
-    if (!siteCopyIsTest($copy) || PHP_SAPI === 'cli') {
+    if (PHP_SAPI === 'cli') {
         return;
     }
 
     $uri = '';
     if (isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI'])) {
         $uri = $_SERVER['REQUEST_URI'];
+    }
+
+    // 🧪 #210 P8: a copy that cannot tell which copy it is, but shows any
+    //    sign of being a test copy (siteCopyUnknownTestHints()), is closed
+    //    to EVERYONE, sign-in pages and Global Admins included: it shares the
+    //    live database and cannot tell whose ticks apply. The upload opens a
+    //    test site's web folder only because this holds (sftp-deploy.sh).
+    $copy = siteCopyCurrent();
+    if (!siteCopyIsKnown($copy)) {
+        if (siteCopyUnknownTestHints() !== []) {
+            siteCopyTesterGateRefuse(siteCopyUnknownTestRefusal(), str_starts_with($uri, '/api/'), false);
+        }
+        return;
+    }
+    if (!siteCopyIsTest($copy)) {
+        return;
     }
 
     try {
@@ -641,13 +660,27 @@ function siteCopyTesterGate(): void
 }
 
 /**
+ * 🧪 Why a test copy that cannot tell which test copy it is is closed, in
+ *    plain words (no detail of what is wrong is shown to visitors: that is
+ *    in the cron output and the owner's checklist, docs/INSTALL.md).
+ *
+ * @return string
+ */
+function siteCopyUnknownTestRefusal(): string
+{
+    return 'This test site is closed to everyone just now, because it cannot tell which test site it is. '
+        . 'It opens again once its set-up on the server is put right.';
+}
+
+/**
  * 🛑 Answer 403 for the gate and stop. Never says more than the reason.
  *
- * @param string $reason Plain words
- * @param bool   $api    True for a JSON answer
+ * @param string $reason      Plain words
+ * @param bool   $api         True for a JSON answer
+ * @param bool   $offerSignIn False when nobody can get in (no sign-in link)
  * @return never
  */
-function siteCopyTesterGateRefuse(string $reason, bool $api): never
+function siteCopyTesterGateRefuse(string $reason, bool $api, bool $offerSignIn = true): never
 {
     if (!headers_sent()) {
         http_response_code(403);
@@ -669,11 +702,17 @@ function siteCopyTesterGateRefuse(string $reason, bool $api): never
             require_once $fallback;
         }
     }
+    $signIn     = '';
+    $signInLink = '';
+    if ($offerSignIn) {
+        $signIn     = ' Testers can sign in at /login/.';
+        $signInLink = '<p><a href="/login/">Sign in</a></p>';
+    }
     if (function_exists('cuercodeFallbackPageHtml')) {
-        echo cuercodeFallbackPageHtml('Testers only', 'This test site is for testers only', $reason . ' Testers can sign in at /login/.');
+        echo cuercodeFallbackPageHtml('Testers only', 'This test site is for testers only', $reason . $signIn);
     } else {
         echo '<!DOCTYPE html><html lang="en-GB"><head><meta charset="UTF-8"><title>Testers only | CueRCode</title></head><body><h1>This test site is for testers only</h1><p>'
-            . htmlspecialchars($reason, ENT_QUOTES, 'UTF-8') . '</p><p><a href="/login/">Sign in</a></p></body></html>';
+            . htmlspecialchars($reason, ENT_QUOTES, 'UTF-8') . '</p>' . $signInLink . '</body></html>';
     }
     exit;
 }

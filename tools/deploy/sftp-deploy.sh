@@ -48,10 +48,13 @@
 #     character (round 24 L2: it would break the line-by-line listings).
 #   * Remove a site-ownership check file a search engine asked for, or
 #     anything whose name starts with keep-on-server (round 22 L8).
-#   * Leave a test copy open: alpha, beta and rc are locked to everyone (deny
-#     all) and marked "noindex", until testers are let in by a tick on their
-#     account (decision 0077, a later package). A .htaccess file below the
-#     web folder may hold no access line except a plain refusal (round 22 M2).
+#   * Leave a test copy open: alpha, beta and rc are marked "noindex" and
+#     admit testers only (decision 0077): Apache serves only their PHP pages,
+#     each of which runs the testers-only gate, plus design files; anything
+#     else is refused. While the installer is uploaded, or when the program's
+#     gate cannot be relied on, they are locked to everyone (#210 P8). A
+#     .htaccess file below the web folder may hold no access line except a
+#     plain refusal (round 22 M2).
 #   * Upload the installer anywhere but alpha before alpha is installed
 #     (decision 0082). Everywhere else, and on alpha after the install, the
 #     installer folder is removed by the upload.
@@ -156,16 +159,21 @@ INCLUDES=(
     '(^|/)_backups/\.htaccess$'
 )
 
-# 🔒 The block put at the top of a test copy's public_html/.htaccess: nobody
-#    gets in (decisions 0073 and 0077: only named testers, by a tick on their
-#    account, which is a later package; until then, nobody) and nothing is
-#    indexed. Sub-folder .htaccess files may not grant access (checked below).
-TEST_COPY_LOCK='# =============================================================================
+# 🔒 The block put at the top of a test copy's public_html/.htaccess. Both
+#    kinds hold the words TEST COPY LOCK, which the site itself also reads:
+#    a test copy that cannot tell which copy it is stays closed to everyone
+#    (siteCopyTestHints(), _functions/fn_site_copy.php). Sub-folder .htaccess
+#    files may not grant access (checked below).
+#
+#    CLOSED: nobody gets in. Used while the installer is uploaded (the
+#    database may still be empty, decision 0082) and for any program whose
+#    testers-only gate cannot be relied on (see GATE_READY below).
+TEST_COPY_LOCK_CLOSED='# =============================================================================
 # 🔒 TEST COPY LOCK (#210) - written by tools/deploy/sftp-deploy.sh, not in git
 # =============================================================================
 # This is a test copy of CueRCode. It shares the live database, so it is closed
-# to everyone until testers are let in by a tick on their account (decisions
-# 0073 and 0077). Every upload writes this block again.
+# to everyone (the installer is here, or the program cannot let testers in
+# safely yet). Every upload writes this block again.
 <IfModule mod_authz_core.c>
     Require all denied
 </IfModule>
@@ -176,6 +184,40 @@ TEST_COPY_LOCK='# ==============================================================
 <IfModule mod_headers.c>
     Header always set X-Robots-Tag "noindex, nofollow"
 </IfModule>
+# ============================ end of test copy lock ===========================
+'
+
+#    TESTERS: decision 0077. Apache serves only the PHP pages (every one of
+#    them runs the testers-only gate before anything else, siteCopyTesterGate()
+#    in _functions/fn_site_copy_accounts.php: Global Admins and the people
+#    ticked for this test site; anyone else reaches only the sign-in pages),
+#    folders (which only ever show their index.php: listings are off), and
+#    addresses with no file (sent on to a PHP page or the PHP "not found"
+#    page). Every other file is refused, except the design files under
+#    /assets/ (by type: styles, scripts, pictures, fonts) and four plain
+#    files the pages ask for, none of which holds anyone's data. The
+#    installer's own folder keeps its own "Require all denied".
+TEST_COPY_LOCK_TESTERS='# =============================================================================
+# 🔒 TEST COPY LOCK (#210) - written by tools/deploy/sftp-deploy.sh, not in git
+# =============================================================================
+# This is a test copy of CueRCode. It shares the live database, so only testers
+# may use it (decisions 0073 and 0077). Visitors reach only its PHP pages, and
+# every one of them lets in only Global Admins and the people ticked for this
+# test site (anyone else sees the sign-in pages only); a copy that cannot tell
+# which copy it is lets in nobody. Every other file is refused, apart from the
+# design files under /assets/ and four plain files. Every upload writes this
+# block again.
+<IfModule mod_authz_core.c>
+    Require expr "%{REQUEST_FILENAME} =~ /\.php$/ || -d %{REQUEST_FILENAME} || ! -e %{REQUEST_FILENAME} || %{REQUEST_URI} =~ m#^/assets/[A-Za-z0-9_/-][A-Za-z0-9._/-]*\.(css|js|png|jpe?g|gif|svg|webp|avif|ico|woff2?|ttf|otf)$# || %{REQUEST_URI} =~ m#^/(robots\.txt|sw\.js|manifest\.json|offline\.html)$#"
+</IfModule>
+<IfModule !mod_authz_core.c>
+    Order deny,allow
+    Deny from all
+</IfModule>
+<IfModule mod_headers.c>
+    Header always set X-Robots-Tag "noindex, nofollow"
+</IfModule>
+Options -Indexes
 # ============================ end of test copy lock ===========================
 '
 
@@ -375,6 +417,21 @@ done
 ROW_TAG_FILE="${STAGE}/CueRCode.net/_functions/fn_site_copy_rows.php"
 if [[ ! -f "${ROW_TAG_FILE}" ]] || ! grep -q 'function siteCopyRowTag(' "${ROW_TAG_FILE}"; then
     fail "This program is older than e0455dd (#210 P4): it cannot tell which copy of the site wrote each row, so on a database with upgrade 0042 it would treat the test sites' emails, codes and reports as live's. No copy may run code older than that (docs/INSTALL.md, section 1). Nothing was uploaded or removed."
+fi
+
+# 🚪 #210 P8: may a test copy's web folder let testers in? Only when the
+#    program's testers-only gate can be relied on: the start-up file runs the
+#    gate for every page, and the gate closes a copy that cannot tell which
+#    copy it is but shows any sign of being a test copy (a broken marker, a
+#    test folder name, the lock above). Otherwise the copy is locked to
+#    everyone, as before. (Every web page loading the start-up file is
+#    proved by tests/test_site_copy_accounts.php, which must pass before
+#    any upload.)
+GATE_READY="yes"
+if ! grep -q 'siteCopyTesterGate();' "${STAGE}/CueRCode.net/_includes/bootstrap.php" \
+    || ! grep -q 'function siteCopyUnknownTestHints(' "${STAGE}/CueRCode.net/_functions/fn_site_copy.php" \
+    || ! grep -q 'siteCopyUnknownTestHints() !== \[\]' "${STAGE}/CueRCode.net/_functions/fn_site_copy_accounts.php"; then
+    GATE_READY="no"
 fi
 
 # 🚪 A test copy stays shut only if no .htaccess below its web folder has an
@@ -673,10 +730,19 @@ if [[ "${INSTALLER}" != "yes" ]]; then
     rm -rf "${STAGE}/CueRCode.net/public_html/install"
 fi
 
+LOCK="none"
 if [[ "${COPY}" != "live" ]]; then
-    # 🔒 Lock the test copy and keep it out of search engines.
+    # 🔒 Lock the test copy and keep it out of search engines: testers only
+    #    when the gate can be relied on and no installer is uploaded,
+    #    otherwise closed to everyone.
+    LOCK="closed"
+    LOCK_TEXT="${TEST_COPY_LOCK_CLOSED}"
+    if [[ "${GATE_READY}" == "yes" && "${INSTALLER}" != "yes" ]]; then
+        LOCK="testers"
+        LOCK_TEXT="${TEST_COPY_LOCK_TESTERS}"
+    fi
     {
-        printf '%s\n' "${TEST_COPY_LOCK}"
+        printf '%s\n' "${LOCK_TEXT}"
         cat "web/CueRCode.net/public_html/.htaccess"
     } > "${STAGE}/CueRCode.net/public_html/.htaccess"
     printf '%s\n' "# CueRCode ${COPY} test copy - not for search engines" "User-agent: *" "Disallow: /" > "${STAGE}/CueRCode.net/public_html/robots.txt"
@@ -725,8 +791,14 @@ echo "Copy on the server: ${COPY}"
 if [[ -n "${DRY}" ]]; then
     echo "DRY RUN: nothing will be uploaded or removed. A real run also writes ${COPY}/${COPY_MARKER_NAME} containing '${COPY}'."
 fi
-if [[ "${COPY}" != "live" ]]; then
-    echo "Test copy: its web folder is locked to everyone and marked noindex."
+if [[ "${LOCK}" == "testers" ]]; then
+    echo "Test copy: open to testers only (Global Admins and people ticked for ${COPY}); other files refused; marked noindex."
+elif [[ "${LOCK}" == "closed" ]]; then
+    if [[ "${INSTALLER}" == "yes" ]]; then
+        echo "Test copy: locked to everyone while the installer is uploaded; marked noindex."
+    else
+        echo "Test copy: locked to everyone, because this program's testers-only gate cannot be relied on; marked noindex."
+    fi
 fi
 if [[ "${INSTALLER}" == "yes" ]]; then
     echo "Installer: included (alpha is not installed yet; decision 0082)."
@@ -744,6 +816,7 @@ if [[ -n "${GITHUB_OUTPUT:-}" ]]; then
             echo "dry=no"
         fi
         echo "installer=${INSTALLER}"
+        echo "lock=${LOCK}"
     } >> "${GITHUB_OUTPUT}"
 fi
 

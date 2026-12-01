@@ -4,15 +4,18 @@
 # =============================================================================
 # Path: tools/deploy/test-sftp-deploy.sh
 #
-# Needs Docker. Starts three containers and one network and one volume, all
+# Needs Docker. Starts four containers and one network and one volume, all
 # named with a fresh tag (cuer210-<time>-<random>), and removes ONLY those when
 # it ends, however it ends:
 #   - an SFTP server (debian:bookworm + openssh-server) holding a pretend
 #     service folder /home/deployer/svc;
 #   - a client (ubuntu:24.04 + lftp) that runs the real script, with this
 #     repository mounted read-only;
-#   - a web server (httpd:2.4) reading the same files, to show the test
-#     copies are locked to visitors.
+#   - a web server (php:8.4-apache: real Apache with PHP) reading the same
+#     files, with one address per copy (live.test, alpha.test, beta.test,
+#     rc.test), to show who gets into the test copies (#210 P8);
+#   - a database (mysql:8.4, held in memory, binary logs off) that every
+#     copy shares, as on the server (decision 0072).
 # Nothing real is contacted and no real secret is used: the SSH key, the host
 # keys and the password are made here and thrown away.
 #
@@ -34,6 +37,13 @@
 # and a byte-order mark cannot hide an access line, and real Apache reads
 # those lines the same way (L1, Info); a file name with a line break is
 # refused (L2); part-written files left in the code folders are removed (Info).
+# #210 P8: a test copy is locked to everyone while the installer is there or
+# when the program's testers-only gate cannot be relied on, and otherwise
+# admits testers only: real Apache with PHP lets in a Global Admin and the
+# tester ticked for that copy, refuses everyone else (only the sign-in pages
+# answer), refuses other files, listings, the installer and stray server
+# files, and closes a copy whose marker is broken, or which was renamed
+# without one, to everyone; live is unchanged, even with a broken marker.
 #
 # Run from anywhere:  bash tools/deploy/test-sftp-deploy.sh
 # Exit code 0 = every check passed.
@@ -51,6 +61,7 @@ VOL="${TAG}-home"
 SFTPC="${TAG}-sftp"
 CLIENT="${TAG}-client"
 WEBC="${TAG}-web"
+DBC="${TAG}-db"
 SVC="/home/deployer/svc"
 
 PASSED=0
@@ -59,7 +70,7 @@ FAILED=0
 # 🧹 Remove only what this run made.
 cleanup()
 {
-    docker rm -f "${SFTPC}" "${CLIENT}" "${WEBC}" > /dev/null 2>&1 || true
+    docker rm -f "${SFTPC}" "${CLIENT}" "${WEBC}" "${DBC}" > /dev/null 2>&1 || true
     docker network rm "${NET}" > /dev/null 2>&1 || true
     docker volume rm "${VOL}" > /dev/null 2>&1 || true
 }
@@ -185,12 +196,25 @@ docker exec "${CLIENT}" bash -c 'for i in $(seq 1 20); do ssh-keyscan -t ed25519
 # 🎭 An impostor's identity for the same name (a key the server does not have).
 docker exec "${CLIENT}" bash -c 'printf "sftp %s\n" "$(cut -d" " -f1,2 /root/otherkey.pub)" > /root/wrong_known_hosts'
 
-# 🌐 The web server: reads the uploaded files, obeys their .htaccess files.
-docker run -d --name "${WEBC}" --network "${NET}" --network-alias web -v "${VOL}:/srv/home:ro" httpd:2.4 > /dev/null
+# 🗄️ The database every copy shares (in memory, no binary logs).
+docker run -d --name "${DBC}" --network "${NET}" --network-alias db --tmpfs /var/lib/mysql:rw,size=1g -e MYSQL_ALLOW_EMPTY_PASSWORD=yes mysql:8.4 --skip-log-bin > /dev/null
+
+# 🌐 The web server: real Apache with PHP, reading the uploaded files and
+#    obeying their .htaccess files. /site/... shows the service folder as
+#    plain files; each <copy>.test address is that copy's own web folder,
+#    as each real address is on the server (docs/INSTALL.md, section 1).
+docker run -d --name "${WEBC}" --network "${NET}" --network-alias web -v "${VOL}:/srv/home:ro" -v "${ROOT}:/repo:ro" php:8.4-apache > /dev/null
 docker exec "${WEBC}" bash -c '
-    conf=/usr/local/apache2/conf/httpd.conf
-    sed -i -e "s/^#\(LoadModule rewrite_module\)/\1/" -e "s/^#\(LoadModule headers_module\)/\1/" "${conf}"
-    printf "%s\n" "<Directory /srv/home>" "    AllowOverride All" "    Require all granted" "</Directory>" "Alias /site /srv/home/svc" >> "${conf}"
+    set -e
+    docker-php-ext-install mysqli > /dev/null 2>&1
+    a2enmod rewrite headers > /dev/null
+    {
+        printf "%s\n" "<Directory /srv/home>" "    AllowOverride All" "    Require all granted" "</Directory>" "Alias /site /srv/home/svc"
+        for copy in live alpha beta rc; do
+            printf "%s\n" "<VirtualHost *:80>" "    ServerName ${copy}.test" "    DocumentRoot /srv/home/svc/${copy}/CueRCode.net/public_html" "</VirtualHost>"
+        done
+        printf "%s\n" "<VirtualHost *:80>" "    ServerName renamed.test" "    DocumentRoot /srv/home/svc/alpha-renamed/CueRCode.net/public_html" "</VirtualHost>"
+    } > /etc/apache2/sites-enabled/zz-cuercode.conf
     apachectl -k graceful
 '
 
@@ -318,7 +342,8 @@ A="${SVC}/alpha"
 check "push to alpha: finished (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
 check "alpha/.cuercode-copy says alpha" content_is "${A}/.cuercode-copy" "alpha"
 check "alpha's .htaccess starts with the test copy lock" on_server "head -n 3 '${A}/CueRCode.net/public_html/.htaccess' | grep -q 'TEST COPY LOCK'"
-check "alpha's lock denies everyone" on_server "grep -q 'Require all denied' '${A}/CueRCode.net/public_html/.htaccess'"
+check "alpha's lock denies everyone while the installer is there (#210 P8)" on_server "grep -qx '    Require all denied' '${A}/CueRCode.net/public_html/.htaccess' && ! grep -q 'Require expr' '${A}/CueRCode.net/public_html/.htaccess'"
+check "...and the upload says so" out_has "locked to everyone while the installer is uploaded"
 check "alpha's robots.txt disallows everything" on_server "grep -qx 'Disallow: /' '${A}/CueRCode.net/public_html/robots.txt'"
 check "alpha gets the installer before it is installed" exists "${A}/CueRCode.net/public_html/install/index.php"
 check "...still behind its own deny-all .htaccess" exists "${A}/CueRCode.net/public_html/install/.htaccess"
@@ -330,20 +355,32 @@ on_server "rm -f '${A}/CueRCode.net/public_html/install/.installed.lock' && prin
 run_deploy refs/heads/alpha push ""
 check "alpha again after the install: finished" [ "${LAST_EXIT}" -eq 0 ]
 check "...the installer is removed" missing "${A}/CueRCode.net/public_html/install"
+check "...and alpha now admits testers only (#210 P8)" on_server "head -n 3 '${A}/CueRCode.net/public_html/.htaccess' | grep -q 'TEST COPY LOCK' && grep -q 'Require expr' '${A}/CueRCode.net/public_html/.htaccess' && ! grep -qx '    Require all denied' '${A}/CueRCode.net/public_html/.htaccess'"
+check "...and the upload says so" out_has "open to testers only"
 check "...and alpha's installer lock survives" exists "${A}/CueRCode.net/_auth_keys/.installed.lock"
 
 echo ""
 echo "== E. Beta and release-candidate =="
 run_deploy refs/heads/beta push ""
 check "push to beta: finished" [ "${LAST_EXIT}" -eq 0 ]
-check "beta is locked" on_server "grep -q 'Require all denied' '${SVC}/beta/CueRCode.net/public_html/.htaccess'"
+check "beta admits testers only" on_server "grep -q 'TEST COPY LOCK' '${SVC}/beta/CueRCode.net/public_html/.htaccess' && grep -q 'Require expr' '${SVC}/beta/CueRCode.net/public_html/.htaccess'"
+# 🚪 #210 P8: a program whose testers-only gate is missing keeps the old lock.
+make_repo repo-nogate "sed -i 's/siteCopyTesterGate();/\/\/ gate removed by the harness/' web/CueRCode.net/_includes/bootstrap.php"
+run_deploy refs/heads/beta push "" "REPO=/tmp/repo-nogate"
+check "P8 a program without the gate: beta locked to everyone (exit ${LAST_EXIT})" on_server "grep -qx '    Require all denied' '${SVC}/beta/CueRCode.net/public_html/.htaccess' && ! grep -q 'Require expr' '${SVC}/beta/CueRCode.net/public_html/.htaccess'"
+check "...and the upload says why" out_has "testers-only gate cannot be relied on"
+make_repo repo-nounsure "sed -i 's/siteCopyUnknownTestHints() !== \[\]/false/' web/CueRCode.net/_functions/fn_site_copy_accounts.php"
+run_deploy refs/heads/beta push "" "REPO=/tmp/repo-nounsure"
+check "P8 a gate that would not close an unsure test copy: beta locked to everyone" on_server "grep -qx '    Require all denied' '${SVC}/beta/CueRCode.net/public_html/.htaccess' && ! grep -q 'Require expr' '${SVC}/beta/CueRCode.net/public_html/.htaccess'"
+run_deploy refs/heads/beta push ""
+check "P8 with the gate back, beta admits testers only again" on_server "grep -q 'Require expr' '${SVC}/beta/CueRCode.net/public_html/.htaccess'"
 check "beta never gets the installer" missing "${SVC}/beta/CueRCode.net/public_html/install"
 run_deploy refs/heads/release-candidate workflow_dispatch ""
 check "release-candidate manual run, default: dry, nothing uploaded" missing "${SVC}/rc"
 run_deploy refs/heads/release-candidate workflow_dispatch "false"
 check "release-candidate manual run, box unticked: finished" [ "${LAST_EXIT}" -eq 0 ]
 check "rc/.cuercode-copy says rc" content_is "${SVC}/rc/.cuercode-copy" "rc"
-check "rc is locked" on_server "grep -q 'Require all denied' '${SVC}/rc/CueRCode.net/public_html/.htaccess'"
+check "rc admits testers only" on_server "grep -q 'TEST COPY LOCK' '${SVC}/rc/CueRCode.net/public_html/.htaccess' && grep -q 'Require expr' '${SVC}/rc/CueRCode.net/public_html/.htaccess'"
 
 echo ""
 echo "== F. An empty source folder is never mirrored =="
@@ -403,19 +440,134 @@ run_deploy refs/heads/alpha push "" "REPO=/tmp/repo-shut"
 check "a sub-folder that only refuses (plus a comment): allowed (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
 
 echo ""
-echo "== G. Visitors: test copies locked, live open (real Apache) =="
+echo "== G. Visitors: who gets into the test copies (real Apache with PHP, #210 P8) =="
 web_status()
 {
     docker exec "${CLIENT}" curl -s -o /dev/null -w '%{http_code}' "http://web/site/$1"
 }
-check "live robots.txt: 200 (got $(web_status live/CueRCode.net/public_html/robots.txt))" [ "$(web_status live/CueRCode.net/public_html/robots.txt)" == "200" ]
-for copy in alpha beta rc; do
-    status="$(web_status "${copy}/CueRCode.net/public_html/robots.txt")"
-    check "${copy} robots.txt: 403 (got ${status})" [ "${status}" == "403" ]
-    status="$(web_status "${copy}/CueRCode.net/public_html/assets/css/")"
-    check "${copy} a sub-folder: 403 (got ${status})" [ "${status}" == "403" ]
+# 🌐 site_get <copy> <path> [API key]: one request to a copy's own address.
+#    Sets SITE_CODE (status) and SITE_BODY (headers and page).
+SITE_CODE=""
+SITE_BODY=""
+site_get()
+{
+    local -a key=()
+    if [[ -n "${3:-}" ]]; then
+        key=(-H "X-API-Key: $3")
+    fi
+    SITE_BODY="$(docker exec "${CLIENT}" curl -s -D - -H "Host: $1.test" ${key[@]+"${key[@]}"} "http://web$2" || true)"
+    SITE_CODE="$(head -n 1 <<< "${SITE_BODY}" | awk '{print $2}')"
+}
+site_has()
+{
+    grep -qF -- "$1" <<< "${SITE_BODY}"
+}
+site_lacks()
+{
+    ! grep -qF -- "$1" <<< "${SITE_BODY}"
+}
+
+# 🗄️ The shared database, its tables and three accounts with keys; then
+#    each copy's own credentials file (the upload never writes those).
+GATE_KEY="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
+KEYS="$(docker exec "${WEBC}" php /repo/tools/deploy/test-site-gate-setup.php /srv/home/svc/live/CueRCode.net db cuercode_gate_harness "${GATE_KEY}" || true)"
+ADMIN_KEY="$(awk '$1 == "admin" { print $2 }' <<< "${KEYS}")"
+TESTER_KEY="$(awk '$1 == "tester" { print $2 }' <<< "${KEYS}")"
+MEMBER_KEY="$(awk '$1 == "member" { print $2 }' <<< "${KEYS}")"
+check "the shared database is ready, with an admin, an alpha tester and a member" eval '[ -n "${ADMIN_KEY}" ] && [ -n "${TESTER_KEY}" ] && [ -n "${MEMBER_KEY}" ]'
+for copy in live alpha beta rc; do
+    on_server "printf '%s\n' '<?php' \"if (!defined('DB_HOST')) { define('DB_HOST', 'db'); }\" \"if (!defined('DB_NAME')) { define('DB_NAME', 'cuercode_gate_harness'); }\" \"if (!defined('DB_USER')) { define('DB_USER', 'root'); }\" \"if (!defined('DB_PASS')) { define('DB_PASS', ''); }\" \"if (!defined('ENCRYPTION_KEY')) { define('ENCRYPTION_KEY', '${GATE_KEY}'); }\" > '${SVC}/${copy}/CueRCode.net/_auth_keys/auth_creds.php' && chmod 644 '${SVC}/${copy}/CueRCode.net/_auth_keys/auth_creds.php'"
 done
-check "alpha sends noindex with its refusal" docker exec "${CLIENT}" bash -c "curl -s -D - -o /dev/null http://web/site/alpha/CueRCode.net/public_html/robots.txt | grep -qi 'X-Robots-Tag: noindex'"
+
+# 🟢 Live: open to everyone, exactly as before.
+site_get live /robots.txt
+check "live robots.txt: 200 and the real one (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_has "Sitemap:"'
+site_get live /register/
+check "live /register/ for a visitor: 200, not gated (got ${SITE_CODE})" [ "${SITE_CODE}" == "200" ]
+check "...and no test-site words" site_lacks "testers only"
+
+# 🧪 Alpha: testers only.
+site_get alpha /
+check "alpha / for a visitor: 403 (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_has "This test site is for testers only"'
+check "...marked noindex" site_has "X-Robots-Tag: noindex"
+site_get alpha /login/
+check "alpha /login/ for a visitor: 200, the sign-in page (got ${SITE_CODE})" [ "${SITE_CODE}" == "200" ]
+site_get alpha /register/
+check "alpha /register/ for a visitor: 403, registration closed (got ${SITE_CODE})" [ "${SITE_CODE}" == "403" ]
+site_get alpha /api/v1/qrcodes
+check "alpha API for a visitor: 403 JSON (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_has test_site_testers_only'
+site_get alpha / "${MEMBER_KEY}"
+check "alpha / for a member not ticked: 403 (got ${SITE_CODE})" [ "${SITE_CODE}" == "403" ]
+site_get alpha / "${TESTER_KEY}"
+check "alpha / for the alpha tester: 200 (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "testers only"'
+site_get alpha / "${ADMIN_KEY}"
+check "alpha / for a Global Admin: 200 (got ${SITE_CODE})" [ "${SITE_CODE}" == "200" ]
+site_get beta / "${TESTER_KEY}"
+check "beta / for the ALPHA tester: 403, ticks are per test site (got ${SITE_CODE})" [ "${SITE_CODE}" == "403" ]
+site_get rc / "${ADMIN_KEY}"
+check "rc / for a Global Admin: 200 (got ${SITE_CODE})" [ "${SITE_CODE}" == "200" ]
+
+# 📄 Non-PHP files, listings, the installer, stray server files, error pages.
+on_server "printf 'PHP error naming member@example.invalid\n' > '${A}/CueRCode.net/public_html/error_log' && printf 'memory_limit=256M\n' > '${A}/CueRCode.net/public_html/.user.ini' && mkdir -p '${A}/CueRCode.net/public_html/install' && printf 'Require all denied\n' > '${A}/CueRCode.net/public_html/install/.htaccess' && printf '<?php echo \"installer\";\n' > '${A}/CueRCode.net/public_html/install/index.php' && chmod -R a+rX '${A}/CueRCode.net/public_html'"
+ASSET="$(on_server "cd '${A}/CueRCode.net/public_html' && ls assets/css/*.css | head -n 1")"
+site_get alpha "/${ASSET}"
+check "alpha a design file (${ASSET}): 200 (got ${SITE_CODE})" [ "${SITE_CODE}" == "200" ]
+site_get alpha /robots.txt
+check "alpha robots.txt: 200, disallowing everything (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_has "Disallow: /"'
+for path in /api/v1/openapi.json /error_log /.user.ini /assets/vendor/swagger-ui/LICENSE /CHANGELOG.md /sitemap.xml /assets/css/ /assets/ /install/ /install/index.php /error/ /nope-404; do
+    site_get alpha "${path}"
+    check "alpha ${path} for a visitor: refused (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_lacks "member@example.invalid" && site_lacks "installer" && site_lacks "Index of" && site_lacks "openapi"'
+done
+for path in /api/v1/openapi.json /error_log /assets/css/ /install/; do
+    site_get alpha "${path}" "${TESTER_KEY}"
+    check "alpha ${path} even for the tester: refused (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_lacks "member@example.invalid" && site_lacks "Index of"'
+done
+site_get alpha /nope-404 "${TESTER_KEY}"
+check "alpha a missing page for the tester: 404 (got ${SITE_CODE})" [ "${SITE_CODE}" == "404" ]
+site_get alpha /error/404.php
+check "alpha the error page itself for a visitor: no member data, nothing from the server (got ${SITE_CODE})" eval 'site_lacks "member@example.invalid" && site_lacks "/srv/home" && site_lacks "Fatal"'
+on_server "rm -rf '${A}/CueRCode.net/public_html/error_log' '${A}/CueRCode.net/public_html/.user.ini' '${A}/CueRCode.net/public_html/install'"
+
+# 🧱 A broken marker: the copy cannot tell which copy it is, so it is closed
+#    to everyone (sign-in pages and Global Admins included).
+for marker in beta garbage-copy-name live; do
+    on_server "printf '%s\n' '${marker}' > '${A}/.cuercode-copy'"
+    site_get alpha / "${ADMIN_KEY}"
+    check "alpha with its marker saying '${marker}': 403 even for a Global Admin (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_has "cannot tell which test site it is"'
+    site_get alpha /login/
+    check "...and its sign-in page is closed too (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_lacks "Sign in</a>"'
+    site_get alpha /api/v1/qrcodes "${TESTER_KEY}"
+    check "...and its API, for the tester (got ${SITE_CODE})" [ "${SITE_CODE}" == "403" ]
+done
+on_server "printf 'alpha\n' > '${A}/.cuercode-copy'"
+# 📁 A test folder renamed AND without its marker: only the lock says it is
+#    a test copy, and that is enough.
+on_server "cp -a '${A}' '${SVC}/alpha-renamed' && rm -f '${SVC}/alpha-renamed/.cuercode-copy'"
+site_get renamed / "${ADMIN_KEY}"
+check "a renamed alpha folder with no marker: 403 even for a Global Admin (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_has "cannot tell which test site it is"'
+on_server "rm -rf '${SVC}/alpha-renamed'"
+site_get alpha / "${TESTER_KEY}"
+check "alpha with its marker put right: the tester is let in again (got ${SITE_CODE})" [ "${SITE_CODE}" == "200" ]
+# 🟢 Live with a broken marker shows its pages, as before (decisions 0085, 0086).
+on_server "printf 'garbage-copy-name\n' > '${L}/.cuercode-copy'"
+site_get live /
+check "live with a broken marker: its pages still show (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "testers only"'
+on_server "printf 'live\n' > '${L}/.cuercode-copy'"
+
+# 🔒 The closed lock (installer there, or no reliable gate) refuses everything.
+check "alpha marks even its plain files noindex" docker exec "${CLIENT}" bash -c "curl -s -D - -o /dev/null -H 'Host: alpha.test' http://web/robots.txt | grep -qi 'X-Robots-Tag: noindex'"
+on_server "cp '${SVC}/beta/CueRCode.net/public_html/.htaccess' /tmp/beta-htaccess && sed -i 's/^    Require expr .*/    Require all denied/' '${SVC}/beta/CueRCode.net/public_html/.htaccess'"
+for path in / /login/ /robots.txt "/${ASSET}"; do
+    site_get beta "${path}" "${ADMIN_KEY}"
+    check "beta under the closed lock: ${path} refused even for a Global Admin (got ${SITE_CODE})" [ "${SITE_CODE}" == "403" ]
+done
+on_server "cp /tmp/beta-htaccess '${SVC}/beta/CueRCode.net/public_html/.htaccess' && rm -f /tmp/beta-htaccess"
+# 🩺 Anything above failed: show the web server's last error lines (the PHP
+#    image sends Apache's error log to the container's own output).
+if [[ "${FAILED}" -ne 0 ]]; then
+    echo "  (web server, last error lines:)"
+    docker logs --tail 15 "${WEBC}" 2>&1 | sed 's/^/    /'
+fi
 
 echo ""
 echo "== H. Password sign-in =="

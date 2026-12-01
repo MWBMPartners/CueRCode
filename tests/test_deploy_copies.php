@@ -257,7 +257,7 @@ foreach ($dcRefusals as $dcLabel => [$dcEnv, $dcMessage]) {
 //    tools/deploy/test-sftp-deploy.sh, which needs Docker; it is not part of
 //    this suite. This only checks it exists and covers each promise.
 $dcHarness = (string) file_get_contents(CUERCODE_TEST_REPO_ROOT . 'tools' . DIRECTORY_SEPARATOR . 'deploy' . DIRECTORY_SEPARATOR . 'test-sftp-deploy.sh');
-foreach (['== A. Wrong settings', '== B. A manual run is a dry run', '== C. The live copy: server-owned files survive, stale code goes', '== D. Alpha: locked', '== F. An empty source folder', '== G. Visitors: test copies locked'] as $dcSection) {
+foreach (['== A. Wrong settings', '== B. A manual run is a dry run', '== C. The live copy: server-owned files survive, stale code goes', '== D. Alpha: locked', '== F. An empty source folder', '== G. Visitors: who gets into the test copies'] as $dcSection) {
     assertContains($dcSection, $dcHarness, 'P2 Docker proof covers: ' . $dcSection);
 }
 
