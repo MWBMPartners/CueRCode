@@ -607,6 +607,10 @@ function itLaterUpgrades(): array
             'tblAdminAuditLog' => ['siteCopy'],
             'tblAbuseReports'  => ['siteCopy'],
         ]],
+        // 🧪 #210 P8: test accounts and the test sites a person may open.
+        '0043_test_accounts_and_testers'      => ['steps' => 2, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
+            'tblUsers' => ['isTestAccount', 'testerSites'],
+        ]],
     ];
 }
 
