@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Each copy of the site runs its own timed jobs (#210 P5, 2026-12-01)
+
+- **Test sites run their own cron jobs, on their own rows only:** once upgrade `0042` is applied, alpha, beta and release-candidate each send their own queued emails and look after their own dynamic codes (takedowns, settling, deleted accounts' codes, waiting link checks, the daily danger re-check and the comparison with Go2My.Link), with their own Go2My.Link details and their own locks, so the copies never block each other. A copy never sends another copy's email or touches another copy's code.
+- **Live only:** deleting old records (the keeping periods are shared), the daily monitoring email and the alerts to the Global Admins; they cover every copy.
+- **A test site whose jobs stop cannot leave a code working unnoticed:** it lets no dynamic code be made, given a new destination or switched on unless its every-minute job ran in the last 10 minutes and its daily job in the last 26 hours (switching off always works); the live site re-checks for danger any test-site code whose own re-check is 48 hours overdue and suspends a harmful one; and the live site emails the Global Admins (at most every 6 hours for each test site) about overdue takedowns or switch-offs, long-waiting live checks, or stopped jobs with working codes. Only the test site's own job, or the Go2My.Link dashboard, can take its links down.
+- **CueRCode's own automatic suspension now works on a test site** (an administrator's suspension there is still refused, decision 0078).
+- **Live is unchanged** apart from the new watch; before upgrade `0042` its jobs see every row as before, and a test site's jobs run nothing.
+- Tests: `tests/test_site_copy_jobs.php` and `tests/integration/site_copy_jobs_real_mysql.php` (both fail on the code before).
+
 ### Added - Each row says which copy of the site wrote it (#210 P4, 2026-12-01)
 
 - **Upgrade `0042_site_copy_row_tags`:** the email queue, dynamic codes, abuse reports, activity log, error log and admin change log each get a `siteCopy` column (live, alpha, beta, rc, or unknown for a copy that cannot tell which it is; every row already there is live's). It only adds columns with a default and two indexes, so a test site may apply it (decision 0074).

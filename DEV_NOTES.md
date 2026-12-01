@@ -215,6 +215,30 @@ copy of `web/` on the server, and all of them share the live database.
   changing, drawing, or settling (held codes) another copy's code (409
   `MADE_ON_OTHER_SITE`), and `siteCopyRowOwnSql()` keeps a query to this
   copy's rows (scan totals; the jobs in P5).
+- **Jobs by copy (#210 P5):** every known copy runs both cron jobs
+  (`siteCopyMayRunJobs()`); a test copy only once upgrade 0042 is applied
+  (`siteCopyJobDatabaseRefusal()`, asked after start-up). Each step reads its
+  own copy's rows (`siteCopyRowOwnSql()`, `siteCopyRowOwnRedirectSql()` for
+  the link-check queue) and each per-code Go2My.Link step refuses another
+  copy's code (`siteCopyRowForeignRefusal()`: takedown and erasure leave it
+  'waiting', restore refuses). Locks and "ran" notes are per copy
+  (`siteCopyScopedName()`: live's names unchanged, `alpha:<name>` otherwise).
+  Live only (`siteCopyRunsSharedJobs()`): email-queue clean-up (a test copy's
+  gateway maps those steps to `emailQueueHousekeepingLiveOnly()`), the daily
+  purges and monitoring email, the stuck-takedown and hold-up alerts, and
+  `dynamicQrCopyJobsWatch()`. **Why a stopped test copy cannot leave a
+  dangerous or deleted-account code working unnoticed:** its codes are on its
+  own Go2My.Link account and only its jobs can reach them, so (1) it lets no
+  code go live while its every-minute job is older than 10 minutes or its
+  daily job older than 26 hours (`siteCopyJobsRunningRefusal()`; switching
+  off still works); (2) live's re-check takes over any test code 48 hours
+  overdue (`dynamicQrRecheckCopySql()`) and suspends a harmful one in the
+  database; (3) live's watch emails the Global Admins about overdue
+  takedowns, switch-offs, live waiting checks or stopped jobs with working
+  codes. What it cannot do is take the link down itself: that needs the
+  copy's own Go2My.Link key (or the Go2My.Link dashboard). CueRCode's own
+  automatic suspension (`actorType` 'system') is no longer refused on a test
+  copy; an admin's still is (decision 0078).
 
 **An unmarked developer checkout** (folder `web`, no marker) is **unknown**:
 it shows live's values except the 'own' group (decision 0085: no addresses,

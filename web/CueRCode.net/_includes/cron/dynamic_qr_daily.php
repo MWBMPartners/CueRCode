@@ -7,9 +7,11 @@
  * Path: _includes/cron/dynamic_qr_daily.php
  *
  * Run ONCE A DAY by a DreamHost panel cron job (WP4e, #168), for example at
- * 06:00, on the LIVE copy only (#210 P1: a test copy or a copy that cannot
- * tell which copy it is runs nothing). CUERCODE_SITE_COPY=live in front is
- * optional; when present it must name the copy the path points at:
+ * 06:00, on EACH copy (#210 P5: a test copy re-checks and compares only its
+ * own codes, once upgrade 0042 is applied; the clean-ups and the daily email
+ * are the live copy's alone; a copy that cannot tell which copy it is runs
+ * nothing). CUERCODE_SITE_COPY=live in front is optional; when present it
+ * must name the copy the path points at:
  *
  *     CUERCODE_SITE_COPY=live /usr/local/php84/bin/php /home/<user>/<path>/CueRCode.net/_includes/cron/dynamic_qr_daily.php --quiet
  *
@@ -99,7 +101,7 @@ foreach ($dailyArguments as $dailyArgument) {
         fwrite(STDOUT, 'Usage: php dynamic_qr_daily.php [--quiet] [--force]' . PHP_EOL
             . 'The daily dynamic-code job: the link-safety re-check, the clean-up of old link-safety records,' . PHP_EOL
             . 'the comparison with Go2My.Link and the daily monitoring email (--force sends it even if one went in the last 20 hours).' . PHP_EOL
-            . 'It runs only on the live copy of the site (its folder named live, or a .cuercode-copy file saying live).' . PHP_EOL
+            . 'Each copy runs it on its own codes (its folder named live, alpha, beta or rc, or a .cuercode-copy file saying so); the clean-ups and the email are the live copy\'s.' . PHP_EOL
             . 'CUERCODE_SITE_COPY=live at the start of the cron line is optional; when present it must name that same copy.' . PHP_EOL);
         exit(0);
     } else {
@@ -109,11 +111,12 @@ foreach ($dailyArguments as $dailyArgument) {
 }
 
 // ==============================================================================
-// 🏷️ Step 1b (#210 P1): only the live copy of the site runs this job
+// 🏷️ Step 1b (#210 P1, P5): a copy that cannot tell which copy it is runs nothing
 // ==============================================================================
 // Which copy this is comes from the copy's own folder name or marker file
-// (fn_site_copy.php). A copy that cannot tell, or a test copy (it shares the
-// live database), runs NOTHING and says why. Exit code 1, "could not start".
+// (fn_site_copy.php). A copy that cannot tell runs NOTHING and says why.
+// Exit code 1, "could not start". A test copy runs on its own codes once
+// upgrade 0042 is applied (checked after the start-up code, below).
 // ==============================================================================
 require_once dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . '_functions' . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 $dailyCopyRefusal = siteCopyJobRefusal(siteCopyCurrent());
@@ -137,6 +140,17 @@ register_shutdown_function(static function (): void {
 require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'bootstrap.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_takedown.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_monitor.php';
+
+// 🏷️ #210 P5: a test copy runs only once upgrade 0042 lets it tell its own
+//    rows from live's; then it re-checks and compares its OWN codes only.
+//    The clean-ups (shared keeping periods) and the daily email are live's.
+$dailyCopyDatabaseRefusal = siteCopyJobDatabaseRefusal();
+if ($dailyCopyDatabaseRefusal !== '') {
+    fwrite(STDERR, 'CueRCode daily dynamic-code job: ' . $dailyCopyDatabaseRefusal . PHP_EOL);
+    define('CUERCODE_DYNAMIC_DAILY_FINISHED', true);
+    exit(1);
+}
+$dailyRunsShared = siteCopyRunsSharedJobs(siteCopyCurrent());
 
 set_exception_handler(static function (\Throwable $exception): void {
     fwrite(STDERR, 'CueRCode daily dynamic-code job: stopped by an unexpected error (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
@@ -193,13 +207,17 @@ if ($dailyRecheck['ok'] !== true) {
 // 🤝 #185: they are also how a member's failed links are counted (decision
 //    0053), so none is deleted while it is still inside that window.
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php';
 $dailyKeepDays = max(urlReputationHitsRetentionDays(), (int) linkCheckSettings()['failureWindowDays']);
-$dailyPurged = urlReputationPurgeOldHits($dailyKeepDays, 1000);
-if ($dailyPurged === null) {
-    $dailyProblems[] = 'Link-safety records: the old ones could not be deleted (database problem, see the error log).';
-    $dailyExit = 3;
-} elseif ($dailyPurged > 0) {
-    $dailyLines[] = 'Link-safety records: deleted ' . $dailyPurged . ' older than ' . $dailyKeepDays . ' days.';
+if (!$dailyRunsShared) {
+    $dailyLines[] = 'Clean-up of old records: done by the live copy only (the keeping periods are shared by every copy, #210).';
+} else {
+    $dailyPurged = urlReputationPurgeOldHits($dailyKeepDays, 1000);
+    if ($dailyPurged === null) {
+        $dailyProblems[] = 'Link-safety records: the old ones could not be deleted (database problem, see the error log).';
+        $dailyExit = 3;
+    } elseif ($dailyPurged > 0) {
+        $dailyLines[] = 'Link-safety records: deleted ' . $dailyPurged . ' older than ' . $dailyKeepDays . ' days.';
 }
 // 🧹 #193 M2: the per-member and per-code daily counts of earlier days.
 $dailyCountsPurged = linkCheckPurgeOldCounts();
@@ -219,10 +237,10 @@ if (linkCheckPurgeClosedEntries() === null) {
     $dailyExit = 3;
 }
 // 🧹 Decision 0059: dynamic codes' change history older than any limit looks back.
-require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php';
 if (dynamicQrPurgeOldChangeHistory() === null) {
     $dailyProblems[] = 'Dynamic-code change history: the old rows could not be deleted (database problem, see the error log).';
     $dailyExit = 3;
+}
 }
 // 🔢 #185: today's use of the daily cap and what is waiting, for the cron output.
 foreach (linkCheckStatusLines() as $dailyLine) {
@@ -246,12 +264,18 @@ if ($dailyCompare['ok'] !== true) {
     $dailyExit = 3;
 }
 
-$dailyReport = dynamicQrMonitorReport(['recheck' => $dailyRecheck, 'compare' => $dailyCompare, 'copy' => dynamicQrCronCopyProblem([])]);
-if ($dailyReport['ok'] !== true) {
-    $dailyExit = 3;
+// 🤝 #210 P5: the daily email is about every copy's codes; live sends it.
+$dailySend = ['sent' => -1, 'skipped' => 'not_live'];
+if ($dailyRunsShared) {
+    $dailyReport = dynamicQrMonitorReport(['recheck' => $dailyRecheck, 'compare' => $dailyCompare, 'copy' => dynamicQrCronCopyProblem([])]);
+    if ($dailyReport['ok'] !== true) {
+        $dailyExit = 3;
+    }
+    $dailySend = dynamicQrMonitorSend($dailyReport, $dailyForce);
 }
-$dailySend = dynamicQrMonitorSend($dailyReport, $dailyForce);
-if ($dailySend['skipped'] === 'no_recipients') {
+if ($dailySend['skipped'] === 'not_live') {
+    $dailyLines[] = 'Daily email: sent by the live copy only (it covers every copy, #210).';
+} elseif ($dailySend['skipped'] === 'no_recipients') {
     $dailyProblems[] = 'Daily email: nobody to send it to (no active Global Admin and no valid abuse mailbox).';
 } elseif ($dailySend['skipped'] === 'sent_recently') {
     $dailyLines[] = 'Daily email: one was already sent in the last 20 hours (use --force to send another).';
@@ -266,6 +290,13 @@ if ($dailySend['skipped'] === 'no_recipients') {
 // 🏁 Step 7: let the lock go, say what happened, exit
 // ==============================================================================
 dynamicQrDailyLock(false);
+
+// 🕒 #210 P5: this copy's daily job has run (a test copy lets codes go live
+//    only while its jobs run, siteCopyJobsRunningRefusal()). Noted only when
+//    the re-check could read the codes.
+if ($dailyRecheck['ok'] === true) {
+    siteCopyJobNoteRan(CUERCODE_JOB_DAILY_RAN_KEY);
+}
 
 foreach ($dailyProblems as $dailyLine) {
     fwrite(STDERR, $dailyLine . PHP_EOL);

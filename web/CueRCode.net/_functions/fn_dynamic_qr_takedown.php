@@ -87,6 +87,8 @@ if (!function_exists('adminAuditWrite')) {
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 // 👥 #210 round 25 M2: siteCopyMemberActionRefusal() (decision 0078).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+// 🏷️ #210 P4/P5: which copy made each code; each copy's jobs act on its own.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -619,17 +621,21 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
     if (!function_exists('dbQuery') || !dynamicQrUpgrade0008Ready() || !adminTableExists('tblAdminAuditLog')) {
         return $answer(false, 'failed', 'Database upgrades are waiting, so the code cannot be suspended yet. Apply them on /admin/upgrades/.');
     }
-    // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
-    //    code, report and account is a real member's.
-    $memberRefusal = siteCopyMemberActionRefusal();
-    if ($memberRefusal !== '') {
-        return $answer(false, 'refused', $memberRefusal);
-    }
-
     // 👤 Who is acting. An admin is checked HERE, read fresh from the database.
     $actorType = '';
     if (isset($actor['type']) && is_string($actor['type'])) {
         $actorType = $actor['type'];
+    }
+
+    // 👥 #210 round 25 M2 (decision 0078): an ADMIN never suspends on a test
+    //    site, where every code, report and account is a real member's.
+    //    #210 P5: CueRCode's own automatic suspension (a destination found
+    //    harmful by the copy's re-check or waiting check) is NOT refused: a
+    //    test copy's jobs look after the codes it made, and stopping a
+    //    harmful code is never the risky direction.
+    $memberRefusal = siteCopyMemberActionRefusal();
+    if ($memberRefusal !== '' && $actorType !== 'system') {
+        return $answer(false, 'refused', $memberRefusal);
     }
     $adminUserId = null;
     $actorLabel  = '';
@@ -868,6 +874,13 @@ function dynamicQrRestore(int $redirectId, array $admin, string $reason, #[\Sens
     $row = dynamicQrLoadTakedownRow($redirectId);
     if ($row === null) {
         return $answer(false, 'refused', 'That dynamic code was not found.');
+    }
+    // 🏷️ #210 P5: lifting a suspension points the code back at its
+    //    destination on Go2My.Link, which only the copy that made it can
+    //    reach (its own Go2My.Link details). Suspending is never refused.
+    $foreign = siteCopyRowForeignRefusal($row);
+    if ($foreign !== '') {
+        return $answer(false, 'refused', $foreign);
     }
     if (!dynamicQrRowIsSuspended($row)) {
         return $answer(false, 'not_suspended', 'That dynamic code is not suspended, so nothing was changed.');
@@ -1240,6 +1253,14 @@ function dynamicQrApplySuspensionLocked(int $redirectId, #[\SensitiveParameter] 
     if ($row['suspendedAt'] === null || $row['suspensionAppliedAt'] !== null) {
         return ['outcome' => 'not_needed', 'reason' => ''];
     }
+    // 🏷️ #210 P5: only the copy that made the code can reach its link on
+    //    Go2My.Link (its own address and key). Another copy leaves the
+    //    takedown waiting for that copy's every-minute job; the live copy's
+    //    alerts say so if it stays waiting (dynamicQrStuckTakedownAlert(),
+    //    dynamicQrCopyJobsWatch()).
+    if (siteCopyRowForeignRefusal($row) !== '') {
+        return ['outcome' => 'waiting', 'reason' => 'other_copy'];
+    }
 
     $state = (string) $row['syncState'];
     if ($state === 'pending') {
@@ -1335,8 +1356,9 @@ function dynamicQrApplySuspensionLocked(int $redirectId, #[\SensitiveParameter] 
  *    knows which copy it is (#210 P1, siteCopyCurrent(): from its own folder
  *    name or marker file; it used to need CUERCODE_SITE_COPY on the cron
  *    line, #181). '' = yes; otherwise the reason word 'copy_unknown'. The
- *    cron jobs themselves already stop on an unknown copy, and on a test copy
- *    (siteCopyMayRunJobs()); this is the same rule kept at each step.
+ *    cron jobs themselves already stop on an unknown copy
+ *    (siteCopyMayRunJobs()); this is the same rule kept at each step. A
+ *    test copy runs its steps on its own codes only (#210 P5).
  *
  * @param array<string, mixed> $options 'siteCopy' (tests; otherwise siteCopyCurrent())
  * @return string
@@ -1417,14 +1439,18 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
     $proved       = CUERCODE_DYNAMIC_QR_PROVED_HELD_REASONS;
     $placeholders = implode(', ', array_fill(0, count($proved), '?'));
 
+    // 🏷️ #210 P5: only this copy's codes (the others' are sent by theirs).
+    $ownCopy = siteCopyRowOwnSql();
+
     try {
         $stmt = dbQuery(
             'SELECT `redirectID`' . $triedSql . ' FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL '
             . "AND NOT (`syncState` = 'unconfirmed' AND COALESCE(`lastSyncError`, '') NOT IN (" . $placeholders . ')) '
             . $backOffSql
+            . ltrim($ownCopy['sql']) . ' '
             . 'ORDER BY ' . $orderSql . ' LIMIT ?',
-            str_repeat('s', count($proved)) . str_repeat('i', count($backOffArg)) . 'i',
-            array_merge($proved, $backOffArg, [$batch])
+            str_repeat('s', count($proved)) . str_repeat('i', count($backOffArg)) . $ownCopy['types'] . 'i',
+            array_merge($proved, $backOffArg, $ownCopy['params'], [$batch])
         );
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
@@ -1668,6 +1694,11 @@ function dynamicQrDailyLock(bool $take): bool
  */
 function dynamicQrJobLock(string $prefix, bool $take): bool
 {
+    // 🏷️ #210 P5: each copy runs its own jobs on its own rows, so each has
+    //    its own lock: live's name exactly as before, "alpha:<prefix>..." for
+    //    alpha (siteCopyScopedName()). The copies never block each other.
+    $prefix = siteCopyScopedName($prefix, siteCopyValuesCopy());
+
     if (!$take) {
         try {
             $releaseStmt = dbQuery('SELECT RELEASE_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ') AS `releaseResult`', 's', [$prefix]);
@@ -1685,6 +1716,11 @@ function dynamicQrJobLock(string $prefix, bool $take): bool
     return is_array($lockRow) && (int) $lockRow['lockResult'] === 1;
 }
 
+/** ⏱️ #210 P5: live re-checks another copy's working code once its own re-check is this many hours overdue (its daily job has stopped). */
+if (!defined('CUERCODE_RECHECK_TAKEOVER_HOURS')) {
+    define('CUERCODE_RECHECK_TAKEOVER_HOURS', 48);
+}
+
 /** ⏱️ #212 round 23 L3: the dynamic-code steps not run for this long while their lock is busy is said on the error output. */
 if (!defined('CUERCODE_DYNAMIC_MINUTE_STUCK_SECONDS')) {
     define('CUERCODE_DYNAMIC_MINUTE_STUCK_SECONDS', 600);
@@ -1699,22 +1735,10 @@ if (!defined('CUERCODE_DYNAMIC_MINUTE_STUCK_SECONDS')) {
  */
 function dynamicQrMinuteStepsRan(): void
 {
-    if (!function_exists('humanCheckStateTableReady') || !humanCheckStateTableReady()) {
-        return;
-    }
-    try {
-        $stmt = dbQuery(
-            "INSERT INTO `tblHumanCheckState` (`stateKey`, `stateValue`, `checkedAt`) VALUES ('job:dynamic_minute_ran', 'ran', NOW()) "
-            . 'ON DUPLICATE KEY UPDATE `checkedAt` = NOW()',
-            '',
-            []
-        );
-        $stmt->close();
-    } catch (\Throwable $e) {
-        if (function_exists('logError')) {
-            logError('warning', 'The every-minute job could not note that its dynamic-code steps ran', get_class($e));
-        }
-    }
+    // 🏷️ #210 P5: one note per copy ('job:dynamic_minute_ran' on live, as
+    //    before); a test copy's also says its jobs are running
+    //    (siteCopyJobsRunningRefusal()).
+    siteCopyJobNoteRan(CUERCODE_JOB_MINUTE_RAN_KEY);
 }
 
 /**
@@ -1739,7 +1763,8 @@ function dynamicQrMinuteLockBusyMessage(?callable $due = null): string
 
     $since = null;
     try {
-        $stmt = dbQuery("SELECT TIMESTAMPDIFF(SECOND, `checkedAt`, NOW()) AS `since` FROM `tblHumanCheckState` WHERE `stateKey` = 'job:dynamic_minute_ran'", '', []);
+        // 🏷️ #210 P5: this copy's own note (siteCopyScopedName()).
+        $stmt = dbQuery('SELECT TIMESTAMPDIFF(SECOND, `checkedAt`, NOW()) AS `since` FROM `tblHumanCheckState` WHERE `stateKey` = ?', 's', [siteCopyScopedName(CUERCODE_JOB_MINUTE_RAN_KEY, siteCopyValuesCopy())]);
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
         if (is_array($row)) {
@@ -1749,7 +1774,7 @@ function dynamicQrMinuteLockBusyMessage(?callable $due = null): string
         return '';
     }
 
-    if ($since === null || $since < CUERCODE_DYNAMIC_MINUTE_STUCK_SECONDS || $due('log:dynamic_minute_busy', 3600) !== true) {
+    if ($since === null || $since < CUERCODE_DYNAMIC_MINUTE_STUCK_SECONDS || $due(siteCopyScopedName('log:dynamic_minute_busy', siteCopyValuesCopy()), 3600) !== true) {
         return '';
     }
     if (function_exists('logError')) {
@@ -1800,14 +1825,17 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
         $afterHours = $options['afterHours'];
     }
 
+    // 🏷️ #210 P5: this copy's codes; live also takes over any other copy's
+    //    code whose own re-check is long overdue (dynamicQrRecheckCopySql()).
+    $copySql = dynamicQrRecheckCopySql();
     $due = "`syncState` = 'active' AND `isActive` = 1 AND `disabledReason` IS NULL AND `suspendedAt` IS NULL "
-        . 'AND (`safetyCheckedAt` IS NULL OR `safetyCheckedAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR))';
+        . 'AND (`safetyCheckedAt` IS NULL OR `safetyCheckedAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR))' . $copySql['sql'];
 
     try {
         $stmt = dbQuery(
             'SELECT `redirectID`, `redirectUUID`, `ownerUserID`, `destinationURL`, `lastSyncError` FROM `tblQRRedirects` WHERE ' . $due . ' ORDER BY `safetyCheckedAt`, `redirectID` LIMIT ?',
-            'ii',
-            [$afterHours, $batch]
+            'i' . $copySql['types'] . 'i',
+            array_merge([$afterHours], $copySql['params'], [$batch])
         );
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
@@ -1826,7 +1854,7 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
     $copyProblem = dynamicQrCronCopyProblem($options);
     if ($copyProblem !== '') {
         $summary['skipped'] = $copyProblem;
-        $summary['left']    = dynamicQrRecheckCountDue($due, $afterHours);
+        $summary['left']    = dynamicQrRecheckCountDue($due, $afterHours, $copySql);
         return $summary;
     }
 
@@ -1840,7 +1868,7 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
     }
     if (!urlReputationHasUsableProvider($settings)) {
         $summary['skipped'] = 'not_configured';
-        $summary['left']    = dynamicQrRecheckCountDue($due, $afterHours);
+        $summary['left']    = dynamicQrRecheckCountDue($due, $afterHours, $copySql);
         return $summary;
     }
 
@@ -1924,7 +1952,7 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
         }
     }
 
-    $summary['left'] = dynamicQrRecheckCountDue($due, $afterHours);
+    $summary['left'] = dynamicQrRecheckCountDue($due, $afterHours, $copySql);
 
     return $summary;
 }
@@ -1987,16 +2015,46 @@ function dynamicQrRecheckAllDue(#[\SensitiveParameter] array $options = []): arr
 }
 
 /**
+ * 🏷️ #210 P5: which codes the daily re-check of THIS copy looks at.
+ *
+ *   - A test copy: its own codes only (it checks them with its own key).
+ *   - Live: its own codes, AND any other copy's working code whose own
+ *     re-check is more than CUERCODE_RECHECK_TAKEOVER_HOURS overdue (that
+ *     copy's daily job has stopped). Live then finds a code that has become
+ *     dangerous and suspends it here; the takedown itself waits for the
+ *     code's own copy (only it can reach that link), and live's alerts say
+ *     so while it waits. This is the safest choice: a dangerous code is
+ *     never left unnoticed because its copy's jobs are not running.
+ *   - Live before upgrade 0042: nothing is added (every code is live's).
+ *
+ * @return array{sql: string, types: string, params: array<int, mixed>}
+ */
+function dynamicQrRecheckCopySql(): array
+{
+    $copy = siteCopyValuesCopy();
+    if ($copy !== 'live' || !siteCopyRowsReady()) {
+        return siteCopyRowOwnSql();
+    }
+
+    return [
+        'sql'    => ' AND (`siteCopy` = ? OR COALESCE(`safetyCheckedAt`, `createdAt`) <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR))',
+        'types'  => 'si',
+        'params' => ['live', CUERCODE_RECHECK_TAKEOVER_HOURS],
+    ];
+}
+
+/**
  * 🔢 How many codes are still due for the re-check (0 when it cannot be read).
  *
- * @param string $due        The WHERE condition (one ? for the hours)
+ * @param string $due        The WHERE condition (one ? for the hours, then the copy's, dynamicQrRecheckCopySql())
  * @param int    $afterHours
+ * @param array  $copySql    dynamicQrRecheckCopySql() ('types' and 'params' are used)
  * @return int
  */
-function dynamicQrRecheckCountDue(string $due, int $afterHours): int
+function dynamicQrRecheckCountDue(string $due, int $afterHours, array $copySql = ['types' => '', 'params' => []]): int
 {
     try {
-        $stmt = dbQuery('SELECT COUNT(*) AS `due` FROM `tblQRRedirects` WHERE ' . $due, 'i', [$afterHours]);
+        $stmt = dbQuery('SELECT COUNT(*) AS `due` FROM `tblQRRedirects` WHERE ' . $due, 'i' . $copySql['types'], array_merge([$afterHours], $copySql['params']));
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {
@@ -2054,4 +2112,145 @@ function dynamicQrRecheckLines(array $summary): array
     }
 
     return $lines;
+}
+
+// ==============================================================================
+// 👀 #210 P5: the live copy watches the test copies' own jobs
+// ==============================================================================
+
+/** @var int Gap (seconds) between two "a test site's jobs need attention" emails about the same copy. */
+if (!defined('CUERCODE_COPY_JOBS_WATCH_GAP_SECONDS')) {
+    define('CUERCODE_COPY_JOBS_WATCH_GAP_SECONDS', 21600);
+}
+
+/**
+ * 🧠 What the watch says about one test copy, from its numbers. PURE.
+ *    [] = nothing to say. Something overdue is always said; working codes
+ *    only while the copy's own jobs are not running (nothing would take
+ *    them down, switch them off or re-check them).
+ *
+ * @param string               $copy    A test copy
+ * @param array<string, int>   $numbers takedowns, erasures, liveChecks, working
+ * @param string               $stopped siteCopyJobsRunningFrom(): '' = its jobs run
+ * @return array<int, string>
+ */
+function dynamicQrCopyJobsWatchLines(string $copy, array $numbers, string $stopped): array
+{
+    $lines = [];
+    $label = 'The ' . siteCopyLabel($copy) . ' test site';
+    if ($numbers['takedowns'] > 0) {
+        $lines[] = $label . ': ' . $numbers['takedowns'] . ' suspended code(s) still wait for their takedown on Go2My.Link (only that site\'s every-minute job can send it).';
+    }
+    if ($numbers['erasures'] > 0) {
+        $lines[] = $label . ': ' . $numbers['erasures'] . ' code(s) of deleted accounts are past the time they should have been switched off.';
+    }
+    if ($numbers['liveChecks'] > 0) {
+        $lines[] = $label . ': ' . $numbers['liveChecks'] . ' destination(s) already live have waited more than an hour for their safety check.';
+    }
+    if ($stopped !== '' && $numbers['working'] > 0) {
+        $lines[] = $label . ': its timed jobs are not running, and it has ' . $numbers['working'] . ' working dynamic code(s) that nothing re-checks, takes down or switches off. '
+            . 'The live site re-checks them for danger once they are ' . CUERCODE_RECHECK_TAKEOVER_HOURS . ' hours overdue, but only that site can take one down.';
+    }
+    if ($lines !== []) {
+        $lines[] = 'What to do: check that site\'s cron jobs (docs/INSTALL.md, section 1) and its Go2My.Link connection; a link can also be switched off by hand on the Go2My.Link dashboard. '
+            . 'You are emailed about each test site at most once every 6 hours.';
+    }
+
+    return $lines;
+}
+
+/**
+ * 👀 The live copy's every-minute watch on the test copies (#210 P5).
+ *
+ *    Why: a test copy's dynamic codes live on its own Go2My.Link account and
+ *    only its own jobs can take them down or switch them off. The live copy
+ *    cannot do it for them, so it makes sure nobody is left unaware:
+ *    for each test copy it counts overdue takedowns, overdue switch-offs of
+ *    deleted accounts' codes, live destinations waiting over an hour for
+ *    their check, and (when the copy's own jobs have stopped) its working
+ *    codes; when there is something, every Global Admin is emailed, at most
+ *    once every 6 hours for each copy. It reads and queues email only.
+ *    Live only (the caller checks); before upgrade 0042 there is nothing to
+ *    watch (every code is live's).
+ *
+ * @param array<string, mixed> $options 'due' (a stand-in for humanCheckStateLogDue(), tests)
+ * @return array{lines: array<int, string>, sent: int}
+ */
+function dynamicQrCopyJobsWatch(array $options = []): array
+{
+    $answer = ['lines' => [], 'sent' => 0];
+    if (!function_exists('dbQuery') || !siteCopyRowsReady() || !dynamicQrUpgrade0008Ready()) {
+        return $answer;
+    }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_monitor.php';
+    $due = 'humanCheckStateLogDue';
+    if (isset($options['due']) && is_callable($options['due'])) {
+        $due = $options['due'];
+    }
+
+    $erasureSql = '0';
+    if (dynamicQrUpgrade0011Ready()) {
+        $erasureSql = 'COALESCE(SUM(`erasureSwitchOffDueAt` <= UTC_TIMESTAMP() - INTERVAL ? MINUTE AND `erasureSwitchedOffAt` IS NULL), 0)';
+    }
+    $waitingCheckSql = function_exists('linkCheckUpgrade0013Ready') && linkCheckUpgrade0013Ready();
+
+    foreach (['alpha', 'beta', 'rc'] as $copy) {
+        $types  = 'i';
+        $params = [CUERCODE_JOB_MINUTE_FRESH_MINUTES];
+        if ($erasureSql !== '0') {
+            $types   .= 'i';
+            $params[] = CUERCODE_JOB_MINUTE_FRESH_MINUTES;
+        }
+        $types   .= 's';
+        $params[] = $copy;
+        $stmt = dbQuery(
+            'SELECT COALESCE(SUM(`suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL AND ' . dynamicQrTakedownClockSql() . ' <= UTC_TIMESTAMP() - INTERVAL ? MINUTE), 0) AS `takedowns`, '
+            . $erasureSql . ' AS `erasures`, '
+            . "COALESCE(SUM(`syncState` = 'active' AND `isActive` = 1 AND `suspendedAt` IS NULL), 0) AS `working` "
+            . 'FROM `tblQRRedirects` WHERE `siteCopy` = ?',
+            $types,
+            $params
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+
+        $liveChecks = 0;
+        if ($waitingCheckSql) {
+            $checkStmt = dbQuery(
+                "SELECT COUNT(*) AS `waiting` FROM `tblLinkCheckQueue` WHERE `status` = 'waiting' AND `wentLive` = 1 AND `queuedAt` <= UTC_TIMESTAMP() - INTERVAL 1 HOUR "
+                . 'AND `redirectID` IN (SELECT `redirectID` FROM `tblQRRedirects` WHERE `siteCopy` = ?)',
+                's',
+                [$copy]
+            );
+            $liveChecks = (int) $checkStmt->get_result()->fetch_assoc()['waiting'];
+            $checkStmt->close();
+        }
+
+        $numbers = [
+            'takedowns'  => (int) $row['takedowns'],
+            'erasures'   => (int) $row['erasures'],
+            'liveChecks' => $liveChecks,
+            'working'    => (int) $row['working'],
+        ];
+        $stopped = siteCopyJobsRunningFrom(
+            $copy,
+            siteCopyJobSecondsSinceRan(CUERCODE_JOB_MINUTE_RAN_KEY, $copy),
+            siteCopyJobSecondsSinceRan(CUERCODE_JOB_DAILY_RAN_KEY, $copy)
+        );
+        $lines = dynamicQrCopyJobsWatchLines($copy, $numbers, $stopped);
+        if ($lines === [] || $due('log:copy_jobs_watch:' . $copy, CUERCODE_COPY_JOBS_WATCH_GAP_SECONDS) !== true) {
+            continue;
+        }
+
+        foreach ($lines as $line) {
+            $answer['lines'][] = 'CueRCode test sites: ' . $line;
+        }
+        foreach (dynamicQrGlobalAdminEmails() as $recipient) {
+            if (dynamicQrQueueNotice($recipient, 'CueRCode: the ' . siteCopyLabel($copy) . ' test site needs attention', $lines, [], dynamicQrSitePage('/admin/held-codes/'), 'Open held codes')) {
+                $answer['sent']++;
+            }
+        }
+    }
+
+    return $answer;
 }

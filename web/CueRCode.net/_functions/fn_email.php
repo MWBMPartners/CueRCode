@@ -3336,10 +3336,12 @@ function acquireEmailQueueRunLock(): ?bool
 {
     // ⏱️ The timeout is 0: a second runner does not queue up behind the first,
     //    it reports "another run is working" and stops.
+    // 🏷️ #210 P5: one lock per copy (live's name exactly as before), since
+    //    each copy sends only its own emails (siteCopyScopedName()).
     $rows = emailQueueFetchRows(
         'SELECT GET_LOCK(' . CUERCODE_EMAIL_QUEUE_LOCK_NAME_SQL . ', 0) AS `lockResult`',
         's',
-        [CUERCODE_EMAIL_QUEUE_LOCK_PREFIX],
+        [siteCopyScopedName(CUERCODE_EMAIL_QUEUE_LOCK_PREFIX, siteCopyValuesCopy())],
         'Email queue lock could not be taken'
     );
 
@@ -3378,7 +3380,7 @@ function releaseEmailQueueRunLock(): void
     emailQueueFetchRows(
         'SELECT RELEASE_LOCK(' . CUERCODE_EMAIL_QUEUE_LOCK_NAME_SQL . ') AS `releaseResult`',
         's',
-        [CUERCODE_EMAIL_QUEUE_LOCK_PREFIX],
+        [siteCopyScopedName(CUERCODE_EMAIL_QUEUE_LOCK_PREFIX, siteCopyValuesCopy())],
         'Email queue lock could not be released',
         'warning'
     );
@@ -3397,15 +3399,17 @@ function releaseEmailQueueRunLock(): void
  */
 function findStuckEmailQueueRows(int $stuckMinutes, int $limit): ?array
 {
+    // 🏷️ #210 P5: only this copy's emails (siteCopyRowOwnSql()).
+    $ownCopy = siteCopyRowOwnSql();
     $rows = emailQueueFetchRows(
         'SELECT `emailID`, `attempts`, `maxAttempts` '
         . 'FROM `tblEmailQueue` '
         . "WHERE `status` = 'sending' "
-        . 'AND `updatedAt` < DATE_SUB(NOW(), INTERVAL ? MINUTE) '
+        . 'AND `updatedAt` < DATE_SUB(NOW(), INTERVAL ? MINUTE)' . $ownCopy['sql'] . ' '
         . 'ORDER BY `updatedAt` ASC, `emailID` ASC '
         . 'LIMIT ?',
-        'ii',
-        [$stuckMinutes, $limit],
+        'i' . $ownCopy['types'] . 'i',
+        array_merge([$stuckMinutes], $ownCopy['params'], [$limit]),
         'Email queue stuck-row lookup failed'
     );
 
@@ -3487,16 +3491,18 @@ function recoverStuckEmailQueueRow(int $emailID, int $attemptsSeen, int $attempt
  */
 function findDueEmailQueueIDs(int $limit): ?array
 {
+    // 🏷️ #210 P5: only this copy's emails (siteCopyRowOwnSql()).
+    $ownCopy = siteCopyRowOwnSql();
     $rows = emailQueueFetchRows(
         'SELECT `emailID` '
         . 'FROM `tblEmailQueue` '
         . "WHERE `status` IN ('queued', 'failed') "
         . 'AND (`nextAttemptAt` IS NULL OR `nextAttemptAt` <= NOW()) '
-        . 'AND `attempts` < `maxAttempts` '
+        . 'AND `attempts` < `maxAttempts`' . $ownCopy['sql'] . ' '
         . 'ORDER BY `nextAttemptAt` ASC, `emailID` ASC '
         . 'LIMIT ?',
-        'i',
-        [$limit],
+        $ownCopy['types'] . 'i',
+        array_merge($ownCopy['params'], [$limit]),
         'Email queue due-row lookup failed'
     );
 
@@ -3537,15 +3543,18 @@ function findDueEmailQueueIDs(int $limit): ?array
 function claimEmailQueueRow(int $emailID): ?bool
 {
     // 📌 emailQueueChangeOneRow() returns true only when affected_rows === 1.
+    // 🏷️ #210 P5: and only an email THIS copy queued (the second line after
+    //    findDueEmailQueueIDs(): a copy never sends another copy's email).
+    $ownCopy = siteCopyRowOwnSql();
     return emailQueueChangeOneRow(
         'UPDATE `tblEmailQueue` '
         . "SET `status` = 'sending', `updatedAt` = NOW() "
         . 'WHERE `emailID` = ? '
         . "AND `status` IN ('queued', 'failed') "
         . 'AND (`nextAttemptAt` IS NULL OR `nextAttemptAt` <= NOW()) '
-        . 'AND `attempts` < `maxAttempts`',
-        'i',
-        [$emailID],
+        . 'AND `attempts` < `maxAttempts`' . $ownCopy['sql'],
+        'i' . $ownCopy['types'],
+        array_merge([$emailID], $ownCopy['params']),
         'Email queue claim failed'
     );
 }
@@ -3709,14 +3718,16 @@ function releaseEmailQueueClaim(int $emailID, string $reason): bool
  */
 function countDueEmailQueueRows(): ?int
 {
+    // 🏷️ #210 P5: this copy's emails only.
+    $ownCopy = siteCopyRowOwnSql();
     $rows = emailQueueFetchRows(
         'SELECT COUNT(*) AS `dueCount` '
         . 'FROM `tblEmailQueue` '
         . "WHERE `status` IN ('queued', 'failed') "
         . 'AND (`nextAttemptAt` IS NULL OR `nextAttemptAt` <= NOW()) '
-        . 'AND `attempts` < `maxAttempts`',
-        '',
-        [],
+        . 'AND `attempts` < `maxAttempts`' . $ownCopy['sql'],
+        $ownCopy['types'],
+        $ownCopy['params'],
         'Email queue due-row count failed'
     );
 
@@ -3741,19 +3752,21 @@ function countDueEmailQueueRows(): ?int
  */
 function countOverdueEmailQueueRows(int $minutes): ?int
 {
+    // 🏷️ #210 P5: this copy's emails only.
+    $ownCopy = siteCopyRowOwnSql();
     $rows = emailQueueFetchRows(
         'SELECT COUNT(*) AS `overdueCount` '
         . 'FROM `tblEmailQueue` '
-        . 'WHERE ('
+        . 'WHERE (('
         . "`status` IN ('queued', 'failed') "
         . 'AND `attempts` < `maxAttempts` '
         . 'AND COALESCE(`nextAttemptAt`, `createdAt`) <= DATE_SUB(NOW(), INTERVAL ? MINUTE)'
         . ') OR ('
         . "`status` = 'sending' "
         . 'AND `updatedAt` < DATE_SUB(NOW(), INTERVAL ? MINUTE)'
-        . ')',
-        'ii',
-        [$minutes, $minutes],
+        . '))' . $ownCopy['sql'],
+        'ii' . $ownCopy['types'],
+        array_merge([$minutes, $minutes], $ownCopy['params']),
         'Email queue overdue-row count failed'
     );
 
@@ -3772,10 +3785,12 @@ function countOverdueEmailQueueRows(int $minutes): ?int
  */
 function countEmailQueueRowsByStatus(): ?array
 {
+    // 🏷️ #210 P5: this copy's emails only.
+    $ownCopy = siteCopyRowOwnSql();
     $rows = emailQueueFetchRows(
-        'SELECT `status`, COUNT(*) AS `rowCount` FROM `tblEmailQueue` GROUP BY `status`',
-        '',
-        [],
+        'SELECT `status`, COUNT(*) AS `rowCount` FROM `tblEmailQueue` WHERE 1 = 1' . $ownCopy['sql'] . ' GROUP BY `status`',
+        $ownCopy['types'],
+        $ownCopy['params'],
         'Email queue status count failed'
     );
 
@@ -4265,7 +4280,8 @@ function clearOldActivityVisitorDetails(int $olderThanDays, int $limit): ?int
         //    🧪 #210 P3: read straight from tblSettings on purpose. The mark is
         //    the shared log's own bookkeeping (group 'shared' in
         //    fn_site_copy_values.php, the same row for every copy), and this
-        //    clean-up only ever runs on the live copy (siteCopyMayRunJobs()).
+        //    clean-up only ever runs on the live copy (#210 P5: a test copy's gateway
+        //    does nothing for it, emailQueueDatabaseGateway()).
         $markStmt = dbQuery(
             'SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = ? LIMIT 1',
             's',
@@ -4447,7 +4463,7 @@ function clearOldAbuseReportDetails(int $olderThanDays, int $limit, int $unknown
  */
 function emailQueueDatabaseGateway(): array
 {
-    return [
+    $gateway = [
         'lock'          => 'acquireEmailQueueRunLock',
         'unlock'        => 'releaseEmailQueueRunLock',
         'findStuck'     => 'findStuckEmailQueueRows',
@@ -4473,6 +4489,42 @@ function emailQueueDatabaseGateway(): array
         'clearVisitorDetails' => 'clearOldActivityVisitorDetails',
         'clearAbuseReportDetails' => 'clearOldAbuseReportDetails',
     ];
+
+    // 🤝 #210 P5: the clean-up keeps the SHARED keeping periods (decision
+    //    0083) for every copy's rows, so only the live copy runs it. On a
+    //    test copy each clean-up step does nothing ("0 changed"); its
+    //    sending still runs, on its own emails.
+    if (!siteCopyRunsSharedJobs(siteCopyValuesCopy())) {
+        foreach (emailQueueHousekeepingGatewayKeys() as $housekeepingKey) {
+            $gateway[$housekeepingKey] = 'emailQueueHousekeepingLiveOnly';
+        }
+    }
+
+    return $gateway;
+}
+
+/**
+ * 🧹 #210 P5: the gateway's clean-up steps (they act on every copy's rows,
+ *    so they are the live copy's job only).
+ *
+ * @return array<int, string>
+ */
+function emailQueueHousekeepingGatewayKeys(): array
+{
+    return ['skipExpired', 'clearGivenUp', 'purgeFinished', 'purgeGivenUp', 'purgeEmailLog', 'purgeErrorLog', 'clearVisitorDetails', 'clearAbuseReportDetails'];
+}
+
+/**
+ * 🧹 #210 P5: what a test copy's gateway runs for a clean-up step: nothing,
+ *    "0 changed" (the live copy's job does it for every copy). Any
+ *    arguments are accepted and ignored.
+ *
+ * @param mixed ...$ignored The step's arguments
+ * @return int
+ */
+function emailQueueHousekeepingLiveOnly(mixed ...$ignored): int
+{
+    return 0;
 }
 
 // ==============================================================================
@@ -5045,10 +5097,15 @@ function maybeProcessEmailQueueOnShutdown(): void
         return;
     }
 
-    // 🏷️ #210 P1: sending is a timed job, and only the live copy runs those
-    //    (siteCopyMayRunJobs()): a test copy shares the live email queue, and
-    //    a copy that cannot tell which copy it is runs nothing.
+    // 🏷️ #210 P1, P5: sending is a timed job. Every known copy runs those on
+    //    its own emails only; a copy that cannot tell which copy it is runs
+    //    nothing (siteCopyMayRunJobs()).
     if (!siteCopyMayRunJobs(siteCopyCurrent())) {
+        return;
+    }
+    // 🏷️ #210 P5: a test copy sends its own emails, once upgrade 0042 lets
+    //    it tell them from live's (siteCopyJobDatabaseRefusal()).
+    if (siteCopyJobDatabaseRefusal() !== '') {
         return;
     }
 

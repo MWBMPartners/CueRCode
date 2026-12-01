@@ -1728,9 +1728,12 @@ function linkCheckQueuedMessage(string $what, string $reason): string
  */
 function linkCheckQueueLock(bool $take): bool
 {
+    // 🏷️ #210 P5: one lock per copy (live's name as before).
+    $lockPrefix = siteCopyScopedName(CUERCODE_LINK_CHECK_QUEUE_LOCK_PREFIX, siteCopyValuesCopy());
+
     if (!$take) {
         try {
-            $release = dbQuery('SELECT RELEASE_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ') AS `releaseResult`', 's', [CUERCODE_LINK_CHECK_QUEUE_LOCK_PREFIX]);
+            $release = dbQuery('SELECT RELEASE_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ') AS `releaseResult`', 's', [$lockPrefix]);
             $release->close();
         } catch (\Throwable $e) {
             // The lock belongs to this connection and ends with it anyway.
@@ -1738,7 +1741,7 @@ function linkCheckQueueLock(bool $take): bool
         return true;
     }
 
-    $lockStmt = dbQuery('SELECT GET_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ', 0) AS `lockResult`', 's', [CUERCODE_LINK_CHECK_QUEUE_LOCK_PREFIX]);
+    $lockStmt = dbQuery('SELECT GET_LOCK(' . CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL . ', 0) AS `lockResult`', 's', [$lockPrefix]);
     $lockRow  = $lockStmt->get_result()->fetch_assoc();
     $lockStmt->close();
 
@@ -1942,13 +1945,17 @@ function linkCheckProcessQueueLocked(#[\SensitiveParameter] array $options, #[\S
         $liveOnlySql = ' AND `wentLive` = 1';
     }
 
+    // 🏷️ #210 P5: only the waiting checks of this copy's codes (each copy
+    //    applies its own, with its own Go2My.Link details).
+    $ownCopy = siteCopyRowOwnRedirectSql('`redirectID`');
+
     try {
         $stmt = dbQuery(
             "SELECT `queueID`, `redirectID`, `destinationURL`, `occasion`, `wantActive`, `wentLive`, `requestedByUserID`, "
             . "(`safeAt` IS NOT NULL AND `safeAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR)) AS `safeRecently` FROM `tblLinkCheckQueue` "
-            . "WHERE `status` = 'waiting'" . $liveOnlySql . " ORDER BY `wentLive` DESC, COALESCE(`triedAt`, '1000-01-01 00:00:00'), `queuedAt`, `queueID` LIMIT ?",
-            'ii',
-            [CUERCODE_TAKEDOWN_RECHECK_AFTER_HOURS, $batch]
+            . "WHERE `status` = 'waiting'" . $liveOnlySql . $ownCopy['sql'] . " ORDER BY `wentLive` DESC, COALESCE(`triedAt`, '1000-01-01 00:00:00'), `queuedAt`, `queueID` LIMIT ?",
+            'i' . $ownCopy['types'] . 'i',
+            array_merge([CUERCODE_TAKEDOWN_RECHECK_AFTER_HOURS], $ownCopy['params'], [$batch])
         );
         $entries = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
@@ -2017,6 +2024,11 @@ function linkCheckProcessEntry(array $entry, #[\SensitiveParameter] array $safet
     if ($row === null) {
         linkCheckCloseEntry($queueId, 'cancelled', 'code_gone');
         return $answer('cancelled');
+    }
+    // 🏷️ #210 P5: another copy's code is left for that copy's job (second
+    //    line; the queue is already read for this copy's codes only).
+    if (siteCopyRowForeignRefusal($row) !== '') {
+        return $answer('waiting');
     }
 
     // 🚫 A waiting link of a suspended code, or of a deleted account, is

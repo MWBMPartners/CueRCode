@@ -275,6 +275,29 @@ function siteCopyRowOwnSqlFor(string $copy, bool $ready, string $alias = ''): ar
     return ['sql' => ' AND 1 = 0', 'types' => '', 'params' => []];
 }
 
+/**
+ * 🧠 The condition "the dynamic code named in $column is this copy's", for
+ *    a table that points at tblQRRedirects (the link-check queue). PURE.
+ *    The same three cases as siteCopyRowOwnSqlFor().
+ *
+ * @param string $copy   The copy
+ * @param bool   $ready  Upgrade 0042 applied
+ * @param string $column The fixed column holding the redirectID, for example `redirectID`
+ * @return array{sql: string, types: string, params: array<int, string>}
+ */
+function siteCopyRowOwnRedirectSqlFor(string $copy, bool $ready, string $column): array
+{
+    if (!$ready) {
+        return siteCopyRowOwnSqlFor($copy, false);
+    }
+
+    return [
+        'sql'    => ' AND ' . $column . ' IN (SELECT `redirectID` FROM `tblQRRedirects` WHERE `siteCopy` = ?)',
+        'types'  => 's',
+        'params' => [siteCopyRowValue($copy)],
+    ];
+}
+
 // ==============================================================================
 // 🗄️ DATABASE: is upgrade 0042 applied?
 // ==============================================================================
@@ -349,6 +372,17 @@ function siteCopyRowOwnSql(string $alias = ''): array
 }
 
 /**
+ * 🧭 siteCopyRowOwnRedirectSqlFor() for the copy this request acts for.
+ *
+ * @param string $column The fixed column holding the redirectID
+ * @return array{sql: string, types: string, params: array<int, string>}
+ */
+function siteCopyRowOwnRedirectSql(string $column): array
+{
+    return siteCopyRowOwnRedirectSqlFor(siteCopyValuesCopy(), siteCopyRowsReady(), $column);
+}
+
+/**
  * 📋 The two tagged columns of tblQRRedirects for a SELECT: the real ones
  *    after upgrade 0042, stand-ins before it ('live' and no stored address,
  *    as every code was then).
@@ -367,4 +401,183 @@ function siteCopyRowRedirectColumns(string $alias = ''): string
     }
 
     return '\'live\' AS `siteCopy`, NULL AS `shortLinkBase`';
+}
+
+// ==============================================================================
+// ⏱️ #210 P5: each copy runs its own timed jobs
+// ==============================================================================
+
+/** @var string The every-minute job's "its dynamic-code steps ran" note (live's name; per copy via siteCopyScopedName()). */
+if (!defined('CUERCODE_JOB_MINUTE_RAN_KEY')) {
+    define('CUERCODE_JOB_MINUTE_RAN_KEY', 'job:dynamic_minute_ran');
+}
+
+/** @var string The daily job's "it finished" note (live's name; per copy via siteCopyScopedName()). */
+if (!defined('CUERCODE_JOB_DAILY_RAN_KEY')) {
+    define('CUERCODE_JOB_DAILY_RAN_KEY', 'job:dynamic_daily_ran');
+}
+
+/** @var int A test copy's every-minute job counts as running when it ran within this many minutes. */
+if (!defined('CUERCODE_JOB_MINUTE_FRESH_MINUTES')) {
+    define('CUERCODE_JOB_MINUTE_FRESH_MINUTES', 10);
+}
+
+/** @var int A test copy's daily job counts as running when it finished within this many hours. */
+if (!defined('CUERCODE_JOB_DAILY_FRESH_HOURS')) {
+    define('CUERCODE_JOB_DAILY_FRESH_HOURS', 26);
+}
+
+/**
+ * 🧱 Once the database is open: may this copy's timed jobs run? '' = yes.
+ *    Live: always (as before). A test copy: only once upgrade 0042 is applied,
+ *    because before it none of its rows can be told apart from live's, so a
+ *    job could only act on live's. (An unknown copy is stopped earlier, by
+ *    siteCopyJobRefusal(), before anything connects.)
+ *
+ * @param string|null $copy null = this copy
+ * @return string
+ */
+function siteCopyJobDatabaseRefusal(?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+
+    if (!siteCopyIsKnown($copy)) {
+        return siteCopyJobRefusal($copy);
+    }
+    if ($copy === 'live' || siteCopyRowsReady()) {
+        return '';
+    }
+
+    return 'Nothing was run, because this is the ' . siteCopyLabel($copy) . ' test copy, which shares the live database, and database upgrade 0042 '
+        . '(each row says which copy of the site wrote it) has not been applied yet, so its jobs could not tell its own rows from live\'s. '
+        . 'A Global Admin can apply it at /admin/upgrades/ (decision 0074).';
+}
+
+/**
+ * 🕒 Note that one of this copy's timed jobs ran just now (best effort, in
+ *    the small state table the alerts use, upgrade 0005). Live keeps the
+ *    names it always had; a test copy's are "<copy>:<name>".
+ *
+ * @param string      $key  CUERCODE_JOB_MINUTE_RAN_KEY or CUERCODE_JOB_DAILY_RAN_KEY
+ * @param string|null $copy null = this copy
+ * @return void
+ */
+function siteCopyJobNoteRan(string $key, ?string $copy = null): void
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+    if (!function_exists('humanCheckStateTableReady') || !humanCheckStateTableReady()) {
+        return;
+    }
+
+    try {
+        $stmt = dbQuery(
+            "INSERT INTO `tblHumanCheckState` (`stateKey`, `stateValue`, `checkedAt`) VALUES (?, 'ran', NOW()) "
+            . 'ON DUPLICATE KEY UPDATE `checkedAt` = NOW()',
+            's',
+            [siteCopyScopedName($key, $copy)]
+        );
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'A timed job could not note that it ran', $key . ' | ' . get_class($e));
+        }
+    }
+}
+
+/**
+ * 🕒 How long ago (seconds) one of a copy's timed jobs last noted that it
+ *    ran: null when it never has (or it cannot be read).
+ *
+ * @param string $key  CUERCODE_JOB_MINUTE_RAN_KEY or CUERCODE_JOB_DAILY_RAN_KEY
+ * @param string $copy The copy
+ * @return int|null
+ */
+function siteCopyJobSecondsSinceRan(string $key, string $copy): ?int
+{
+    if (!function_exists('humanCheckStateTableReady') || !humanCheckStateTableReady()) {
+        return null;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT TIMESTAMPDIFF(SECOND, `checkedAt`, NOW()) AS `ago` FROM `tblHumanCheckState` WHERE `stateKey` = ? LIMIT 1',
+            's',
+            [siteCopyScopedName($key, $copy)]
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row) || $row['ago'] === null) {
+        return null;
+    }
+
+    return (int) $row['ago'];
+}
+
+/**
+ * 🧠 Are a copy's timed jobs running, from when each last ran? PURE.
+ *    '' = yes; otherwise the plain reason. The every-minute job must have
+ *    run in the last CUERCODE_JOB_MINUTE_FRESH_MINUTES minutes (it sends the
+ *    takedowns, switches off deleted accounts' codes and checks waiting
+ *    links) and the daily job in the last CUERCODE_JOB_DAILY_FRESH_HOURS
+ *    hours (it re-checks every working code for danger).
+ *
+ * @param string   $copy         The copy (for the words)
+ * @param int|null $minuteAgo    Seconds since the every-minute job ran (null = never)
+ * @param int|null $dailyAgo     Seconds since the daily job finished (null = never)
+ * @return string
+ */
+function siteCopyJobsRunningFrom(string $copy, ?int $minuteAgo, ?int $dailyAgo): string
+{
+    $stopped = [];
+    if ($minuteAgo === null || $minuteAgo > CUERCODE_JOB_MINUTE_FRESH_MINUTES * 60) {
+        $stopped[] = 'the every-minute job (process_email_queue.php: takedowns, deleted accounts\' codes, waiting link checks)';
+    }
+    if ($dailyAgo === null || $dailyAgo > CUERCODE_JOB_DAILY_FRESH_HOURS * 3600) {
+        $stopped[] = 'the daily job (dynamic_qr_daily.php: the danger re-check of every working code)';
+    }
+    if ($stopped === []) {
+        return '';
+    }
+
+    return 'This ' . siteCopyLabel($copy) . ' test site\'s timed jobs are not running (' . implode('; ', $stopped) . '), and only they can take down, '
+        . 'switch off or re-check the codes made here. So no dynamic code can be made, given a new destination or switched on here until they run '
+        . '(switching a code off still works). Set up its cron jobs (docs/INSTALL.md, section 1), or use the live site.';
+}
+
+/**
+ * 🚦 May this copy let a dynamic code start (or keep) sending people
+ *    somewhere new: make one, give one a new destination, switch one on?
+ *    '' = yes. Always on live (unchanged). On a test copy only while its own
+ *    timed jobs are running (siteCopyJobsRunningFrom()): the copy's codes are
+ *    on its own Go2My.Link account, which only its own jobs can reach, so a
+ *    code made where nothing is running could never be taken down.
+ *
+ * @param string|null $copy null = this copy
+ * @return string
+ */
+function siteCopyJobsRunningRefusal(?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+    if ($copy === 'live') {
+        return '';
+    }
+    if (!siteCopyIsKnown($copy)) {
+        return 'Nothing was changed, because ' . siteCopyUnknownAdvice();
+    }
+
+    return siteCopyJobsRunningFrom(
+        $copy,
+        siteCopyJobSecondsSinceRan(CUERCODE_JOB_MINUTE_RAN_KEY, $copy),
+        siteCopyJobSecondsSinceRan(CUERCODE_JOB_DAILY_RAN_KEY, $copy)
+    );
 }

@@ -326,17 +326,56 @@ function siteCopyIsTest(string $copy): bool
 
 /**
  * ⏱️ May this copy run timed jobs (the cron jobs and the email sending at the
- *    end of a page)? Only the live copy, for now: the copies share one
- *    database, and until each job acts only on its own copy's rows (#210 P5)
- *    a test copy's job would re-check, suspend, delete and email about LIVE
- *    data. An unknown copy never runs one.
+ *    end of a page)? Every copy that knows which copy it is (#210 P5): each
+ *    acts only on its OWN rows (upgrade 0042), with its own locks, and only
+ *    the live copy runs the jobs that act on everybody's rows (deletions,
+ *    keeping-period clean-ups, the monitoring email and the alerts,
+ *    siteCopyRunsSharedJobs()). A test copy also needs upgrade 0042 before
+ *    it runs anything (siteCopyJobDatabaseRefusal(), fn_site_copy_rows.php,
+ *    asked once the database is open). An unknown copy never runs one.
  *
  * @param string $copy From siteCopyCurrent() (or a test's value)
  * @return bool
  */
 function siteCopyMayRunJobs(string $copy): bool
 {
+    return siteCopyIsKnown($copy);
+}
+
+/**
+ * 🤝 Does this copy run the jobs that act on EVERY copy's rows: deleting
+ *    old records (the keeping periods are shared, decision 0083), the daily
+ *    monitoring email and the alerts to the Global Admins, including the
+ *    watch on the test copies' own jobs? Only live (#210 P5).
+ *
+ * @param string $copy From siteCopyCurrent() (or a test's value)
+ * @return bool
+ */
+function siteCopyRunsSharedJobs(string $copy): bool
+{
     return ($copy === 'live');
+}
+
+/**
+ * 🏷️ A name kept per copy (a lock, a job's "last ran" note, a human-check
+ *    health note): the name itself on live, exactly as before, and
+ *    "<copy>:<name>" on any other copy, so the copies never share one
+ *    (#210 P5, P6). PURE.
+ *
+ * @param string $name The live name
+ * @param string $copy The copy
+ * @return string
+ */
+function siteCopyScopedName(string $name, string $copy): string
+{
+    if ($copy === 'live') {
+        return $name;
+    }
+    if (!siteCopyIsKnown($copy)) {
+        return CUERCODE_SITE_COPY_UNKNOWN . ':' . $name;
+    }
+
+    return $copy . ':' . $name;
 }
 
 /**
@@ -352,12 +391,7 @@ function siteCopyJobRefusal(string $copy): string
         return '';
     }
 
-    if (!siteCopyIsKnown($copy)) {
-        return 'Nothing was run, because ' . siteCopyUnknownAdvice();
-    }
-
-    return 'Nothing was run, because this is the ' . siteCopyLabel($copy) . ' test copy. Timed jobs run only on the live copy for now: '
-        . 'the copies share the live database, so a test copy\'s job would act on live data (#210). Remove this cron job, or point it at the live copy.';
+    return 'Nothing was run, because ' . siteCopyUnknownAdvice();
 }
 
 /**

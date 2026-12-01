@@ -1453,6 +1453,11 @@ function dynamicQrApplyErasureSwitchOffLocked(int $redirectId, #[\SensitiveParam
     if ($row === null || $row['erasureSwitchedOffAt'] !== null || (int) $row['erasureDue'] !== 1) {
         return ['outcome' => 'not_due', 'reason' => ''];
     }
+    // 🏷️ #210 P5: only the copy that made the code can reach its link on
+    //    Go2My.Link; another copy leaves it for that copy's job.
+    if (siteCopyRowForeignRefusal($row) !== '') {
+        return ['outcome' => 'waiting', 'reason' => 'other_copy'];
+    }
 
     $action = dynamicQrErasureActionFor($row);
     if ($action === 'wait') {
@@ -1554,6 +1559,14 @@ function dynamicQrApplyErasureSwitchOffs(#[\SensitiveParameter] array $options =
         $types       .= 'i';
         $parameters[] = $options['userId'];
     }
+    // 🏷️ #210 P5: only this copy's codes. A deleted member's codes made on
+    //    another copy are switched off by that copy's every-minute job, with
+    //    its own Go2My.Link details (the live copy's alerts say so when one
+    //    stays waiting, dynamicQrCopyJobsWatch()).
+    $ownCopy      = siteCopyRowOwnSql();
+    $ownerSql    .= $ownCopy['sql'];
+    $types       .= $ownCopy['types'];
+    $parameters   = array_merge($parameters, $ownCopy['params']);
 
     // 🧑‍🔧 Not picked: still being set up, or held and not proved ours.
     $proved       = CUERCODE_DYNAMIC_QR_PROVED_HELD_REASONS;

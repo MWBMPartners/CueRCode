@@ -268,11 +268,15 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         $budget = $options['timeBudget'];
     }
 
+    // 🏷️ #210 P5: this copy's codes only (each copy compares its own, with
+    //    its own Go2My.Link details, within its own day's number).
+    $ownCopy = siteCopyRowOwnSql();
+
     try {
         $countStmt = dbQuery(
-            "SELECT COUNT(*) AS `total`, COALESCE(SUM(`monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR)), 0) AS `today` FROM `tblQRRedirects` WHERE `syncState` = 'active'",
-            '',
-            []
+            "SELECT COUNT(*) AS `total`, COALESCE(SUM(`monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR)), 0) AS `today` FROM `tblQRRedirects` WHERE `syncState` = 'active'" . $ownCopy['sql'],
+            $ownCopy['types'],
+            $ownCopy['params']
         );
         $counts = $countStmt->get_result()->fetch_assoc();
         $countStmt->close();
@@ -289,10 +293,10 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
             $stmt = dbQuery(
                 // 🔍 #183 Low 5: the codes compared longest ago (never: first).
                 'SELECT ' . dynamicQrTakedownRowColumns() . " FROM `tblQRRedirects` WHERE `syncState` = 'active' "
-                . 'AND (`monitorComparedAt` IS NULL OR `monitorComparedAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR)) '
+                . 'AND (`monitorComparedAt` IS NULL OR `monitorComparedAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR))' . $ownCopy['sql'] . ' '
                 . 'ORDER BY `monitorComparedAt`, `redirectID` LIMIT ?',
-                'ii',
-                [CUERCODE_MONITOR_COMPARE_AGAIN_HOURS, $cap]
+                'i' . $ownCopy['types'] . 'i',
+                array_merge([CUERCODE_MONITOR_COMPARE_AGAIN_HOURS], $ownCopy['params'], [$cap])
             );
             $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
             $stmt->close();

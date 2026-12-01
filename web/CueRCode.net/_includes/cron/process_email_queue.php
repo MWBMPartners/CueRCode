@@ -62,9 +62,11 @@
  * dynamic-code step (#212 H1).
  *
  * It also runs the dynamic-code tidy step (WP4c, #166, Step 10 below).
- * #210 P1: it runs only on the LIVE copy (Step 3b): which copy this is comes
- * from the copy's own folder name or marker file. CUERCODE_SITE_COPY=live in
- * front of the cron command is optional; when present it must match:
+ * #210 P5: it runs on EVERY copy, each on its own emails and codes (Steps 3b
+ * and 6b; the clean-up and the alerts are the live copy's alone): which copy
+ * this is comes from the copy's own folder name or marker file.
+ * CUERCODE_SITE_COPY=live (or alpha, beta, rc) in front of the cron command
+ * is optional; when present it must match:
  *
  *     CUERCODE_SITE_COPY=live /usr/local/php84/bin/php /home/<user>/<path>/CueRCode.net/_includes/cron/process_email_queue.php --quiet
  *
@@ -139,13 +141,16 @@ if ($parsedArguments['ok'] !== true || $parsedArguments['help'] === true) {
 }
 
 // ==============================================================================
-// 🏷️ Step 3b (#210 P1): only the live copy of the site runs this job
+// 🏷️ Step 3b (#210 P1, P5): a copy that cannot tell which copy it is runs nothing
 // ==============================================================================
 // Which copy this is comes from the copy's own folder name or marker file
-// (fn_site_copy.php, loaded by fn_email.php above). A copy that cannot tell,
-// or a test copy (it shares the live database), runs NOTHING - no sending, no
-// clean-up, no dynamic-code steps - and says why, so the cron email reaches
-// the owner. Exit code 1, "could not start".
+// (fn_site_copy.php, loaded by fn_email.php above). A copy that cannot tell
+// runs NOTHING and says why, so the cron email reaches the owner. Exit code
+// 1, "could not start". #210 P5: every other copy runs this job on its OWN
+// rows only (its own emails, takedowns, codes and waiting checks, with its
+// own locks); the clean-up of old records and the alerts are the live
+// copy's alone (siteCopyRunsSharedJobs()). A test copy also needs upgrade
+// 0042 (Step 6b).
 // ==============================================================================
 $siteCopyRefusal = siteCopyJobRefusal(siteCopyCurrent());
 if ($siteCopyRefusal !== '') {
@@ -206,6 +211,20 @@ ini_set('default_socket_timeout', (string) CUERCODE_EMAIL_RUNNER_CONNECT_TIMEOUT
 // 🚀 Step 6: the normal site start-up code (database, settings, logging)
 // ==============================================================================
 require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'bootstrap.php';
+
+// ==============================================================================
+// 🏷️ Step 6b (#210 P5): a test copy runs only once its rows can be told apart
+// ==============================================================================
+// Before upgrade 0042 none of a test copy's rows say which copy they are, so
+// its job could only act on live's. It runs nothing and says why (exit 1).
+// The live copy always runs, as before.
+// ==============================================================================
+$siteCopyDatabaseRefusal = siteCopyJobDatabaseRefusal();
+if ($siteCopyDatabaseRefusal !== '') {
+    fwrite(STDERR, 'CueRCode email queue: ' . $siteCopyDatabaseRefusal . PHP_EOL);
+    exit(1);
+}
+$siteCopyRunsShared = siteCopyRunsSharedJobs(siteCopyCurrent());
 
 // ==============================================================================
 // 🧯 Step 7: a plain-text crash handler
@@ -287,7 +306,12 @@ if ($parsedArguments['check'] !== true) {
         //    suspension ("takedown_stuck_alert_minutes", 60 by default) emails
         //    every Global Admin, at most once every 6 hours, and is said here
         //    on the error output (so the cron email shows it too).
-        $stuckAlert = dynamicQrStuckTakedownAlert();
+        // 🤝 #210 P5: the live copy's alone, about every copy's takedowns
+        //    (a test copy whose job has stopped cannot send its own).
+        $stuckAlert = ['stuck' => 0, 'sent' => 0];
+        if ($siteCopyRunsShared) {
+            $stuckAlert = dynamicQrStuckTakedownAlert();
+        }
         if ($stuckAlert['sent'] > 0) {
             fwrite(STDERR, 'CueRCode takedowns: ' . (int) $stuckAlert['stuck'] . ' takedown(s) are still not confirmed by Go2My.Link after the alert time; ' . (int) $stuckAlert['sent'] . ' Global Admin(s) emailed.' . PHP_EOL);
         }
@@ -509,7 +533,7 @@ if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
 // only reads the count and queues an email; it calls nobody. Not on
 // --check. A problem here is logged and never changes the exit code.
 // ==============================================================================
-if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
+if ($parsedArguments['check'] !== true && $dynamicStepsRun && $siteCopyRunsShared) {
     try {
         require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_monitor.php';
         $pauseAlert = dynamicQrGo2MyLinkPauseAlert();
@@ -519,6 +543,30 @@ if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
     } catch (\Throwable $exception) {
         if (function_exists('logError')) {
             logError('error', 'Go2My.Link hold-up alert step crashed', get_class($exception));
+        }
+    }
+}
+
+// ==============================================================================
+// 👀 Step 15 (#210 P5): the live copy watches the test copies' own jobs
+// ==============================================================================
+// A test copy's codes are on its own Go2My.Link account, which only its own
+// jobs can reach. When a test copy has a takedown, a deleted account's code
+// or a live waiting check that is overdue, or working codes while its jobs
+// have stopped, every Global Admin is emailed (at most once every 6 hours
+// for each test copy) and it is said here on the error output
+// (dynamicQrCopyJobsWatch(), fn_dynamic_qr_takedown.php). Live only; it
+// reads and queues an email, it calls nobody. Not on --check.
+// ==============================================================================
+if ($parsedArguments['check'] !== true && $siteCopyRunsShared) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_takedown.php';
+        foreach (dynamicQrCopyJobsWatch()['lines'] as $watchLine) {
+            fwrite(STDERR, $watchLine . PHP_EOL);
+        }
+    } catch (\Throwable $exception) {
+        if (function_exists('logError')) {
+            logError('error', 'The watch on the test copies\' jobs crashed', get_class($exception));
         }
     }
 }

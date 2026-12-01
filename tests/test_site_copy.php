@@ -133,8 +133,17 @@ assertContains("if (\$sapi === 'cli' || \$sapi === 'cli-server') {", $scCode, 't
 assertTrue(siteCopyIsKnown('rc') && !siteCopyIsKnown('unknown') && !siteCopyIsKnown(''), 'rc is a copy; unknown and empty are not');
 assertTrue(siteCopyIsTest('alpha') && siteCopyIsTest('beta') && siteCopyIsTest('rc') && !siteCopyIsTest('live') && !siteCopyIsTest('unknown'), 'alpha, beta and rc are the test copies');
 assertTrue(siteCopyMayRunJobs('live'), 'the live copy runs the timed jobs');
+foreach (['alpha', 'beta', 'rc'] as $scName) {
+    // ⏱️ #210 P5: a test copy runs its jobs on its OWN rows (upgrade 0042,
+    //    checked once the database is open: siteCopyJobDatabaseRefusal()).
+    assertTrue(siteCopyMayRunJobs($scName), $scName . ': runs its own timed jobs (#210 P5)');
+    assertFalse(siteCopyRunsSharedJobs($scName), $scName . ': ...but never the clean-ups, the daily email or the alerts (live only)');
+    assertEquals($scName . ':job:dynamic_minute_ran', siteCopyScopedName('job:dynamic_minute_ran', $scName), $scName . ': its locks and notes have names of their own');
+}
+assertFalse(siteCopyMayRunJobs('unknown'), 'unknown: no timed jobs');
+assertTrue(siteCopyRunsSharedJobs('live'), 'the live copy runs the clean-ups, the daily email and the alerts');
+assertEquals('job:dynamic_minute_ran', siteCopyScopedName('job:dynamic_minute_ran', 'live'), 'live keeps every name it had');
 foreach (['alpha', 'beta', 'rc', 'unknown'] as $scName) {
-    assertFalse(siteCopyMayRunJobs($scName), $scName . ': no timed jobs (shared live database; #210 P5 will let test copies act on their own rows)');
     assertTrue(siteCopySaveRefusal($scName) !== '', $scName . ': saving settings, plans, prices and limits is refused');
 }
 assertEquals('', siteCopySaveRefusal('live'), 'the live copy may save');
@@ -143,7 +152,7 @@ assertContains('cannot tell which copy it is', siteCopySaveRefusal('unknown'), '
 assertContains('.cuercode-copy', siteCopySaveRefusal('unknown'), '...and how to fix it');
 assertContains('release-candidate test site', siteCopySaveRefusal('rc'), 'a test copy\'s refusal names it in plain words');
 assertContains('live site', siteCopySaveRefusal('beta'), '...and says where to make the change');
-assertContains('beta test copy', siteCopyJobRefusal('beta'), 'a test copy\'s cron email says what it is');
+assertEquals('', siteCopyJobRefusal('beta'), 'a test copy passes the first gate (its database gate comes after the start-up code)');
 assertContains('CUERCODE_SITE_COPY=live', siteCopyJobRefusal('unknown'), 'the unknown cron email names the cron variable the owner may have used');
 
 // 🔌 Every place that saves or runs a job asks first.
@@ -193,9 +202,12 @@ if (!file_exists($scCheckoutMarker)) {
         $scResult = $scRunChild([PHP_BINARY, $scCron . $scJob, '--quiet'], $scBareEnv);
         assertEquals(1, $scResult['exit'], $scJob . ': an unmarked checkout (unknown copy) stops with exit 1');
         assertContains($scPrefix . 'Nothing was run, because this copy of the site cannot tell which copy it is', $scResult['err'], $scJob . ': ...and says why on the error output');
+        // ⏱️ #210 P5: a test copy passes the first gate and goes on to the
+        //    start-up code (here it stops there: no credentials file); its
+        //    database gate is proved in site_copy_jobs_real_mysql.php.
         $scResult = $scRunChild([PHP_BINARY, $scCron . $scJob, '--quiet'], $scAlphaEnv);
-        assertEquals(1, $scResult['exit'], $scJob . ': a test copy stops with exit 1');
-        assertContains('alpha test copy', $scResult['err'], $scJob . ': ...and says it is the alpha test copy');
+        assertFalse(str_contains($scResult['err'], 'cannot tell which copy it is'), $scJob . ': a test copy is not stopped as unknown');
+        assertContains('Database credentials not found', $scResult['err'], $scJob . ': ...it goes on to the start-up code'); 
         $scResult = $scRunChild([PHP_BINARY, $scCron . $scJob, '--help'], $scBareEnv);
         assertEquals(0, $scResult['exit'], $scJob . ': --help still works on any copy');
     }

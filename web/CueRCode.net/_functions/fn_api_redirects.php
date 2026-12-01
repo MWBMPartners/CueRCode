@@ -1769,6 +1769,11 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     // 🏷️ #210 P4: this copy can record that it made the code (upgrade 0042;
     //    before it only live can - any other copy's code would look like live's).
     $copyRefusal = siteCopyRowTag('tblQRRedirects')['refusal'];
+    // ⏱️ #210 P5: and, on a test copy, only while its own timed jobs run
+    //    (only they can take its codes down or switch them off). Live: ''.
+    if ($copyRefusal === '') {
+        $copyRefusal = siteCopyJobsRunningRefusal();
+    }
     if ($copyRefusal !== '') {
         return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => $copyRefusal]);
     }
@@ -2425,6 +2430,16 @@ function dynamicQrChangeForOwner(int $callerUserId, string $uuid, array $body, #
         return dynamicQrOutcome(false, $foreign);
     }
 
+    // ⏱️ #210 P5: on a test copy whose own timed jobs are not running, a
+    //    code may still be switched off, but nothing else (a new destination
+    //    or a switch-on could never be taken down there). Live: never refused.
+    if (!dynamicQrChangeIsOnlySwitchOff($body)) {
+        $jobsRefusal = siteCopyJobsRunningRefusal();
+        if ($jobsRefusal !== '') {
+            return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => $jobsRefusal]);
+        }
+    }
+
     // 👤 2. Active account, confirmed email.
     if (!dynamicQrAccountMayChangeCodes(dynamicQrLoadAccount($callerUserId))) {
         return dynamicQrOutcome(false, ['httpCode' => 403, 'errorCode' => 'EMAIL_NOT_CONFIRMED', 'message' => 'Changing dynamic codes needs an active account with a confirmed email address.']);
@@ -2453,6 +2468,17 @@ function dynamicQrChangeForOwner(int $callerUserId, string $uuid, array $body, #
     }
 
     return $outcome;
+}
+
+/**
+ * 🔌 #210 P5: is this change nothing but switching the code off? PURE.
+ *
+ * @param array<string, mixed> $body The change asked for
+ * @return bool
+ */
+function dynamicQrChangeIsOnlySwitchOff(array $body): bool
+{
+    return array_keys($body) === ['active'] && $body['active'] === false;
 }
 
 /**
@@ -3111,6 +3137,10 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
         $triedSql = ', `suspensionTriedAt`';
     }
 
+    // 🏷️ #210 P5: only this copy's codes (each copy settles its own, with
+    //    its own Go2My.Link details).
+    $ownCopy = siteCopyRowOwnSql();
+
     try {
         $stmt = dbQuery(
             // 🚨 #212 round 23 L2: suspended codes first (their settling is a takedown).
@@ -3118,9 +3148,9 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
             . " FROM `tblQRRedirects` WHERE `syncState` = 'pending' "
             // ⏳ #214 L4: and among them, those whose back-off allows a try now
             //    (so one waiting out its back-off never holds the others back).
-            . 'AND `updatedAt` <= DATE_SUB(NOW(), INTERVAL ? MINUTE) ORDER BY `suspendedAt` IS NULL, `takedownDue` DESC, `redirectID` LIMIT ?',
-            $due['types'] . 'ii',
-            array_merge($due['params'], [$staleMinutes, $batch])
+            . 'AND `updatedAt` <= DATE_SUB(NOW(), INTERVAL ? MINUTE)' . $ownCopy['sql'] . ' ORDER BY `suspendedAt` IS NULL, `takedownDue` DESC, `redirectID` LIMIT ?',
+            $due['types'] . 'i' . $ownCopy['types'] . 'i',
+            array_merge($due['params'], [$staleMinutes], $ownCopy['params'], [$batch])
         );
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
