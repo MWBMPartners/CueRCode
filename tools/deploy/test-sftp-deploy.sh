@@ -463,11 +463,16 @@ web_status()
 #    Sets SITE_CODE (status) and SITE_BODY (headers and page).
 SITE_CODE=""
 SITE_BODY=""
+SITE_COOKIE=""
 site_get()
 {
     local -a key=()
     if [[ -n "${3:-}" ]]; then
         key=(-H "X-API-Key: $3")
+    fi
+    # 🍪 Round 30 L1: SITE_COOKIE, when set, is sent as the Cookie header.
+    if [[ -n "${SITE_COOKIE}" ]]; then
+        key+=(-H "Cookie: ${SITE_COOKIE}")
     fi
     SITE_BODY="$(docker exec "${CLIENT}" curl -s -D - -H "Host: $1.test" ${key[@]+"${key[@]}"} "http://web$2" || true)"
     SITE_CODE="$(head -n 1 <<< "${SITE_BODY}" | awk '{print $2}')"
@@ -488,7 +493,12 @@ KEYS="$(docker exec "${WEBC}" php /repo/tools/deploy/test-site-gate-setup.php /s
 ADMIN_KEY="$(awk '$1 == "admin" { print $2 }' <<< "${KEYS}")"
 TESTER_KEY="$(awk '$1 == "tester" { print $2 }' <<< "${KEYS}")"
 MEMBER_KEY="$(awk '$1 == "member" { print $2 }' <<< "${KEYS}")"
-check "the shared database is ready, with an admin, an alpha tester and a member" eval '[ -n "${ADMIN_KEY}" ] && [ -n "${TESTER_KEY}" ] && [ -n "${MEMBER_KEY}" ]'
+ADMIN_SESSION="$(awk '$1 == "admin-session" { print $2 }' <<< "${KEYS}")"
+check "the shared database is ready, with an admin, an alpha tester and a member" eval '[ -n "${ADMIN_KEY}" ] && [ -n "${TESTER_KEY}" ] && [ -n "${MEMBER_KEY}" ] && [ -n "${ADMIN_SESSION}" ]'
+# 🍪 Round 30 L1: the admin's signed-in browser session, as PHP keeps it (a
+#    session file holding the sign-in's id), written as the web server's user.
+PHP_SID="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+docker exec -u www-data "${WEBC}" bash -c "D=\"\$(php -r 'echo session_save_path() !== \"\" ? session_save_path() : sys_get_temp_dir();')\"; printf '%s' 'cuercode_user_session_id|s:64:\"${ADMIN_SESSION}\";' > \"\${D}/sess_${PHP_SID}\" && chmod 600 \"\${D}/sess_${PHP_SID}\""
 for copy in live alpha beta rc; do
     on_server "printf '%s\n' '<?php' \"if (!defined('DB_HOST')) { define('DB_HOST', 'db'); }\" \"if (!defined('DB_NAME')) { define('DB_NAME', 'cuercode_gate_harness'); }\" \"if (!defined('DB_USER')) { define('DB_USER', 'root'); }\" \"if (!defined('DB_PASS')) { define('DB_PASS', ''); }\" \"if (!defined('ENCRYPTION_KEY')) { define('ENCRYPTION_KEY', '${GATE_KEY}'); }\" > '${SVC}/${copy}/CueRCode.net/_auth_keys/auth_creds.php' && chmod 644 '${SVC}/${copy}/CueRCode.net/_auth_keys/auth_creds.php'"
 done
@@ -546,6 +556,19 @@ site_get beta / "${TESTER_KEY}"
 check "beta / for the ALPHA tester: 403, ticks are per test site (got ${SITE_CODE})" [ "${SITE_CODE}" == "403" ]
 site_get rc / "${ADMIN_KEY}"
 check "rc / for a Global Admin: 200 (got ${SITE_CODE})" [ "${SITE_CODE}" == "200" ]
+
+# 🔑 Round 30 L1: the API acts for the owner of an X-API-Key header, so the
+#    gate must judge that owner too, not only the person signed in.
+SITE_COOKIE="CUERCODE_SID_ALPHA=${PHP_SID}"
+site_get alpha /
+check "L1 alpha / for the Global Admin signed in (no key): 200, so the sign-in works (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "testers only"'
+site_get alpha /api/v1/qrcodes "${MEMBER_KEY}"
+check "L1 alpha API with the admin signed in but a member's key: 403 for the key's owner (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_has TEST_SITE_TESTERS_ONLY'
+site_get alpha /api/v1/qrcodes "cuercode_0000000000000000000000000000000000000000"
+check "L1 ...and with a key that is not a working key: 403 too (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_has TEST_SITE_TESTERS_ONLY'
+site_get alpha /api/v1/qrcodes "${ADMIN_KEY}"
+check "L1 ...but with the admin's own key: let through (got ${SITE_CODE})" site_lacks TEST_SITE_TESTERS_ONLY
+SITE_COOKIE=""
 
 # 📄 Non-PHP files, listings, the installer, stray server files, error pages.
 on_server "printf 'PHP error naming member@example.invalid\n' > '${A}/CueRCode.net/public_html/error_log' && printf 'memory_limit=256M\n' > '${A}/CueRCode.net/public_html/.user.ini' && mkdir -p '${A}/CueRCode.net/public_html/install' && printf 'Require all denied\n' > '${A}/CueRCode.net/public_html/install/.htaccess' && printf '<?php echo \"installer\";\n' > '${A}/CueRCode.net/public_html/install/index.php' && chmod -R a+rX '${A}/CueRCode.net/public_html'"

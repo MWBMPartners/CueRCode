@@ -52,6 +52,40 @@ preg_match("/^TEST_COPY_LOCK_TESTERS='(.*?)^'\$/ms", $r30Script, $r30Testers);
 assertContains("Options -Indexes -MultiViews\n", $r30Testers[1] ?? '', 'M2: the testers-only lock switches folder listings AND MultiViews off');
 
 // ==============================================================================
+// L1 Every person a request speaks for is judged
+// ==============================================================================
+$r30Facts = static function (int $roleID, string $sites, string $status = 'active'): ?array {
+    return siteCopyAccountFactsFromRow(['userID' => 7, 'roleID' => $roleID, 'status' => $status, 'isTestAccount' => 0, 'testerSites' => $sites]);
+};
+$r30Admin  = $r30Facts(1, '');
+$r30Tester = $r30Facts(3, 'alpha');
+$r30Member = $r30Facts(3, '');
+$r30Gate = [
+    // copy, address, identities, let in?, what
+    ['alpha', '/', [], false, 'nobody signed in and no key: refused'],
+    ['alpha', '/', [$r30Admin], true, 'a Global Admin signed in: let in'],
+    ['alpha', '/api/v1/qrcodes', [$r30Admin, $r30Member], false, 'a Global Admin signed in with a MEMBER\'s key: refused (the API acts for the key\'s owner)'],
+    ['alpha', '/api/v1/qrcodes', [$r30Admin, null], false, 'a Global Admin signed in with a key that is not a working key: refused'],
+    ['alpha', '/api/v1/qrcodes', [$r30Tester, $r30Admin], true, 'the tester signed in with a Global Admin\'s key: let in'],
+    ['alpha', '/api/v1/auth/login', [$r30Admin, null], true, 'the sign-in route stays open'],
+    ['beta', '/', [$r30Tester], false, 'the alpha tester on beta: refused'],
+    ['live', '/api/v1/qrcodes', [$r30Member, null], true, 'live is not gated'],
+];
+foreach ($r30Gate as [$r30Copy, $r30Uri, $r30Who, $r30Allow, $r30What]) {
+    assertEquals($r30Allow, siteCopyTesterGateDecisionForAll($r30Copy, $r30Uri, $r30Who)['allow'], 'L1: ' . $r30What);
+}
+assertEquals(
+    siteCopyAccountMayEnterRefusal('alpha', $r30Member),
+    siteCopyTesterGateDecisionForAll('alpha', '/api/v1/qrcodes', [$r30Admin, $r30Member])['reason'],
+    'L1: the reason given is the refused person\'s'
+);
+$r30Accounts = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_site_copy_accounts.php');
+$r30GateAt   = (int) strpos($r30Accounts, 'function siteCopyTesterGate(');
+$r30GateBody = substr($r30Accounts, $r30GateAt, (int) strpos($r30Accounts, 'function siteCopyUnknownTestRefusal(') - $r30GateAt);
+assertFalse(str_contains($r30GateBody, '} elseif (isset($_SERVER[\'HTTP_X_API_KEY\'])'), 'L1: the key is no longer looked at only when nobody is signed in');
+assertContains('siteCopyTesterGateDecisionForAll($copy, $uri, $identities)', $r30GateBody, 'L1: the gate decides on everyone the request speaks for');
+
+// ==============================================================================
 // L3 Closed first, final lock last
 // ==============================================================================
 $r30DeployAt   = (int) strpos($r30Script, 'write_header "${WORK}/deploy.lftp"');

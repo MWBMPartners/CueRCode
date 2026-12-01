@@ -19,8 +19,10 @@
  *
  * Usage (inside the harness's web container):
  *   php test-site-gate-setup.php <site folder> <database host> <database name> <encryption key>
- * It prints one line per account: "<name> <API key>". The keys are made
- * here, used once by the harness and thrown away with the containers.
+ * It prints one line per account: "<name> <API key>", then (round 30 L1)
+ * "admin-session <session id>" for a signed-in session of the admin. The
+ * keys and the session are made here, used once by the harness and thrown
+ * away with the containers.
  *
  * Refuses any database name that does not start with "cuercode_gate_".
  *
@@ -113,4 +115,20 @@ foreach ($gsAccounts as $gsWho => $gsAccount) {
     $gsStmt->close();
 
     echo $gsWho . ' ' . $gsApiKey . PHP_EOL;
+
+    // 🍪 Round 30 L1 (#210): the admin is also signed in, as a browser would
+    //    be: one row in the sessions table (the harness writes the matching
+    //    PHP session file in the web container). It proves the gate judges
+    //    the owner of an X-API-Key header too, not only the signed-in person.
+    if ($gsWho === 'admin') {
+        $gsSessionId = bin2hex(random_bytes(32));
+        $gsStmt      = dbQuery(
+            'INSERT INTO `tblUserSessions` (`sessionID`, `userID`, `expiresAt`) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 1 DAY))',
+            'si',
+            [$gsSessionId, $gsUserId]
+        );
+        $gsStmt->close();
+
+        echo 'admin-session ' . $gsSessionId . PHP_EOL;
+    }
 }

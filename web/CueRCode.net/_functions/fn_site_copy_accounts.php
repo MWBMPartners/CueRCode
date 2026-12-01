@@ -327,6 +327,41 @@ function siteCopyTesterGateDecision(string $copy, string $uri, ?array $facts): a
     return ['allow' => false, 'reason' => $refusal, 'api' => $api];
 }
 
+/**
+ * 🚪 Round 30 L1 (#210): the gate's decision for EVERY person a request
+ *    speaks for. PURE. A request may carry a signed-in session AND an
+ *    X-API-Key header; the API acts for the key's owner, so judging only the
+ *    signed-in person let a Global Admin's browser use a member's key on a
+ *    test site. Now each one must be let in (the first refusal is given);
+ *    with nobody at all, the request is judged as a visitor.
+ *
+ * @param string                     $copy       The copy
+ * @param string                     $uri        $_SERVER['REQUEST_URI']
+ * @param array<int, array|null>     $identities One entry per person the request speaks for:
+ *                                               their facts, or null for one that could not
+ *                                               be read (a key that is not a working key)
+ * @return array{allow: bool, reason: string, api: bool}
+ */
+function siteCopyTesterGateDecisionForAll(string $copy, string $uri, array $identities): array
+{
+    if ($identities === []) {
+        return siteCopyTesterGateDecision($copy, $uri, null);
+    }
+
+    $decision = ['allow' => true, 'reason' => '', 'api' => false];
+    foreach ($identities as $facts) {
+        if (!is_array($facts)) {
+            $facts = null;
+        }
+        $decision = siteCopyTesterGateDecision($copy, $uri, $facts);
+        if (!$decision['allow']) {
+            return $decision;
+        }
+    }
+
+    return $decision;
+}
+
 // ==============================================================================
 // 🗄️ DATABASE
 // ==============================================================================
@@ -667,20 +702,27 @@ function siteCopyTesterGate(): void
     }
 
     try {
-        $facts = null;
-        $user  = null;
+        // 👥 Round 30 L1: everyone this request speaks for - the person
+        //    signed in AND the owner of an X-API-Key header (the API acts
+        //    for the key, fn_api_auth.php). Each must be let in. A key that
+        //    is not a working key counts as somebody who is not let in.
+        $identities = [];
+        $user       = null;
         if (function_exists('currentUser')) {
             $user = currentUser();
         }
         if (is_array($user) && isset($user['userID'])) {
-            $facts = siteCopyAccountFacts((int) $user['userID']);
-        } elseif (isset($_SERVER['HTTP_X_API_KEY']) && is_string($_SERVER['HTTP_X_API_KEY'])) {
-            $owner = siteCopyApiKeyOwner($_SERVER['HTTP_X_API_KEY']);
-            if ($owner !== null) {
-                $facts = siteCopyAccountFacts($owner);
-            }
+            $identities[] = siteCopyAccountFacts((int) $user['userID']);
         }
-        $decision = siteCopyTesterGateDecision($copy, $uri, $facts);
+        if (isset($_SERVER['HTTP_X_API_KEY']) && is_string($_SERVER['HTTP_X_API_KEY']) && $_SERVER['HTTP_X_API_KEY'] !== '') {
+            $keyFacts = null;
+            $owner    = siteCopyApiKeyOwner($_SERVER['HTTP_X_API_KEY']);
+            if ($owner !== null) {
+                $keyFacts = siteCopyAccountFacts($owner);
+            }
+            $identities[] = $keyFacts;
+        }
+        $decision = siteCopyTesterGateDecisionForAll($copy, $uri, $identities);
     } catch (\Throwable $e) {
         $decision = ['allow' => false, 'reason' => 'This test site could not check who you are just now, so it is closed. Please try again later.', 'api' => str_starts_with($uri, '/api/')];
     }
