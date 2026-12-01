@@ -738,6 +738,18 @@ if [[ "${INSTALLER}" != "yes" ]]; then
 fi
 
 LOCK="none"
+# 🔒 Round 30 L3: the web folder's .htaccess, which holds a test copy's lock.
+#    On a test copy the copying steps below leave it alone (WEB_LOCK_PATTERN,
+#    matched from web/ in step 1 and from inside public_html in step 2):
+#    the CLOSED lock is written first, before any program file changes, and
+#    the final lock last, after every program file is in place. Before, the
+#    lock arrived somewhere in the middle, so a program without the
+#    testers-only gate could be served for a while under the testers lock
+#    left by the previous upload. If an upload stops half-way, the copy
+#    stays closed to everyone.
+WEB_LOCK_FILE="CueRCode.net/public_html/.htaccess"
+WEB_LOCK_PATTERN='^CueRCode\.net/public_html/\.htaccess$'
+WEB_LOCK_PATTERN_INSIDE='^\.htaccess$'
 if [[ "${COPY}" != "live" ]]; then
     # 🔒 Lock the test copy and keep it out of search engines: testers only
     #    when the gate can be relied on and no installer is uploaded,
@@ -751,7 +763,12 @@ if [[ "${COPY}" != "live" ]]; then
     {
         printf '%s\n' "${LOCK_TEXT}"
         cat "web/CueRCode.net/public_html/.htaccess"
-    } > "${STAGE}/CueRCode.net/public_html/.htaccess"
+    } > "${STAGE}/${WEB_LOCK_FILE}"
+    # 🔒 Round 30 L3: the closed lock written before anything else.
+    {
+        printf '%s\n' "${TEST_COPY_LOCK_CLOSED}"
+        cat "web/CueRCode.net/public_html/.htaccess"
+    } > "${WORK}/closed_htaccess"
     printf '%s\n' "# CueRCode ${COPY} test copy - not for search engines" "User-agent: *" "Disallow: /" > "${STAGE}/CueRCode.net/public_html/robots.txt"
     rm -f "${STAGE}/CueRCode.net/public_html/sitemap.xml"
 fi
@@ -766,6 +783,9 @@ chmod -R u=rwX,go=rX "${STAGE}"
 # 📄 The copy marker: written before any code, so new code never runs without it.
 printf '%s\n' "${COPY}" > "${WORK}/copy_marker"
 chmod 644 "${WORK}/copy_marker"
+if [[ -f "${WORK}/closed_htaccess" ]]; then
+    chmod 644 "${WORK}/closed_htaccess"
+fi
 
 EXCLUDE_FLAGS=""
 for pattern in "${EXCLUDES[@]}"; do
@@ -776,6 +796,17 @@ for pattern in "${INCLUDES[@]}"; do
     EXCLUDE_FLAGS="${EXCLUDE_FLAGS} --include '${pattern}'"
 done
 
+# 🔒 Round 30 L3: on a test copy the copying steps leave the web folder's
+#    .htaccess alone (it is written first and last, below). The patterns go
+#    after EXCLUDE_FLAGS, whose last entries are INCLUDES: lftp keeps the
+#    last rule that matches.
+STEP1_LOCK_FLAG=""
+WEB_LOCK_FLAG=""
+if [[ "${COPY}" != "live" ]]; then
+    STEP1_LOCK_FLAG=" --exclude '${WEB_LOCK_PATTERN}'"
+    WEB_LOCK_FLAG=" --exclude '${WEB_LOCK_PATTERN_INSIDE}'"
+fi
+
 write_header "${WORK}/deploy.lftp"
 {
     if [[ -z "${DRY}" ]]; then
@@ -783,13 +814,29 @@ write_header "${WORK}/deploy.lftp"
         echo "put \"${WORK}/copy_marker\" -o \"${TARGET}/${COPY_MARKER_NAME}\""
     fi
 
+    # 🔒 Round 30 L3: a test copy is closed to everyone before any program
+    #    file changes (a real upload only; live and dry runs are unchanged).
+    if [[ "${COPY}" != "live" && -z "${DRY}" ]]; then
+        echo "mkdir -p -f \"${TARGET}/CueRCode.net/public_html\""
+        echo "put \"${WORK}/closed_htaccess\" -o \"${TARGET}/${WEB_LOCK_FILE}\""
+    fi
+
     # Step 1: add and update everything. Removes nothing.
-    echo "mirror --reverse --verbose ${DRY} --no-empty-dirs ${EXCLUDE_FLAGS} \"${STAGE}/\" \"${TARGET}\""
+    echo "mirror --reverse --verbose ${DRY} --no-empty-dirs ${EXCLUDE_FLAGS}${STEP1_LOCK_FLAG} \"${STAGE}/\" \"${TARGET}\""
 
     # Step 2: in the code folders only, remove what the repository no longer has.
     for folder in "${OWNED_FOLDERS[@]}"; do
-        echo "mirror --reverse --delete --verbose ${DRY} --no-empty-dirs ${EXCLUDE_FLAGS} \"${STAGE}/${folder}/\" \"${TARGET}/${folder}\""
+        FOLDER_LOCK_FLAG=""
+        if [[ "${folder}" == "CueRCode.net/public_html" ]]; then
+            FOLDER_LOCK_FLAG="${WEB_LOCK_FLAG}"
+        fi
+        echo "mirror --reverse --delete --verbose ${DRY} --no-empty-dirs ${EXCLUDE_FLAGS}${FOLDER_LOCK_FLAG} \"${STAGE}/${folder}/\" \"${TARGET}/${folder}\""
     done
+
+    # 🔒 Round 30 L3: the final lock (testers only, or closed), last of all.
+    if [[ "${COPY}" != "live" && -z "${DRY}" ]]; then
+        echo "put \"${STAGE}/${WEB_LOCK_FILE}\" -o \"${TARGET}/${WEB_LOCK_FILE}\""
+    fi
 
     echo "bye"
 } >> "${WORK}/deploy.lftp"
@@ -805,6 +852,13 @@ elif [[ "${LOCK}" == "closed" ]]; then
         echo "Test copy: locked to everyone while the installer is uploaded; marked noindex."
     else
         echo "Test copy: locked to everyone, because this program's testers-only gate cannot be relied on; marked noindex."
+    fi
+fi
+if [[ "${LOCK}" != "none" ]]; then
+    if [[ -n "${DRY}" ]]; then
+        echo "Test copy lock: a real run closes the copy to everyone before any program file changes, and writes the final lock last (it is not in the list below)."
+    else
+        echo "Test copy lock: closed to everyone before any program file changes; the final lock is written last."
     fi
 fi
 if [[ "${INSTALLER}" == "yes" ]]; then

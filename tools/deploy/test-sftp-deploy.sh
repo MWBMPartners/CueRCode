@@ -44,6 +44,14 @@
 # answer), refuses other files, listings, the installer and stray server
 # files, and closes a copy whose marker is broken, or which was renamed
 # without one, to everyone; live is unchanged, even with a broken marker.
+# Round 30 (#210), with Apache's MultiViews ON (as some hosts have it): a
+# folder named live keeps its pages whatever its marker or credentials say
+# (M1); a file is never served by its name without its ending (M2); the gate
+# judges the owner of an X-API-Key header as well as the person signed in
+# (L1); a test copy is closed before its program changes and gets its final
+# lock last (L3, section K); a test site without human-check keys says only
+# Global Admins can sign in (L4); its API documentation works for testers
+# (L5).
 #
 # Run from anywhere:  bash tools/deploy/test-sftp-deploy.sh
 # Exit code 0 = every check passed.
@@ -556,6 +564,18 @@ for path in /api/v1/openapi.json /error_log /assets/css/ /install/; do
 done
 site_get alpha /nope-404 "${TESTER_KEY}"
 check "alpha a missing page for the tester: 404 (got ${SITE_CODE})" [ "${SITE_CODE}" == "404" ]
+# 🗂️ Round 30 M2: with MultiViews on, "/members-export" (no such file) would
+#    be answered with members-export.csv. The lock switches MultiViews off.
+on_server "printf 'email\nmember@example.invalid\n' > '${A}/CueRCode.net/public_html/members-export.csv' && chmod 644 '${A}/CueRCode.net/public_html/members-export.csv'"
+site_get alpha /members-export
+check "M2 alpha /members-export for a visitor, MultiViews on: refused, the file not served (got ${SITE_CODE})" eval '[ "${SITE_CODE}" != "200" ] && site_lacks "member@example.invalid"'
+site_get alpha /members-export "${TESTER_KEY}"
+check "M2 ...nor for the tester (got ${SITE_CODE})" eval '[ "${SITE_CODE}" != "200" ] && site_lacks "member@example.invalid"'
+site_get alpha /api/v1/openapi "${TESTER_KEY}"
+check "M2 ...nor the spec file by its name without .json (got ${SITE_CODE})" site_lacks '"openapi"'
+check "M2 the lock switches MultiViews off" on_server "grep -q '^Options -Indexes -MultiViews' '${A}/CueRCode.net/public_html/.htaccess'"
+on_server "rm -f '${A}/CueRCode.net/public_html/members-export.csv'"
+
 site_get alpha /error/404.php
 check "alpha the error page itself for a visitor: no member data, nothing from the server (got ${SITE_CODE})" eval 'site_lacks "member@example.invalid" && site_lacks "/srv/home" && site_lacks "Fatal"'
 on_server "rm -rf '${A}/CueRCode.net/public_html/error_log' '${A}/CueRCode.net/public_html/.user.ini' '${A}/CueRCode.net/public_html/install'"
@@ -597,18 +617,6 @@ opcache_wait()
 for marker in alpha beta rc; do
     on_server "printf '%s\n' '${marker}' > '${L}/.cuercode-copy'"
     site_get live /
-# 🗂️ Round 30 M2: with MultiViews on, "/members-export" (no such file) would
-#    be answered with members-export.csv. The lock switches MultiViews off.
-on_server "printf 'email\nmember@example.invalid\n' > '${A}/CueRCode.net/public_html/members-export.csv' && chmod 644 '${A}/CueRCode.net/public_html/members-export.csv'"
-site_get alpha /members-export
-check "M2 alpha /members-export for a visitor, MultiViews on: refused, the file not served (got ${SITE_CODE})" eval '[ "${SITE_CODE}" != "200" ] && site_lacks "member@example.invalid"'
-site_get alpha /members-export "${TESTER_KEY}"
-check "M2 ...nor for the tester (got ${SITE_CODE})" eval '[ "${SITE_CODE}" != "200" ] && site_lacks "member@example.invalid"'
-site_get alpha /api/v1/openapi "${TESTER_KEY}"
-check "M2 ...nor the spec file by its name without .json (got ${SITE_CODE})" site_lacks '"openapi"'
-check "M2 the lock switches MultiViews off" on_server "grep -q '^Options -Indexes -MultiViews' '${A}/CueRCode.net/public_html/.htaccess'"
-on_server "rm -f '${A}/CueRCode.net/public_html/members-export.csv'"
-
     check "M1 live with its marker saying '${marker}': its pages still show (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "testers only" && site_lacks "test site"'
 done
 site_get live /login/
@@ -754,6 +762,68 @@ run_deploy refs/heads/main push ""
 check "Info the next upload: finished (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
 check "Info ...and no part-written file is left anywhere in the live copy" [ "$(on_server "find '${L}' -name '.cuercode-partial.*' | wc -l")" == "0" ]
 check "Info ...and the upload names its temporary files that way" grep -q 'set xfer:temp-file-name .cuercode-partial.\*.tmp' "${ROOT}/tools/deploy/sftp-deploy.sh"
+
+echo ""
+echo "== K. Round 30 L3: a test copy is closed while its program changes =="
+# 👀 A watcher on the server waits for a program file to change during the
+#    upload, then notes which lock the web folder had AT THAT MOMENT. Before
+#    the fix the old lock (testers only) stayed until the new .htaccess
+#    arrived, so a program without the gate could be served under it.
+docker exec -i "${SFTPC}" bash -c 'cat > /tmp/l3-watch.sh' << 'WATCH'
+#!/usr/bin/env bash
+# Arguments: the file to watch, the text that shows it changed, the .htaccess, the output file.
+for i in $(seq 1 12000); do
+    if grep -qF -- "$2" "$1" 2> /dev/null; then
+        if grep -q 'Require expr' "$3"; then
+            echo testers > "$4"
+        elif grep -q 'Require all denied' "$3"; then
+            echo closed > "$4"
+        else
+            echo other > "$4"
+        fi
+        exit 0
+    fi
+    sleep 0.02
+done
+echo timeout > "$4"
+WATCH
+l3_watch()
+{
+    on_server "rm -f /tmp/l3-state"
+    docker exec -d "${SFTPC}" bash /tmp/l3-watch.sh "${A}/CueRCode.net/_includes/bootstrap.php" "$1" "${A}/CueRCode.net/public_html/.htaccess" /tmp/l3-state
+    sleep 1
+}
+l3_state()
+{
+    local _
+    for _ in $(seq 1 30); do
+        if on_server "test -s /tmp/l3-state"; then
+            break
+        fi
+        sleep 1
+    done
+    on_server "cat /tmp/l3-state 2> /dev/null || echo none"
+}
+check "L3 to start with, alpha admits testers only" on_server "grep -q 'Require expr' '${A}/CueRCode.net/public_html/.htaccess'"
+run_deploy refs/heads/alpha workflow_dispatch ""
+check "L3 a dry run of alpha: finished (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
+check "L3 ...and changed no lock on the server" on_server "grep -q 'Require expr' '${A}/CueRCode.net/public_html/.htaccess'"
+l3_watch "gate removed by the harness"
+run_deploy refs/heads/alpha push "" "REPO=/tmp/repo-nogate"
+L3_STATE="$(l3_state)"
+check "L3 a program without the gate pushed to alpha: finished (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
+check "L3 ...and alpha was already closed when that program arrived (lock then: ${L3_STATE})" [ "${L3_STATE}" == "closed" ]
+check "L3 ...and stays closed to everyone at the end" on_server "grep -qx '    Require all denied' '${A}/CueRCode.net/public_html/.htaccess' && ! grep -q 'Require expr' '${A}/CueRCode.net/public_html/.htaccess'"
+l3_watch "siteCopyTesterGate();"
+run_deploy refs/heads/alpha push ""
+L3_STATE="$(l3_state)"
+check "L3 the real program again: finished (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -eq 0 ]
+check "L3 ...closed while it arrived (lock then: ${L3_STATE})" [ "${L3_STATE}" == "closed" ]
+check "L3 ...and the testers-only lock is written last" on_server "head -n 3 '${A}/CueRCode.net/public_html/.htaccess' | grep -q 'TEST COPY LOCK' && grep -q 'Require expr' '${A}/CueRCode.net/public_html/.htaccess'"
+check "L3 ...and the upload says so" out_has "written last"
+site_get alpha / "${TESTER_KEY}"
+check "L3 ...and the tester is let in again (got ${SITE_CODE})" [ "${SITE_CODE}" == "200" ]
+on_server "rm -f /tmp/l3-watch.sh /tmp/l3-state"
 
 echo ""
 echo "== Result: ${PASSED} passed, ${FAILED} failed =="

@@ -51,3 +51,17 @@ $r30Script = (string) file_get_contents(CUERCODE_TEST_REPO_ROOT . 'tools' . $r30
 preg_match("/^TEST_COPY_LOCK_TESTERS='(.*?)^'\$/ms", $r30Script, $r30Testers);
 assertContains("Options -Indexes -MultiViews\n", $r30Testers[1] ?? '', 'M2: the testers-only lock switches folder listings AND MultiViews off');
 
+// ==============================================================================
+// L3 Closed first, final lock last
+// ==============================================================================
+$r30DeployAt   = (int) strpos($r30Script, 'write_header "${WORK}/deploy.lftp"');
+$r30Deploy     = substr($r30Script, $r30DeployAt, (int) strpos($r30Script, '} >> "${WORK}/deploy.lftp"', $r30DeployAt) - $r30DeployAt);
+$r30ClosedPut  = strpos($r30Deploy, 'echo "put \"${WORK}/closed_htaccess\" -o \"${TARGET}/${WEB_LOCK_FILE}\""');
+$r30FinalPut   = strpos($r30Deploy, 'echo "put \"${STAGE}/${WEB_LOCK_FILE}\" -o \"${TARGET}/${WEB_LOCK_FILE}\""');
+$r30FirstCopy  = strpos($r30Deploy, 'mirror --reverse');
+$r30LastCopy   = strrpos($r30Deploy, 'mirror --reverse');
+assertTrue($r30ClosedPut !== false && $r30FirstCopy !== false && $r30ClosedPut < $r30FirstCopy, 'L3: a test copy is closed before any program file is sent');
+assertTrue($r30FinalPut !== false && $r30LastCopy !== false && $r30FinalPut > $r30LastCopy, 'L3: its final lock is written after every program file');
+assertContains("WEB_LOCK_PATTERN='^CueRCode\\.net/public_html/\\.htaccess\$'", $r30Script, 'L3: the copying steps leave the web folder\'s .htaccess alone');
+assertContains('if [[ "${COPY}" != "live" && -z "${DRY}" ]]; then', $r30Deploy, 'L3: only a real upload of a test copy writes the locks (live and dry runs are unchanged)');
+
