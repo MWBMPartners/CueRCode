@@ -401,6 +401,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST)) {
     }
 }
 
+// ✍️ Low 6 (#219): without JavaScript the typed web address used to be
+//    cleared when the page came back; it is put back in the box.
+$noScriptTypedUrl = '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['url']) && is_string($_POST['url'])) {
+    $noScriptTypedUrl = mb_substr($_POST['url'], 0, 2048);
+}
+
 // ==============================================================================
 // 🔗 The "Dynamic (editable) link" option (WP4d, #167)
 // ==============================================================================
@@ -484,6 +491,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     That includes every barcode type: without JavaScript this page cannot make barcodes.
                                 </p>
                             </noscript>
+                            <?php /* ⌨️ Low 11 (#219): shown when focused, so a keyboard user
+                                 need not tab through every type to reach the content box. */ ?>
+                            <a href="#qr-content-card" class="visually-hidden-focusable d-inline-block mb-2 cuercode-needs-js">Skip the list of types</a>
                             <div class="qr-type-grid cuercode-needs-js" id="qr-type-grid">
                                 <?php foreach ($qrTypes as $type) { ?>
                                 <button type="button"
@@ -524,7 +534,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <?php /* ====================================================
                          📝 Content Form (Dynamic Fields)
                          ==================================================== */ ?>
-                    <div class="card mb-4 shadow-sm" id="qr-content-card">
+                    <div class="card mb-4 shadow-sm" id="qr-content-card" tabindex="-1">
                         <div class="card-header bg-transparent">
                             <h2 class="h6 mb-0">
                                 <i class="fa-solid fa-pen-to-square me-1" aria-hidden="true"></i>
@@ -551,6 +561,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                                name="url"
                                                placeholder="https://example.com"
                                                maxlength="2048"
+                                               value="<?php echo htmlspecialchars($noScriptTypedUrl, ENT_QUOTES, 'UTF-8'); ?>"
                                                required>
                                         <div class="invalid-feedback">Please enter a valid URL.</div>
                                     </div>
@@ -675,46 +686,41 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link active" id="tab-colors-btn" data-bs-toggle="tab"
                                             data-bs-target="#tab-colors" type="button" role="tab"
-                                            aria-controls="tab-colors" aria-selected="true"
-                                            aria-label="Colors">
-                                        <i class="fa-solid fa-palette me-1" aria-hidden="true"></i>
-                                        <span class="d-none d-sm-inline">Colours</span>
+                                            aria-controls="tab-colors" aria-selected="true">
+                                        <i class="fa-solid fa-palette me-1 d-none d-sm-inline-block" aria-hidden="true"></i>
+                                        <span>Colours</span>
                                     </button>
                                 </li>
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link" id="tab-design-btn" data-bs-toggle="tab"
                                             data-bs-target="#tab-design" type="button" role="tab"
-                                            aria-controls="tab-design" aria-selected="false"
-                                            aria-label="Design">
-                                        <i class="fa-solid fa-shapes me-1" aria-hidden="true"></i>
-                                        <span class="d-none d-sm-inline">Design</span>
+                                            aria-controls="tab-design" aria-selected="false">
+                                        <i class="fa-solid fa-shapes me-1 d-none d-sm-inline-block" aria-hidden="true"></i>
+                                        <span>Design</span>
                                     </button>
                                 </li>
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link" id="tab-logo-btn" data-bs-toggle="tab"
                                             data-bs-target="#tab-logo" type="button" role="tab"
-                                            aria-controls="tab-logo" aria-selected="false"
-                                            aria-label="Logo">
-                                        <i class="fa-solid fa-image me-1" aria-hidden="true"></i>
-                                        <span class="d-none d-sm-inline">Logo</span>
+                                            aria-controls="tab-logo" aria-selected="false">
+                                        <i class="fa-solid fa-image me-1 d-none d-sm-inline-block" aria-hidden="true"></i>
+                                        <span>Logo</span>
                                     </button>
                                 </li>
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link" id="tab-frame-btn" data-bs-toggle="tab"
                                             data-bs-target="#tab-frame" type="button" role="tab"
-                                            aria-controls="tab-frame" aria-selected="false"
-                                            aria-label="Frame">
-                                        <i class="fa-solid fa-border-all me-1" aria-hidden="true"></i>
-                                        <span class="d-none d-sm-inline">Frame</span>
+                                            aria-controls="tab-frame" aria-selected="false">
+                                        <i class="fa-solid fa-border-all me-1 d-none d-sm-inline-block" aria-hidden="true"></i>
+                                        <span>Frame</span>
                                     </button>
                                 </li>
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link" id="tab-options-btn" data-bs-toggle="tab"
                                             data-bs-target="#tab-options" type="button" role="tab"
-                                            aria-controls="tab-options" aria-selected="false"
-                                            aria-label="Options">
-                                        <i class="fa-solid fa-sliders me-1" aria-hidden="true"></i>
-                                        <span class="d-none d-sm-inline">Options</span>
+                                            aria-controls="tab-options" aria-selected="false">
+                                        <i class="fa-solid fa-sliders me-1 d-none d-sm-inline-block" aria-hidden="true"></i>
+                                        <span>Options</span>
                                     </button>
                                 </li>
                             </ul>
@@ -1674,7 +1680,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <label for="bulk-format" class="form-label">
                                         <i class="fa-solid fa-image me-1" aria-hidden="true"></i> Output format
                                     </label>
-                                    <select class="form-select" id="bulk-format" aria-label="Shared output format for all items">
+                                    <select class="form-select" id="bulk-format">
                                         <option value="" selected>Per-item / default</option>
                                         <option value="png">PNG</option>
                                         <option value="jpg">JPG</option>

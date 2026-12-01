@@ -133,7 +133,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 - a dependency of php-qrcode. MIT licence.
                             </li>
                             <li>
-                                <strong><a href="http://www.fpdf.org/" target="_blank" rel="noopener noreferrer">FPDF</a></strong>
+                                <strong><a href="https://www.fpdf.org/" target="_blank" rel="noopener noreferrer">FPDF</a></strong>
                                 - used for accessible/tactile PDF print layouts. Free/permissive licence.
                             </li>
                             <li>

@@ -117,7 +117,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <h2 id="envelope" class="h5 mt-4 mb-3">1. The Error Envelope</h2>
                         <p>Every error response looks like this (JSON; add <code>?format=xml</code> or an
                             <code>Accept: application/xml</code> header for the XML equivalent):</p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>{
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>{
     "success": false,
     "message": "Missing required field: type. Specify the QR code type (e.g., \"url\", \"vcard\", \"wifi\").",
     "data": {},

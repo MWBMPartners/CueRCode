@@ -102,7 +102,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             For server-to-server integrations: partner backends, scripts, native/mobile
                             apps, CI pipelines. Send your key in a request header on every call:
                         </p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>X-API-Key: cuercode_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2</code></pre>
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>X-API-Key: cuercode_a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2</code></pre>
                         <p>
                             Format: the literal prefix <code>cuercode_</code> followed by exactly 40
                             lowercase hexadecimal characters (49 characters total). The server never stores

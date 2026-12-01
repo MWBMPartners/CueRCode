@@ -463,11 +463,11 @@ if ($headerShowAdminLink && function_exists('siteCopyCurrent') && !siteCopyIsKno
                          native <button>s + Bootstrap's dropdown arrow keys.
                          @see https://getbootstrap.com/docs/5.3/components/dropdowns/
                          ==================================================== */ ?>
-                    <li class="nav-item dropdown">
+                    <li class="nav-item dropdown cuercode-needs-js">
                         <button class="btn btn-link nav-link dropdown-toggle" id="cvd-toggle"
                                 type="button" data-bs-toggle="dropdown" aria-expanded="false"
                                 title="Colourblind-friendly palette"
-                                aria-label="Choose colourblind-friendly palette">
+                                aria-label="Colourblind palette">
                             <i class="fa-solid fa-eye-low-vision" aria-hidden="true"></i>
                             <span class="d-lg-none ms-2">Colourblind palette</span>
                         </button>
@@ -504,10 +504,10 @@ if ($headerShowAdminLink && function_exists('siteCopyCurrent') && !siteCopyIsKno
                         </ul>
                     </li>
 
-                    <?php /* 🌙 Dark/Light Mode Toggle */ ?>
-                    <li class="nav-item">
+                    <?php /* 🌙 Dark/Light Mode Toggle (needs JavaScript, so hidden without it) */ ?>
+                    <li class="nav-item cuercode-needs-js">
                         <button class="btn btn-link nav-link" id="theme-toggle"
-                                title="Toggle dark/light mode" aria-label="Toggle dark/light mode">
+                                title="Dark / light mode" aria-label="Dark / light mode">
                             <i class="fa-solid fa-moon" aria-hidden="true"></i>
                             <span class="d-lg-none ms-2">Dark / light mode</span>
                         </button>

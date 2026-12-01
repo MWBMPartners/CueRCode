@@ -98,7 +98,7 @@ $siteURLEscaped = htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8');
                             a base64 data-URI image, a <code>uuid</code>, and a <code>download_url</code>.</p>
 
                         <h3 class="h6 mt-3">curl</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/generate \
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/generate \
   -H "Content-Type: application/json" \
   -H "X-API-Key: cuercode_your_api_key_here" \
   -d '{
@@ -108,7 +108,7 @@ $siteURLEscaped = htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8');
       }'</code></pre>
 
                         <h3 class="h6 mt-3">PHP</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>&lt;?php
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>&lt;?php
 declare(strict_types=1);
 
 $apiKey  = 'cuercode_your_api_key_here';
@@ -157,7 +157,7 @@ if ($httpStatus === 200 && $result['success'] === true) {
                         </div>
 
                         <h3 class="h6 mt-3">JavaScript (Node.js 18 or later, on your server)</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>// Runs on your server, never in a browser. The key is read from an
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>// Runs on your server, never in a browser. The key is read from an
 // environment variable, so it is not written in the code.
 const response = await fetch('<?php echo $siteURLEscaped; ?>/api/v1/generate', {
     method: 'POST',
@@ -183,7 +183,7 @@ if (response.ok && result.success) {
                         <h3 class="h6 mt-3">JavaScript (in the browser, on this website's own pages only)</h3>
                         <p>Code running on a page of this website uses the visitor's browser session and
                             the page's CSRF token instead of a key. It does not work from another website.</p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>const response = await fetch('/api/v1/generate', {
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>const response = await fetch('/api/v1/generate', {
     method: 'POST',
     credentials: 'same-origin',
     headers: {
@@ -206,7 +206,7 @@ if (response.ok && result.success) {
 }</code></pre>
 
                         <h3 class="h6 mt-3">Python (requests)</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>import requests
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>import requests
 
 API_KEY = "cuercode_your_api_key_here"
 
@@ -237,13 +237,13 @@ else:
                             response). Ideal for a live "as-you-type" preview widget.</p>
 
                         <h3 class="h6 mt-3">curl</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/preview \
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/preview \
   -H "Content-Type: application/json" \
   -H "X-API-Key: cuercode_your_api_key_here" \
   -d '{"type": "url", "input": {"url": "https://example.com"}, "customization": {"fg_color": "#333333", "pattern": "dot"}}'</code></pre>
 
                         <h3 class="h6 mt-3">PHP</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>&lt;?php
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>&lt;?php
 declare(strict_types=1);
 
 // Identical curl setup to the /generate sample above, but targeting /preview
@@ -272,7 +272,7 @@ if ($result['success'] === true) {
 }</code></pre>
 
                         <h3 class="h6 mt-3">JavaScript (fetch)</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>async function updatePreview(qrInput, customization) {
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>async function updatePreview(qrInput, customization) {
     const response = await fetch('<?php echo $siteURLEscaped; ?>/api/v1/preview', {
         method: 'POST',
         headers: {
@@ -293,7 +293,7 @@ if ($result['success'] === true) {
 // on every keystroke/option change, debounced.</code></pre>
 
                         <h3 class="h6 mt-3">Python (requests)</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>import requests
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>import requests
 
 response = requests.post(
     "<?php echo $siteURLEscaped; ?>/api/v1/preview",
@@ -320,12 +320,12 @@ if result["success"]:
                             returned by a prior <code>/generate</code> call.</p>
 
                         <h3 class="h6 mt-3">curl</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X GET "<?php echo $siteURLEscaped; ?>/api/v1/download/a1b2c3d4-e5f6-4890-abcd-ef1234567890" \
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>curl -X GET "<?php echo $siteURLEscaped; ?>/api/v1/download/a1b2c3d4-e5f6-4890-abcd-ef1234567890" \
   -H "X-API-Key: cuercode_your_api_key_here" \
   -o downloaded-qr.png</code></pre>
 
                         <h3 class="h6 mt-3">PHP</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>&lt;?php
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>&lt;?php
 declare(strict_types=1);
 
 $uuid = 'a1b2c3d4-e5f6-4890-abcd-ef1234567890';
@@ -349,7 +349,7 @@ if ($httpStatus === 200) {
 }</code></pre>
 
                         <h3 class="h6 mt-3">JavaScript (Node.js 18 or later, on your server)</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>// Runs on your server, never in a browser (see the warning in section 1).
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>// Runs on your server, never in a browser (see the warning in section 1).
 import { writeFile } from 'node:fs/promises';
 
 const response = await fetch(
@@ -365,7 +365,7 @@ if (response.ok) {
 }</code></pre>
 
                         <h3 class="h6 mt-3">Python (requests)</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>import requests
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>import requests
 
 uuid = "a1b2c3d4-e5f6-4890-abcd-ef1234567890"
 
@@ -398,7 +398,7 @@ with open("downloaded-qr.png", "wb") as output_file:
                             response is a JSON error envelope, not a ZIP/PDF).</p>
 
                         <h3 class="h6 mt-3">curl</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/bulk-generate \
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/bulk-generate \
   -H "Content-Type: application/json" \
   -d '{
         "items": [
@@ -410,7 +410,7 @@ with open("downloaded-qr.png", "wb") as output_file:
   -o qr-batch.zip</code></pre>
 
                         <h3 class="h6 mt-3">PHP</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>&lt;?php
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>&lt;?php
 declare(strict_types=1);
 
 $payload = [
@@ -445,7 +445,7 @@ if ($httpStatus === 200 && str_starts_with($contentType, 'application/zip')) {
 }</code></pre>
 
                         <h3 class="h6 mt-3">JavaScript (fetch)</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>const response = await fetch('<?php echo $siteURLEscaped; ?>/api/v1/bulk-generate', {
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>const response = await fetch('<?php echo $siteURLEscaped; ?>/api/v1/bulk-generate', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -471,7 +471,7 @@ if (response.ok) {
 }</code></pre>
 
                         <h3 class="h6 mt-3">Python (requests)</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>import requests
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>import requests
 
 response = requests.post(
     "<?php echo $siteURLEscaped; ?>/api/v1/bulk-generate",
@@ -509,7 +509,7 @@ else:
                             like <code>/generate</code>.</p>
 
                         <h3 class="h6 mt-3">curl</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/barcode \
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/barcode \
   -H "Content-Type: application/json" \
   -H "X-API-Key: cuercode_your_api_key_here" \
   -d '{
@@ -519,7 +519,7 @@ else:
       }'</code></pre>
 
                         <h3 class="h6 mt-3">PHP</h3>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>&lt;?php
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>&lt;?php
 declare(strict_types=1);
 
 $apiKey  = 'cuercode_your_api_key_here';

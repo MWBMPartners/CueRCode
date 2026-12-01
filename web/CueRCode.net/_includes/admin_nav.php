@@ -120,7 +120,7 @@ if (function_exists('siteCopyCurrent') && siteCopyIsTest(siteCopyCurrent())) {
     <?php echo htmlspecialchars($adminNavCopyNotice, ENT_QUOTES, 'UTF-8'); ?>
 </div>
 <?php } ?>
-<nav aria-label="Admin sections" class="mb-4 mb-lg-0">
+<nav aria-label="Admin sections" class="mb-4 mb-lg-0 cuercode-section-nav">
     <div class="list-group">
         <?php foreach ($adminNavLinks as $adminNavKey => $adminNavLink) {
             $adminNavIsActive = ($adminNavKey === $adminNavActive);
