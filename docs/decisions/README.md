@@ -109,4 +109,8 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0097](0097-each-site-is-updated-one-way.md) | 2026-12-01 | Owner: each site is updated one way, by the GitHub upload or from inside the site | Current; not yet built |
 | [0098](0098-updates-must-be-signed-with-the-owners-key.md) | 2026-12-01 | Owner: in-site updates install only if signed with the owner's key | Current; not yet built |
 | [0099](0099-legal-gaps-drafted-for-the-owner-to-check.md) | 2026-12-01 | Owner: the legal gaps are drafted for the owner to check; a solicitor reviews before public launch | Current; not yet built |
-| [0100](0100-gravatar-is-off-unless-a-member-chooses-it.md) | 2026-12-01 | Owner: Gravatar is off unless a member switches it on | Current; not yet built |
+| [0100](0100-gravatar-is-off-unless-a-member-chooses-it.md) | 2026-12-01 | Owner: Gravatar is off unless a member switches it on | Current; built in 7e054ea |
+| [0101](0101-updates-may-use-both-methods.md) | 2026-12-01 | Owner: "both methods" for how each site is updated (meaning to be confirmed) | To be confirmed; 0097 stands until then |
+| [0102](0102-update-method-can-also-be-changed-in-admin-pages.md) | 2026-12-01 | Owner: the update method can also be changed in the admin pages | Current; not yet built |
+| [0103](0103-extra-check-before-installing-or-undoing-an-update.md) | 2026-12-01 | Owner: an emailed code, or an authenticator app if set up, before installing or undoing an update | Current; not yet built |
+| [0104](0104-recovery-by-one-time-undo-link-and-server-command.md) | 2026-12-01 | Owner: recover a broken version by a one-time undo link or a server command | Current; not yet built |

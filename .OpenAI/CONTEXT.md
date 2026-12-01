@@ -1,6 +1,9 @@
 # 🧭 CueRCode — Context for Codex / OpenAI tools
 
-Copyright (c) 2025-2026 MWBM Partners Ltd — last updated 2026-09-23 (#108)
+Copyright (c) 2025-2026 MWBM Partners Ltd — last updated 2026-12-01
+
+## Paused 2026-12-01
+Work is paused cleanly. `.claude/HANDOFF.md` holds the position, next steps, open owner questions and the rules to follow. It is the only handoff; this file only points to it.
 
 ## Read first
 1. `.claude/HANDOFF.md` §0 — current position, task queue, cold-start steps.

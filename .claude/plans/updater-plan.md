@@ -34,3 +34,22 @@ U1 version number and release build; U2 verification and sealing; U3 checker; U4
 
 ## Owner questions (section 13)
 Q1 method per site; Q2 how the method is changed; Q3 extra check before installing; Q4 recovery from a broken version; Q5 database copy; Q6 who sets version numbers; Q7 sealing tool; Q8 where the update list lives.
+
+## Owner answers so far (2026-12-01)
+Q1 "both methods" (0101, **meaning to be confirmed**); Q2 also from the admin pages (0102); Q3 emailed code or authenticator app if set up (0103; **no authenticator feature exists yet**); Q4 undo link plus command (0104). **Not yet asked:** Q5-Q8.
+
+## Questions still to ask, with the planner's recommendation first
+- **Q5 database copy before installing:** a "I have a recent database backup" tick plus an issue for a built-in copy later; or build the copy tool now.
+- **Q6 who sets version numbers:** the owner, when making a release (retire the automatic bump, which writes files no site runs); or keep the bump, writing the one real file.
+- **Q7 sealing tool on the owner's Mac:** `minisign` (Homebrew); or a PHP script in the repository.
+- **Q8 where the update list lives:** a permanent GitHub release entry "Update list - do not delete"; or GitHub Pages.
+
+## Lead choices proposed by the planner (not yet recorded as decisions)
+Channels per copy; one check a day at a random minute; update email from live only by default; keep two previous programs; never install automatically; password within 5 minutes; maintenance clears itself after 30 minutes; update list stale after 90 days; one signing key.
+
+## Detail worth keeping
+- Owner key steps: `brew install minisign`; folder `~/.cuercode-release-key` (mode 700, not in a repository or cloud-synced folder); `minisign -G -p ... -s ...` with a long passphrase; two backups of the secret key, passphrase stored apart; test a backup; give the builder only the public key; GitHub rule so only the owner creates `v*` tags and publishes.
+- Allowed download hosts: `github.com`, `objects.githubusercontent.com`, `release-assets.githubusercontent.com`; at most 3 redirects followed by hand; 10 s connect, 20 s total; 512 KB feed, 4 MB manifest, 100 MB archive, 20 MB per file, 20,000 files.
+- A site may be set to `in-site` only once its branch's upload script contains the refusal check (so U4 lands before the first alpha upload).
+- Change-log actions to add: `update.check`, `update.install.started|switched|confirmed|failed`, `update.rollback.started`, `update.rollback`, `update.rescue`, `update.method_set`, `update.settings`.
+- Probe DreamHost before relying on it: file owner and renames, same disk, PHP limits, code cache, `sodium`/`zip`/`curl`, reaching GitHub.
