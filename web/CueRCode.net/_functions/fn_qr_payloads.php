@@ -208,6 +208,15 @@ function buildPayloadByType(string $typeName, array $inputData): string
     // Convention: buildPayload_url, buildPayload_vcard, etc.
     $builderFunction = 'buildPayload_' . $typeName;
 
+    // 📊 H1 (#219): a barcode type reaching the QR maker (bulk generate, a
+    //    posted form) is answered in plain words, not as a missing builder.
+    if (str_starts_with($typeName, 'barcode_')) {
+        throw new \InvalidArgumentException(
+            'This is a barcode type, not a QR code type. Barcodes are made one at a time: '
+            . 'choose a barcode on the home page (this needs JavaScript), or use POST /api/v1/barcode.'
+        );
+    }
+
     // ✅ Check that the builder function exists
     // @see https://www.php.net/manual/en/function.function-exists.php
     if (function_exists($builderFunction)) {

@@ -1794,3 +1794,15 @@ html:not(.cuercode-js) #pdf-layout-panel {
 html.cuercode-js .cuercode-js-starts-hidden {
     display: none;
 }
+
+/* ==============================================================================
+ * 📊 Barcode preview (H1, #219): a white margin round the bars, so the code
+ * stays readable (and scannable from the screen) on the dark theme, and long
+ * barcodes shrink to fit narrow screens.
+ * ============================================================================== */
+.qr-preview-container img.cuercode-barcode-preview {
+    background: #fff;
+    padding: 16px;
+    border-radius: 0.375rem;
+}
+

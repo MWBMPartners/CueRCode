@@ -588,6 +588,202 @@
     }
 
     // ==========================================================================
+    // 📊 Barcodes (H1, #219)
+    // ==========================================================================
+    // The barcode tiles are NOT QR codes: they are previewed and downloaded
+    // through POST /api/v1/barcode/preview and /api/v1/barcode, which take a
+    // "symbology", one "data" value and a few drawing options. Nothing from the
+    // QR customisation applies to them.
+    // ==========================================================================
+
+    /**
+     * 📊 The barcode symbology of a type name ('barcode_ean13' gives 'ean13'),
+     * or '' for a QR code type.
+     *
+     * @param {string} typeName
+     * @returns {string}
+     */
+    function barcodeSymbology(typeName) {
+        var name = String(typeName || '');
+        if (name.indexOf('barcode_') === 0) {
+            return name.substring('barcode_'.length);
+        }
+        return '';
+    }
+
+    /**
+     * 📊 Is this symbology a square or stacked (2D) code?
+     *
+     * @param {string} symbology
+     * @returns {boolean}
+     */
+    function isTwoDimensionalBarcode(symbology) {
+        return ['datamatrix', 'pdf417', 'aztec'].indexOf(symbology) !== -1;
+    }
+
+    /**
+     * 📊 Read one number box: the whole number in it, or null when it is empty
+     * or not a number (the server then uses its own default). The server also
+     * brings a number outside the allowed range back inside it.
+     *
+     * @param {string} selector
+     * @returns {number|null}
+     */
+    function barcodeNumber(selector) {
+        var value = parseInt($(selector).val(), 10);
+        if (isNaN(value)) {
+            return null;
+        }
+        return value;
+    }
+
+    /**
+     * 📊 The request body for the barcode endpoints, holding only the options
+     * that apply to the chosen symbology.
+     *
+     * @param {string} symbology
+     * @param {string} format 'svg' or 'png'
+     * @returns {Object}
+     */
+    function collectBarcodeRequest(symbology, format) {
+        var options = { format: format };
+        var scale = barcodeNumber('#barcode-scale');
+        if (scale !== null) {
+            options.scale = scale;
+        }
+
+        /* 📌 Height: bar height for 1D codes, row height for PDF417 only. */
+        if (!isTwoDimensionalBarcode(symbology) || symbology === 'pdf417') {
+            var height = barcodeNumber('#barcode-height');
+            if (height !== null) {
+                options.height = height;
+            }
+        }
+
+        if (!isTwoDimensionalBarcode(symbology)) {
+            options.show_text = $('#barcode-show-text').is(':checked');
+        }
+
+        if (symbology === 'pdf417' || symbology === 'aztec') {
+            var ecc = barcodeNumber('#barcode-ecc');
+            if (ecc !== null) {
+                options.ecc = ecc;
+            }
+        }
+
+        var data = collectFormData().data;
+        return {
+            symbology: symbology,
+            data: typeof data === 'string' ? data : '',
+            options: options
+        };
+    }
+
+    /**
+     * 📊 A picture address for a barcode answer: PNG answers already are one;
+     * SVG answers are the SVG text itself, so it is wrapped as one (the site's
+     * security policy allows data: pictures).
+     *
+     * @param {string} image
+     * @returns {string}
+     */
+    function barcodeImageSource(image) {
+        var text = String(image || '');
+        if (text.indexOf('data:') === 0) {
+            return text;
+        }
+        return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(text);
+    }
+
+    /**
+     * 📊 What to send, and where, for the current choice: a barcode or a QR code.
+     *
+     * @param {string} purpose 'preview' or 'generate'
+     * @returns {{url: string, body: Object}}
+     */
+    function currentRequest(purpose) {
+        var symbology = barcodeSymbology(selectedType);
+        if (symbology !== '') {
+            var path = purpose === 'preview' ? '/barcode/preview' : '/barcode';
+            return {
+                url: CueRCodeConfig.apiBase + path,
+                body: collectBarcodeRequest(symbology, $('#barcode-format').val())
+            };
+        }
+        return {
+            url: CueRCodeConfig.apiBase + '/' + purpose,
+            body: {
+                type:          selectedType,
+                input:         collectFormData(),
+                customization: collectCustomization()
+            }
+        };
+    }
+
+    /**
+     * 📊 Show the controls that apply to the chosen type and hide the rest:
+     * barcode options in place of the QR customisation and the dynamic-link
+     * card, and the wording on the preview card.
+     *
+     * @param {string} typeName
+     */
+    function applyTypeMode(typeName) {
+        var symbology = barcodeSymbology(typeName);
+        var isBarcode = symbology !== '';
+
+        $('#barcode-options-card').toggleClass('d-none', !isBarcode);
+        $('#qr-customize-card').toggleClass('d-none', isBarcode);
+        $('#qr-dynamic-card').toggleClass('d-none', isBarcode);
+        $('#download-size-wrap').toggleClass('d-none', isBarcode);
+        $('#btn-download-label').text(isBarcode ? 'Download barcode' : 'Download QR Code');
+        $('#preview-placeholder-noun').text(isBarcode ? 'barcode' : 'QR code');
+
+        if (!isBarcode) {
+            handleFormatLabel();
+            return;
+        }
+
+        var twoD = isTwoDimensionalBarcode(symbology);
+        $('#barcode-scale-label').text(twoD ? 'Square size (1 to 10)' : 'Bar width (1 to 10)');
+        $('#barcode-show-text-group').toggleClass('d-none', twoD);
+
+        /* 📌 Height: its meaning and range differ between 1D codes and PDF417. */
+        $('#barcode-height-group').toggleClass('d-none', twoD && symbology !== 'pdf417');
+        if (symbology === 'pdf417') {
+            $('#barcode-height-label').text('Row height (1 to 10)');
+            $('#barcode-height').attr({ min: 1, max: 10, placeholder: 'Same as square size' }).val('');
+        } else {
+            $('#barcode-height-label').text('Bar height in pixels (10 to 300)');
+            $('#barcode-height').attr({ min: 10, max: 300 }).removeAttr('placeholder').val(50);
+        }
+
+        $('#barcode-ecc-group').toggleClass('d-none', symbology !== 'pdf417' && symbology !== 'aztec');
+        $('#barcode-ecc').val('');
+        if (symbology === 'pdf417') {
+            $('#barcode-ecc-label').text('Error correction level (0 to 8)');
+            $('#barcode-ecc').attr({ min: 0, max: 8 });
+        } else if (symbology === 'aztec') {
+            $('#barcode-ecc-label').text('Error correction percentage (1 to 100)');
+            $('#barcode-ecc').attr({ min: 1, max: 100 });
+        }
+
+        handleFormatLabel();
+    }
+
+    /**
+     * 📊 The "Format:" line under the download button, for the chosen type.
+     */
+    function handleFormatLabel() {
+        var label;
+        if (barcodeSymbology(selectedType) !== '') {
+            label = String($('#barcode-format').val() || 'svg').toUpperCase();
+        } else {
+            label = String($('#opt-format option:selected').text()).split(' -')[0].trim() || 'PNG';
+        }
+        $('#download-format-label').text(label);
+    }
+
+    // ==========================================================================
     // 👁️ Live AJAX Preview
     // ==========================================================================
 
@@ -647,19 +843,16 @@
         /* 📌 Show loading state */
         showPreviewLoading();
 
-        /* 📌 Build the request payload */
-        var payload = {
-            type:          selectedType,
-            input:         collectFormData(),
-            customization: collectCustomization()
-        };
+        /* 📌 The request for a QR code or a barcode (H1, #219) */
+        var request = currentRequest('preview');
+        var isBarcode = barcodeSymbology(selectedType) !== '';
 
         /* 📌 Make the preview AJAX call */
         currentPreviewXHR = CueRCode.ajax({
-            url: CueRCodeConfig.apiBase + '/preview',
+            url: request.url,
             method: 'POST',
             contentType: 'application/json',
-            data: JSON.stringify(payload),
+            data: JSON.stringify(request.body),
             beforeSend: function () {
                 /* 📌 Update status badge to show generating state */
                 $('#preview-status').removeClass('d-none bg-success bg-danger bg-secondary')
@@ -677,7 +870,14 @@
                        previously rendered a broken "[object Object]" <img
                        src>. See handleGenerate()'s identical `data.image`
                        shape in fn_api_generate.php. */
+                    if (isBarcode) {
+                        /* 📊 H1 (#219): SVG text becomes a picture address */
+                        response.data.image = barcodeImageSource(response.data.image);
+                    }
                     showPreviewImage(response.data.image, response.data.notes);
+                    $('#qr-preview-image')
+                        .attr('alt', isBarcode ? 'Generated barcode preview' : 'Generated QR code preview')
+                        .toggleClass('cuercode-barcode-preview', isBarcode);
                     previewReady = true;
 
                     /* 📌 Enable the download + save-to-account buttons */
@@ -788,7 +988,7 @@
      * the generated QR code image using the provided data URI or URL.
      *
      * @param {string} imageSrc - The image source (data URI or URL)
- * @param {Array<string>} [notes] - Plain-words notes from the server (#212 L4)
+     * @param {Array<string>} [notes] - Plain-words notes from the server (#212 L4)
      */
     function showPreviewImage(imageSrc, notes) {
         $('#qr-preview-placeholder').addClass('d-none');
@@ -877,6 +1077,15 @@
 
         /* 📌 Render the new form fields */
         renderFormFields(fields);
+
+        /* 📊 H1 (#219): show the controls for this kind of code, and drop the
+           old picture so it can never be downloaded as the new type. */
+        applyTypeMode(selectedType);
+        if (currentPreviewXHR && typeof currentPreviewXHR.abort === 'function') {
+            currentPreviewXHR.abort();
+            currentPreviewXHR = null;
+        }
+        showPreviewPlaceholder();
 
         /* 📌 Update the content card header label */
         var typeLabel;
@@ -1444,25 +1653,23 @@
             + 'Generating...'
         );
 
-        /* 📌 Build the generate request payload */
-        var payload = {
-            type:          selectedType,
-            input:         collectFormData(),
-            customization: collectCustomization()
-        };
-
-        var format = $('#opt-format').val();
+        /* 📌 The request for a QR code or a barcode (H1, #219) */
+        var request = currentRequest('generate');
+        var symbology = barcodeSymbology(selectedType);
+        var isBarcode = symbology !== '';
+        var format = isBarcode ? $('#barcode-format').val() : $('#opt-format').val();
+        var noun = isBarcode ? 'barcode' : 'QR code';
 
         /* 📌 Make the generate AJAX call */
         CueRCode.ajax({
-            url: CueRCodeConfig.apiBase + '/generate',
+            url: request.url,
             method: 'POST',
             contentType: 'application/json',
-            data: JSON.stringify(payload),
+            data: JSON.stringify(request.body),
             success: function (response) {
                 if (response.success && response.data) {
                     /* 📌 Build the download filename */
-                    var filename = 'cuercode-' + selectedType + '-' + Date.now() + getFileExtension(format);
+                    var filename = 'cuercode-' + selectedType.replace(/_/g, '-') + '-' + Date.now() + getFileExtension(format);
                     var mimeType = getMimeType(format);
 
                     /* 📌 Trigger the file download.
@@ -1473,7 +1680,7 @@
                        not a bare base64 string. */
                     downloadFile(response.data.image, filename, mimeType);
 
-                    CueRCode.notify('QR code downloaded successfully!', 'success');
+                    CueRCode.notify(isBarcode ? 'Barcode downloaded.' : 'QR code downloaded.', 'success');
 
                     /* 🗣️ #195 M3: anything the file could not hold (for
                        example a PDF print layout leaves the logo out), said
@@ -1485,7 +1692,7 @@
                     }
                 } else {
                     /* 📌 API returned an error (text is in `message`) */
-                    var errorMsg = getApiErrorText(response, 'We couldn\'t create your QR code. Please try again.');
+                    var errorMsg = getApiErrorText(response, 'We couldn\'t create your ' + noun + '. Please try again.');
                     CueRCode.notify(errorMsg, 'danger');
                 }
             },
@@ -1495,7 +1702,7 @@
                     return;
                 }
 
-                var errorMsg = 'We couldn\'t create your QR code. Please try again.';
+                var errorMsg = 'We couldn\'t create your ' + noun + '. Please try again.';
                 if (xhr.status === 0) {
                     errorMsg = UNREACHABLE_TEXT;
                 }
@@ -1552,20 +1759,17 @@
             '<span class="spinner-border spinner-border-sm me-1" role="status" aria-hidden="true"></span>Saving...'
         );
 
-        var payload = {
-            type:          selectedType,
-            input:         collectFormData(),
-            customization: collectCustomization()
-        };
+        var request = currentRequest('generate');
+        var noun = barcodeSymbology(selectedType) !== '' ? 'barcode' : 'QR code';
 
         CueRCode.ajax({
-            url: CueRCodeConfig.apiBase + '/generate',
+            url: request.url,
             method: 'POST',
             contentType: 'application/json',
-            data: JSON.stringify(payload),
+            data: JSON.stringify(request.body),
             success: function (generateResponse) {
                 if (!generateResponse.success || !generateResponse.data || !generateResponse.data.uuid) {
-                    CueRCode.notify('Failed to prepare the QR code for saving.', 'danger');
+                    CueRCode.notify('We couldn\'t prepare your ' + noun + ' for saving. Please try again.', 'danger');
                     return;
                 }
 
@@ -1576,7 +1780,7 @@
                     data: JSON.stringify({ uuid: generateResponse.data.uuid }),
                     success: function (saveResponse) {
                         $status.removeClass('d-none').text(saveResponse.message || 'Saved to your account.');
-                        CueRCode.notify(saveResponse.message || 'QR code saved to your account!', 'success');
+                        CueRCode.notify(saveResponse.message || 'Saved to your account.', 'success');
                     },
                     error: function (xhr, status) {
                         if (status === 'abort') {
@@ -1594,7 +1798,7 @@
                             return;
                         }
 
-                        var errorMsg = 'Failed to save this QR code to your account.';
+                        var errorMsg = 'We couldn\'t save this ' + noun + ' to your account. Please try again.';
                         if (xhr.responseJSON && xhr.responseJSON.message) {
                             errorMsg = xhr.responseJSON.message;
                         }
@@ -1606,7 +1810,8 @@
                 if (status === 'abort') {
                     return;
                 }
-                CueRCode.notify('Failed to prepare the QR code for saving. Please try again.', 'danger');
+                /* 🗣️ #219: the server's own explanation when it gives one */
+                CueRCode.notify(getApiErrorText(xhr.responseJSON, 'We couldn\'t prepare your ' + noun + ' for saving. Please try again.'), 'danger');
             },
             complete: function () {
                 $btn.prop('disabled', false).attr('aria-disabled', 'false').html(originalHtml);
@@ -2045,6 +2250,18 @@
 
         /* 📌 Bind click handler to QR type buttons */
         $('#qr-type-grid').on('click', '.qr-type-btn', handleTypeChange);
+
+        /* 📊 H1 (#219): barcode options redraw the preview */
+        $('#barcode-scale, #barcode-height, #barcode-ecc').on('input', function () {
+            triggerPreview();
+        });
+        $('#barcode-show-text').on('change', function () {
+            triggerPreview();
+        });
+        $('#barcode-format').on('change', function () {
+            handleFormatLabel();
+            triggerPreview();
+        });
 
         // ======================================================================
         // 📝 Dynamic Form Field Change Events (delegated)

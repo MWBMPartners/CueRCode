@@ -190,6 +190,39 @@ function validateRequestFieldLengths(array $requestData): ?string
 }
 
 // ==============================================================================
+// 🧭 apiRefuseBarcodeType() - a barcode type sent to a QR code endpoint (H1)
+// ==============================================================================
+
+/**
+ * 🧭 If $typeName is a barcode, answer in plain words naming the endpoint to
+ *    use (400 BARCODE_WRONG_ENDPOINT, with that address in "endpoint").
+ *    These used to fail with a developer message about a missing "payload
+ *    builder" (H1, #219).
+ *
+ * @param string $typeName The request's "type"
+ * @param string $endpoint The barcode address that does the same job
+ * @return bool true when the request was refused (errorResponse() exits)
+ */
+function apiRefuseBarcodeType(string $typeName, string $endpoint): bool
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_barcode_generate.php';
+
+    $symbology = barcodeSymbologyForTypeName($typeName);
+    if ($symbology === null) {
+        return false;
+    }
+
+    errorResponse(
+        barcodeWrongEndpointMessage($symbology, $endpoint),
+        400,
+        'BARCODE_WRONG_ENDPOINT',
+        ['endpoint' => $endpoint, 'symbology' => $symbology]
+    );
+
+    return true; // @codeCoverageIgnore - errorResponse exits
+}
+
+// ==============================================================================
 // 🎯 handleGenerate() - Handle QR code generation API request
 // ==============================================================================
 
@@ -289,6 +322,11 @@ function handleGenerate(array $requestData, array $auth = []): void
     }
 
     $typeName = trim($typeName);
+
+    // 🧭 H1 (#219): a barcode type belongs to the barcode endpoint.
+    if (apiRefuseBarcodeType($typeName, '/api/v1/barcode')) {
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
 
     // ❌ Validate 'input' field
     if (isset($requestData['input'])) {
@@ -651,6 +689,11 @@ function handlePreview(array $requestData): void
 
     $typeName = trim($typeName);
 
+    // 🧭 H1 (#219): a barcode type belongs to the barcode preview endpoint.
+    if (apiRefuseBarcodeType($typeName, '/api/v1/barcode/preview')) {
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
     // ❌ Validate 'input' field
     if (isset($requestData['input'])) {
         $inputData = $requestData['input'];
@@ -949,8 +992,9 @@ function handleBarcodeGenerate(array $requestData): void
         } else {
             $generationError = 'Unknown error.';
         }
+        // 🗣️ #219: the message is already a whole plain sentence.
         errorResponse(
-            'Barcode generation failed: ' . $generationError,
+            $generationError,
             422,
             'GENERATION_FAILED'
         );
@@ -1096,8 +1140,9 @@ function handleBarcodePreview(array $requestData): void
         } else {
             $previewError = 'Unknown error.';
         }
+        // 🗣️ #219: the message is already a whole plain sentence.
         errorResponse(
-            'Barcode preview failed: ' . $previewError,
+            $previewError,
             422,
             'GENERATION_FAILED'
         );

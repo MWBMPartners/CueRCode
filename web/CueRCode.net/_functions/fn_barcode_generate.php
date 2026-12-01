@@ -155,6 +155,62 @@ function resolveBarcodeSymbology(string $symbology): array
 }
 
 // ==============================================================================
+// 🧭 A barcode type sent to a QR code endpoint (H1, #219)
+// ==============================================================================
+
+/**
+ * 🧭 Which barcode symbology does a "type" name mean, if any? PURE.
+ *
+ * The generator and GET /api/v1/types name the barcode types "barcode_code128"
+ * and so on; people also send the bare symbology ("code128"). No QR code type
+ * has either kind of name.
+ *
+ * @param string $typeName A "type" value, as sent to /api/v1/generate
+ * @return string|null The symbology key (for example "code128"), or null
+ */
+function barcodeSymbologyForTypeName(string $typeName): ?string
+{
+    $key = strtolower(trim($typeName));
+    if (str_starts_with($key, 'barcode_')) {
+        $key = substr($key, strlen('barcode_'));
+    }
+    if (array_key_exists($key, CUERCODE_BARCODE_SYMBOLOGIES)) {
+        return $key;
+    }
+
+    return null;
+}
+
+/**
+ * 🗣️ What to say when a barcode type reaches a QR code endpoint: which
+ *    endpoint to use instead, and what to send. PURE.
+ *
+ * @param string $symbology A key of CUERCODE_BARCODE_SYMBOLOGIES
+ * @param string $endpoint  '/api/v1/barcode' or '/api/v1/barcode/preview'
+ * @return string
+ */
+function barcodeWrongEndpointMessage(string $symbology, string $endpoint): string
+{
+    return CUERCODE_BARCODE_SYMBOLOGIES[$symbology]['label'] . ' is a barcode, not a QR code. '
+        . 'Send it to POST ' . $endpoint . ' instead, with "symbology": "' . $symbology . '" '
+        . 'and your content in "data".';
+}
+
+/**
+ * 🗣️ What a visitor is told when the drawing library refuses content that
+ *    passed our own checks (almost always because there is too much of it).
+ *    The library's own message goes to the log only (#219). PURE.
+ *
+ * @param string $symbology A key of CUERCODE_BARCODE_SYMBOLOGIES
+ * @return string
+ */
+function barcodeVisitorRenderError(string $symbology): string
+{
+    return 'The ' . CUERCODE_BARCODE_SYMBOLOGIES[$symbology]['label'] . ' barcode could not be made from '
+        . 'this content. It may be too long for this kind of barcode: please shorten it and try again.';
+}
+
+// ==============================================================================
 // 🔢 gtinCheckDigit() - Universal GTIN (EAN/UPC/ITF-14) check-digit algorithm
 // ==============================================================================
 
@@ -225,7 +281,7 @@ function normalizeGtinLikeData(string $data, int $dataDigitsLen, string $label):
 
     if (preg_match('/^\d+$/', $data) !== 1) {
         throw new \InvalidArgumentException(
-            $label . ' data must contain digits only (no spaces, dashes, or letters).'
+            $label . ' content must be digits only (no spaces, dashes or letters).'
         );
     }
 
@@ -245,8 +301,8 @@ function normalizeGtinLikeData(string $data, int $dataDigitsLen, string $label):
 
         if ($suppliedDigit !== $expectedDigit) {
             throw new \InvalidArgumentException(
-                'Invalid ' . $label . ' check digit: expected ' . $expectedDigit
-                . ', got ' . $suppliedDigit . ' (payload: "' . $data . '").'
+                'The last digit of this ' . $label . ' number is a check digit, and it does not match: '
+                . 'it should be ' . $expectedDigit . ', not ' . $suppliedDigit . '. Check the number you typed.'
             );
         }
 
@@ -329,8 +385,8 @@ function normalizeBarcodeData(string $symbologyKey, string $data): string
     // pathologically large payload from reaching a validator/encoder.
     if (strlen($data) > CUERCODE_BARCODE_MAX_DATA_LEN) {
         throw new \InvalidArgumentException(
-            'Barcode data is too long: ' . strlen($data) . ' bytes (maximum '
-            . CUERCODE_BARCODE_MAX_DATA_LEN . ').'
+            'This content is too long for a barcode: the most is '
+            . CUERCODE_BARCODE_MAX_DATA_LEN . ' characters.'
         );
     }
 
@@ -349,7 +405,8 @@ function normalizeBarcodeData(string $symbologyKey, string $data): string
             }
             if (preg_match('/^[\x20-\x7E]+$/', $value) !== 1) {
                 throw new \InvalidArgumentException(
-                    'Code 128 data must contain only printable ASCII characters (0x20-0x7E).'
+                    'Code 128 can only hold plain English letters, digits, spaces and common punctuation '
+                    . '(no accented letters, emoji or line breaks).'
                 );
             }
             return $value;
@@ -363,9 +420,8 @@ function normalizeBarcodeData(string $symbologyKey, string $data): string
             $value = trim($data);
             if (preg_match('/^[0-9A-Z \-.$\/+%]{1,80}$/', $value) !== 1) {
                 throw new \InvalidArgumentException(
-                    'Code 39 data must be 1-80 characters from the Code 39 charset '
-                    . '(digits, UPPERCASE letters, space, and - . $ / + %). '
-                    . 'Lowercase letters are not encodable in standard Code 39.'
+                    'Code 39 content must be 1-80 characters: digits, CAPITAL letters, spaces '
+                    . 'and - . $ / + % only. Small letters cannot be used.'
                 );
             }
             return $value;
@@ -410,8 +466,7 @@ function normalizeBarcodeData(string $symbologyKey, string $data): string
 
                 if ($numberSystemDigit !== '0') {
                     throw new \InvalidArgumentException(
-                        'UPC-E 8-digit form must start with number-system digit "0" '
-                        . '(the only system digit this encoder supports).'
+                        'An 8-digit UPC-E number must start with 0.'
                     );
                 }
 
@@ -421,8 +476,8 @@ function normalizeBarcodeData(string $symbologyKey, string $data): string
 
                 if ($suppliedDigit !== $expectedDigit) {
                     throw new \InvalidArgumentException(
-                        'Invalid UPC-E check digit: expected ' . $expectedDigit
-                        . ', got ' . $suppliedDigit . ' (payload: "' . $value . '").'
+                        'The last digit of this UPC-E number is a check digit, and it does not match: '
+                        . 'it should be ' . $expectedDigit . ', not ' . $suppliedDigit . '. Check the number you typed.'
                     );
                 }
 
@@ -430,9 +485,7 @@ function normalizeBarcodeData(string $symbologyKey, string $data): string
             }
 
             throw new \InvalidArgumentException(
-                'UPC-E data must be 6 digits (compact code) or 8 digits '
-                . '(system digit + compact code + check digit); got '
-                . strlen($value) . ' digit(s).'
+                'UPC-E content must be 6 digits, or all 8 digits of the number (starting with 0).'
             );
 
         // ------------------------------------------------------------
@@ -449,8 +502,8 @@ function normalizeBarcodeData(string $symbologyKey, string $data): string
             }
             if ((strlen($value) % 2) !== 0) {
                 throw new \InvalidArgumentException(
-                    'ITF (Interleaved 2 of 5) data must have an EVEN number of digits '
-                    . '(got ' . strlen($value) . ') - pad with a leading zero if needed.'
+                    'ITF (Interleaved 2 of 5) needs an even number of digits, and this has '
+                    . strlen($value) . '. Add a 0 at the start if you need to.'
                 );
             }
             return $value;
@@ -465,8 +518,7 @@ function normalizeBarcodeData(string $symbologyKey, string $data): string
             $value = trim($data);
             if (preg_match('/^[0-9\-$:\/.+]{1,40}$/', $value) !== 1) {
                 throw new \InvalidArgumentException(
-                    'Codabar data must be 1-40 characters from the Codabar charset '
-                    . '(digits and the symbols - $ : / . +).'
+                    'Codabar content must be 1-40 characters: digits and - $ : / . + only.'
                 );
             }
             return $value;
@@ -853,7 +905,8 @@ function generateBarcode(string $symbology, string $data, array $options = []): 
         $output   = $rendered['output'];
         $mimeType = $rendered['mimeType'];
     } catch (\Throwable $e) {
-        $result['error'] = 'Barcode rendering failed: ' . $e->getMessage();
+        // 🗣️ Plain words for the caller; the library's message is logged (#219).
+        $result['error'] = barcodeVisitorRenderError($symbologyKey);
         if (function_exists('logError')) {
             logError('error', 'Barcode render failed', $e->getMessage(), [
                 'symbology' => $symbologyKey,
@@ -981,7 +1034,11 @@ function generateBarcodePreview(string $symbology, string $data, array $options 
     try {
         $rendered = renderBarcodeToOutput($symbologyKey, $normalizedData, 'svg', $options);
     } catch (\Throwable $e) {
-        $result['error'] = 'Barcode preview rendering failed: ' . $e->getMessage();
+        // 🗣️ Plain words for the caller; the library's message is logged (#219).
+        $result['error'] = barcodeVisitorRenderError($symbologyKey);
+        if (function_exists('logError')) {
+            logError('warning', 'Barcode preview render failed', $e->getMessage(), ['symbology' => $symbologyKey]);
+        }
         return $result;
     }
 

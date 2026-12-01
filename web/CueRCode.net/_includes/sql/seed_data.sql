@@ -487,7 +487,7 @@ INSERT INTO `tblQRCodeTypes` (`typeName`, `typeLabel`, `typeIcon`, `typeDescript
 -- 🔠 Code 128 (1D)
 ('barcode_code128', 'Barcode: Code 128', 'fa-solid fa-barcode', 'Generate a Code 128 barcode (full printable-ASCII range)', 'barcode',
  NULL,
- '[{"name":"data","label":"Content","type":"text","required":true,"placeholder":"HELLO123","maxlength":80,"hint":"1-80 printable ASCII characters — the library auto-selects the Code 128 A/B/C subset"}]',
+ '[{"name":"data","label":"Content","type":"text","required":true,"placeholder":"HELLO123","maxlength":80,"hint":"1-80 plain English letters, digits, spaces and common punctuation"}]',
  27),
 
 -- 🔠 Code 39 (1D)
@@ -535,19 +535,19 @@ INSERT INTO `tblQRCodeTypes` (`typeName`, `typeLabel`, `typeIcon`, `typeDescript
 -- 🟦 Data Matrix (2D)
 ('barcode_datamatrix', 'Barcode: Data Matrix', 'fa-solid fa-table-cells', 'Generate a Data Matrix 2D barcode (ISO/IEC 16022 — compact, high-density)', 'barcode',
  NULL,
- '[{"name":"data","label":"Content","type":"textarea","required":true,"placeholder":"https://example.com/product/42","maxlength":2048,"rows":3,"hint":"Any UTF-8 text or URI, up to 2048 characters"}]',
+ '[{"name":"data","label":"Content","type":"textarea","required":true,"placeholder":"https://example.com/product/42","maxlength":2048,"rows":3,"hint":"Any text or web address, up to 2048 characters"}]',
  35),
 
 -- 🟦 PDF417 (2D)
 ('barcode_pdf417', 'Barcode: PDF417', 'fa-solid fa-table-cells', 'Generate a PDF417 2D stacked barcode (ISO/IEC 15438 — IDs, boarding passes, shipping labels)', 'barcode',
  NULL,
- '[{"name":"data","label":"Content","type":"textarea","required":true,"placeholder":"Any structured text or ID data","maxlength":2048,"rows":3,"hint":"Any UTF-8 text, up to 2048 characters. Long runs of consecutive digits use the encoder''s numeric-compaction mode (requires the bcmath PHP extension on the server)"}]',
+ '[{"name":"data","label":"Content","type":"textarea","required":true,"placeholder":"Any structured text or ID data","maxlength":2048,"rows":3,"hint":"Any text, up to 2048 characters"}]',
  36),
 
 -- 🟦 Aztec Code (2D)
 ('barcode_aztec', 'Barcode: Aztec Code', 'fa-solid fa-table-cells', 'Generate an Aztec Code 2D barcode (ISO/IEC 24778 — travel/transit tickets)', 'barcode',
  NULL,
- '[{"name":"data","label":"Content","type":"textarea","required":true,"placeholder":"Any UTF-8 text or URI","maxlength":2048,"rows":3,"hint":"Any UTF-8 text or URI, up to 2048 characters"}]',
+ '[{"name":"data","label":"Content","type":"textarea","required":true,"placeholder":"Any text or web address","maxlength":2048,"rows":3,"hint":"Any text or web address, up to 2048 characters"}]',
  37);
 
 -- ==============================================================================
