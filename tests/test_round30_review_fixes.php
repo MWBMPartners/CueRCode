@@ -124,3 +124,17 @@ assertTrue($r30FinalPut !== false && $r30LastCopy !== false && $r30FinalPut > $r
 assertContains("WEB_LOCK_PATTERN='^CueRCode\\.net/public_html/\\.htaccess\$'", $r30Script, 'L3: the copying steps leave the web folder\'s .htaccess alone');
 assertContains('if [[ "${COPY}" != "live" && -z "${DRY}" ]]; then', $r30Deploy, 'L3: only a real upload of a test copy writes the locks (live and dry runs are unchanged)');
 
+// ==============================================================================
+// L4 A plain notice on a test site without its own human-check keys
+// ==============================================================================
+$r30NoKeys = ['choice' => 'auto', 'keys' => []];
+foreach (array_keys(humanCheckProviders()) as $r30Provider) {
+    $r30NoKeys['keys'][$r30Provider] = ['siteKey' => '', 'secret' => '', 'unreadable' => false];
+}
+assertContains('only Global Admins can sign in here', humanCheckTestSiteSignInNotice($r30NoKeys, 'alpha'), 'L4: alpha without keys says so');
+assertEquals('', humanCheckTestSiteSignInNotice($r30NoKeys, 'live'), 'L4: live says nothing of the kind');
+assertEquals('', humanCheckTestSiteSignInNotice(['choice' => 'none'] + $r30NoKeys, 'beta'), 'L4: nor a test site with the check switched off everywhere');
+assertEquals('', humanCheckTestSiteSignInNotice($r30NoKeys, 'unknown'), 'L4: nor a copy that cannot tell which it is (its own message applies)');
+$r30Login = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . $r30Ds . 'login' . $r30Ds . 'index.php');
+assertContains('humanCheckTestSiteSignInNotice()', $r30Login, 'L4: the sign-in page shows it');
+

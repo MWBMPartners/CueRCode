@@ -516,6 +516,13 @@ check "alpha / for a visitor: 403 (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == 
 check "...marked noindex" site_has "X-Robots-Tag: noindex"
 site_get alpha /login/
 check "alpha /login/ for a visitor: 200, the sign-in page (got ${SITE_CODE})" [ "${SITE_CODE}" == "200" ]
+# 🔑 Round 30 L4: a test site without its own human-check keys says plainly,
+#    to everyone and whatever address is typed, that only Global Admins can
+#    sign in there for now (so a tester is not left with "wrong password").
+site_get alpha /login/
+check "L4 alpha /login/ without human-check keys: says only Global Admins can sign in for now (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_has "only Global Admins can sign in here"'
+site_get live /login/
+check "L4 live /login/ says nothing of the kind (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "only Global Admins can sign in here"'
 site_get alpha /register/
 check "alpha /register/ for a visitor: 403, registration closed (got ${SITE_CODE})" [ "${SITE_CODE}" == "403" ]
 site_get alpha /api/v1/qrcodes

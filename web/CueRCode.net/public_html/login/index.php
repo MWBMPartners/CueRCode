@@ -307,6 +307,18 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </div>
                             <?php } ?>
 
+                            <?php
+                            // 🪧 Round 30 L4 (#210): a test site without its own
+                            //    human-check keys lets only Global Admins sign in;
+                            //    say so plainly, to everyone, whatever is typed.
+                            $loginTestSiteNotice = humanCheckTestSiteSignInNotice();
+                            if ($loginTestSiteNotice !== '') { ?>
+                            <div class="alert alert-warning" role="status" id="login-test-site-notice">
+                                <i class="fa-solid fa-circle-info me-1" aria-hidden="true"></i>
+                                <?php echo htmlspecialchars($loginTestSiteNotice, ENT_QUOTES, 'UTF-8'); ?>
+                            </div>
+                            <?php } ?>
+
                             <?php if ($loginError !== null) { ?>
                             <div class="alert alert-danger" role="alert" id="login-form-errors">
                                 <i class="fa-solid fa-triangle-exclamation me-1" aria-hidden="true"></i>

@@ -686,6 +686,40 @@ function humanCheckTestSiteWithoutKeys(string $choice, ?string $copy = null): bo
 }
 
 /**
+ * 🪧 Round 30 L4 (#210): the notice the sign-in page shows on a test site
+ *    without its own human-check keys, where only Global Admins can sign in
+ *    (humanCheckAdminOnlyRefusal()). Without it a tester only ever saw
+ *    "Invalid email or password". It is the same for every visitor and
+ *    whatever address is typed, so it never tells anyone which addresses
+ *    belong to Global Admins; it only says what the page itself shows (no
+ *    human-check box). '' everywhere else (live, an unsure copy, a test site
+ *    with keys, or the check switched off everywhere with 'none').
+ *
+ * @param array|null  $settings From humanCheckReadSettings(); null reads the site's settings
+ * @param string|null $copy     null = this copy
+ * @return string
+ */
+function humanCheckTestSiteSignInNotice(#[\SensitiveParameter] ?array $settings = null, ?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+    if (!siteCopyIsTest($copy)) {
+        return '';
+    }
+    if ($settings === null) {
+        $settings = humanCheckReadSettings();
+    }
+
+    if (!humanCheckTestSiteWithoutKeys((string) $settings['choice'], $copy) || humanCheckPlan($settings)['state'] !== 'off') {
+        return '';
+    }
+
+    return 'This test site has no human-check keys of its own yet, so only Global Admins can sign in here for now. '
+        . 'Testers: please ask a Global Admin to enter this test site\'s human-check keys on its own settings page.';
+}
+
+/**
  * 🧪 Round 29 L1 (#210): on a test site without its own human-check keys,
  *    only a Global Admin may sign in. '' = go on; otherwise the ordinary
  *    "wrong email or password" words (so the form never tells anyone which

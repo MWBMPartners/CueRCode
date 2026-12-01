@@ -158,7 +158,7 @@ Any other branch is refused; nothing ever falls back to the live copy. The old f
 **G. Checks after every upload**
 
 - [ ] 21. Open each **test** address in a private browser window (signed out): it must show **"This test site is for testers only"** (403), and `/login/` must show the sign-in page. `https://alpha.cuercode.net/robots.txt` must say `Disallow: /`, and `https://alpha.cuercode.net/api/v1/openapi.json` must be refused. If any test address shows the ordinary site to a signed-out visitor, **delete `CUERCODE_DEPLOY_ENABLED` at once** and say so in #210 (the test copy shares the live database).
-- [ ] 22. Sign in on the test site as a ticked tester: it opens. A member who is not ticked sees "testers only".
+- [ ] 22. **Once that test site's own human-check keys are entered** (step 18), sign in on it as a ticked tester: it opens. A member who is not ticked sees "testers only". **Until the keys are entered only Global Admins can sign in there**: its sign-in page says so in a yellow note ("only Global Admins can sign in here for now"), and a tester who tries gets the ordinary "Invalid email or password" (the same answer for every address, so the page never tells anyone which addresses belong to Global Admins). Tell testers to wait for the keys.
 - [ ] 23. If a test address says **"closed to everyone ... cannot tell which test site it is"**, check that copy's `.cuercode-copy` file and folder name, and its cron and credentials lines (section 11).
 - [ ] 24. The live address shows the site as usual to everyone. Every push to `main`, `alpha` or `beta` uploads for real from then on (rc only when you start it); changed files replace the old ones in one step, and unchanged files are not sent again.
 
