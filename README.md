@@ -84,7 +84,7 @@ CueRCode/
 
 In short:
 
-1. **Deploy.** Nothing is cloned on the server. GitHub Actions uploads the files by SFTP (`.github/workflows/deploy.yml`) into each branch's own full copy on the server (`main` to live, `alpha`, `beta`; `release-candidate` by hand), and only when the repository variable `CUERCODE_DEPLOY_ENABLED` is `true`. **Never create the old `SFTP_ENABLED`** (#210). The secrets live in the GitHub Environment `sftp-deploy`; the owner checklist is `docs/INSTALL.md`, section 1a.
+1. **Deploy.** Nothing is cloned on the server. GitHub Actions uploads the files by SFTP (`.github/workflows/deploy.yml`) into each branch's own full copy on the server (`main` to live, `alpha`, `beta`; `release-candidate` by hand), and only when the repository variable `CUERCODE_DEPLOY_ENABLED` is `true`. **Never create the old `SFTP_ENABLED`** (#210). The secrets live in the GitHub Environment `sftp-deploy`; the owner checklist is `docs/INSTALL.md`, section 1a. The test sites (alpha, beta, rc) share the live database and admit only Global Admins and the testers ticked for them on live's `/admin/testers/`; every copy keeps stored pictures in the one `_uploads` folder in the service folder (decision 0080).
 2. **Credentials.** Copy `_auth_keys/auth_creds.example.php.dist` to `auth_creds.php` on the server and fill it in.
 3. **Installer.** `public_html/install/` is deny-all by default: rename its `.htaccess` to `.htaccess.off`, run `/install/`, then rename it back. Never delete the folder.
 4. **Database upgrades** later: `php web/CueRCode.net/_includes/cli/migrate.php --apply`, or `/admin/upgrades/`. Apply them straight after every deploy.

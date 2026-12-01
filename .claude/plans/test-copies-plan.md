@@ -30,3 +30,5 @@ Q1 test addresses; Q2 a release-candidate copy; Q3 who can open test sites; Q4 w
 ## Build order (each reviewed)
 P0 guard (new switch name; refuse alpha and beta) · P1 copy identity · P2 upload script and workflow · P3 settings layer · P4 tagged rows · P5 jobs · P6 shared request state · P7 upgrades and installer · P8 action rules and pictures · P9 documents · P10 owner set-up and switch-on.
 Before #202 is merged: P0, the answers recorded, and the #202 description corrected. Before automatic upload is on: P0-P9 on alpha with all checks, Opus and Codex review, owner set-up, a dry run.
+
+**Terminal line (2026-12-01):** built - P0-P8 in the commits up to and including 209f5f8 (shared pictures), cf78135 (testers-only lock), 0cb8fed (link-check share, decision 0088) and 6d5aeb4 (round-twenty-nine fixes), P9 documents in the commit that adds this line; P10 (owner set-up and switch-on) is the checklist in `docs/INSTALL.md` section 1a and is tracked in #210. Superseded as a working document by #210 and that checklist.

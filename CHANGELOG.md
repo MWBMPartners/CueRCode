@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-twenty-nine check findings (#210, 2026-12-01)
+
+- **H1 - the test-site gate and the API router read the route the same way:** the router now takes its route from the address's path (`apiRouteFromRequestUri()`), never from `?route=` in the query, which Apache put after its own and PHP preferred; `/api/v1/auth/login?route=generate` had passed the gate as the sign-in route. A test site opens to testers only with a program that has this fix.
+- **M1 - Google and Microsoft sign-in on a test site never make a new account** (new accounts are made on live); signing in to an existing account is unchanged.
+- **M2 - a test folder that cannot tell which copy it is stays closed to everyone** (built in the testers-only lock below).
+- **L1 - a test site without its own human-check keys** lets only Global Admins sign in, and pauses the other protected forms.
+- **M3 - the add-only upgrade check** also refuses an added column with a key, check or link, a new table linked to an existing one, rows added to any table not on an allow-list (none yet), and no longer reads a column named `default` as a DEFAULT.
+- **L3 and Info:** the gate answers the API in its usual reply shape (`TEST_SITE_TESTERS_ONLY`, `TEST_SITE_CLOSED`, and `BAD_REQUEST` for an address that cannot be read, all in `openapi.json`); `docs/INSTALL.md` states never to edit an applied upgrade; the upload test waits for its web server before the first request.
+- L2 (settling a real member's code from the test site that made it) waits for the owner.
+- Tests: `tests/test_round29_review_fixes.php` (new), `tests/test_site_copy_upgrades.php`, and real Apache with PHP in `tools/deploy/test-sftp-deploy.sh`.
+
+### Added - Test sites: shared pictures, testers only, a share of the link checks (#210 P8, 2026-12-01)
+
+- **One folder for stored pictures (decision 0080):** every copy reads and writes `<service folder>/_uploads`; stored paths are relative to it, and an older full path still finds its file, only ever inside that folder (`_functions/fn_uploads.php`). A developer's checkout keeps `web/CueRCode.net/_uploads`.
+- **Test sites open to testers only:** the upload no longer locks alpha, beta and rc to everyone once the program's gate can be relied on and the installer is gone: the web server serves only the PHP pages (each runs the testers-only gate), folders without listings and design files; everything else is refused. A test copy that cannot tell which copy it is is closed to everyone.
+- **The test sites' share of the daily link checks (decision 0088):** 10% to start, a Global Admin setting changed on live only; upgrade `0044` counts their checks; the rest is always kept for live.
+- **Reports on a test site:** a tester may report a test account's code, or a code made on that test site (decision 0078).
+- `docs/INSTALL.md` section 1a is now one owner checklist for the whole set-up.
+
 ### Fixed - Round-twenty-seven check findings (#210, 2026-12-01)
 
 - **M1 - a test site's price change stays on its own plan:** a test site kept its changes to a price under the price's name alone, which is unique only within a plan, so changing Pro's monthly price also changed Business's and Enterprise's there, and "Use live values" on one plan removed another plan's change. Changes are now kept under the plan and the price name together (`siteCopyPriceRowKey()`, "<planID>:<priceKey>"); a change kept the old way is no longer applied to every plan.
