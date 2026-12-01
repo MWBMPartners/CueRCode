@@ -222,6 +222,15 @@ require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'bootstrap.php';
 $siteCopyDatabaseRefusal = siteCopyJobDatabaseRefusal();
 if ($siteCopyDatabaseRefusal !== '') {
     fwrite(STDERR, 'CueRCode email queue: ' . $siteCopyDatabaseRefusal . PHP_EOL);
+    // 🏁 Round 28 L4: a handled way out - the start-up code DID run, so the
+    //    Step 4 shutdown message ("could not start ... auth_creds.php") must
+    //    not follow this one.
+    if (!defined('CUERCODE_EMAIL_RUNNER_READY')) {
+        define('CUERCODE_EMAIL_RUNNER_READY', true);
+    }
+    if (!defined('CUERCODE_EMAIL_RUNNER_FINISHED')) {
+        define('CUERCODE_EMAIL_RUNNER_FINISHED', true);
+    }
     exit(1);
 }
 $siteCopyRunsShared = siteCopyRunsSharedJobs(siteCopyCurrent());

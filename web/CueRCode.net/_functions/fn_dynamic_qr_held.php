@@ -365,7 +365,7 @@ function dynamicQrHeldRun(int $redirectId, array $admin, ?string $reason, callab
     if (!function_exists('siteCopyMemberActionRefusal')) {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
     }
-    $memberRefusal = siteCopyMemberActionRefusal(null, siteCopyOwnerOfRedirect($redirectId));
+    $memberRefusal = siteCopyCodeActionRefusal($redirectId);
     if ($memberRefusal !== '') {
         return ['ok' => false, 'outcome' => 'refused', 'message' => $memberRefusal];
     }

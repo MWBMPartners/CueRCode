@@ -411,8 +411,13 @@ srCheck('C', $sjLiveRecheck['left'] === 2, 'live\'s re-check is due for its own 
 srAs('alpha');
 $sjSystem = dynamicQrSuspend($sjFresh, ['type' => 'system', 'label' => 'link-safety re-check'], 'IT: found harmful', ['notify' => false, 'applyNow' => false]);
 srCheck('C', $sjSystem['ok'] === true, 'CueRCode\'s own automatic suspension works on alpha\'s code (' . $sjSystem['message'] . ')');
+// 🔗 Round 28 L2: an admin on alpha may suspend a code made ON ALPHA (it
+//    exists only there), but still not a live code of a real member.
+$sjLiveOne = sjCode($srServer, 'live', $srMemberID, '`safetyCheckedAt` = UTC_TIMESTAMP()');
+$sjByAdmin = dynamicQrSuspend($sjLiveOne, ['type' => 'admin', 'admin' => $srAdmin], 'IT: admin', ['notify' => false, 'applyNow' => false]);
+srCheck('C', $sjByAdmin['ok'] === false && str_contains($sjByAdmin['message'], 'decision 0078'), 'an admin\'s suspension of a real member\'s live code is still refused on a test site');
 $sjByAdmin = dynamicQrSuspend($sjStale, ['type' => 'admin', 'admin' => $srAdmin], 'IT: admin', ['notify' => false, 'applyNow' => false]);
-srCheck('C', $sjByAdmin['ok'] === false && str_contains($sjByAdmin['message'], 'decision 0078'), 'an admin\'s suspension is still refused on a test site');
+srCheck('C', $sjByAdmin['ok'] === true, 'round 28 L2: an admin on alpha may suspend alpha\'s own code (' . $sjByAdmin['message'] . ')');
 
 // ==============================================================================
 // D. Locks and "last ran" notes per copy

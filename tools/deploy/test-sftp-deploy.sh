@@ -355,6 +355,11 @@ check "...and the server's _functions is untouched" [ "$(on_server "find '${L}/C
 
 echo ""
 echo "== F2. Only a complete checkout, only tracked plain files (L7, M1) =="
+# 🏷️ Round 28 L1: a program older than e0455dd (no row tags) is never uploaded.
+make_repo repo-old "sed -i 's/function siteCopyRowTag(/function siteCopyRowTagOld(/' web/CueRCode.net/_functions/fn_site_copy_rows.php"
+run_deploy refs/heads/main push "" "REPO=/tmp/repo-old"
+check "L1 a program older than e0455dd: stopped (exit ${LAST_EXIT})" [ "${LAST_EXIT}" -ne 0 ]
+check "...and says why" out_has "older than e0455dd"
 make_repo repo-partial "" "rm web/CueRCode.net/_functions/fn_site_copy.php"
 run_deploy refs/heads/main push "" "REPO=/tmp/repo-partial"
 check "a file git knows about is missing (partial checkout): stopped" out_has "missing from this checkout"

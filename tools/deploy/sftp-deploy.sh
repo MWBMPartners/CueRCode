@@ -367,6 +367,16 @@ for folder in "${OWNED_FOLDERS[@]}"; do
     fi
 done
 
+# 🏷️ Round 28 L1 (#210): never upload a program older than e0455dd (#210 P4).
+#    Once database upgrade 0042 is applied, every row says which copy of the
+#    site wrote it, with 'live' as the column's default; older code does not
+#    know the column, so it would treat every test site's emails, codes and
+#    reports as live's. Every program from e0455dd on has siteCopyRowTag().
+ROW_TAG_FILE="${STAGE}/CueRCode.net/_functions/fn_site_copy_rows.php"
+if [[ ! -f "${ROW_TAG_FILE}" ]] || ! grep -q 'function siteCopyRowTag(' "${ROW_TAG_FILE}"; then
+    fail "This program is older than e0455dd (#210 P4): it cannot tell which copy of the site wrote each row, so on a database with upgrade 0042 it would treat the test sites' emails, codes and reports as live's. No copy may run code older than that (docs/INSTALL.md, section 1). Nothing was uploaded or removed."
+fi
+
 # 🚪 A test copy stays shut only if no .htaccess below its web folder has an
 #    access line of its own (a sub-folder's access lines replace the
 #    parent's lock). Round 22 M2: looking for "granting" lines missed

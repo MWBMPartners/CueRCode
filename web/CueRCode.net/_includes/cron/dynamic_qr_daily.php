@@ -293,8 +293,10 @@ dynamicQrDailyLock(false);
 
 // 🕒 #210 P5: this copy's daily job has run (a test copy lets codes go live
 //    only while its jobs run, siteCopyJobsRunningRefusal()). Noted only when
-//    the re-check could read the codes.
-if ($dailyRecheck['ok'] === true) {
+//    the re-check could read the codes. Round 28 Info: and only when it could
+//    really check them - a run with no working link-safety key re-checked
+//    nothing, so it does not count.
+if ($dailyRecheck['ok'] === true && $dailyRecheck['skipped'] !== 'not_configured' && $dailyRecheck['skipped'] !== 'copy_unknown') {
     siteCopyJobNoteRan(CUERCODE_JOB_DAILY_RAN_KEY);
 }
 

@@ -469,6 +469,20 @@ $srOwnSql = siteCopyRowOwnSql();
 srCheck('D', srCount($srServer, 'SELECT COUNT(*) FROM `tblQRRedirects` WHERE `ownerUserID` = ?' . $srOwnSql['sql'], 'i' . $srOwnSql['types'], array_merge([$srMemberID], $srOwnSql['params'])) === 1, 'alpha\'s finds only alpha\'s code');
 
 // ==============================================================================
+// E. Round 28 L2: a test site's own code is settled there (decision 0078)
+// ==============================================================================
+echo PHP_EOL . 'E. Round 28 L2: a test site settles its own codes' . PHP_EOL;
+$srAlphaCode = (int) srRow($srServer, "SELECT `redirectID` FROM `tblQRRedirects` WHERE `siteCopy` = 'alpha' ORDER BY `redirectID` LIMIT 1")['redirectID'];
+$srLiveCode  = (int) srRow($srServer, "SELECT `redirectID` FROM `tblQRRedirects` WHERE `siteCopy` = 'live' AND `ownerUserID` = ? ORDER BY `redirectID` LIMIT 1", 'i', [$srMemberID])['redirectID'];
+srAs('alpha');
+srCheck('E', $srAlphaCode > 0 && siteCopyCodeActionRefusal($srAlphaCode) === '', 'alpha may suspend, lift or settle the code made on alpha (a real member\'s)');
+srCheck('E', $srLiveCode > 0 && str_contains(siteCopyCodeActionRefusal($srLiveCode), 'decision 0078'), 'alpha still refuses the same member\'s live code');
+srAs('beta');
+srCheck('E', str_contains(siteCopyCodeActionRefusal($srAlphaCode), 'decision 0078'), 'beta cannot act on alpha\'s code');
+srAs('live');
+srCheck('E', siteCopyCodeActionRefusal($srLiveCode) === '', 'live acts on its own code as before');
+
+// ==============================================================================
 // 🏁 Clean up and report
 // ==============================================================================
 siteCopyValuesPretend(null);

@@ -458,6 +458,85 @@ function siteCopyOwnerOfFlag(int $flagId): ?int
 }
 
 /**
+ * 🔗 Round 28 L2 (decision 0078): may this copy act on this dynamic code
+ *    (suspend or lift it, settle a held code or a report about it, end its
+ *    cooling-off)? '' = yes. PURE.
+ *
+ *    Live and an unknown copy: '' (unchanged). A test site: yes for a code
+ *    made ON THAT TEST SITE (it exists only there: its link is on the test
+ *    site's own Go2My.Link account, and live cannot settle it, decision
+ *    0087 item 5, so refusing would leave it stuck for ever), and for a
+ *    test account's code; a code live or another copy made is refused.
+ *
+ * @param string     $copy    The copy acting
+ * @param string     $rowCopy The copy that made the code (siteCopyRowCopyOf()), '' when not known
+ * @param array|null $owner   The code owner's facts (null = none, or not readable)
+ * @return string
+ */
+function siteCopyCodeActionRefusalFor(string $copy, string $rowCopy, ?array $owner): string
+{
+    if (!siteCopyIsTest($copy) || $rowCopy === $copy) {
+        return '';
+    }
+
+    return siteCopyMemberActionRefusalFor($copy, $owner);
+}
+
+/**
+ * 🔗 siteCopyCodeActionRefusalFor() for this copy and one code (read fresh).
+ *    A code that cannot be read counts as not this test site's.
+ *
+ * @param int|null    $redirectId The code (null = none known)
+ * @param string|null $copy       null = this copy
+ * @return string
+ */
+function siteCopyCodeActionRefusal(?int $redirectId, ?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = siteCopyAccountsCopy();
+    }
+    if (!siteCopyIsTest($copy)) {
+        return '';
+    }
+
+    $rowCopy = '';
+    $owner   = null;
+    if ($redirectId !== null && $redirectId > 0 && function_exists('dbQuery')) {
+        $columns = '\'live\' AS `siteCopy`';
+        if (function_exists('siteCopyRowsReady') && siteCopyRowsReady()) {
+            $columns = '`siteCopy`';
+        }
+        try {
+            $stmt = dbQuery('SELECT ' . $columns . ', `ownerUserID` FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
+            $row  = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+        } catch (\Throwable $e) {
+            $row = null;
+        }
+        if (is_array($row)) {
+            $rowCopy = (string) $row['siteCopy'];
+            if ($row['ownerUserID'] !== null) {
+                $owner = siteCopyAccountFacts((int) $row['ownerUserID']);
+            }
+        }
+    }
+
+    return siteCopyCodeActionRefusalFor($copy, $rowCopy, $owner);
+}
+
+/**
+ * 👤 The code an abuse report is about (null for a report about a code that
+ *    does not exist here).
+ *
+ * @param int $reportId
+ * @return int|null
+ */
+function siteCopyRedirectOfReport(int $reportId): ?int
+{
+    return siteCopyOwnerFrom('SELECT `redirectID` AS `owner` FROM `tblAbuseReports` WHERE `reportID` = ? LIMIT 1', $reportId);
+}
+
+/**
  * 🗑️ siteCopyAccountDeletionRefusalFor() for this copy and one account.
  *
  * @param int         $userID

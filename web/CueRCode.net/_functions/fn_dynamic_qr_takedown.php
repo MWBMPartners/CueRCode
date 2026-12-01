@@ -633,7 +633,7 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
     //    harmful by the copy's re-check or waiting check) is NOT refused: a
     //    test copy's jobs look after the codes it made, and stopping a
     //    harmful code is never the risky direction.
-    $memberRefusal = siteCopyMemberActionRefusal(null, siteCopyOwnerOfRedirect($redirectId));
+    $memberRefusal = siteCopyCodeActionRefusal($redirectId);
     if ($memberRefusal !== '' && $actorType !== 'system') {
         return $answer(false, 'refused', $memberRefusal);
     }
@@ -853,7 +853,7 @@ function dynamicQrRestore(int $redirectId, array $admin, string $reason, #[\Sens
     }
     // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
     //    code, report and account is a real member's.
-    $memberRefusal = siteCopyMemberActionRefusal(null, siteCopyOwnerOfRedirect($redirectId));
+    $memberRefusal = siteCopyCodeActionRefusal($redirectId);
     if ($memberRefusal !== '') {
         return $answer(false, 'refused', $memberRefusal);
     }
@@ -2147,6 +2147,20 @@ function dynamicQrCopyJobsWatchLines(string $copy, array $numbers, string $stopp
     if ($numbers['liveChecks'] > 0) {
         $lines[] = $label . ': ' . $numbers['liveChecks'] . ' destination(s) already live have waited more than an hour for their safety check.';
     }
+    // 🔎 Round 28 Info: codes held for an admin there (only that site can
+    //    look them up and settle them, on its own Go2My.Link account).
+    if (isset($numbers['held']) && $numbers['held'] > 0) {
+        $lines[] = $label . ': ' . $numbers['held'] . ' dynamic code(s) are held for an admin; only that site can look them up and settle them (Held dynamic codes, on that site).';
+    }
+    // 🔎 Round 28 Info: a stopped site's codes still being made (pending)
+    //    count too: nothing there will finish or take them down.
+    $pending = 0;
+    if (isset($numbers['pending'])) {
+        $pending = (int) $numbers['pending'];
+    }
+    if ($stopped !== '' && $pending > 0) {
+        $lines[] = $label . ': its timed jobs are not running, and ' . $pending . ' dynamic code(s) there are still being made; nothing will finish them until its jobs run again.';
+    }
     if ($stopped !== '' && $numbers['working'] > 0) {
         $lines[] = $label . ': its timed jobs are not running, and it has ' . $numbers['working'] . ' working dynamic code(s) that nothing re-checks, takes down or switches off. '
             . 'The live site re-checks them for danger once they are ' . siteCopyJobLimits()['takeoverHours'] . ' hours overdue, but only that site can take one down.';
@@ -2206,27 +2220,38 @@ function dynamicQrCopyJobsWatch(array $options = []): array
         }
         $types   .= 's';
         $params[] = $copy;
-        $stmt = dbQuery(
-            'SELECT COALESCE(SUM(`suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL AND ' . dynamicQrTakedownClockSql() . ' <= UTC_TIMESTAMP() - INTERVAL ? MINUTE), 0) AS `takedowns`, '
-            . $erasureSql . ' AS `erasures`, '
-            . "COALESCE(SUM(`syncState` = 'active' AND `isActive` = 1 AND `suspendedAt` IS NULL), 0) AS `working` "
-            . 'FROM `tblQRRedirects` WHERE `siteCopy` = ?',
-            $types,
-            $params
-        );
-        $row = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
-
-        $liveChecks = 0;
-        if ($waitingCheckSql) {
-            $checkStmt = dbQuery(
-                "SELECT COUNT(*) AS `waiting` FROM `tblLinkCheckQueue` WHERE `status` = 'waiting' AND `wentLive` = 1 AND `queuedAt` <= UTC_TIMESTAMP() - INTERVAL 1 HOUR "
-                . 'AND `redirectID` IN (SELECT `redirectID` FROM `tblQRRedirects` WHERE `siteCopy` = ?)',
-                's',
-                [$copy]
+        // 🧯 Round 28 Info: one copy's count that fails must not stop the
+        //    watch on the others; it is logged, and that copy is skipped.
+        try {
+            $stmt = dbQuery(
+                'SELECT COALESCE(SUM(`suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL AND ' . dynamicQrTakedownClockSql() . ' <= UTC_TIMESTAMP() - INTERVAL ? MINUTE), 0) AS `takedowns`, '
+                . $erasureSql . ' AS `erasures`, '
+                . "COALESCE(SUM(`syncState` = 'active' AND `isActive` = 1 AND `suspendedAt` IS NULL), 0) AS `working`, "
+                . "COALESCE(SUM(`syncState` = 'pending'), 0) AS `pending`, "
+                . "COALESCE(SUM(`syncState` = 'unconfirmed'), 0) AS `held` "
+                . 'FROM `tblQRRedirects` WHERE `siteCopy` = ?',
+                $types,
+                $params
             );
-            $liveChecks = (int) $checkStmt->get_result()->fetch_assoc()['waiting'];
-            $checkStmt->close();
+            $row = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+
+            $liveChecks = 0;
+            if ($waitingCheckSql) {
+                $checkStmt = dbQuery(
+                    "SELECT COUNT(*) AS `waiting` FROM `tblLinkCheckQueue` WHERE `status` = 'waiting' AND `wentLive` = 1 AND `queuedAt` <= UTC_TIMESTAMP() - INTERVAL 1 HOUR "
+                    . 'AND `redirectID` IN (SELECT `redirectID` FROM `tblQRRedirects` WHERE `siteCopy` = ?)',
+                    's',
+                    [$copy]
+                );
+                $liveChecks = (int) $checkStmt->get_result()->fetch_assoc()['waiting'];
+                $checkStmt->close();
+            }
+        } catch (\Throwable $e) {
+            if (function_exists('logError')) {
+                logError('error', 'The watch on a test site\'s codes could not count them', $copy . ' | ' . get_class($e));
+            }
+            continue;
         }
 
         $numbers = [
@@ -2234,6 +2259,8 @@ function dynamicQrCopyJobsWatch(array $options = []): array
             'erasures'   => (int) $row['erasures'],
             'liveChecks' => $liveChecks,
             'working'    => (int) $row['working'],
+            'pending'    => (int) $row['pending'],
+            'held'       => (int) $row['held'],
         ];
         $stopped = siteCopyJobsRunningFrom(
             $copy,

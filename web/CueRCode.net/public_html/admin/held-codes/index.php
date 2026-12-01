@@ -203,6 +203,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 $heldResult   = (string) $heldRow['heldCheckResult'];
                                 $heldProved   = ($heldResult === CUERCODE_HELD_RESULT_PROVED);
                                 $heldHandNote = dynamicQrHeldLinkNote($heldRow);
+                                // 🏷️ Round 28 L2: a code another copy made is
+                                //    settled on that copy (its own Go2My.Link
+                                //    account), never from this list.
+                                $heldMadeOn   = siteCopyRowCopyOf($heldRow);
+                                $heldForeign  = ($heldMadeOn !== siteCopyValuesCopy());
                                 ?>
                                 <li class="border rounded p-3 mb-3">
                                     <p class="fw-semibold mb-1 text-break">Short code <code><?php echo adminEscape((string) $heldRow['shortCode']); ?></code> (never printed)</p>
@@ -238,7 +243,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <dd class="col-sm-8 text-break"><?php echo adminEscape($heldHandNote); ?></dd>
                                         <?php } ?>
                                     </dl>
-                                    <?php if ($heldCanEdit) { ?>
+                                    <?php if ($heldForeign) { ?>
+                                    <p class="small mb-0"><?php echo adminStatusHtml('locked', 'Made on ' . siteCopyRowMadeOnPlace($heldMadeOn) . ': it can only be looked up and settled there, on that site\'s own Go2My.Link account (an admin there can settle it even for a real member\'s code). It is not stuck: it waits for that site.'); ?></p>
+                                    <?php } elseif ($heldCanEdit) { ?>
                                     <div class="d-flex flex-column gap-3">
                                         <form method="POST" action="/admin/held-codes/" novalidate>
                                             <?php echo csrfField(); ?>

@@ -157,7 +157,8 @@ $saWithMember = 0;
 foreach (['fn_link_checks.php', 'fn_abuse_reports.php', 'fn_dynamic_qr_held.php', 'fn_dynamic_qr_takedown.php', 'fn_dynamic_qr_changes.php'] as $saFn) {
     $saWithMember += preg_match_all('/siteCopyMemberActionRefusal\(null, [^)]+\)/', (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . $saFn));
 }
-assertEquals(7, $saWithMember, 'the seven member actions name the member they act on');
+// 🔗 Round 28 L2: the five code actions use siteCopyCodeActionRefusal() (tests/test_round28_review_fixes.php).
+assertEquals(2, $saWithMember, 'trust and review flags name the member they act on');
 assertContains("'user.test_marks'", (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_admin.php'), 'setting the marks is a known change-log action');
 $saUpgrade = include $saSite . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . 'migrations' . DIRECTORY_SEPARATOR . '0043_test_accounts_and_testers.php';
 assertEquals([], migrationValidateDefinition($saUpgrade, '0043_test_accounts_and_testers'), 'upgrade 0043 passes every rule');
