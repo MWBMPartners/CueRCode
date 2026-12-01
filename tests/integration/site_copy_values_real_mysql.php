@@ -1053,6 +1053,46 @@ svCheck('R', apiKeyCopyRateLimits($svAdminID, $svLiveMin, $svLiveDay) === [$svLi
 $svServer->query("DELETE FROM `tblSiteCopyValues` WHERE `siteCopy` = 'alpha' AND `dataKind` = 'plan'");
 
 // ==============================================================================
+// S. #210 P6: test-site email only to testers; job limits; human-check health
+// ==============================================================================
+echo PHP_EOL . 'S. #210 P6: email only to testers, job time limits, human-check health per copy' . PHP_EOL;
+$svMailParams = ['verificationUrl' => 'https://example.invalid/v', 'displayName' => 'A'];
+siteCopyValuesPretend('alpha');
+siteCopyValuesLoad(true);
+$svBefore = svCount($svServer, 'SELECT COUNT(*) FROM `tblEmailQueue`');
+svCheck('S', queueEmail('tester@example.com', 'verification', $svMailParams) === false && svCount($svServer, 'SELECT COUNT(*) FROM `tblEmailQueue`') === $svBefore, 'alpha with nobody listed queues nothing');
+$svSaved = adminSaveSetting(['key' => 'test_site_email_testers'], "Tester@Example.com\nsecond@example.com", $svAdmin);
+svCheck('S', $svSaved['outcome'] === 'saved' && (string) (svCopyRow($svServer, 'alpha', 'test_site_email_testers')['valueText'] ?? '') === 'tester@example.com, second@example.com', 'alpha saves its own list of testers, tidied (got ' . $svSaved['outcome'] . ')');
+svCheck('S', svLive($svServer, 'test_site_email_testers') === null, 'live\'s settings get no list');
+$svQueued = queueEmail('TESTER@example.com', 'verification', $svMailParams);
+$svRow = svRow($svServer, 'SELECT `siteCopy`, `subject` FROM `tblEmailQueue` WHERE `emailID` = ?', 'i', [(int) $svQueued]);
+svCheck('S', is_int($svQueued) && is_array($svRow) && $svRow['siteCopy'] === 'alpha' && str_starts_with((string) $svRow['subject'], '[ALPHA] '), 'alpha queues an email to a listed tester, tagged alpha, subject starting [ALPHA]');
+$svBefore = svCount($svServer, 'SELECT COUNT(*) FROM `tblEmailQueue`');
+svCheck('S', queueEmail('member@example.com', 'verification', $svMailParams) === false && svCount($svServer, 'SELECT COUNT(*) FROM `tblEmailQueue`') === $svBefore, 'alpha skips a real member (nothing queued)');
+svCheck('S', svCount($svServer, "SELECT COUNT(*) FROM `tblActivityLog` WHERE `activityType` = 'email_skipped' AND `activityDetail` LIKE '%not on it (decision 0075)%'") >= 1, 'the skip and its reason are recorded in the activity log');
+siteCopyValuesPretend('beta');
+siteCopyValuesLoad(true);
+// 🧹 The settings cache belongs to one request (one copy); clear it on a switch.
+clearConfigCache();
+svCheck('S', emailTesterList() === [] && queueEmail('tester@example.com', 'verification', $svMailParams) === false, 'beta never borrows alpha\'s list: nobody is listed there');
+siteCopyValuesPretend('live');
+clearConfigCache();
+$svQueued = queueEmail('member@example.com', 'verification', $svMailParams);
+$svRow = svRow($svServer, 'SELECT `siteCopy`, `subject` FROM `tblEmailQueue` WHERE `emailID` = ?', 'i', [(int) $svQueued]);
+svCheck('S', is_int($svQueued) && is_array($svRow) && $svRow['siteCopy'] === 'live' && !str_starts_with((string) $svRow['subject'], '['), 'live queues to anyone, subject unchanged');
+svCheck('S', siteCopyJobLimits() === ['minuteMinutes' => 10, 'dailyHours' => 26, 'takeoverHours' => 48], 'with nothing saved the job limits are 10 minutes, 26 hours, 48 hours');
+svCheck('S', adminSaveSetting(['key' => 'test_site_job_minute_minutes'], '30', $svAdmin)['outcome'] === 'saved', 'a Global Admin on live saves the every-minute limit');
+siteCopyValuesPretend('alpha');
+clearConfigCache('test_site_job_minute_minutes');
+svCheck('S', siteCopyJobLimits()['minuteMinutes'] === 30, 'alpha uses live\'s saved limit');
+svCheck('S', adminSaveSetting(['key' => 'test_site_job_minute_minutes'], '60', $svAdmin)['outcome'] === 'refused', 'alpha cannot change it (a shared setting)');
+humanCheckStateTableReady(true);
+svCheck('S', humanCheckStateWrite(humanCheckHealthKey('turnstile'), 'down') === true, 'alpha remembers its own provider result');
+siteCopyValuesPretend('live');
+svCheck('S', humanCheckCachedHealth('turnstile') === 'up' && svRow($svServer, "SELECT `stateValue` FROM `tblHumanCheckState` WHERE `stateKey` = 'alpha:health:turnstile'")['stateValue'] === 'down', 'alpha\'s "down" is kept under alpha\'s name and never reaches live');
+$svServer->query("DELETE FROM `tblSiteCopyValues` WHERE `rowKey` = 'test_site_email_testers'");
+
+// ==============================================================================
 // 🏁 Clean up and report
 // ==============================================================================
 siteCopyValuesPretend(null);

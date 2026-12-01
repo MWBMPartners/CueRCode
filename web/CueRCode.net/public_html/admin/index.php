@@ -71,11 +71,18 @@ $adminEmailEnabled = false;
 if (function_exists('getConfig') && (int) getConfig('email_enabled', 0) === 1) {
     $adminEmailEnabled = true;
 }
-// 🧪 #210 round 25 M1: a test copy (or one that cannot tell which copy it
-//    is) sends no email at all, whatever its switch says. '' on live.
+// 🧪 #210 round 25 M1, P6: a test copy with no testers listed (or one that
+//    cannot tell which copy it is) sends no email at all, whatever its
+//    switch says. '' on live.
 $adminEmailCopyRefusal = '';
 if (function_exists('emailCopyRefusal')) {
     $adminEmailCopyRefusal = emailCopyRefusal();
+}
+// 🧪 #210 P6 (decision 0075): on a test site, how many testers it may email
+//    (0 on live, where everyone may be emailed as before).
+$adminEmailTesterCount = 0;
+if (function_exists('emailTesterList')) {
+    $adminEmailTesterCount = count(emailTesterList());
 }
 
 $adminEmailSecrets = [
@@ -254,6 +261,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <dd class="col-sm-7">
                                     <?php if ($adminEmailCopyRefusal !== '') { ?>
                                         <?php echo adminStatusHtml('bad', 'Off: ' . $adminEmailCopyRefusal . '.'); ?>
+                                    <?php } elseif ($adminEmailEnabled && $adminEmailTesterCount > 0) { ?>
+                                        <?php echo adminStatusHtml('good', 'On, to the ' . $adminEmailTesterCount . ' tester(s) on this test site\'s list only (decision 0075)'); ?>
                                     <?php } elseif ($adminEmailEnabled) { ?>
                                         <?php echo adminStatusHtml('good', 'On'); ?>
                                     <?php } else { ?>

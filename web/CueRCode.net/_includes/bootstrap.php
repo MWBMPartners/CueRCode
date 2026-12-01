@@ -332,8 +332,20 @@ if (session_status() === PHP_SESSION_NONE && php_sapi_name() !== 'cli') {
         'samesite' => 'Lax',    // CSRF protection: Lax allows top-level GET navigations
     ]);
 
-    // 🔑 Set session name (avoid default PHPSESSID which reveals PHP usage)
-    session_name('CUERCODE_SID');
+    // 🔑 Set session name (avoid default PHPSESSID which reveals PHP usage).
+    //    #210 P6: each copy of the site has its own name - live keeps
+    //    CUERCODE_SID exactly as before; a test site uses CUERCODE_SID_ALPHA
+    //    (and so on, with "__Host-" in front over HTTPS), so the copies' sign-ins
+    //    never mix (siteCopySessionCookieName(), fn_site_copy.php).
+    $sessionCopy = 'unknown';
+    if (function_exists('siteCopyCurrent')) {
+        $sessionCopy = siteCopyCurrent();
+    }
+    if (function_exists('siteCopySessionCookieName')) {
+        session_name(siteCopySessionCookieName($sessionCopy, $isSecure));
+    } else {
+        session_name('CUERCODE_SID');
+    }
 
     // 🚫 Fourth-round review, Medium 2: every page is sent with "Cache-Control:
     //    no-store" (PHP's "nocache" setting), so no browser, and not the

@@ -1716,10 +1716,9 @@ function dynamicQrJobLock(string $prefix, bool $take): bool
     return is_array($lockRow) && (int) $lockRow['lockResult'] === 1;
 }
 
-/** ⏱️ #210 P5: live re-checks another copy's working code once its own re-check is this many hours overdue (its daily job has stopped). */
-if (!defined('CUERCODE_RECHECK_TAKEOVER_HOURS')) {
-    define('CUERCODE_RECHECK_TAKEOVER_HOURS', 48);
-}
+// ⏱️ #210 P5, P6: how many hours overdue another copy's code must be before
+//    live re-checks it is a Global Admin setting now (siteCopyJobLimits(),
+//    fn_site_copy_rows.php; CUERCODE_RECHECK_TAKEOVER_HOURS is its default).
 
 /** ⏱️ #212 round 23 L3: the dynamic-code steps not run for this long while their lock is busy is said on the error output. */
 if (!defined('CUERCODE_DYNAMIC_MINUTE_STUCK_SECONDS')) {
@@ -2019,7 +2018,8 @@ function dynamicQrRecheckAllDue(#[\SensitiveParameter] array $options = []): arr
  *
  *   - A test copy: its own codes only (it checks them with its own key).
  *   - Live: its own codes, AND any other copy's working code whose own
- *     re-check is more than CUERCODE_RECHECK_TAKEOVER_HOURS overdue (that
+ *     re-check is more than siteCopyJobLimits()['takeoverHours'] (48 unless a
+ *     Global Admin changed it, #210 P6) hours overdue (that
  *     copy's daily job has stopped). Live then finds a code that has become
  *     dangerous and suspends it here; the takedown itself waits for the
  *     code's own copy (only it can reach that link), and live's alerts say
@@ -2039,7 +2039,7 @@ function dynamicQrRecheckCopySql(): array
     return [
         'sql'    => ' AND (`siteCopy` = ? OR COALESCE(`safetyCheckedAt`, `createdAt`) <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR))',
         'types'  => 'si',
-        'params' => ['live', CUERCODE_RECHECK_TAKEOVER_HOURS],
+        'params' => ['live', siteCopyJobLimits()['takeoverHours']],
     ];
 }
 
@@ -2149,7 +2149,7 @@ function dynamicQrCopyJobsWatchLines(string $copy, array $numbers, string $stopp
     }
     if ($stopped !== '' && $numbers['working'] > 0) {
         $lines[] = $label . ': its timed jobs are not running, and it has ' . $numbers['working'] . ' working dynamic code(s) that nothing re-checks, takes down or switches off. '
-            . 'The live site re-checks them for danger once they are ' . CUERCODE_RECHECK_TAKEOVER_HOURS . ' hours overdue, but only that site can take one down.';
+            . 'The live site re-checks them for danger once they are ' . siteCopyJobLimits()['takeoverHours'] . ' hours overdue, but only that site can take one down.';
     }
     if ($lines !== []) {
         $lines[] = 'What to do: check that site\'s cron jobs (docs/INSTALL.md, section 1) and its Go2My.Link connection; a link can also be switched off by hand on the Go2My.Link dashboard. '
@@ -2194,12 +2194,15 @@ function dynamicQrCopyJobsWatch(array $options = []): array
     }
     $waitingCheckSql = function_exists('linkCheckUpgrade0013Ready') && linkCheckUpgrade0013Ready();
 
+    // ⚙️ #210 P6: the Global Admin's time limits (decision 0087 item 6).
+    $limits = siteCopyJobLimits();
+
     foreach (['alpha', 'beta', 'rc'] as $copy) {
         $types  = 'i';
-        $params = [CUERCODE_JOB_MINUTE_FRESH_MINUTES];
+        $params = [$limits['minuteMinutes']];
         if ($erasureSql !== '0') {
             $types   .= 'i';
-            $params[] = CUERCODE_JOB_MINUTE_FRESH_MINUTES;
+            $params[] = $limits['minuteMinutes'];
         }
         $types   .= 's';
         $params[] = $copy;
@@ -2235,7 +2238,8 @@ function dynamicQrCopyJobsWatch(array $options = []): array
         $stopped = siteCopyJobsRunningFrom(
             $copy,
             siteCopyJobSecondsSinceRan(CUERCODE_JOB_MINUTE_RAN_KEY, $copy),
-            siteCopyJobSecondsSinceRan(CUERCODE_JOB_DAILY_RAN_KEY, $copy)
+            siteCopyJobSecondsSinceRan(CUERCODE_JOB_DAILY_RAN_KEY, $copy),
+            $limits
         );
         $lines = dynamicQrCopyJobsWatchLines($copy, $numbers, $stopped);
         if ($lines === [] || $due('log:copy_jobs_watch:' . $copy, CUERCODE_COPY_JOBS_WATCH_GAP_SECONDS) !== true) {

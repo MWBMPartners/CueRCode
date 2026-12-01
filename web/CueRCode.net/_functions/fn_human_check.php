@@ -1341,6 +1341,27 @@ function humanCheckVerifyRequest(#[\SensitiveParameter] array $input, array $opt
 }
 
 /**
+ * 🏷️ #210 P6 (plan §D): the name under which a provider's last test result
+ *    is remembered. Live keeps "health:<provider>" exactly as before; a test
+ *    site uses "<copy>:health:<provider>" (siteCopyScopedName()). Each test
+ *    site has its OWN human-check keys (decision 0083), so a provider that
+ *    refuses alpha's keys must never make live (or beta) refuse its forms,
+ *    and the other way round.
+ *
+ * @param string      $provider The provider ('turnstile', 'recaptcha', 'hcaptcha')
+ * @param string|null $copy     null = the copy this request acts for
+ * @return string
+ */
+function humanCheckHealthKey(string $provider, ?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+
+    return siteCopyScopedName('health:' . $provider, $copy);
+}
+
+/**
  * 🩺 Did the server's own test call say "down" for this provider less than
  *    CUERCODE_HUMAN_CHECK_HEALTH_FRESH_SECONDS ago (review I4)? Reads the
  *    record only; never makes a call. Any problem reading it means "no".
@@ -1352,7 +1373,7 @@ function humanCheckVerifyRequest(#[\SensitiveParameter] array $input, array $opt
 function humanCheckFreshlyDown(callable $stateRead, string $provider): bool
 {
     try {
-        $record = $stateRead('health:' . $provider);
+        $record = $stateRead(humanCheckHealthKey($provider));
     } catch (\Throwable $e) {
         return false;
     }
@@ -1677,7 +1698,7 @@ function humanCheckNoteOutageSignIn(array $check, array $loginResult): void
  */
 function humanCheckProviderHealth(string $provider, int $maxAgeSeconds, #[\SensitiveParameter] array $deps): string
 {
-    $key    = 'health:' . $provider;
+    $key    = humanCheckHealthKey($provider);
     $states = ['up', 'down', 'misconfigured'];
 
     $cached = $deps['stateRead']($key);
@@ -1734,7 +1755,7 @@ function humanCheckProviderHealth(string $provider, int $maxAgeSeconds, #[\Sensi
  */
 function humanCheckCachedHealth(string $provider): string
 {
-    $cached = humanCheckStateRead('health:' . $provider);
+    $cached = humanCheckStateRead(humanCheckHealthKey($provider));
     if (is_array($cached) && in_array($cached['value'], ['down', 'misconfigured'], true) && (int) $cached['ageSeconds'] <= CUERCODE_HUMAN_CHECK_HEALTH_FRESH_SECONDS * 5) {
         return $cached['value'];
     }
@@ -1931,6 +1952,13 @@ function humanCheckProbeLockName(string $provider): string
     $databaseName = '';
     if (defined('DB_NAME')) {
         $databaseName = (string) DB_NAME;
+    }
+
+    // 🏷️ #210 P6: a test site tests its OWN keys, so it takes its own lock
+    //    (live's name is exactly as before).
+    $copy = siteCopyValuesCopy();
+    if ($copy !== 'live') {
+        $provider = siteCopyScopedName($provider, $copy);
     }
 
     return 'cuercode_hc:' . substr(hash('sha256', $databaseName . '|' . $provider), 0, 40);

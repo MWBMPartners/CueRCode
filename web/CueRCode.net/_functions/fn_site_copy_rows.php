@@ -427,6 +427,89 @@ if (!defined('CUERCODE_JOB_DAILY_FRESH_HOURS')) {
     define('CUERCODE_JOB_DAILY_FRESH_HOURS', 26);
 }
 
+/** @var int #210 P6: live re-checks another copy's working code once its own re-check is this many hours overdue (the default; decision 0087 item 2). */
+if (!defined('CUERCODE_RECHECK_TAKEOVER_HOURS')) {
+    define('CUERCODE_RECHECK_TAKEOVER_HOURS', 48);
+}
+
+/**
+ * ⚙️ #210 P6 (decision 0087 item 6): the three time limits about the test
+ *    sites' timed jobs are Global Admin settings. They are 'shared' settings
+ *    (fn_site_copy_values.php): changed on the live site only, the same on
+ *    every copy, so a test site can never loosen its own safety gate. Each
+ *    entry: the setting key, its default (the number used before P6), and
+ *    the smallest and largest value allowed. PURE.
+ *
+ *   minuteMinutes  - a test site's every-minute job counts as running when
+ *                    it ran within this many minutes (decision 0087 item 1);
+ *   dailyHours     - its daily job counts as running when it finished within
+ *                    this many hours (item 1);
+ *   takeoverHours  - live's daily re-check also checks a test site's code
+ *                    once that code's own re-check is this many hours
+ *                    overdue (item 2).
+ *
+ * @return array<string, array{key: string, default: int, min: int, max: int}>
+ */
+function siteCopyJobLimitFacts(): array
+{
+    return [
+        'minuteMinutes' => ['key' => 'test_site_job_minute_minutes', 'default' => CUERCODE_JOB_MINUTE_FRESH_MINUTES, 'min' => 2, 'max' => 60],
+        'dailyHours'    => ['key' => 'test_site_job_daily_hours', 'default' => CUERCODE_JOB_DAILY_FRESH_HOURS, 'min' => 25, 'max' => 72],
+        'takeoverHours' => ['key' => 'test_site_recheck_takeover_hours', 'default' => CUERCODE_RECHECK_TAKEOVER_HOURS, 'min' => 25, 'max' => 168],
+    ];
+}
+
+/**
+ * 🧠 One job limit from a stored value: the value when it is a whole number
+ *    in range, otherwise the default (a damaged or hand-made value never
+ *    loosens or breaks the check). PURE.
+ *
+ * @param mixed                                          $stored What getConfig() gave (null = no row)
+ * @param array{key: string, default: int, min: int, max: int} $fact   From siteCopyJobLimitFacts()
+ * @return int
+ */
+function siteCopyJobLimitFrom(mixed $stored, array $fact): int
+{
+    if (is_int($stored)) {
+        $stored = (string) $stored;
+    }
+    if (!is_string($stored) || preg_match('/^[1-9][0-9]{0,5}$/D', trim($stored)) !== 1) {
+        return (int) $fact['default'];
+    }
+
+    $number = (int) trim($stored);
+    if ($number < (int) $fact['min'] || $number > (int) $fact['max']) {
+        return (int) $fact['default'];
+    }
+
+    return $number;
+}
+
+/**
+ * ⚙️ The three job limits now in force (live's saved values, or the
+ *    defaults). Without the settings code (a test loading this file alone)
+ *    the defaults.
+ *
+ * @return array{minuteMinutes: int, dailyHours: int, takeoverHours: int}
+ */
+function siteCopyJobLimits(): array
+{
+    $limits = [];
+    foreach (siteCopyJobLimitFacts() as $name => $fact) {
+        $stored = null;
+        if (function_exists('getConfig')) {
+            try {
+                $stored = getConfig($fact['key'], null);
+            } catch (\Throwable $e) {
+                $stored = null;
+            }
+        }
+        $limits[$name] = siteCopyJobLimitFrom($stored, $fact);
+    }
+
+    return $limits;
+}
+
 /**
  * 🧱 Once the database is open: may this copy's timed jobs run? '' = yes.
  *    Live: always (as before). A test copy: only once upgrade 0042 is applied,
@@ -522,25 +605,32 @@ function siteCopyJobSecondsSinceRan(string $key, string $copy): ?int
 }
 
 /**
- * 🧠 Are a copy's timed jobs running, from when each last ran? PURE.
- *    '' = yes; otherwise the plain reason. The every-minute job must have
- *    run in the last CUERCODE_JOB_MINUTE_FRESH_MINUTES minutes (it sends the
- *    takedowns, switches off deleted accounts' codes and checks waiting
- *    links) and the daily job in the last CUERCODE_JOB_DAILY_FRESH_HOURS
- *    hours (it re-checks every working code for danger).
+ * 🧠 Are a copy's timed jobs running, from when each last ran? PURE when
+ *    $limits is handed in. '' = yes; otherwise the plain reason. The
+ *    every-minute job must have run in the last 'minuteMinutes' minutes (it
+ *    sends the takedowns, switches off deleted accounts' codes and checks
+ *    waiting links) and the daily job in the last 'dailyHours' hours (it
+ *    re-checks every working code for danger). #210 P6: both are Global
+ *    Admin settings (siteCopyJobLimits(); 10 minutes and 26 hours unless
+ *    changed).
  *
- * @param string   $copy         The copy (for the words)
- * @param int|null $minuteAgo    Seconds since the every-minute job ran (null = never)
- * @param int|null $dailyAgo     Seconds since the daily job finished (null = never)
+ * @param string                  $copy      The copy (for the words)
+ * @param int|null                $minuteAgo Seconds since the every-minute job ran (null = never)
+ * @param int|null                $dailyAgo  Seconds since the daily job finished (null = never)
+ * @param array<string, int>|null $limits    From siteCopyJobLimits(); null = read them now
  * @return string
  */
-function siteCopyJobsRunningFrom(string $copy, ?int $minuteAgo, ?int $dailyAgo): string
+function siteCopyJobsRunningFrom(string $copy, ?int $minuteAgo, ?int $dailyAgo, ?array $limits = null): string
 {
+    if ($limits === null) {
+        $limits = siteCopyJobLimits();
+    }
+
     $stopped = [];
-    if ($minuteAgo === null || $minuteAgo > CUERCODE_JOB_MINUTE_FRESH_MINUTES * 60) {
+    if ($minuteAgo === null || $minuteAgo > (int) $limits['minuteMinutes'] * 60) {
         $stopped[] = 'the every-minute job (process_email_queue.php: takedowns, deleted accounts\' codes, waiting link checks)';
     }
-    if ($dailyAgo === null || $dailyAgo > CUERCODE_JOB_DAILY_FRESH_HOURS * 3600) {
+    if ($dailyAgo === null || $dailyAgo > (int) $limits['dailyHours'] * 3600) {
         $stopped[] = 'the daily job (dynamic_qr_daily.php: the danger re-check of every working code)';
     }
     if ($stopped === []) {

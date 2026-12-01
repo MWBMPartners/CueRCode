@@ -42,7 +42,8 @@ requireFn('fn_go2mylink.php');
 // ==============================================================================
 assertEquals('', emailCopyRefusal('live'), 'M1: the live copy may send email');
 foreach (['alpha', 'beta', 'rc'] as $r25Copy) {
-    assertContains('sends no email until the list of testers', emailCopyRefusal($r25Copy), 'M1: the ' . $r25Copy . ' test copy sends no email (decision 0075 list not built)');
+    // 🧪 #210 P6: the list is built now; with nobody on it nothing is sent.
+    assertContains('no tester is listed yet', emailCopyRefusal($r25Copy), 'M1: the ' . $r25Copy . ' test copy with no testers listed sends no email (decision 0075)');
 }
 assertContains('cannot tell which copy it is', emailCopyRefusal('unknown'), 'M1: a copy that cannot tell which copy it is sends no email');
 
@@ -56,7 +57,7 @@ siteCopyValuesPretend(null);
 
 $r25Registry = adminSettingsRegistry();
 $r25Note = adminSettingsRenderField($r25Registry['email_enabled'], ['state' => ['exists' => true, 'hasValue' => true, 'value' => '1', 'siteCopy' => ['copy' => 'alpha', 'group' => 'own', 'source' => 'copy', 'copyState' => 'ready', 'live' => ['exists' => true, 'hasValue' => true, 'value' => '1']]]]);
-assertContains('sends no email at all until the list of testers', $r25Note, 'M1: the test site\'s email switch says no email is sent, whatever it says');
+assertContains('nobody at all while that list is empty', $r25Note, 'M1, #210 P6: the test site\'s email switch says it emails only the listed testers, whatever it says');
 $r25LiveNote = adminSettingsRenderField($r25Registry['email_enabled'], ['state' => ['exists' => true, 'hasValue' => true, 'value' => '1']]);
 assertFalse(str_contains($r25LiveNote, 'list of testers'), 'M1: the live switch is drawn as before');
 $r25Index = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . '..' . DIRECTORY_SEPARATOR . 'public_html' . DIRECTORY_SEPARATOR . 'admin' . DIRECTORY_SEPARATOR . 'index.php');

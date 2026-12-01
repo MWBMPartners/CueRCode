@@ -81,7 +81,9 @@ foreach (glob(CUERCODE_FUNCTIONS_DIR . 'fn_*.php') as $scuFile) {
         }
         $scuOpeners++;
         $scuName = strtok($scuChunk, '(');
-        $scuGuarded = str_contains($scuChunk, 'siteCopyOutsideCallRefusal(') || str_contains($scuChunk, 'emailCopyRefusal(');
+        // 📧 #210 P6: sendEmailNow() asks emailCopyRecipientRefusal(), which
+        //    asks emailCopyRefusal() first (an unknown copy emails nobody).
+        $scuGuarded = str_contains($scuChunk, 'siteCopyOutsideCallRefusal(') || str_contains($scuChunk, 'emailCopyRefusal(') || str_contains($scuChunk, 'emailCopyRecipientRefusal(');
         assertTrue($scuGuarded, basename($scuFile) . ' ' . $scuName . '(): opens a connection only after asking siteCopyOutsideCallRefusal() (decision 0085)');
     }
 }

@@ -82,6 +82,8 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
 //    per-copy settings layer (pure on loading; fn_config.php loads it too).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+// ⏱️ #210 P6: siteCopyJobLimitFacts() - the test sites' job time limits.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
 
 // 📏 The sizes of the "emailed link" limits live in ONE place (fn_auth.php), so
 //    this editor and the code that enforces them cannot disagree. The site's
@@ -506,6 +508,18 @@ function adminSettingsRegistry(): array
         'maxLength' => 100,
         'description' => 'Display name used as the From name on outgoing email',
     ]);
+    // 🧪 #210 P6 (decision 0075): on a TEST site only, the testers it may
+    //    email. It is never on live's screen (live emails everyone as
+    //    before), and each test site keeps its own list (an 'own' setting).
+    if (siteCopyIsTest(siteCopyValuesCopy())) {
+        $fields[] = adminSettingsField([
+            'key' => 'test_site_email_testers', 'section' => 'email', 'kind' => 'email_list', 'group' => 'email', 'type' => 'string',
+            'label' => 'Testers this test site may email',
+            'help' => 'Email addresses separated by commas, spaces or new lines (up to 100). This test site shares the live database, so it could otherwise email real members: it emails ONLY the addresses listed here, with [' . strtoupper(siteCopyValuesCopy()) . '] at the start of the subject, and skips every other address (the reason is kept in the email log). With nobody listed it sends no email at all (decision 0075).',
+            'maxLength' => 4000, 'rowOptional' => true,
+            'description' => 'Test site only: the testers it may email (decision 0075)',
+        ]);
+    }
     $fields[] = adminSettingsField([
         'key' => 'email_queue_autoprocess', 'section' => 'email', 'kind' => 'bool', 'group' => 'email', 'type' => 'boolean',
         'label' => 'Also send queued emails when someone visits a page',
@@ -957,6 +971,36 @@ function adminSettingsRegistry(): array
         'min' => 0, 'max' => 1000, 'rowOptional' => true, 'default' => CUERCODE_LINK_TRUST_EXTRA_LIVE_PER_DAY_DEFAULT,
         'description' => 'Extra links a day a trusted member may put live before their check, past their own allowance (decision 0067)',
     ]);
+    // ⏱️ #210 P6 (decision 0087 item 6): the test sites' timed jobs. Shared
+    //    settings: changed on the live site only (siteCopySettingSharedKeys()).
+    $jobLimitFacts = siteCopyJobLimitFacts();
+    $jobLimitWords = [
+        'minuteMinutes' => [
+            'label' => 'A test site\'s every-minute job counts as running when it ran within (minutes)',
+            'help'  => 'Whole minutes, %min% to %max%. The default is %default%. A test site (alpha, beta or release-candidate) refuses to make a dynamic code, give one a new destination or switch one on unless its own every-minute job ran this recently, because only that job can take its codes down or switch them off (decision 0087). Switching a code off always works. Set on the live site; every test site uses it.',
+            'description' => 'Test sites: minutes within which the every-minute job must have run (decision 0087)',
+        ],
+        'dailyHours' => [
+            'label' => 'A test site\'s daily job counts as running when it finished within (hours)',
+            'help'  => 'Whole hours, %min% to %max%. The default is %default%. As above, for the daily job that re-checks every working code for danger (decision 0087). Set on the live site; every test site uses it.',
+            'description' => 'Test sites: hours within which the daily job must have finished (decision 0087)',
+        ],
+        'takeoverHours' => [
+            'label' => 'Live re-checks a test site\'s code once its own re-check is overdue by (hours)',
+            'help'  => 'Whole hours, %min% to %max%. The default is %default%. When a test site\'s daily job has stopped, the live site\'s daily job re-checks that site\'s working codes for danger once they are this many hours overdue, and suspends a harmful one; only the test site itself can then take the link down (decision 0087).',
+            'description' => 'Test sites: hours overdue before the live daily job re-checks their codes (decision 0087)',
+        ],
+    ];
+    foreach ($jobLimitWords as $jobLimitName => $jobLimitText) {
+        $jobLimitFact = $jobLimitFacts[$jobLimitName];
+        $fields[] = adminSettingsField([
+            'key' => $jobLimitFact['key'], 'section' => 'dynamic', 'subgroup' => 'Test sites\' timed jobs (decision 0087)', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+            'label' => $jobLimitText['label'],
+            'help' => str_replace(['%min%', '%max%', '%default%'], [(string) $jobLimitFact['min'], (string) $jobLimitFact['max'], (string) $jobLimitFact['default']], $jobLimitText['help']),
+            'min' => $jobLimitFact['min'], 'max' => $jobLimitFact['max'], 'rowOptional' => true, 'default' => $jobLimitFact['default'],
+            'description' => $jobLimitText['description'],
+        ]);
+    }
 
     // ------------------------------------------- 4c. Abuse reports and takedowns (#169)
     $fields[] = adminSettingsField([
@@ -1578,7 +1622,7 @@ function adminSettingsValidateValue(array $field, #[\SensitiveParameter] string 
     //    or Unicode line separators in any single-line value. The list of
     //    trusted forwarding servers is a multi-line box, so ordinary line
     //    breaks and tabs are fine there (and only there).
-    if ($kind !== 'ip_ranges' && $kind !== 'host_list') {
+    if ($kind !== 'ip_ranges' && $kind !== 'host_list' && $kind !== 'email_list') {
         if (adminSettingsHasHiddenCharacter($text, false)) {
             return ['ok' => false, 'value' => '', 'error' => 'That contains a line break or another hidden character.'];
         }
@@ -1595,7 +1639,7 @@ function adminSettingsValidateValue(array $field, #[\SensitiveParameter] string 
     if ($text === '' && $kind !== 'bool') {
         // Only free-text style entries may be empty; a number, a choice, a
         // time zone and so on must always have a value.
-        if ($field['allowEmpty'] === true && in_array($kind, ['text', 'email', 'ip_ranges'], true)) {
+        if ($field['allowEmpty'] === true && in_array($kind, ['text', 'email', 'ip_ranges', 'email_list'], true)) {
             return ['ok' => true, 'value' => '', 'error' => ''];
         }
         return ['ok' => false, 'value' => '', 'error' => 'This cannot be empty.'];
@@ -1749,6 +1793,19 @@ function adminSettingsValidateValue(array $field, #[\SensitiveParameter] string 
         return ['ok' => true, 'value' => implode(', ', $entries), 'error' => ''];
     }
 
+    if ($kind === 'email_list') {
+        // 📧 #210 P6 (decision 0075): a test site's testers - email
+        //    addresses, tidied, each once, stored as "a@x.com, b@y.org".
+        if (!function_exists('emailTesterListParse')) {
+            return ['ok' => false, 'value' => '', 'error' => 'The address checker is not available, so this cannot be saved.'];
+        }
+        $parsed = emailTesterListParse($text);
+        if (!$parsed['ok']) {
+            return ['ok' => false, 'value' => '', 'error' => $parsed['error']];
+        }
+        return ['ok' => true, 'value' => implode(', ', $parsed['entries']), 'error' => ''];
+    }
+
     if ($kind === 'host_list') {
         // 🔗 Decision 0049: dynamic_refused_link_hosts - website names or
         //    name/path entries, tidied, each once, stored as "bit.ly, t.co".
@@ -1872,6 +1929,13 @@ function adminSettingsCanonicalCurrent(array $field, ?string $raw): string
 
     if ($kind === 'host_list') {
         $parsed = dynamicQrParseRefusedHostList($raw);
+        if ($parsed['ok']) {
+            return implode(', ', $parsed['entries']);
+        }
+    }
+
+    if ($kind === 'email_list' && function_exists('emailTesterListParse')) {
+        $parsed = emailTesterListParse($raw);
         if ($parsed['ok']) {
             return implode(', ', $parsed['entries']);
         }
@@ -3987,10 +4051,10 @@ function adminSettingsCopyNoteHtml(array $field, array $state): string
         $text = 'The same as live (it follows live until it is changed on the ' . $site . ').';
     }
 
-    // ✉️ #210 round 25 M1: whatever the switch says, a test site sends no
-    //    email at all until decision 0075's list of testers is built.
+    // ✉️ #210 round 25 M1, P6: whatever the switch says, a test site emails
+    //    only the testers on its own list (decision 0075).
     if ($key === 'email_enabled') {
-        $text .= ' Whatever this switch says, the ' . $site . ' sends no email at all until the list of testers it may email is built (decision 0075).';
+        $text .= ' Whatever this switch says, the ' . $site . ' emails only the testers listed in "Testers this test site may email" below, and nobody at all while that list is empty (decision 0075).';
     }
 
     return '<p class="small text-body-secondary mt-1 mb-0" id="copy-' . adminEscape($key) . '">'
@@ -4230,7 +4294,7 @@ function adminSettingsRenderFieldBox(array $field, array $view): string
         $extra = ' autocomplete="off" spellcheck="false" autocapitalize="off"';
     }
 
-    if ($kind === 'ip_ranges' || $kind === 'host_list') {
+    if ($kind === 'ip_ranges' || $kind === 'host_list' || $kind === 'email_list') {
         return '<div class="mb-4">'
             . $labelHtml
             . '<textarea class="form-control' . $invalidClass . '" id="' . adminEscape($id) . '" name="' . adminEscape($name) . '" rows="3" spellcheck="false" autocomplete="off"'

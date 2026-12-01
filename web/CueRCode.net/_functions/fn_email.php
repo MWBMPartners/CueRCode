@@ -609,25 +609,105 @@ function getGraphAccessToken(): ?string
 }
 
 // ==============================================================================
-// 🧪 emailCopyRefusal() - only the live copy sends email (#210 round 25 M1)
+// 🧪 Which copy may email whom (#210 round 25 M1, #210 P6, decision 0075)
 // ==============================================================================
 
+/** @var string The test-site setting holding the testers it may email (decision 0075; an 'own' setting, never borrowed from live). */
+if (!defined('CUERCODE_EMAIL_TESTERS_SETTING')) {
+    define('CUERCODE_EMAIL_TESTERS_SETTING', 'test_site_email_testers');
+}
+
+/** @var int The most addresses a test site's list of testers may hold. */
+if (!defined('CUERCODE_EMAIL_TESTERS_MAX')) {
+    define('CUERCODE_EMAIL_TESTERS_MAX', 100);
+}
+
 /**
- * 🧪 Why this copy may not queue or send email: '' on the live copy,
- *    otherwise one plain sentence (also written to the email log).
+ * 📋 Read a list of testers' email addresses as typed by a Global Admin:
+ *    separated by commas, semicolons, spaces or new lines. Each address is
+ *    tidied (spaces removed, lower case, as addresses are compared without
+ *    regard to capitals) and kept once. PURE.
  *
- *    Every copy shares one database, so one email queue, and only the live
- *    copy's job sends it - with live's mailbox. A test copy's email would
- *    therefore go out as live's, to real members. Decision 0075 lets a test
- *    site email only the testers on a list the owner keeps; that list is not
- *    built yet, so until it is a test copy sends nothing at all, whatever its
- *    email switch says. A copy that cannot tell which copy it is sends
- *    nothing either.
+ * @param string $text What was typed or stored
+ * @return array{ok: bool, entries: array<int, string>, invalid: array<int, string>, error: string}
+ */
+function emailTesterListParse(string $text): array
+{
+    $answer = ['ok' => true, 'entries' => [], 'invalid' => [], 'error' => ''];
+
+    $parts = preg_split('/[\s,;]+/u', trim($text), -1, PREG_SPLIT_NO_EMPTY);
+    if (!is_array($parts)) {
+        $parts = [];
+    }
+
+    foreach ($parts as $part) {
+        $address = strtolower($part);
+        if (filter_var($address, FILTER_VALIDATE_EMAIL) === false || strlen($address) > 254) {
+            $answer['invalid'][] = $part;
+            continue;
+        }
+        if (!in_array($address, $answer['entries'], true)) {
+            $answer['entries'][] = $address;
+        }
+    }
+
+    if ($answer['invalid'] !== []) {
+        $answer['ok']    = false;
+        $answer['error'] = 'These are not email addresses: ' . implode(', ', array_slice($answer['invalid'], 0, 3)) . '.';
+        if (count($answer['invalid']) > 3) {
+            $answer['error'] .= ' (' . (count($answer['invalid']) - 3) . ' more entries have problems too.)';
+        }
+    } elseif (count($answer['entries']) > CUERCODE_EMAIL_TESTERS_MAX) {
+        $answer['ok']    = false;
+        $answer['error'] = 'That is too many addresses (the limit is ' . CUERCODE_EMAIL_TESTERS_MAX . ').';
+    }
+
+    return $answer;
+}
+
+/**
+ * 📋 The testers this copy may email (decision 0075): the addresses saved
+ *    on THIS test site. Live and an unknown copy have none (live needs no
+ *    list; an unknown copy emails nobody). Addresses that cannot be read are
+ *    left out, so a damaged list emails fewer people, never more.
  *
- * @param string|null $copy null = this copy (siteCopyValuesCopy())
+ * @param string|null $copy null = this copy
+ * @return array<int, string>
+ */
+function emailTesterList(?string $copy = null): array
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+
+    if (!siteCopyIsTest($copy) || !function_exists('getConfig')) {
+        return [];
+    }
+
+    $stored = getConfig(CUERCODE_EMAIL_TESTERS_SETTING, '');
+    if (!is_string($stored)) {
+        return [];
+    }
+
+    return array_slice(emailTesterListParse($stored)['entries'], 0, CUERCODE_EMAIL_TESTERS_MAX);
+}
+
+/**
+ * 🧪 Why this copy may not queue or send ANY email: '' when it may (to
+ *    someone), otherwise one plain sentence (also written to the email log).
+ *
+ *    Every copy shares one database, so one email queue (each copy's job
+ *    sends only its own rows, #210 P5). A test copy's email could reach a
+ *    real member, so decision 0075 lets a test site email ONLY the testers
+ *    on its own list (emailCopyRecipientRefusal() checks each address); with
+ *    no list it sends nothing at all, whatever its email switch says. A copy
+ *    that cannot tell which copy it is sends nothing (decision 0085).
+ *
+ * @param string|null             $copy    null = this copy (siteCopyValuesCopy())
+ * @param array<int, string>|null $testers The test site's list (tests); null = read it
  * @return string
  */
-function emailCopyRefusal(?string $copy = null): string
+function emailCopyRefusal(?string $copy = null, ?array $testers = null): string
 {
     if ($copy === null) {
         $copy = siteCopyValuesCopy();
@@ -638,10 +718,79 @@ function emailCopyRefusal(?string $copy = null): string
     }
 
     if (siteCopyIsTest($copy)) {
-        return 'this is the ' . siteCopyLabel($copy) . ' test site, which sends no email until the list of testers it may email is built (decision 0075)';
+        if ($testers === null) {
+            $testers = emailTesterList($copy);
+        }
+        if ($testers === []) {
+            return 'this is the ' . siteCopyLabel($copy) . ' test site, which emails only the testers on its own list, and no tester is listed yet '
+                . '(Settings, "Testers this test site may email"; decision 0075)';
+        }
+        return '';
     }
 
     return 'this copy of the site cannot tell which copy it is, so it sends no email';
+}
+
+/**
+ * 🧪 Decision 0075: may this copy email this address? '' = yes; otherwise
+ *    the plain reason the email was skipped (written to the email log).
+ *    Live: anyone, as before. A test site: only an address on its own list
+ *    of testers (compared without regard to capitals or spaces). Unknown:
+ *    nobody.
+ *
+ * @param string                  $to      The recipient's address
+ * @param string|null             $copy    null = this copy
+ * @param array<int, string>|null $testers The test site's list (tests); null = read it
+ * @return string
+ */
+function emailCopyRecipientRefusal(string $to, ?string $copy = null, ?array $testers = null): string
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+
+    if (siteCopyIsTest($copy) && $testers === null) {
+        $testers = emailTesterList($copy);
+    }
+
+    $copyRefusal = emailCopyRefusal($copy, $testers);
+    if ($copyRefusal !== '' || $copy === 'live') {
+        return $copyRefusal;
+    }
+
+    if (in_array(strtolower(trim($to)), (array) $testers, true)) {
+        return '';
+    }
+
+    return 'this is the ' . siteCopyLabel($copy) . ' test site, which emails only the testers on its own list, and this address is not on it (decision 0075)';
+}
+
+/**
+ * 🏷️ Decision 0075: a test site's subject starts with [ALPHA], [BETA] or
+ *    [RC], so a tester can always tell a test email from a real one. Live's
+ *    subjects are unchanged. Adding it twice is avoided (the queue stores
+ *    the subject and the sender checks again). PURE.
+ *
+ * @param string      $subject The subject
+ * @param string|null $copy    null = this copy
+ * @return string
+ */
+function emailCopySubject(string $subject, ?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+
+    if (!siteCopyIsTest($copy)) {
+        return $subject;
+    }
+
+    $prefix = '[' . strtoupper($copy) . '] ';
+    if (str_starts_with($subject, $prefix)) {
+        return $subject;
+    }
+
+    return $prefix . $subject;
 }
 
 // ==============================================================================
@@ -652,7 +801,8 @@ function emailCopyRefusal(?string $copy = null): string
  * 📤 Send a single email immediately via Microsoft Graph sendMail.
  *
  * Fails OPEN at every gate, in order:
- *   0. Not the live copy (#210 round 25 M1)          -> skipped
+ *   0. A test site emailing someone not on its list of testers, or a copy
+ *      that cannot tell which copy it is (decision 0075, #210 P6) -> skipped
  *   1. Configuration subsystem not loaded            -> skipped
  *   2. `email_enabled` = 0 (kill-switch off)          -> skipped
  *   3. No Graph access token available (unconfigured
@@ -676,12 +826,17 @@ function emailCopyRefusal(?string $copy = null): string
  */
 function sendEmailNow(string $to, string $subject, string $htmlBody, ?string $toName = null): array
 {
-    // 🚦 Gate 0 (#210 round 25 M1): only the live copy sends email.
-    $copyRefusal = emailCopyRefusal();
+    // 🚦 Gate 0 (#210 round 25 M1, P6): a test site emails only the testers
+    //    on its own list, with [ALPHA], [BETA] or [RC] in front of the
+    //    subject (decision 0075); an unknown copy emails nobody (0085).
+    //    Checked here as well as when queued, so nothing reaches anyone else
+    //    whatever called this (the admin's test email, an older queued row).
+    $copyRefusal = emailCopyRecipientRefusal($to);
     if ($copyRefusal !== '') {
         logEmailAttempt('email_skipped', $to, $subject, $copyRefusal);
         return [false, 'skipped: ' . $copyRefusal];
     }
+    $subject = emailCopySubject($subject);
 
     // 🚦 Gate 1: configuration subsystem must be loaded.
     if (!function_exists('getConfig')) {
@@ -872,10 +1027,10 @@ function emailQueuedCount(bool $addOne = false): int
  */
 function queueEmail(string $to, string $templateKey, array $params, ?string $subject = null, ?string $toName = null): int|false
 {
-    // 🧪 #210 round 25 M1: only the live copy queues email. The queue is in
-    //    the shared database and live's job sends it with live's account, so
-    //    a test copy's email would go out as live's, to real members.
-    $copyRefusal = emailCopyRefusal();
+    // 🧪 #210 round 25 M1, P6 (decision 0075): a test site queues email only
+    //    to the testers on its own list (every other address is skipped, and
+    //    the reason written to the email log); an unknown copy queues none.
+    $copyRefusal = emailCopyRecipientRefusal($to);
     if ($copyRefusal !== '') {
         logEmailAttempt('email_skipped', $to, (string) $subject, $copyRefusal);
         return false;
@@ -902,6 +1057,9 @@ function queueEmail(string $to, string $templateKey, array $params, ?string $sub
     } else {
         $finalSubject = $renderedSubject;
     }
+    // 🏷️ Decision 0075: [ALPHA], [BETA] or [RC] in front on a test site
+    //    (live's subjects are unchanged).
+    $finalSubject = emailCopySubject($finalSubject);
 
     // 🗄️ DB-dependent from here - fail open if dbQuery() is unavailable.
     if (!function_exists('dbQuery')) {
@@ -3030,6 +3188,18 @@ function runEmailQueueBatch(array $gateway, callable $sender, array $options = [
             ) {
                 $skipReason = CUERCODE_EMAIL_QUEUE_NOTE_LINK_EXPIRED;
                 $skipKind   = 'expired';
+            }
+
+            // 🧪 #210 P6 (decision 0075): on a test site, an address that is
+            //    no longer on its list of testers is skipped for good, with
+            //    the reason recorded on the row (never sent, never retried).
+            //    Live never skips anyone here (the answer is '' at once).
+            if ($skipReason === null && function_exists('emailCopyRecipientRefusal')) {
+                $recipientRefusal = emailCopyRecipientRefusal((string) $row['toAddress']);
+                if ($recipientRefusal !== '') {
+                    $skipReason = emailQueueSafeDetail('Not sent: ' . $recipientRefusal . '.', 250);
+                    $skipKind   = 'unsendable';
+                }
             }
 
             // 🎨 The template parameters (only decoded when the email may still be sent).

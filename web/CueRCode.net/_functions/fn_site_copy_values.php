@@ -122,6 +122,8 @@ function siteCopySettingOwnKeys(): array
         'paypal_mode',
         // 🔌 Switches
         'email_enabled', 'dynamic_qr_enabled',
+        // 📧 #210 P6 (decision 0075): the testers this test site may email
+        'test_site_email_testers',
         // 🧱 Plan §A: what the server trusts, who may call the API, debug output
         'trusted_proxy_ips', 'api_cors_allowed_origins', 'debug_mode',
     ];
@@ -160,6 +162,10 @@ function siteCopySettingSharedKeys(): array
         //    site using live's key shares with live.
         'go2mylink_calls_per_minute', 'go2mylink_member_reserve_per_minute', 'go2mylink_priority_reserve_per_minute',
         'go2mylink_calls_per_day', 'go2mylink_priority_reserve_per_day',
+        // ⏱️ #210 P6 (decision 0087 item 6): when a test site's timed jobs
+        //    count as running, and when live re-checks its codes instead.
+        //    Set on live, so a test site cannot loosen its own safety gate.
+        'test_site_job_minute_minutes', 'test_site_job_daily_hours', 'test_site_recheck_takeover_hours',
     ];
 }
 

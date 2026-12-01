@@ -395,6 +395,45 @@ function siteCopyScopedName(string $name, string $copy): string
 }
 
 /**
+ * 🍪 The name of the session cookie for a copy (#210 P6, plan §D). PURE.
+ *
+ *   live    → 'CUERCODE_SID', exactly as before (members stay signed in,
+ *             and nothing about live's cookie changes);
+ *   alpha, beta, rc → 'CUERCODE_SID_ALPHA' and so on, so a test site's
+ *             sign-in can never be mistaken for live's, or another test
+ *             site's, even if a cookie ever reaches the wrong address;
+ *   unknown → 'CUERCODE_SID_UNKNOWN' (never live's).
+ *
+ *   On a test copy or an unknown copy served over HTTPS the name starts
+ *   with "__Host-": browsers then accept the cookie only when it was set by
+ *   this exact address, over HTTPS, for the whole site, so no other address
+ *   (live's included) can plant one for it. Live keeps its name without the
+ *   prefix (changing it would sign every member out).
+ *
+ * @param string $copy   From siteCopyCurrent() (or a test's value)
+ * @param bool   $secure True when the page is served over HTTPS
+ * @return string
+ */
+function siteCopySessionCookieName(string $copy, bool $secure): string
+{
+    if ($copy === 'live') {
+        return 'CUERCODE_SID';
+    }
+
+    $suffix = strtoupper(CUERCODE_SITE_COPY_UNKNOWN);
+    if (siteCopyIsTest($copy)) {
+        $suffix = strtoupper($copy);
+    }
+
+    $prefix = '';
+    if ($secure) {
+        $prefix = '__Host-';
+    }
+
+    return $prefix . 'CUERCODE_SID_' . $suffix;
+}
+
+/**
  * ⏱️ Why a timed job may not run on this copy: '' = it may, otherwise one
  *    plain sentence for the cron email (see siteCopyMayRunJobs()).
  *
