@@ -581,7 +581,37 @@ check "alpha with its marker put right: the tester is let in again (got ${SITE_C
 on_server "printf 'garbage-copy-name\n' > '${L}/.cuercode-copy'"
 site_get live /
 check "live with a broken marker: its pages still show (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "testers only"'
-on_server "printf 'live\n' > '${L}/.cuercode-copy'"
+# ⏳ The web server's PHP keeps compiled files for 2 seconds before it looks
+#    for changes (OPcache, as on most hosts), so after a credentials file is
+#    changed the next request waits that long.
+opcache_wait()
+{
+    sleep 3
+}
+# 🟢 Round 30 M1: a folder named live keeps that behaviour (decisions 0085,
+#    0086) even when its marker or its credentials name a TEST copy: pages
+#    show, and nothing ever calls the live site a test site.
+for marker in alpha beta rc; do
+    on_server "printf '%s\n' '${marker}' > '${L}/.cuercode-copy'"
+    site_get live /
+    check "M1 live with its marker saying '${marker}': its pages still show (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "testers only" && site_lacks "test site"'
+done
+site_get live /login/
+check "M1 ...and its sign-in page shows, never calling it a test site (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "test site"'
+on_server "printf 'live\n' > '${L}/.cuercode-copy' && cp '${L}/CueRCode.net/_auth_keys/auth_creds.php' /tmp/live-creds && printf '%s\n' \"if (!defined('CUERCODE_SITE_COPY')) { define('CUERCODE_SITE_COPY', 'beta'); }\" >> '${L}/CueRCode.net/_auth_keys/auth_creds.php'"
+opcache_wait
+site_get live /
+check "M1 live whose credentials say beta (a copied file): its pages still show (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "testers only" && site_lacks "test site"'
+site_get live /api/v1/types
+check "M1 ...and its API answers (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks TEST_SITE_CLOSED'
+on_server "cp /tmp/live-creds '${L}/CueRCode.net/_auth_keys/auth_creds.php' && rm -f /tmp/live-creds"
+opcache_wait
+on_server "cp '${A}/CueRCode.net/_auth_keys/auth_creds.php' /tmp/alpha-creds && printf '%s\n' \"if (!defined('CUERCODE_SITE_COPY')) { define('CUERCODE_SITE_COPY', 'live'); }\" >> '${A}/CueRCode.net/_auth_keys/auth_creds.php'"
+opcache_wait
+site_get alpha / "${ADMIN_KEY}"
+check "M1 alpha whose credentials say live (a copied file): still closed to everyone (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_has "cannot tell which test site it is"'
+on_server "cp /tmp/alpha-creds '${A}/CueRCode.net/_auth_keys/auth_creds.php' && rm -f /tmp/alpha-creds"
+opcache_wait
 
 # 🔒 The closed lock (installer there, or no reliable gate) refuses everything.
 check "alpha marks even its plain files noindex" docker exec "${CLIENT}" bash -c "curl -s -D - -o /dev/null -H 'Host: alpha.test' http://web/robots.txt | grep -qi 'X-Robots-Tag: noindex'"

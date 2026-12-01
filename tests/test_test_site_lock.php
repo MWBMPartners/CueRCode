@@ -12,7 +12,9 @@
  *      its folder is a test folder, its marker names a test copy, a cron or
  *      credentials line names one, or its web folder carries the test-copy
  *      lock; live with a broken marker and a developer's checkout show none,
- *      so they keep their pages (0085, 0086).
+ *      so they keep their pages (0085, 0086). Round 30 M1: a folder named
+ *      live shows none whatever else says "test", so the live site is never
+ *      closed as a test site.
  *   2. The gate closes an unsure test copy to everyone, before it looks at
  *      anyone, and offers no sign-in link then.
  *   3. The upload: a test copy admits testers only when the program's gate
@@ -80,9 +82,13 @@ $tlCases = [
     ['beta', "not-a-copy\n", null, [], 'unknown', ['folder'], 'beta folder, a broken marker'],
     ['rc', "Live\n", null, [], 'unknown', ['folder'], 'rc folder, marker says live'],
     ['alpha', null, null, ['credentials' => 'live'], 'unknown', ['folder'], 'alpha folder, credentials say live'],
-    ['live', "alpha\n", null, [], 'unknown', ['marker'], 'live folder, marker says alpha'],
+    // 🟢 Round 30 M1: a folder named live is never a test copy, whatever its
+    //    marker, cron line, credentials file or .htaccess say (0085, 0086).
+    ['live', "alpha\n", null, [], 'unknown', [], 'live folder, marker says alpha: no sign, pages still show (round 30 M1)'],
     ['live', "garbage\n", null, [], 'unknown', [], 'live with a broken marker: no sign, pages still show (0085, 0086)'],
-    ['live', null, null, ['cron' => 'beta'], 'unknown', ['cron'], 'live folder, a cron line naming beta'],
+    ['live', null, null, ['cron' => 'beta'], 'unknown', [], 'live folder, a cron line naming beta: no sign (round 30 M1)'],
+    ['live', null, null, ['credentials' => 'rc'], 'unknown', [], 'live folder, a copied credentials file naming rc: no sign (round 30 M1)'],
+    ['live', "beta\n", $tlLockText, ['credentials' => 'alpha'], 'unknown', [], 'live folder, every other sign of a test copy: still none (round 30 M1)'],
     ['alpha-old', null, $tlLockText, [], 'unknown', ['lock'], 'a renamed test folder without its marker: the lock still says test'],
     ['alpha-old', "x\n", "Options -Indexes\n", [], 'unknown', [], 'a renamed folder with no lock and a broken marker: no sign'],
     ['web', null, "RewriteEngine On\n", [], 'unknown', [], 'a developer\'s checkout: no sign'],

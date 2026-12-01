@@ -299,15 +299,30 @@ if (!defined('CUERCODE_TEST_COPY_LOCK_WORDS')) {
  *    A live copy with a broken marker shows none of these and keeps its
  *    pages (decisions 0085 and 0086), and so does a developer's checkout.
  *
+ *    🟢 Round 30 M1 (#210): a folder named live shows NO sign, whatever its
+ *    marker, a cron line, its credentials file or its .htaccess say. The
+ *    owner points the live address at the live folder, so closing it as a
+ *    "test site" would take the real site dark and call it a test site, for
+ *    nothing more than a copied credentials file or marker. Such a copy is
+ *    simply unsure, as decisions 0085 and 0086 describe: its pages show,
+ *    the forms that need the human check stay closed, it sends and saves
+ *    nothing, and a signed-in Global Admin sees the red warning.
+ *
  * @param string                $copyRoot The copy folder (on the server <service>/<copy>/)
  * @param array<string, string> $declared From siteCopyDeclarations()
  * @return array<int, string> The signs found (empty = none)
  */
 function siteCopyTestHints(string $copyRoot, array $declared): array
 {
-    $hints = [];
+    $hints  = [];
+    $folder = strtolower(basename(rtrim($copyRoot, '/\\')));
 
-    if (siteCopyIsTest(strtolower(basename(rtrim($copyRoot, '/\\'))))) {
+    // 🟢 Round 30 M1: the live folder is never a test copy.
+    if ($folder === 'live') {
+        return $hints;
+    }
+
+    if (siteCopyIsTest($folder)) {
         $hints[] = 'folder';
     }
 

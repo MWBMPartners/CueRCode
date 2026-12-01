@@ -31,7 +31,9 @@
  *    Live is not gated. A copy that cannot tell which copy it is is not
  *    gated either (decisions 0085 and 0086 decide what it may do), UNLESS
  *    it shows any sign of being a test copy (siteCopyTestHints(),
- *    fn_site_copy.php): then it is closed to everyone (#210 P8).
+ *    fn_site_copy.php): then it is closed to everyone (#210 P8). A folder
+ *    named live never shows such a sign (round 30 M1), so the live site is
+ *    never closed or called a test site.
  *
  * 🔒 Before upgrade 0043 a test site treats nobody as a tester or a test
  *    account, so only Global Admins get in and no member action works there.
