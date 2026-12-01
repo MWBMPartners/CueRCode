@@ -215,7 +215,8 @@ $dsSpec = json_decode($dsRead('public_html/api/v1/openapi.json'), true);
 foreach (['LOGO_NOT_ALLOWED', 'LOGO_NOT_USABLE', 'STYLE_CONTRAST_TOO_LOW', 'STYLE_NOT_SCANNABLE'] as $dsCode) {
     assertTrue(in_array($dsCode, $dsSpec['components']['schemas']['ErrorResponse']['x-error-codes'], true), 'openapi.json catalogues ' . $dsCode);
 }
-assertContains('decision 0054', (string) $dsSpec['paths']['/generate']['post']['description'], 'openapi.json describes the kept style for dynamic codes');
+// 🔢 M7 (#219): decision numbers left the public description, so its words are checked.
+assertContains('The chosen style is kept with a dynamic code', (string) $dsSpec['paths']['/generate']['post']['description'], 'openapi.json describes the kept style for dynamic codes');
 $dsUpgrade = require CUERCODE_INCLUDES_DIR . 'sql' . DIRECTORY_SEPARATOR . 'migrations' . DIRECTORY_SEPARATOR . '0015_dynamic_code_style.php';
 assertEquals('0015_dynamic_code_style', $dsUpgrade['key'], 'upgrade 0015 has its key');
 assertEquals('add_column:styleJSON', $dsUpgrade['steps'][0]['type'] . ':' . $dsUpgrade['steps'][0]['name'], 'upgrade 0015 adds the style column');

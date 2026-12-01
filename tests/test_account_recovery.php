@@ -263,7 +263,8 @@ assertContains('$result = verifyEmailToken($token, $password);', $arApi, 'API: P
 $arSpec = json_decode((string) file_get_contents($arPublic . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'openapi.json'), true);
 assertTrue(isset($arSpec['components']['schemas']['VerifyEmailRequest']['properties']['password']), 'OpenAPI: the verify-email request documents "password"');
 assertEquals(['token'], $arSpec['components']['schemas']['VerifyEmailRequest']['required'], 'OpenAPI: "password" is not marked required (accounts with no password do not send one)');
-assertContains('decision 0013', $arSpec['paths']['/auth/reset-password']['post']['description'], 'OpenAPI: the reset route describes what a reset also does');
+// 🔢 M7 (#219): decision numbers left the public description, so its words are checked.
+assertContains('What a successful reset also does', $arSpec['paths']['/auth/reset-password']['post']['description'], 'OpenAPI: the reset route describes what a reset also does');
 assertContains('waiting for email verification', $arSpec['paths']['/auth/request-password-reset']['post']['description'], 'OpenAPI: request-password-reset says waiting accounts get a link');
 
 // ==============================================================================
