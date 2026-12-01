@@ -101,3 +101,11 @@ condition = "AND"
 regexTarget = "secret"
 regexes = ['''^monthly_gbp_2$''']
 paths = ['''^tests/test_admin_plans\.php$''']
+
+[[allowlists]]
+description = "The set-up wizard's key alphabet (the letters a setup key is drawn from, not a key; #216)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^ABCDEFGHJKMNPQRSTUVWXYZ23456789$''']
+paths = ['''^web/CueRCode\.net/_functions/fn_setup_wizard\.php$''']
