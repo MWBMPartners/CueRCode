@@ -138,6 +138,25 @@
         return window[globalName];
     }
 
+    /** 📏 The narrowest space the providers' normal widgets fit in (pixels). */
+    var NORMAL_WIDGET_WIDTH = 304;
+
+    /**
+     * 📱 Is the space for this box too narrow for a normal widget? A box
+     *    whose width cannot be known yet (hidden) gets the normal size,
+     *    unless the whole screen is narrow.
+     *
+     * @param {Element} box
+     * @returns {boolean}
+     */
+    function needsCompactWidget(box) {
+        var width = box.clientWidth || (box.parentNode && box.parentNode.clientWidth) || 0;
+        if (width > 0) {
+            return width < NORMAL_WIDGET_WIDTH;
+        }
+        return typeof window.innerWidth === 'number' && window.innerWidth < 360;
+    }
+
     /**
      * 🖌️ Draw the widget in every box that does not have one yet.
      */
@@ -152,10 +171,16 @@
             // 📌 Kept on the element as it was returned (reCAPTCHA gives a
             //    number, Turnstile a string), so getResponse() and reset()
             //    get exactly what they expect.
-            box.cuercodeWidgetId = api.render(box, {
+            var settings = {
                 sitekey: box.getAttribute('data-sitekey'),
                 theme: currentTheme()
-            });
+            };
+            // 📱 M11 (#219): the normal widgets are about 300 px wide and
+            //    pushed narrow phones sideways; all three have a compact size.
+            if (needsCompactWidget(box)) {
+                settings.size = 'compact';
+            }
+            box.cuercodeWidgetId = api.render(box, settings);
         }
     }
 

@@ -209,6 +209,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     // ------------------------------------------------------------------
+    // 🖼️ Gravatar on or off (decision 0100)
+    // ------------------------------------------------------------------
+    if (isset($_POST['gravatar_submit'])) {
+        if (!accountPagePostCsrfValid()) {
+            $profileMessage = ['success' => false, 'text' => 'Your session has expired. Please reload the page and try again.'];
+        } else {
+            $wantsGravatar = isset($_POST['use_gravatar']) && (string) $_POST['use_gravatar'] === '1';
+            if (setUserGravatarChoice($currentUserId, $wantsGravatar)) {
+                $gravatarSaidNow = 'off';
+                if ($wantsGravatar) {
+                    $gravatarSaidNow = 'on';
+                }
+                $profileMessage = ['success' => true, 'text' => 'Gravatar pictures are now ' . $gravatarSaidNow . '.'];
+                if (function_exists('logActivity')) {
+                    logActivity('profile_updated', 'User changed their Gravatar choice', 'user', $currentUserId, ['useGravatar' => $wantsGravatar]);
+                }
+            } else {
+                $profileMessage = ['success' => false, 'text' => 'Your picture choice could not be saved. Please try again later.'];
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // 🗑️ Remove current avatar
     // ------------------------------------------------------------------
     if (isset($_POST['avatar_remove_submit'])) {
@@ -502,7 +525,14 @@ if ($currentUserData === null) {
 $displayName = $currentUserData['displayName'] ?? '';
 $userEmail   = $currentUserData['email'];
 $avatarPath  = $currentUserData['avatarPath'] ?? null;
-$avatarUrl   = function_exists('resolveAvatarUrl') ? resolveAvatarUrl($avatarPath, $userEmail, 128) : '/assets/img/branding/avatar-default.svg';
+// 🖼️ Decision 0100: Gravatar only when the member switched it on (off to start).
+$gravatarReady  = function_exists('userGravatarReady') && userGravatarReady();
+$gravatarChosen = $gravatarReady && userGravatarChosen($currentUserId);
+if (function_exists('resolveAvatarUrl')) {
+    $avatarUrl = resolveAvatarUrl($avatarPath, $userEmail, 128, $gravatarChosen, (string) $displayName);
+} else {
+    $avatarUrl = cuercodeAssetUrl('/assets/img/branding/avatar-default.svg');
+}
 
 // ==============================================================================
 // 💳 Plan usage (Epic E4 framework - planForUser()/limitFor())
@@ -553,7 +583,7 @@ try {
     $savedCodesTotal = $countRow !== null ? (int) $countRow['total'] : 0;
 
     $listStmt = dbQuery(
-        'SELECT q.`qrUUID`, t.`typeName`, q.`qrLabel`, q.`qrOutputFormat`, q.`isPublic`, '
+        'SELECT q.`qrUUID`, t.`typeName`, t.`typeLabel`, q.`qrLabel`, q.`qrOutputFormat`, q.`isPublic`, '
         . 'q.`downloadCount`, q.`createdAt` '
         . 'FROM `tblQRCodes` q '
         . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
@@ -690,7 +720,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </form>
                             <?php } ?>
                             <p class="form-text mt-2 mb-0">
-                                Avatar priority: your upload &gt; Gravatar &gt; default icon.
+                                A picture you upload is shown first. Without one you see your initial,
+                                or your Gravatar picture if you switch that on.
                             </p>
                         </div>
                         <div class="col-md-9">
@@ -721,6 +752,26 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <i class="fa-solid fa-floppy-disk me-1" aria-hidden="true"></i> Save changes
                                 </button>
                             </form>
+                            <?php if ($gravatarReady) { ?>
+                            <?php /* 🖼️ Decision 0100: its own small form, so it works with and
+                                 without JavaScript. Off unless the member switches it on. */ ?>
+                            <form method="POST" action="/account/#profile-section" class="mt-4 border-top pt-3" id="gravatar-form">
+                                <?php echo csrfField(); ?>
+                                <input type="hidden" name="gravatar_submit" value="1">
+                                <div class="form-check form-switch mb-2">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="profile-use-gravatar"
+                                           name="use_gravatar" value="1" aria-describedby="profile-gravatar-help"
+                                           <?php if ($gravatarChosen) { echo 'checked'; } ?>>
+                                    <label class="form-check-label" for="profile-use-gravatar">Show my Gravatar picture</label>
+                                </div>
+                                <p class="form-text mt-0" id="profile-gravatar-help">
+                                    Gravatar is an outside service. While this is on, your browser asks it for your
+                                    picture, sending a scrambled form of your email address.
+                                    <a href="/privacy#gravatar">What is sent</a>.
+                                </p>
+                                <button type="submit" class="btn btn-sm btn-outline-primary">Save picture choice</button>
+                            </form>
+                            <?php } ?>
                         </div>
                     </div>
                 </div>
@@ -803,7 +854,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     if ($savedCode['qrLabel'] !== null && trim((string) $savedCode['qrLabel']) !== '') {
                                         echo htmlspecialchars((string) $savedCode['qrLabel'], ENT_QUOTES, 'UTF-8');
                                     } else {
-                                        echo htmlspecialchars((string) ($savedCode['typeName'] ?? 'QR code'), ENT_QUOTES, 'UTF-8');
+                                        // 🏷️ Low 3 (#219): the type's name for people, not "barcode_ean13".
+                                        $savedCodeTypeWords = 'QR code';
+                                        if (isset($savedCode['typeLabel']) && trim((string) $savedCode['typeLabel']) !== '') {
+                                            $savedCodeTypeWords = (string) $savedCode['typeLabel'];
+                                        }
+                                        echo htmlspecialchars($savedCodeTypeWords, ENT_QUOTES, 'UTF-8');
                                     }
                                     ?>
                                 </p>
@@ -916,12 +972,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <?php foreach ($activeSessions as $sessionItem) { ?>
                         <li class="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2"
                             data-session-id="<?php echo htmlspecialchars($sessionItem['id'], ENT_QUOTES, 'UTF-8'); ?>">
-                            <div>
+                            <div class="cuercode-session-detail">
                                 <div>
                                     <?php if ($sessionItem['is_current']) { ?>
                                     <span class="badge text-bg-success me-1">This device</span>
                                     <?php } ?>
-                                    <code><?php echo htmlspecialchars($sessionItem['masked_id'], ENT_QUOTES, 'UTF-8'); ?></code>
+                                    <?php /* M2 (#219): only the last few characters are shown; the long
+                                         row of dots pushed phones sideways. */ ?>
+                                    <span class="small">Session ending <code><?php echo htmlspecialchars(mb_substr($sessionItem['masked_id'], -8), ENT_QUOTES, 'UTF-8'); ?></code></span>
                                 </div>
                                 <small class="text-body-secondary">
                                     <?php echo htmlspecialchars((string) ($sessionItem['ip'] ?? 'Unknown IP'), ENT_QUOTES, 'UTF-8'); ?>
@@ -954,7 +1012,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                 </div>
                 <div class="card-body">
                     <p class="text-body-secondary">
-                        Sign in faster by linking a Microsoft 365 or Google account. Every SSO identity is linked to
+                        Sign in faster by linking a Microsoft 365 or Google account. Every linked sign-in belongs to
                         <strong>this</strong> CueRCode account only - it is never used to auto-link a different account, even if the
                         email addresses match.
                     </p>
@@ -1306,7 +1364,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </p>
                         <?php if ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0) { ?>
                         <p class="mb-0 mt-2">
-                            Your dynamic codes are dealt with as you choose below.
+                            <?php if ((int) $dynamicCodesHeld === 1) { ?>Your dynamic code is dealt with as you choose below.<?php } else { ?>Your dynamic codes are dealt with as you choose below.<?php } ?>
                         </p>
                         <?php } ?>
                     </div>
@@ -1326,7 +1384,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                  "switch off" ticked by default. */ ?>
                         <fieldset class="mb-3" id="erase-dynamic-codes" aria-describedby="erase-dynamic-codes-help">
                             <legend class="form-label h6">
-                                What should happen to your <?php echo (int) $dynamicCodesHeld; ?> dynamic code<?php if ($dynamicCodesHeld !== 1) { ?>s<?php } ?>?
+                                <?php if ((int) $dynamicCodesHeld === 1) { ?>What should happen to your dynamic code?<?php } else { ?>What should happen to your <?php echo (int) $dynamicCodesHeld; ?> dynamic codes?<?php } ?>
                             </legend>
                             <?php foreach (dynamicQrErasureChoiceLabels() as $eraseChoiceKey => $eraseChoiceText) { ?>
                             <?php $eraseChoiceId = 'erase-dynamic-' . str_replace('_', '-', $eraseChoiceKey); ?>

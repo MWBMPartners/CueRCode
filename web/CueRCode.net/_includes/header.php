@@ -219,7 +219,16 @@ if ($headerCurrentUser !== null) {
         $headerUserDisplayName = $headerUserEmail;
     }
     if (function_exists('resolveAvatarUrl')) {
-        $headerAvatarUrl = resolveAvatarUrl($headerCurrentUser['avatarPath'] ?? null, $headerUserEmail, 40);
+        // 🖼️ Decision 0100: Gravatar only when this member switched it on.
+        $headerUseGravatar = false;
+        if (function_exists('userGravatarChosen')) {
+            $headerUseGravatar = userGravatarChosen((int) $headerCurrentUser['userID']);
+        }
+        $headerAvatarPath = null;
+        if (isset($headerCurrentUser['avatarPath'])) {
+            $headerAvatarPath = $headerCurrentUser['avatarPath'];
+        }
+        $headerAvatarUrl = resolveAvatarUrl($headerAvatarPath, $headerUserEmail, 40, $headerUseGravatar, (string) $headerUserDisplayName);
     } else {
         $headerAvatarUrl = cuercodeAssetUrl('/assets/img/branding/avatar-default.svg');
     }
@@ -350,6 +359,19 @@ if ($headerShowAdminLink && function_exists('siteCopyCurrent') && !siteCopyIsKno
           crossorigin="anonymous"
           id="fontawesome-css">
     <?php /* ====================================================================
+         🔄 M6 (#219): the committed copies of both styles, used at once when the
+         CDN copies did not arrive. With JavaScript, the script below checks as
+         soon as the two links above have loaded or failed. Without it, the
+         <noscript> links load the same files (a second copy of identical
+         rules when the CDN is reachable). Both come BEFORE the site's own
+         stylesheet, which must keep the last word.
+         ==================================================================== */ ?>
+    <noscript>
+        <link href="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/vendor/bootstrap/css/bootstrap.min.css'), ENT_QUOTES, 'UTF-8'); ?>" rel="stylesheet">
+        <link href="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/vendor/fontawesome/css/all.min.css'), ENT_QUOTES, 'UTF-8'); ?>" rel="stylesheet">
+    </noscript>
+    <script src="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/js/cuercode-fallback-css.js'), ENT_QUOTES, 'UTF-8'); ?>"></script>
+    <?php /* ====================================================================
          🎨 CSS: Custom CueRCode Styles
          ==================================================================== */ ?>
     <link href="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/css/cuercode.css'), ENT_QUOTES, 'UTF-8'); ?>" rel="stylesheet">
@@ -369,8 +391,8 @@ if ($headerShowAdminLink && function_exists('siteCopyCurrent') && !siteCopyIsKno
          ==================================================================== */ ?>
     <script><?php echo CUERCODE_SCRIPT_MARK_JS; ?></script>
     <?php /* ====================================================================
-         🎨 Early page setup: CDN style fallbacks, light/dark mode and the
-         colourblind palette (FG-023), applied before first paint. It must stay
+         🎨 Early page setup: light/dark mode and the colourblind palette
+         (FG-023), applied before first paint. It must stay
          here as a blocking file script. No other inline scripts in this file:
          the admin area refuses them (#154).
          @see https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-color-scheme
@@ -441,11 +463,11 @@ if ($headerShowAdminLink && function_exists('siteCopyCurrent') && !siteCopyIsKno
                          native <button>s + Bootstrap's dropdown arrow keys.
                          @see https://getbootstrap.com/docs/5.3/components/dropdowns/
                          ==================================================== */ ?>
-                    <li class="nav-item dropdown">
+                    <li class="nav-item dropdown cuercode-needs-js">
                         <button class="btn btn-link nav-link dropdown-toggle" id="cvd-toggle"
                                 type="button" data-bs-toggle="dropdown" aria-expanded="false"
                                 title="Colourblind-friendly palette"
-                                aria-label="Choose colourblind-friendly palette">
+                                aria-label="Colourblind palette">
                             <i class="fa-solid fa-eye-low-vision" aria-hidden="true"></i>
                             <span class="d-lg-none ms-2">Colourblind palette</span>
                         </button>
@@ -482,10 +504,10 @@ if ($headerShowAdminLink && function_exists('siteCopyCurrent') && !siteCopyIsKno
                         </ul>
                     </li>
 
-                    <?php /* 🌙 Dark/Light Mode Toggle */ ?>
-                    <li class="nav-item">
+                    <?php /* 🌙 Dark/Light Mode Toggle (needs JavaScript, so hidden without it) */ ?>
+                    <li class="nav-item cuercode-needs-js">
                         <button class="btn btn-link nav-link" id="theme-toggle"
-                                title="Toggle dark/light mode" aria-label="Toggle dark/light mode">
+                                title="Dark / light mode" aria-label="Dark / light mode">
                             <i class="fa-solid fa-moon" aria-hidden="true"></i>
                             <span class="d-lg-none ms-2">Dark / light mode</span>
                         </button>
@@ -509,7 +531,7 @@ if ($headerShowAdminLink && function_exists('siteCopyCurrent') && !siteCopyIsKno
                             <img src="<?php echo htmlspecialchars($headerAvatarUrl, ENT_QUOTES, 'UTF-8'); ?>"
                                  alt="" width="28" height="28" class="rounded-circle"
                                  data-cuercode-fallback="avatar">
-                            <span class="d-none d-md-inline"><?php echo htmlspecialchars($headerUserDisplayName, ENT_QUOTES, 'UTF-8'); ?></span>
+                            <span class="d-none d-md-inline cuercode-account-name"><?php echo htmlspecialchars($headerUserDisplayName, ENT_QUOTES, 'UTF-8'); ?></span>
                         </button>
                         <ul class="dropdown-menu dropdown-menu-end" role="menu" aria-label="Account menu">
                             <li role="presentation">

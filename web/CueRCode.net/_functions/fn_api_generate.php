@@ -190,6 +190,60 @@ function validateRequestFieldLengths(array $requestData): ?string
 }
 
 // ==============================================================================
+// 🗣️ apiQrFailureMessage() - a failed QR code, in plain words (M5)
+// ==============================================================================
+
+/**
+ * 🗣️ The sentence an API caller (and so a visitor) is given when a QR code or
+ *    preview could not be made: the result's plain "visitorError", never the
+ *    drawing library's text. PURE.
+ *
+ * @param array<string, mixed> $result From generateQRCode() or generatePreview()
+ * @return string
+ */
+function apiQrFailureMessage(array $result): string
+{
+    if (isset($result['visitorError']) && is_string($result['visitorError']) && $result['visitorError'] !== '') {
+        return $result['visitorError'];
+    }
+
+    return 'The QR code could not be made. Please try again.';
+}
+
+// ==============================================================================
+// 🧭 apiRefuseBarcodeType() - a barcode type sent to a QR code endpoint (H1)
+// ==============================================================================
+
+/**
+ * 🧭 If $typeName is a barcode, answer in plain words naming the endpoint to
+ *    use (400 BARCODE_WRONG_ENDPOINT, with that address in "endpoint").
+ *    These used to fail with a developer message about a missing "payload
+ *    builder" (H1, #219).
+ *
+ * @param string $typeName The request's "type"
+ * @param string $endpoint The barcode address that does the same job
+ * @return bool true when the request was refused (errorResponse() exits)
+ */
+function apiRefuseBarcodeType(string $typeName, string $endpoint): bool
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_barcode_generate.php';
+
+    $symbology = barcodeSymbologyForTypeName($typeName);
+    if ($symbology === null) {
+        return false;
+    }
+
+    errorResponse(
+        barcodeWrongEndpointMessage($symbology, $endpoint),
+        400,
+        'BARCODE_WRONG_ENDPOINT',
+        ['endpoint' => $endpoint, 'symbology' => $symbology]
+    );
+
+    return true; // @codeCoverageIgnore - errorResponse exits
+}
+
+// ==============================================================================
 // 🎯 handleGenerate() - Handle QR code generation API request
 // ==============================================================================
 
@@ -290,6 +344,11 @@ function handleGenerate(array $requestData, array $auth = []): void
 
     $typeName = trim($typeName);
 
+    // 🧭 H1 (#219): a barcode type belongs to the barcode endpoint.
+    if (apiRefuseBarcodeType($typeName, '/api/v1/barcode')) {
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
     // ❌ Validate 'input' field
     if (isset($requestData['input'])) {
         $inputData = $requestData['input'];
@@ -362,13 +421,10 @@ function handleGenerate(array $requestData, array $auth = []): void
     // 📌 Step 6: Handle result
     // ==================================================================
     if (!$result['success']) {
-        if (isset($result['error'])) {
-            $generationError = $result['error'];
-        } else {
-            $generationError = 'Unknown error.';
-        }
+        // 🗣️ M5 (#219): plain words only; the library's own message is in
+        //    the log (generateQRCode()).
         errorResponse(
-            'QR code generation failed: ' . $generationError,
+            apiQrFailureMessage($result),
             422,
             'GENERATION_FAILED'
         );
@@ -651,6 +707,11 @@ function handlePreview(array $requestData): void
 
     $typeName = trim($typeName);
 
+    // 🧭 H1 (#219): a barcode type belongs to the barcode preview endpoint.
+    if (apiRefuseBarcodeType($typeName, '/api/v1/barcode/preview')) {
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
     // ❌ Validate 'input' field
     if (isset($requestData['input'])) {
         $inputData = $requestData['input'];
@@ -771,13 +832,9 @@ function handlePreview(array $requestData): void
     // 📌 Step 6: Handle result
     // ==================================================================
     if (!$result['success']) {
-        if (isset($result['error'])) {
-            $previewError = $result['error'];
-        } else {
-            $previewError = 'Unknown error.';
-        }
+        // 🗣️ M5 (#219): plain words only (generatePreview() logs the rest).
         errorResponse(
-            'QR code preview failed: ' . $previewError,
+            apiQrFailureMessage($result),
             422,
             'GENERATION_FAILED'
         );
@@ -949,8 +1006,9 @@ function handleBarcodeGenerate(array $requestData): void
         } else {
             $generationError = 'Unknown error.';
         }
+        // 🗣️ #219: the message is already a whole plain sentence.
         errorResponse(
-            'Barcode generation failed: ' . $generationError,
+            $generationError,
             422,
             'GENERATION_FAILED'
         );
@@ -1096,8 +1154,9 @@ function handleBarcodePreview(array $requestData): void
         } else {
             $previewError = 'Unknown error.';
         }
+        // 🗣️ #219: the message is already a whole plain sentence.
         errorResponse(
-            'Barcode preview failed: ' . $previewError,
+            $previewError,
             422,
             'GENERATION_FAILED'
         );

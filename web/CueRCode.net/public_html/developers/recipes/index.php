@@ -114,7 +114,7 @@ $siteURLEscaped = htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8');
                             <code>download_url</code> as a normal <code>&lt;img&gt;</code> - no client-side
                             JavaScript required on the visitor's page, and no per-visit API calls.
                         </p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>&lt;?php
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>&lt;?php
 declare(strict_types=1);
 
 // Run this once (e.g. when the page/post is saved in your CMS), not per page view.
@@ -159,13 +159,13 @@ $result = json_decode((string) curl_exec($curlHandle), true, 512, JSON_THROW_ON_
                             value for that row.
                         </p>
                         <p>Example spreadsheet, exported as <code>codes.csv</code>:</p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>type,input.url,format
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>type,input.url,format
 url,https://example.com/product/1,png
 url,https://example.com/product/2,png
 url,https://example.com/product/3,svg</code></pre>
                         <p>Post the file straight from disk with curl's <code>--data-binary</code> (so
                             newlines survive intact), wrapped in the required JSON envelope:</p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code># Wrap the CSV file's contents as the JSON "csv" string using jq, then post it:
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code># Wrap the CSV file's contents as the JSON "csv" string using jq, then post it:
 jq -Rs '{csv: .}' codes.csv | curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/bulk-generate \
   -H "Content-Type: application/json" \
   -d @- \
@@ -195,7 +195,7 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
                             ACCESSIBLE_CONTRAST_TOO_LOW</code>; a pair between 3:1 and 4.5:1 is allowed but
                             flagged as a non-blocking <code>contrast_warning</code> in the response.
                         </p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/generate \
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/generate \
   -H "Content-Type: application/json" \
   -H "X-API-Key: cuercode_your_api_key_here" \
   -d '{
@@ -213,7 +213,7 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
                             centimetres) to get a recommended physical print size back, computed via the
                             10:1 scan-distance rule:
                         </p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>{
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>{
     "success": true,
     "data": {
         "uuid": "...",
@@ -255,17 +255,17 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
                             dynamic codes for good (switched-off codes still count).
                         </p>
                         <p class="mb-2"><strong>Make one</strong> - the answer's <code>data.dynamic.uuid</code> is the code's id for the calls below:</p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/generate \
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/generate \
   -H "Content-Type: application/json" \
   -H "X-API-Key: cuercode_your_api_key_here" \
   -d '{"type": "dynamic_url", "input": {"destination_url": "https://example.com/menu"}, "customization": {"format": "png"}}'</code></pre>
                         <p class="mb-2"><strong>Change where it goes</strong> (the printed code stays the same):</p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X PATCH <?php echo $siteURLEscaped; ?>/api/v1/qrcodes/YOUR-CODE-UUID/destination \
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>curl -X PATCH <?php echo $siteURLEscaped; ?>/api/v1/qrcodes/YOUR-CODE-UUID/destination \
   -H "Content-Type: application/json" \
   -H "X-API-Key: cuercode_your_api_key_here" \
   -d '{"destination_url": "https://example.com/new-menu"}'</code></pre>
                         <p class="mb-2"><strong>Switch it off</strong> (<code>true</code> switches it back on):</p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X PATCH <?php echo $siteURLEscaped; ?>/api/v1/qrcodes/YOUR-CODE-UUID/destination \
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>curl -X PATCH <?php echo $siteURLEscaped; ?>/api/v1/qrcodes/YOUR-CODE-UUID/destination \
   -H "Content-Type: application/json" \
   -H "X-API-Key: cuercode_your_api_key_here" \
   -d '{"active": false}'</code></pre>
@@ -295,7 +295,7 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
                             <code>generate</code> scope), and the generated barcode is saved and downloadable
                             through the same <code>/download/{uuid}</code> endpoint as a QR code.
                         </p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/barcode \
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/barcode \
   -H "Content-Type: application/json" \
   -H "X-API-Key: cuercode_your_api_key_here" \
   -d '{

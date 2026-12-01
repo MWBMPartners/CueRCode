@@ -615,6 +615,10 @@ function itLaterUpgrades(): array
         '0044_link_check_test_sites_share'    => ['steps' => 1, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
             'tblLinkCheckUsage' => ['testChecks'],
         ]],
+        // 🖼️ Decision 0100 (#219): the member's Gravatar choice.
+        '0060_gravatar_choice'                => ['steps' => 1, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
+            'tblUsers' => ['useGravatar'],
+        ]],
     ];
 }
 

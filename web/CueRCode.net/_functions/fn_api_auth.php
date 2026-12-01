@@ -544,6 +544,44 @@ function validateAPIKey(string $apiKey): array
 }
 
 // ==============================================================================
+// ⏳ plainWaitWords() - "when can I try again?" in everyday words (M4, #219)
+// ==============================================================================
+
+/**
+ * ⏳ A wait in seconds, said the way a person would say it: "about 1 minute",
+ *    "about 5 minutes", "about 1 hour". PURE.
+ *
+ * @param int $seconds How long to wait (0 or less counts as a minute)
+ * @return string
+ */
+function plainWaitWords(int $seconds): string
+{
+    if ($seconds <= 0) {
+        $seconds = 60;
+    }
+    if ($seconds < 60) {
+        if ($seconds === 1) {
+            return '1 second';
+        }
+
+        return $seconds . ' seconds';
+    }
+    $minutes = (int) ceil($seconds / 60);
+    if ($minutes === 1) {
+        return 'about 1 minute';
+    }
+    if ($minutes < 60) {
+        return 'about ' . $minutes . ' minutes';
+    }
+    $hours = (int) ceil($seconds / 3600);
+    if ($hours === 1) {
+        return 'about 1 hour';
+    }
+
+    return 'about ' . $hours . ' hours';
+}
+
+// ==============================================================================
 // 📏 apiCsrfRateLimits() - the website's own limits (#206 M3)
 // ==============================================================================
 

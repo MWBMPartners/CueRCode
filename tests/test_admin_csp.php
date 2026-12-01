@@ -136,7 +136,7 @@ assertEquals(['1 inline <script>'], $acFaults('<script><?php echo CUERCODE_SCRIP
 $acShared = (string) file_get_contents($acSite . '_includes' . DIRECTORY_SEPARATOR . 'header.php')
     . (string) file_get_contents($acSite . '_includes' . DIRECTORY_SEPARATOR . 'footer.php');
 $acWorker = (string) file_get_contents($acWeb . 'sw.js');
-foreach (['cuercode-head.js', 'cuercode-fallback-jquery.js', 'cuercode-fallback-bootstrap.js', 'cuercode-page.js', 'cuercode-error.js'] as $acScript) {
+foreach (['cuercode-head.js', 'cuercode-fallback-css.js', 'cuercode-fallback-jquery.js', 'cuercode-fallback-bootstrap.js', 'cuercode-page.js', 'cuercode-error.js'] as $acScript) {
     assertTrue(is_file($acWeb . 'assets' . DIRECTORY_SEPARATOR . 'js' . DIRECTORY_SEPARATOR . $acScript), '#154: assets/js/' . $acScript . ' exists');
     $acWhere = $acShared;
     if ($acScript === 'cuercode-error.js') {

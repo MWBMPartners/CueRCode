@@ -1602,7 +1602,7 @@ $dqTia      = dqUser('tia');
 $dqTiaToken = dqSession($dqTia);
 $dqT1       = dqMakeCode($dqTia, 'https://tia.example.net/');
 $dqPage = dqRenderPage($dqDbName, ['page' => 'account/index.php', 'token' => $dqTiaToken]);
-dqCheck(str_contains($dqPage['html'], 'id="erase-dynamic-codes"') && str_contains($dqPage['html'], 'What should happen to your 1 dynamic code?') && preg_match('/value="switch_off"[^>]*checked/s', $dqPage['html']) === 1 && substr_count($dqPage['html'], 'name="erase_dynamic_codes"') === 5 && str_contains($dqPage['html'], 'Codes we have suspended stay suspended'), 'P10: Tia sees the five choices, "switch off" ticked, and what happens to suspended and kept codes');
+dqCheck(str_contains($dqPage['html'], 'id="erase-dynamic-codes"') && str_contains($dqPage['html'], 'What should happen to your dynamic code?') && preg_match('/value="switch_off"[^>]*checked/s', $dqPage['html']) === 1 && substr_count($dqPage['html'], 'name="erase_dynamic_codes"') === 5 && str_contains($dqPage['html'], 'Codes we have suspended stay suspended'), 'P10: Tia sees the five choices, "switch off" ticked, and what happens to suspended and kept codes');
 $dqPage = dqRenderPage($dqDbName, ['page' => 'account/index.php', 'token' => $dqPiaToken]);
 dqCheck(str_contains($dqPage['html'], 'Delete my account') && !str_contains($dqPage['html'], 'id="erase-dynamic-codes"'), 'P10: Pia, who has no dynamic codes, is not asked');
 $dqPage = dqRenderPage($dqDbName, ['page' => 'account/index.php', 'token' => $dqTiaToken, 'method' => 'POST', 'post' => ['csrf_token' => $dqCsrf, 'erase_account_submit' => '1', 'erase_current_password' => 'Dq-pass-tia', 'erase_acknowledge' => '1', 'erase_confirm_phrase' => 'DELETE', 'erase_dynamic_codes' => 'keep_30_days']]);

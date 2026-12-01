@@ -147,6 +147,15 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <a href="/login/" class="btn btn-primary">
                                     <i class="fa-solid fa-right-to-bracket me-1" aria-hidden="true"></i> Sign in
                                 </a>
+                            <?php } elseif ($resetResult === null && $rawToken !== '' && function_exists('accountLinkIsDead') && accountLinkIsDead('reset', $rawToken)) { ?>
+                                <?php /* 🔎 Low 12 (#219): said before anything is typed */ ?>
+                                <div class="alert alert-danger" role="alert" id="reset-link-dead">
+                                    <i class="fa-solid fa-triangle-exclamation me-1" aria-hidden="true"></i>
+                                    This password reset link is invalid, has expired or has already been used.
+                                </div>
+                                <p class="text-center mb-0">
+                                    <a href="/forgot-password/">Request a new reset link</a>
+                                </p>
                             <?php } elseif ($rawToken === '' && $resetResult === null) { ?>
                                 <div class="alert alert-danger" role="alert">
                                     <i class="fa-solid fa-triangle-exclamation me-1" aria-hidden="true"></i>

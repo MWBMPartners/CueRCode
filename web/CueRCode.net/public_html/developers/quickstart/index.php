@@ -97,7 +97,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             many) QR code requests and always returns a ZIP archive, even for a single item.
                             That makes it the genuinely fastest zero-setup path to a real PNG:
                         </p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8'); ?>/api/v1/bulk-generate \
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>curl -X POST <?php echo htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8'); ?>/api/v1/bulk-generate \
   -H "Content-Type: application/json" \
   -d '{
         "items": [
@@ -118,7 +118,7 @@ open qr-output/001-url.png   # macOS; use "xdg-open" on Linux, "start" on Window
                              2. Same thing in Python
                              ============================================================ */ ?>
                         <h2 class="h5 mt-4 mb-3">2. The same request in Python</h2>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>import io
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>import io
 import zipfile
 import requests
 
@@ -157,7 +157,7 @@ print("Saved qr-output/001-url.png")</code></pre>
                             Once you have an API key, a single-code request becomes simpler - one HTTP call,
                             one JSON response with a base64 image and a download URL, no ZIP/unzip step:
                         </p>
-                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8'); ?>/api/v1/generate \
+                        <pre class="bg-body-tertiary p-3 rounded" tabindex="0" aria-label="Code example"><code>curl -X POST <?php echo htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8'); ?>/api/v1/generate \
   -H "Content-Type: application/json" \
   -H "X-API-Key: cuercode_your_api_key_here" \
   -d '{"type": "url", "input": {"url": "https://example.com"}}'</code></pre>

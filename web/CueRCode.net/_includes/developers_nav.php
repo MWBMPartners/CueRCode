@@ -64,7 +64,7 @@ $devNavLinks = [
     'partners'       => ['Planned integrations',   '/developers/partners/',       'fa-solid fa-handshake'],
 ];
 ?>
-<nav aria-label="Developer portal sections" class="mb-4 mb-lg-0">
+<nav aria-label="Developer portal sections" class="mb-4 mb-lg-0 cuercode-section-nav">
     <div class="list-group">
         <?php foreach ($devNavLinks as $devNavKey => $devNavLink) {
             $devNavIsActive = ($devNavKey === $devNavActive);

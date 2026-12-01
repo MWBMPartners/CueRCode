@@ -966,10 +966,13 @@ if ($matchedRoute['rateLimit'] === true) {
                 header('X-RateLimit-Reset: ' . $rateLimitReset);
             }
 
+            // 🗣️ M4 (#219): say when to try again, in everyday words (and in
+            //    seconds as "retry_after", for programs).
             errorResponse(
-                'Rate limit exceeded. Please wait before making another request.',
+                'Too many requests just now. Please try again in ' . plainWaitWords((int) $rateCheck['retryAfter']) . '.',
                 429,
-                'RATE_LIMIT_EXCEEDED'
+                'RATE_LIMIT_EXCEEDED',
+                ['retry_after' => (int) $rateCheck['retryAfter']]
             );
         }
 

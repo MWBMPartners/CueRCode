@@ -104,7 +104,7 @@ assertEquals(
 );
 
 // 📌 Gravatar hash is documented as md5(trim(strtolower(email))).
-$gravatarUrl = resolveAvatarUrl(null, '  User@Example.COM  ');
+$gravatarUrl = resolveAvatarUrl(null, '  User@Example.COM  ', 128, true);
 assertEquals(
     'https://www.gravatar.com/avatar/' . md5('user@example.com') . '?s=128&d=404',
     $gravatarUrl,
@@ -113,26 +113,26 @@ assertEquals(
 
 assertContains(
     's=64',
-    resolveAvatarUrl(null, 'user@example.com', 64),
+    resolveAvatarUrl(null, 'user@example.com', 64, true),
     'resolveAvatarUrl() honours a custom $size argument in the Gravatar URL'
 );
 
 assertEquals(
     'https://www.gravatar.com/avatar/' . md5('user@example.com') . '?s=16&d=404',
-    resolveAvatarUrl(null, 'user@example.com', 1),
+    resolveAvatarUrl(null, 'user@example.com', 1, true),
     'resolveAvatarUrl() clamps an unreasonably small $size up to the 16px floor'
 );
 
 assertEquals(
     'https://www.gravatar.com/avatar/' . md5('user@example.com') . '?s=2048&d=404',
-    resolveAvatarUrl(null, 'user@example.com', 999999),
+    resolveAvatarUrl(null, 'user@example.com', 999999, true),
     'resolveAvatarUrl() clamps an unreasonably large $size down to the 2048px ceiling'
 );
 
 assertEquals(
     '/assets/img/branding/avatar-default.svg',
     resolveAvatarUrl(null, ''),
-    'resolveAvatarUrl() tier 4 (default placeholder): no avatarPath AND no usable email falls through to the local default icon'
+    'resolveAvatarUrl() tier 5 (default placeholder): no avatarPath AND no usable email falls through to the local default icon'
 );
 
 assertEquals(

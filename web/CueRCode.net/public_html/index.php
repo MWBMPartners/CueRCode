@@ -371,7 +371,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST)) {
         if (!$noScriptRate['allowed']) {
             http_response_code(429);
             header('Retry-After: ' . (int) $noScriptRate['retryAfter']);
-            $generatedResult = ['success' => false, 'error' => 'You have made a lot of codes in a short time. Please wait a little and try again.'];
+            $generatedResult = ['success' => false, 'error' => 'You have made a lot of codes in a short time. Please wait a little and try again. You can try again in ' . plainWaitWords((int) $noScriptRate['retryAfter']) . '.'];
         } elseif ($noScriptForm['error'] !== null) {
             $generatedResult = ['success' => false, 'error' => $noScriptForm['error']];
         } else {
@@ -399,6 +399,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST)) {
             }
         }
     }
+}
+
+// ✍️ Low 6 (#219): without JavaScript the typed web address used to be
+//    cleared when the page came back; it is put back in the box.
+$noScriptTypedUrl = '';
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['url']) && is_string($_POST['url'])) {
+    $noScriptTypedUrl = mb_substr($_POST['url'], 0, 2048);
 }
 
 // ==============================================================================
@@ -471,7 +478,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <div class="card mb-4 shadow-sm" id="qr-type-card">
                         <div class="card-header bg-transparent">
                             <h2 class="h6 mb-0">
-                                <i class="fa-solid fa-qrcode me-1" aria-hidden="true"></i> QR Code Type
+                                <i class="fa-solid fa-qrcode me-1" aria-hidden="true"></i> QR Code or Barcode Type
                             </h2>
                         </div>
                         <div class="card-body">
@@ -481,8 +488,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <p class="small mb-0" role="note">
                                     Without JavaScript this page makes a <strong>web address (URL)</strong> code.
                                     The other types need JavaScript, or use the <a href="/developers/">API</a>.
+                                    That includes every barcode type: without JavaScript this page cannot make barcodes.
                                 </p>
                             </noscript>
+                            <?php /* ⌨️ Low 11 (#219): shown when focused, so a keyboard user
+                                 need not tab through every type to reach the content box. */ ?>
+                            <a href="#qr-content-card" class="visually-hidden-focusable d-inline-block mb-2 cuercode-needs-js">Skip the list of types</a>
                             <div class="qr-type-grid cuercode-needs-js" id="qr-type-grid">
                                 <?php foreach ($qrTypes as $type) { ?>
                                 <button type="button"
@@ -523,7 +534,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <?php /* ====================================================
                          📝 Content Form (Dynamic Fields)
                          ==================================================== */ ?>
-                    <div class="card mb-4 shadow-sm" id="qr-content-card">
+                    <div class="card mb-4 shadow-sm" id="qr-content-card" tabindex="-1">
                         <div class="card-header bg-transparent">
                             <h2 class="h6 mb-0">
                                 <i class="fa-solid fa-pen-to-square me-1" aria-hidden="true"></i>
@@ -550,11 +561,63 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                                name="url"
                                                placeholder="https://example.com"
                                                maxlength="2048"
+                                               value="<?php echo htmlspecialchars($noScriptTypedUrl, ENT_QUOTES, 'UTF-8'); ?>"
                                                required>
                                         <div class="invalid-feedback">Please enter a valid URL.</div>
                                     </div>
                                 </div>
                             </form>
+                        </div>
+                    </div>
+
+                    <?php /* ====================================================
+                         📊 Barcode options (H1, #219) - shown by the script when a
+                         barcode type is chosen, in place of the QR customisation.
+                         These are the only choices POST /api/v1/barcode takes
+                         (buildBarcodeOptionsFromRequest()). Hidden without
+                         JavaScript, which cannot make barcodes here at all.
+                         ==================================================== */ ?>
+                    <div class="card mb-4 shadow-sm d-none cuercode-needs-js" id="barcode-options-card">
+                        <div class="card-header bg-transparent">
+                            <h2 class="h6 mb-0">
+                                <i class="fa-solid fa-barcode me-1" aria-hidden="true"></i> Barcode options
+                            </h2>
+                        </div>
+                        <div class="card-body">
+                            <p class="small text-body-secondary" id="barcode-plain-note">
+                                Barcodes are drawn in black on white. Colours, shapes, logos, frames, error
+                                correction levels L to H and the Accessible QR settings are for QR codes only,
+                                so they are hidden. Barcodes save as <strong>SVG</strong> or
+                                <strong>PNG</strong>; JPG, GIF, WebP and PDF are for QR codes only.
+                            </p>
+                            <div class="row g-3">
+                                <div class="col-sm-6">
+                                    <label for="barcode-format" class="form-label fw-semibold">File format</label>
+                                    <select class="form-select" id="barcode-format">
+                                        <option value="svg" selected>SVG - sharp at any size</option>
+                                        <option value="png">PNG - picture</option>
+                                    </select>
+                                </div>
+                                <div class="col-sm-6">
+                                    <label for="barcode-scale" class="form-label fw-semibold" id="barcode-scale-label">Bar width (1 to 10)</label>
+                                    <input type="number" class="form-control" id="barcode-scale" min="1" max="10" step="1" value="2" inputmode="numeric">
+                                </div>
+                                <div class="col-sm-6" id="barcode-height-group">
+                                    <label for="barcode-height" class="form-label fw-semibold" id="barcode-height-label">Bar height in pixels (10 to 300)</label>
+                                    <input type="number" class="form-control" id="barcode-height" min="10" max="300" step="1" value="50" inputmode="numeric">
+                                </div>
+                                <div class="col-sm-6 d-none" id="barcode-ecc-group">
+                                    <label for="barcode-ecc" class="form-label fw-semibold" id="barcode-ecc-label">Error correction</label>
+                                    <input type="number" class="form-control" id="barcode-ecc" step="1" placeholder="Automatic" inputmode="numeric" aria-describedby="barcode-ecc-help">
+                                    <div class="form-text" id="barcode-ecc-help">Leave empty for automatic.</div>
+                                </div>
+                                <div class="col-12" id="barcode-show-text-group">
+                                    <div class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" role="switch" id="barcode-show-text" checked>
+                                        <label class="form-check-label" for="barcode-show-text">Print the number or text under the bars</label>
+                                    </div>
+                                </div>
+                            </div>
                         </div>
                     </div>
 
@@ -623,46 +686,41 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link active" id="tab-colors-btn" data-bs-toggle="tab"
                                             data-bs-target="#tab-colors" type="button" role="tab"
-                                            aria-controls="tab-colors" aria-selected="true"
-                                            aria-label="Colors">
-                                        <i class="fa-solid fa-palette me-1" aria-hidden="true"></i>
-                                        <span class="d-none d-sm-inline">Colours</span>
+                                            aria-controls="tab-colors" aria-selected="true">
+                                        <i class="fa-solid fa-palette me-1 d-none d-sm-inline-block" aria-hidden="true"></i>
+                                        <span>Colours</span>
                                     </button>
                                 </li>
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link" id="tab-design-btn" data-bs-toggle="tab"
                                             data-bs-target="#tab-design" type="button" role="tab"
-                                            aria-controls="tab-design" aria-selected="false"
-                                            aria-label="Design">
-                                        <i class="fa-solid fa-shapes me-1" aria-hidden="true"></i>
-                                        <span class="d-none d-sm-inline">Design</span>
+                                            aria-controls="tab-design" aria-selected="false">
+                                        <i class="fa-solid fa-shapes me-1 d-none d-sm-inline-block" aria-hidden="true"></i>
+                                        <span>Design</span>
                                     </button>
                                 </li>
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link" id="tab-logo-btn" data-bs-toggle="tab"
                                             data-bs-target="#tab-logo" type="button" role="tab"
-                                            aria-controls="tab-logo" aria-selected="false"
-                                            aria-label="Logo">
-                                        <i class="fa-solid fa-image me-1" aria-hidden="true"></i>
-                                        <span class="d-none d-sm-inline">Logo</span>
+                                            aria-controls="tab-logo" aria-selected="false">
+                                        <i class="fa-solid fa-image me-1 d-none d-sm-inline-block" aria-hidden="true"></i>
+                                        <span>Logo</span>
                                     </button>
                                 </li>
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link" id="tab-frame-btn" data-bs-toggle="tab"
                                             data-bs-target="#tab-frame" type="button" role="tab"
-                                            aria-controls="tab-frame" aria-selected="false"
-                                            aria-label="Frame">
-                                        <i class="fa-solid fa-border-all me-1" aria-hidden="true"></i>
-                                        <span class="d-none d-sm-inline">Frame</span>
+                                            aria-controls="tab-frame" aria-selected="false">
+                                        <i class="fa-solid fa-border-all me-1 d-none d-sm-inline-block" aria-hidden="true"></i>
+                                        <span>Frame</span>
                                     </button>
                                 </li>
                                 <li class="nav-item" role="presentation">
                                     <button class="nav-link" id="tab-options-btn" data-bs-toggle="tab"
                                             data-bs-target="#tab-options" type="button" role="tab"
-                                            aria-controls="tab-options" aria-selected="false"
-                                            aria-label="Options">
-                                        <i class="fa-solid fa-sliders me-1" aria-hidden="true"></i>
-                                        <span class="d-none d-sm-inline">Options</span>
+                                            aria-controls="tab-options" aria-selected="false">
+                                        <i class="fa-solid fa-sliders me-1 d-none d-sm-inline-block" aria-hidden="true"></i>
+                                        <span>Options</span>
                                     </button>
                                 </li>
                             </ul>
@@ -1387,7 +1445,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                      👁️ Right Column: Preview + Download
                      ======================================================== */ ?>
                 <div class="col-lg-5">
-                    <div class="card shadow-sm sticky-lg-top" id="preview-card" style="top: 80px;">
+                    <div class="card shadow-sm sticky-lg-top" id="preview-card">
                         <div class="card-header bg-transparent">
                             <div class="d-flex justify-content-between align-items-center">
                                 <h2 class="h6 mb-0">
@@ -1410,7 +1468,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <div id="qr-preview-placeholder">
                                     <i class="fa-solid fa-qrcode fa-5x text-body-secondary opacity-25" aria-hidden="true"></i>
                                     <p class="mt-3 text-body-secondary mb-0">
-                                        Enter content to generate<br>your QR code
+                                        Enter content to generate<br>your <span id="preview-placeholder-noun">QR code</span>
                                     </p>
                                 </div>
 
@@ -1511,7 +1569,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php /* Download + Save Controls */ ?>
                             <div class="d-grid gap-2 cuercode-needs-js">
                                 <button type="button" class="btn btn-primary btn-lg" id="btn-download" disabled>
-                                    <i class="fa-solid fa-download me-1" aria-hidden="true"></i> Download QR Code
+                                    <i class="fa-solid fa-download me-1" aria-hidden="true"></i> <span id="btn-download-label">Download QR Code</span>
                                 </button>
                                 <?php /* ============================================================
                                      💾 "Save to my account" (Epic E3 stage 2b, #52/#24)
@@ -1542,7 +1600,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <div class="text-center mt-2 cuercode-needs-js">
                                 <small class="text-body-secondary">
                                     Format: <span id="download-format-label">PNG</span>
-                                    &middot; Size: <span id="download-size-label"><?php echo htmlspecialchars($defaults['size'], ENT_QUOTES, 'UTF-8'); ?>px</span>
+                                    <span id="download-size-wrap">&middot; Size: <span id="download-size-label"><?php echo htmlspecialchars($defaults['size'], ENT_QUOTES, 'UTF-8'); ?>px</span></span>
                                 </small>
                             </div>
                         </div>
@@ -1622,7 +1680,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <label for="bulk-format" class="form-label">
                                         <i class="fa-solid fa-image me-1" aria-hidden="true"></i> Output format
                                     </label>
-                                    <select class="form-select" id="bulk-format" aria-label="Shared output format for all items">
+                                    <select class="form-select" id="bulk-format">
                                         <option value="" selected>Per-item / default</option>
                                         <option value="png">PNG</option>
                                         <option value="jpg">JPG</option>

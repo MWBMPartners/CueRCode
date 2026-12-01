@@ -568,6 +568,39 @@ function updateUserDisplayName(int $userID, string $displayName): bool
 }
 
 /**
+ * 🖼️ Save a member's Gravatar choice (decision 0100). Needs database upgrade
+ *    0060; before it, switching OFF is already true (so it succeeds) and
+ *    switching ON is refused.
+ *
+ * @param int  $userID The member's own tblUsers.userID
+ * @param bool $use    Show their Gravatar picture
+ * @return bool true when the choice now holds
+ */
+function setUserGravatarChoice(int $userID, bool $use): bool
+{
+    if (!function_exists('userGravatarReady') || !userGravatarReady()) {
+        return !$use;
+    }
+
+    $value = 0;
+    if ($use) {
+        $value = 1;
+    }
+
+    try {
+        $stmt = dbQuery('UPDATE `tblUsers` SET `useGravatar` = ? WHERE `userID` = ?', 'ii', [$value, $userID]);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Gravatar choice could not be saved', 'userID: ' . $userID . ' | ' . $e->getMessage());
+        }
+        return false;
+    }
+
+    return true;
+}
+
+/**
  * 🖼️ Persist a resolved avatarPath (or clear it) for a user.
  *
  * @param int         $userID     The caller's own tblUsers.userID.
@@ -1103,8 +1136,10 @@ function changeUserPassword(int $userID, #[\SensitiveParameter] string $currentP
  * account. Accepts any combination of:
  *   - "display_name"  (string)       - new display name.
  *   - "avatar_base64" (string)       - a 'data:image/...;base64,...' data URI.
- *   - "remove_avatar" (bool true)    - clears the custom avatar (falls back to
- *                                       Gravatar/default placeholder).
+ *   - "remove_avatar" (bool true)    - clears the custom avatar (the initial,
+ *                                       or Gravatar if chosen, is shown).
+ *   - "use_gravatar"  (bool)         - show the Gravatar picture or not
+ *                                       (decision 0100; off to start).
  *
  * @param array $requestBody The parsed JSON request body.
  * @param array $auth        The router's authentication context.
@@ -1139,9 +1174,22 @@ function handleAccountProfilePatch(array $requestBody, array $auth): void
     $avatarProvided       = isset($requestBody['avatar_base64']) && is_string($requestBody['avatar_base64']) && trim($requestBody['avatar_base64']) !== '';
     $removeAvatar         = isset($requestBody['remove_avatar']) && $requestBody['remove_avatar'] === true;
 
-    if (!$displayNameProvided && !$avatarProvided && !$removeAvatar) {
+    $gravatarProvided = array_key_exists('use_gravatar', $requestBody);
+
+    if ($gravatarProvided && !is_bool($requestBody['use_gravatar'])) {
+        errorResponse('Field "use_gravatar" must be true or false.', 400, 'INVALID_REQUEST');
+        return;
+    }
+    // 🧱 Decision 0100: switching it on needs database upgrade 0060. Said
+    //    before anything is changed.
+    if ($gravatarProvided && $requestBody['use_gravatar'] === true && (!function_exists('userGravatarReady') || !userGravatarReady())) {
+        errorResponse('Gravatar pictures cannot be switched on until the site has finished a database upgrade. Nothing was changed.', 503, 'DATABASE_UPGRADE_NEEDED');
+        return;
+    }
+
+    if (!$displayNameProvided && !$avatarProvided && !$removeAvatar && !$gravatarProvided) {
         errorResponse(
-            'No updatable fields were supplied. Provide "display_name", "avatar_base64", and/or "remove_avatar".',
+            'No updatable fields were supplied. Provide "display_name", "avatar_base64", "remove_avatar" and/or "use_gravatar".',
             400,
             'NO_FIELDS'
         );
@@ -1210,6 +1258,14 @@ function handleAccountProfilePatch(array $requestBody, array $auth): void
             errorResponse('Your avatar could not be removed. Please try again.', 500, 'AVATAR_REMOVE_FAILED');
             return;
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 🖼️ Gravatar choice (decision 0100)
+    // ------------------------------------------------------------------
+    if ($gravatarProvided && !setUserGravatarChoice($currentUserId, (bool) $requestBody['use_gravatar'])) {
+        errorResponse('Your picture choice could not be saved. Please try again.', 500, 'UPDATE_FAILED');
+        return;
     }
 
     if (function_exists('logActivity')) {
@@ -1527,6 +1583,16 @@ function accountExportParts(int $userID, bool $streamed): array
         if ($row !== null) {
             $hasAvatar = ($row['avatarPath'] !== null && trim((string) $row['avatarPath']) !== '');
 
+            // 🖼️ Decision 0100: the Gravatar choice (off before upgrade 0060).
+            //    A failed read must be noted, never shown as "off".
+            $usesGravatar = false;
+            if (function_exists('userGravatarReady') && userGravatarReady()) {
+                $gravatarStmt = dbQuery('SELECT `useGravatar` FROM `tblUsers` WHERE `userID` = ? LIMIT 1', 'i', [$userID]);
+                $gravatarRow  = $gravatarStmt->get_result()->fetch_assoc();
+                $gravatarStmt->close();
+                $usesGravatar = (is_array($gravatarRow) && isset($gravatarRow['useGravatar']) && (int) $gravatarRow['useGravatar'] === 1);
+            }
+
             $export['profile'] = [
                 'email'             => (string) $row['email'],
                 'email_verified_at' => $row['emailVerifiedAt'],
@@ -1537,6 +1603,7 @@ function accountExportParts(int $userID, bool $streamed): array
                 // avatar image itself is fetched separately via the
                 // session-gated /account/avatar/ endpoint if wanted.
                 'has_custom_avatar' => $hasAvatar,
+                'use_gravatar'      => $usesGravatar,
                 'status'            => (string) $row['status'],
                 'last_login_at'     => $row['lastLoginAt'],
                 'created_at'        => (string) $row['createdAt'],

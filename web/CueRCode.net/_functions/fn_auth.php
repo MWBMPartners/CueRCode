@@ -1504,6 +1504,51 @@ function emailVerificationTokenNeedsPassword(string $rawToken): bool
 }
 
 // ==============================================================================
+// 🔎 accountLinkIsDead() - is an emailed link already known to be no good?
+// ==============================================================================
+
+/**
+ * 🔎 Is this emailed link certainly unusable (unknown, used or out of date)?
+ *    READ-ONLY, so a mail scanner opening the page changes nothing. It lets
+ *    the page say so at once instead of after the visitor has typed a
+ *    password (Low 12, #219). It says nothing about the account or the
+ *    password. Any doubt (no database, a failed question) answers false, and
+ *    the form is shown; sending it checks everything again.
+ *
+ * @param string $kind     'reset' (password reset) or 'verify' (email confirmation)
+ * @param string $rawToken The raw token from the link
+ * @return bool true only when the database says the link cannot work
+ */
+function accountLinkIsDead(string $kind, #[\SensitiveParameter] string $rawToken): bool
+{
+    if ($rawToken === '' || !function_exists('dbQuery')) {
+        return false;
+    }
+
+    if ($kind === 'reset') {
+        $sql = 'SELECT (`expiresAt` > NOW()) AS `isLive`, `usedAt` FROM `tblPasswordResets` WHERE `tokenHash` = ? LIMIT 1';
+    } elseif ($kind === 'verify') {
+        $sql = 'SELECT (`expiresAt` > NOW()) AS `isLive`, `usedAt` FROM `tblEmailVerifications` WHERE `tokenHash` = ? LIMIT 1';
+    } else {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery($sql, 's', [hashToken($rawToken)]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    if ($row === null) {
+        return true;
+    }
+
+    return ($row['usedAt'] !== null || !isset($row['isLive']) || (int) $row['isLive'] !== 1);
+}
+
+// ==============================================================================
 // ✅ verifyEmailToken() - Consume a single-use email verification token
 // ==============================================================================
 
@@ -2686,23 +2731,26 @@ function authLockLiveSessionForUser(int $userID, ?string $sessionID = null): boo
  *      no linked-identity table is populated today, so this tier is
  *      deliberately unreachable until that epic ships (documented owner
  *      decision - see DEV_NOTES.md).
- *   3. Gravatar (https://gravatar.com) - computed from an MD5 hash of the
- *      lower-cased, trimmed email address per Gravatar's documented request
- *      format. This is a CLIENT-side <img> fetch (the browser talks to
- *      Gravatar directly) - the server never makes an outbound network call
- *      to Gravatar, consistent with this codebase's "no outbound call on a
- *      hot request path" posture. `d=404` asks Gravatar to return a 404
- *      instead of its own generic default image when no Gravatar is set for
- *      that email, so the caller's `onerror` handler can fall through to
- *      tier 4 - see cuercode-account.js `wireAvatarFallback()`.
- *   4. A local static default placeholder icon.
+ *   3. Gravatar (https://gravatar.com) - ONLY when the member switched it on
+ *      in their account (decision 0100, $useGravatar; off for everyone to
+ *      start). The address holds an MD5 hash of the lower-cased, trimmed email
+ *      address per Gravatar's documented request format. This is a CLIENT-side
+ *      <img> fetch (the browser talks to Gravatar directly) - the server never
+ *      makes an outbound network call to Gravatar. `d=404` asks Gravatar to
+ *      return a 404 when no picture is set for that email, so the page's
+ *      script falls through to tier 5 (cuercode-head.js).
+ *   4. The member's initial, drawn here as a picture (avatarInitialUrl()).
+ *   5. A local static default placeholder icon (no usable letter at all).
  *
  * Pure/deterministic - no I/O - safe to unit test directly.
  *
  * @param string|null $avatarPath The tblUsers.avatarPath column value (relative
  *                                 to CUERCODE_UPLOADS_DIR, e.g. 'avatars/42.png'),
  *                                 or null/empty when no custom avatar is set.
- * @param string      $email      The user's email address (for the Gravatar hash).
+ * @param string      $email       The user's email address (for the initial, and the Gravatar hash).
+ * @param int         $size        Width in pixels asked of Gravatar.
+ * @param bool        $useGravatar The member's own choice (userGravatarChosen()); false by default.
+ * @param string      $displayName The name the initial is taken from, when set.
  *
  * @return string An absolute-path URL suitable for an <img src>.
  *
@@ -2714,9 +2762,12 @@ function authLockLiveSessionForUser(int $userID, ?string $sessionID = null): boo
  *   // '/account/avatar/?u=42' (via a stable per-session lookup, no PII in the URL)
  *
  *   resolveAvatarUrl(null, 'user@example.com');
+ *   // 'data:image/svg+xml;base64,...' (the initial "U"; nothing leaves the site)
+ *
+ *   resolveAvatarUrl(null, 'user@example.com', 128, true);
  *   // 'https://www.gravatar.com/avatar/b58996c504c5638798eb6b511e6f49af?s=128&d=404'
  */
-function resolveAvatarUrl(?string $avatarPath, string $email, int $size = 128): string
+function resolveAvatarUrl(?string $avatarPath, string $email, int $size = 128, bool $useGravatar = false, string $displayName = ''): string
 {
     // 🎯 Tier 1: local custom upload. The actual file streaming endpoint
     // resolves the CURRENT SESSION's own avatarPath server-side (never trusts
@@ -2730,12 +2781,14 @@ function resolveAvatarUrl(?string $avatarPath, string $email, int $size = 128): 
 
     // 🎯 Tier 2 (MS365/Google SSO avatar) - Epic E2, not built. No linked
     // identity/avatar-URL column exists yet, so this tier is unreachable
-    // until that epic ships; falls through to Gravatar below by design.
+    // until that epic ships; falls through to the tiers below by design.
 
-    // 🎯 Tier 3: Gravatar, computed from the email's MD5 hash.
+    // 🎯 Tier 3: Gravatar, computed from the email's MD5 hash - only when the
+    //    member chose it (decision 0100). Without the choice, no address on an
+    //    outside service is ever made.
     $normalizedEmail = mb_strtolower(trim($email));
 
-    if ($normalizedEmail !== '') {
+    if ($useGravatar && $normalizedEmail !== '') {
         // @see https://en.gravatar.com/site/implement/images/ - "the email
         // address hash: trim leading/trailing whitespace, lower-case, MD5".
         $emailHash = md5($normalizedEmail);
@@ -2745,12 +2798,123 @@ function resolveAvatarUrl(?string $avatarPath, string $email, int $size = 128): 
             . '&d=404';
     }
 
-    // 🎯 Tier 4: local default placeholder (no usable email at all), with
+    // 🎯 Tier 4: the member's initial.
+    $initialUrl = avatarInitialUrl($displayName, $normalizedEmail);
+    if ($initialUrl !== '') {
+        return $initialUrl;
+    }
+
+    // 🎯 Tier 5: local default placeholder (no usable letter at all), with
     //    its version fingerprint when the asset helper is loaded (#206 M1).
     if (function_exists('cuercodeAssetUrl')) {
         return cuercodeAssetUrl('/assets/img/branding/avatar-default.svg');
     }
     return '/assets/img/branding/avatar-default.svg';
+}
+
+// ==============================================================================
+// 🔠 avatarInitialUrl() - a picture of the member's initial (decision 0100)
+// ==============================================================================
+
+/**
+ * 🔠 A round picture holding the first letter or digit of the display name
+ *    (else of the email address), as a data: address, so nothing is fetched
+ *    from anywhere. PURE.
+ *
+ * @param string $displayName The member's name ('' when none)
+ * @param string $email       Used when the name has no letter or digit
+ * @return string A data:image/svg+xml address, or '' when neither has one
+ * @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Basics_of_HTTP/Data_URLs
+ */
+function avatarInitialUrl(string $displayName, string $email): string
+{
+    $initial = '';
+    foreach ([$displayName, $email] as $text) {
+        if (preg_match('/[\p{L}\p{N}]/u', $text, $match) === 1) {
+            $initial = mb_strtoupper($match[0]);
+            break;
+        }
+    }
+    if ($initial === '') {
+        return '';
+    }
+
+    $svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+        . '<circle cx="32" cy="32" r="32" fill="#e6fffa"/>'
+        . '<text x="32" y="33" font-family="system-ui, sans-serif" font-size="32" font-weight="600" '
+        . 'text-anchor="middle" dominant-baseline="central" fill="#1a4a4a">'
+        . htmlspecialchars($initial, ENT_QUOTES | ENT_XML1, 'UTF-8')
+        . '</text></svg>';
+
+    return 'data:image/svg+xml;base64,' . base64_encode($svg);
+}
+
+// ==============================================================================
+// 🖼️ The member's Gravatar choice (decision 0100, upgrade 0060)
+// ==============================================================================
+
+/**
+ * 🧱 Has database upgrade 0060 added the Gravatar choice? Any doubt (no
+ *    database, a failed question) counts as "no", so nothing is asked of
+ *    Gravatar.
+ *
+ * @param bool $forget Ask again (tests)
+ * @return bool
+ */
+function userGravatarReady(bool $forget = false): bool
+{
+    static $ready = null;
+
+    if ($forget) {
+        $ready = null;
+    }
+    if ($ready !== null) {
+        return $ready;
+    }
+    if (!function_exists('dbQuery')) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `found` FROM `information_schema`.`COLUMNS` '
+            . 'WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` = ?',
+            'ss',
+            ['tblUsers', 'useGravatar']
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    $ready = (is_array($row) && isset($row['found']) && (int) $row['found'] === 1);
+
+    return $ready;
+}
+
+/**
+ * 🖼️ Did this member switch their Gravatar picture on? false before upgrade
+ *    0060 and whenever it cannot be read.
+ *
+ * @param int $userID tblUsers.userID (the signed-in member's own)
+ * @return bool
+ */
+function userGravatarChosen(int $userID): bool
+{
+    if (!userGravatarReady()) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `useGravatar` FROM `tblUsers` WHERE `userID` = ? LIMIT 1', 'i', [$userID]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    return (is_array($row) && isset($row['useGravatar']) && (int) $row['useGravatar'] === 1);
 }
 
 // ==============================================================================

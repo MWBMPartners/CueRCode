@@ -33,6 +33,8 @@
  *      no internal ticket or epic codes, no hard-coded copyright year;
  *      unfilled "[TEMPLATE: ...]" legal placeholders are reported as warnings
  *  13. 🇬🇧 Pages declare UK English (lang="en-GB"); no Internet Explorer tags
+ *  13b. 🔢 No decision, issue or work-package numbers in public pages or the
+ *      API description
  *  14. 📱 manifest.json: UK English, no combined "any maskable" icons
  *  15. 📐 CSS grids use minmax(0, 1fr) so columns can never overflow and clip
  *  16. 🤖 robots.txt does not hide the public API documentation
@@ -205,6 +207,9 @@ function polishVisibleSegments(string $source): array
     }
     return $segments;
 }
+
+/** @var string Internal decision, issue, work-package and upgrade numbers (check 13b). */
+const POLISH_INTERNAL_NUMBER_PATTERN = '~(?i:\bdecisions?\s+\d{4}\b)|(?<![\w&/#:=\'"(\\\\])#\d{2,4}\b|\(#\d{2,4}\b|\bWP\d+[a-z]?\b|\bFG-\d{3}\b|\bB-0\d\d\b|(?i:\bdatabase upgrade 0\d{3}\b)~';
 
 /**
  * 🧭 Work out what a site-root-relative address points at.
@@ -681,6 +686,39 @@ if (is_file($openapiFile)) {
                 polishAdd($polishFindings, 'error', 'wording', $openapiFile, polishLineAt($openapiSource, (int) $descMatch[1]),
                     'Internal project note "' . $openapiInternal[0] . '" in the public API description.');
             }
+        }
+    }
+}
+
+// ==============================================================================
+// 13b. 🔢 Decision, issue and work-package numbers in public text (M7, #219)
+// ==============================================================================
+// "decision 0047", "#210", "WP4c" and "database upgrade 0003" mean nothing to a
+// visitor or an API user. Checked in every PUBLIC page template (HTML and the text in
+// PHP strings, not comments) and in EVERY string of the public API description.
+// A "#" straight after a quote, colon, "=", "&" or "/" is left alone (colours,
+// HTML character numbers and in-page addresses).
+// ==============================================================================
+foreach ($templateFiles as $file) {
+    $normalisedFile = str_replace(DIRECTORY_SEPARATOR, '/', $file);
+    if (str_contains($normalisedFile, '/public_html/admin/') || str_ends_with($normalisedFile, '/admin_nav.php')) {
+        continue; // 🛡️ Global Admin screens only, not public pages
+    }
+    foreach (polishVisibleSegments((string) file_get_contents($file)) as $segment) {
+        if (preg_match_all(POLISH_INTERNAL_NUMBER_PATTERN, $segment[0], $numberMatches, PREG_OFFSET_CAPTURE) > 0) {
+            foreach ($numberMatches[0] as $numberMatch) {
+                polishAdd($polishFindings, 'error', 'internal-number', $file, $segment[1] + polishLineAt($segment[0], (int) $numberMatch[1]) - 1,
+                    'Internal project number "' . $numberMatch[0] . '" in text that reaches visitors - say what it means instead.');
+            }
+        }
+    }
+}
+if (is_file($openapiFile)) {
+    $openapiLines = file($openapiFile);
+    foreach ($openapiLines as $openapiLineIndex => $openapiLine) {
+        if (preg_match(POLISH_INTERNAL_NUMBER_PATTERN, $openapiLine, $numberMatch) === 1) {
+            polishAdd($polishFindings, 'error', 'internal-number', $openapiFile, $openapiLineIndex + 1,
+                'Internal project number "' . $numberMatch[0] . '" in the public API description - say what it means instead.');
         }
     }
 }

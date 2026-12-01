@@ -68,7 +68,8 @@ $pageDescription = 'Every ' . $siteName . ' API path, method, parameter, request
     . 'error code - rendered live from openapi.json.';
 $bodyClass       = 'page-developers page-developers-reference';
 $pageCSS         = [];
-$pageJS          = [];
+// 📂 Opens the endpoint a contents link points at (M10, #219).
+$pageJS          = ['/assets/js/cuercode-reference.js'];
 
 $developersActive = 'reference';
 
@@ -139,7 +140,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
 
                     <?php
                         // ====================================================
-                        // 📑 Build the on-page contents list + collect operations
+                        // 📑 Collect the operations
                         // ====================================================
                         $operations = [];
 
@@ -187,33 +188,15 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         }
                     ?>
 
-                    <nav aria-label="Endpoint contents" class="mb-4">
-                        <h2 class="h6">Contents</h2>
-                        <ul class="mb-0">
-                            <?php foreach ($operations as $opEntry) {
-                                $summary = '';
-                                if (isset($opEntry['operation']['summary']) && is_string($opEntry['operation']['summary'])) {
-                                    $summary = $opEntry['operation']['summary'];
-                                }
-                            ?>
-                            <li>
-                                <a href="#<?php echo htmlspecialchars($opEntry['anchor'], ENT_QUOTES, 'UTF-8'); ?>">
-                                    <span class="badge <?php echo htmlspecialchars(oapiMethodBadgeClass($opEntry['method']), ENT_QUOTES, 'UTF-8'); ?>">
-                                        <?php echo htmlspecialchars(strtoupper($opEntry['method']), ENT_QUOTES, 'UTF-8'); ?>
-                                    </span>
-                                    <code><?php echo htmlspecialchars($opEntry['fullPath'], ENT_QUOTES, 'UTF-8'); ?></code>
-                                    <?php if ($summary !== '') { ?>
-                                        - <?php echo htmlspecialchars($summary, ENT_QUOTES, 'UTF-8'); ?>
-                                    <?php } ?>
-                                </a>
-                            </li>
-                            <?php } ?>
-                        </ul>
-                    </nav>
 
                     <?php /* ============================================================
-                         🔁 One card per operation, fully rendered from the spec
+                         🔁 One block per operation, fully rendered from the spec.
+                         M10 (#219): each is a <details>, closed to start with, so
+                         the closed blocks are the page's contents list, the page
+                         is short and it works without JavaScript. The script only
+                         opens the one a link to the page (#op-...) points at.
                          ============================================================ */ ?>
+                    <p class="small text-body-secondary">Choose an endpoint below to open its details.</p>
                     <?php foreach ($operations as $opEntry) {
                         $method    = $opEntry['method'];
                         $path      = $opEntry['path'];
@@ -228,19 +211,19 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         $parameters  = (isset($operation['parameters']) && is_array($operation['parameters'])) ? $operation['parameters'] : [];
                         $responses   = (isset($operation['responses']) && is_array($operation['responses'])) ? $operation['responses'] : [];
                     ?>
-                    <div class="card mb-4" id="<?php echo htmlspecialchars($anchor, ENT_QUOTES, 'UTF-8'); ?>">
-                        <div class="card-header">
+                    <details class="card mb-3 oapi-operation" id="<?php echo htmlspecialchars($anchor, ENT_QUOTES, 'UTF-8'); ?>">
+                        <summary class="card-header">
                             <span class="badge <?php echo htmlspecialchars(oapiMethodBadgeClass($method), ENT_QUOTES, 'UTF-8'); ?> me-2">
                                 <?php echo htmlspecialchars(strtoupper($method), ENT_QUOTES, 'UTF-8'); ?>
                             </span>
-                            <code class="fs-6"><?php echo htmlspecialchars($fullPath, ENT_QUOTES, 'UTF-8'); ?></code>
+                            <code class="fs-6 text-break"><?php echo htmlspecialchars($fullPath, ENT_QUOTES, 'UTF-8'); ?></code>
                             <?php foreach ($tags as $tag) { ?>
                                 <span class="badge text-bg-light border ms-1"><?php echo htmlspecialchars((string) $tag, ENT_QUOTES, 'UTF-8'); ?></span>
                             <?php } ?>
                             <?php if ($summary !== '') { ?>
-                                <div class="small text-body-secondary mt-1"><?php echo htmlspecialchars($summary, ENT_QUOTES, 'UTF-8'); ?></div>
+                                <span class="d-block small text-body-secondary mt-1"><?php echo htmlspecialchars($summary, ENT_QUOTES, 'UTF-8'); ?></span>
                             <?php } ?>
-                        </div>
+                        </summary>
                         <div class="card-body">
 
                             <?php if ($description !== '') { ?>
@@ -297,31 +280,18 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
 
                             <?php if (count($bodyExamples) > 0) { ?>
                             <h4 class="h6 mt-3 text-body-secondary">Examples</h4>
-                            <div class="accordion" id="examples-<?php echo htmlspecialchars($anchor, ENT_QUOTES, 'UTF-8'); ?>">
-                                <?php $exampleIndex = 0; foreach ($bodyExamples as $exampleKey => $exampleDef) {
-                                    if (!is_array($exampleDef) || !array_key_exists('value', $exampleDef)) {
-                                        continue;
-                                    }
-                                    $exampleIndex++;
-                                    $exampleSummary = (isset($exampleDef['summary']) && is_string($exampleDef['summary'])) ? $exampleDef['summary'] : (string) $exampleKey;
-                                    $exampleDomId   = 'ex-' . htmlspecialchars($anchor, ENT_QUOTES, 'UTF-8') . '-' . $exampleIndex;
-                                ?>
-                                <div class="accordion-item">
-                                    <h2 class="accordion-header">
-                                        <button class="accordion-button collapsed" type="button"
-                                                data-bs-toggle="collapse" data-bs-target="#<?php echo $exampleDomId; ?>">
-                                            <?php echo htmlspecialchars($exampleSummary, ENT_QUOTES, 'UTF-8'); ?>
-                                        </button>
-                                    </h2>
-                                    <div id="<?php echo $exampleDomId; ?>" class="accordion-collapse collapse"
-                                         data-bs-parent="#examples-<?php echo htmlspecialchars($anchor, ENT_QUOTES, 'UTF-8'); ?>">
-                                        <div class="accordion-body p-2">
-                                            <?php echo oapiRenderExampleValue($exampleDef['value']); ?>
-                                        </div>
-                                    </div>
-                                </div>
-                                <?php } ?>
-                            </div>
+                            <?php /* 📂 #219: plain <details>, so examples open without JavaScript too */ ?>
+                            <?php foreach ($bodyExamples as $exampleKey => $exampleDef) {
+                                if (!is_array($exampleDef) || !array_key_exists('value', $exampleDef)) {
+                                    continue;
+                                }
+                                $exampleSummary = (isset($exampleDef['summary']) && is_string($exampleDef['summary'])) ? $exampleDef['summary'] : (string) $exampleKey;
+                            ?>
+                            <details class="mb-2">
+                                <summary><?php echo htmlspecialchars($exampleSummary, ENT_QUOTES, 'UTF-8'); ?></summary>
+                                <div class="mt-2"><?php echo oapiRenderExampleValue($exampleDef['value']); ?></div>
+                            </details>
+                            <?php } ?>
                             <?php } ?>
                             <?php } ?>
 
@@ -331,7 +301,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php echo oapiRenderResponses($responses, $openApiSpec); ?>
 
                         </div>
-                    </div>
+                    </details>
                     <?php } ?>
 
                     <?php } // end else ($openApiSpec !== null) ?>
