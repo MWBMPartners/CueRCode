@@ -71,7 +71,15 @@ assertEquals(['copy' => 'unknown', 'reason' => 'nothing'], siteCopyWorkOut($scFo
 assertEquals(['copy' => 'unknown', 'reason' => 'nothing'], siteCopyWorkOut($scFolder('Live', null), []), 'folder names are exact (Live is not live)');
 assertEquals(['copy' => 'beta', 'reason' => 'marker'], siteCopyWorkOut($scFolder('web', 'beta'), []), 'otherwise the marker file names the copy');
 assertEquals(['copy' => 'alpha', 'reason' => 'marker'], siteCopyWorkOut($scFolder('renamed', "  alpha  \r\nanything else\n"), []), '...from its first line, spaces and line endings ignored');
-assertEquals(['copy' => 'unknown', 'reason' => 'marker_not_a_copy'], siteCopyWorkOut($scFolder('web', 'Alpha'), []), 'a marker in capitals is not a copy name');
+// 🧾 Round 27 L1: capitals and a byte-order mark are tolerated; an empty
+//    marker leaves a correct folder name in charge; a marker naming a
+//    DIFFERENT copy still means unknown.
+assertEquals(['copy' => 'alpha', 'reason' => 'marker'], siteCopyWorkOut($scFolder('web', 'Alpha'), []), 'round 27 L1: a marker in capitals names that copy');
+assertEquals(['copy' => 'beta', 'reason' => 'marker'], siteCopyWorkOut($scFolder('web', "\xEF\xBB\xBFbeta\n"), []), 'round 27 L1: a marker with a byte-order mark names that copy');
+assertEquals(['copy' => 'live', 'reason' => 'folder'], siteCopyWorkOut($scFolder('live', "\xEF\xBB\xBFLIVE\r\n"), []), 'round 27 L1: a live folder with a byte-order-marked "LIVE" marker is live');
+assertEquals(['copy' => 'live', 'reason' => 'folder'], siteCopyWorkOut($scFolder('live', ''), []), 'round 27 L1: a correctly named folder wins over an empty marker');
+assertEquals(['copy' => 'rc', 'reason' => 'folder'], siteCopyWorkOut($scFolder('rc', "  \n"), []), 'round 27 L1: ...also one holding only spaces');
+assertEquals(['copy' => 'unknown', 'reason' => 'marker_disagrees'], siteCopyWorkOut($scFolder('live', 'Beta'), []), 'round 27 L1: a marker naming a different copy (in any capitals) still means unknown');
 assertEquals(['copy' => 'unknown', 'reason' => 'marker_not_a_copy'], siteCopyWorkOut($scFolder('web', ''), []), 'an empty marker is not a copy name');
 assertEquals(['copy' => 'unknown', 'reason' => 'marker_not_a_copy'], siteCopyWorkOut($scFolder('web', 'staging'), []), 'any other word is not a copy name');
 assertEquals(['copy' => 'unknown', 'reason' => 'marker_not_a_copy'], siteCopyWorkOut($scFolder('web', true), []), 'a folder where the marker should be is a mistake');

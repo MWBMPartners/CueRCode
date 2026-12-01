@@ -41,8 +41,14 @@ assertEquals(['sortOrder' => '30'], siteCopyOverlayMerge($scpLive, ['planName' =
 assertEquals([], siteCopyOverlayMerge($scpLive, [], ['planKey' => 'other', 'planID' => 9], siteCopyPlanColumns()), 'identity columns are never kept');
 assertEquals(['maxSales' => '10'], siteCopyOverlayMerge($scpLive, [], ['maxSales' => 10], siteCopyPlanColumns()), 'empty on live, a number on the copy: kept');
 assertEquals(['amount' => '3.99'], siteCopyOverlayMerge(['amount' => '4.990', 'currency' => 'GBP'], [], ['amount' => '3.99', 'currency' => 'USD'], siteCopyPriceColumns()), 'a price: the amount only, never its currency');
-$scpRows = siteCopyOverlayList([7 => ['priceKey' => 'm_gbp', 'amount' => '4.99'], 8 => ['priceKey' => 'y_gbp', 'amount' => '49.99']], CUERCODE_SITE_COPY_KIND_PRICE, ['m_gbp' => ['amount' => '1.00']]);
-assertTrue($scpRows[7]['amount'] === '1.00' && $scpRows[8]['amount'] === '49.99', 'a list of prices: each by its key, the list\'s own keys kept');
+// 🔑 Round 27 M1: a price is kept under "<planID>:<priceKey>" - a price key is unique only within its plan.
+$scpRows = siteCopyOverlayList([7 => ['planID' => 2, 'priceKey' => 'm_gbp', 'amount' => '4.99'], 8 => ['planID' => 2, 'priceKey' => 'y_gbp', 'amount' => '49.99'], 9 => ['planID' => 3, 'priceKey' => 'm_gbp', 'amount' => '9.99']], CUERCODE_SITE_COPY_KIND_PRICE, ['2:m_gbp' => ['amount' => '1.00']]);
+assertTrue($scpRows[7]['amount'] === '1.00' && $scpRows[8]['amount'] === '49.99', 'a list of prices: each by its plan and key, the list\'s own keys kept');
+assertEquals('9.99', $scpRows[9]['amount'], 'round 27 M1: another plan\'s price with the same key is not changed');
+assertEquals('3:m_gbp', siteCopyPriceRowKey(['planID' => '3', 'priceKey' => 'm_gbp']), 'round 27 M1: the key names the plan and the price');
+assertEquals('', siteCopyPriceRowKey(['priceKey' => 'm_gbp']), 'round 27 M1: no plan, no key (never a plan-less key)');
+$scpOld = siteCopyOverlayList([7 => ['planID' => 2, 'priceKey' => 'm_gbp', 'amount' => '4.99']], CUERCODE_SITE_COPY_KIND_PRICE, ['m_gbp' => ['amount' => '1.00']]);
+assertEquals('4.99', $scpOld[7]['amount'], 'round 27 M1: a change kept under the old plan-less key is no longer applied to every plan');
 
 // ==============================================================================
 // ⚖️ The stricter limit (D-086)
@@ -116,3 +122,14 @@ foreach (['adminPlansCreate', 'adminPlansDelete', 'adminPlansNewVersion', 'admin
     assertContains('siteCopyPlansLiveOnlyRefusal(', $scpBody, $scpFunction . '() refuses on a test copy before anything else');
 }
 assertContains('$entityType, siteCopyAuditKey($entityKey)', $scpAdmin, 'the change log names the copy for every plan and price change');
+
+// ==============================================================================
+// 🔑 Round 27 L2: API key rate limits on rows every copy shares
+// ==============================================================================
+$scpAuth     = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_auth.php');
+$scpKeys     = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_keys.php');
+$scpFeatures = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_features.php');
+assertContains('apiKeyCopyRateLimits((int) $row[\'userID\']', $scpAuth, 'round 27 L2: a key\'s limits are held to the test copy\'s stricter own when it is used');
+assertContains("\$perMin = liveLimitFor('api_rate_limit_per_min', \$userId);", $scpKeys, 'round 27 L2: a new key is stored with live\'s numbers, on any copy');
+$scpSync = substr($scpFeatures, (int) strpos($scpFeatures, 'function syncApiKeyLimitsForUser('), 1500);
+assertContains("\$perMin = liveLimitFor('api_rate_limit_per_min', \$userID);", $scpSync, 'round 27 L2: a re-sync writes live\'s numbers, on any copy');

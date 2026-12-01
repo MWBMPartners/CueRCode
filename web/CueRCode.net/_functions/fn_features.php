@@ -979,8 +979,11 @@ function syncApiKeyLimitsForUser(int $userID): bool
         return false;
     }
 
-    $perMin = limitFor('api_rate_limit_per_min', $userID);
-    $perDay = limitFor('api_rate_limit_per_day', $userID);
+    // 🔑 Round 27 L2: the key rows are shared by every copy, so they always
+    //    hold LIVE's numbers (liveLimitFor()); a test copy applies its own
+    //    stricter number when the key is used (apiKeyCopyRateLimits()).
+    $perMin = liveLimitFor('api_rate_limit_per_min', $userID);
+    $perDay = liveLimitFor('api_rate_limit_per_day', $userID);
 
     // 📌 tblAPIKeys.rateLimitPerMin/PerDay are INT UNSIGNED columns with no
     // "unlimited" sentinel (unlike the -1 convention used in limitsJSON) -
@@ -1019,6 +1022,68 @@ function syncApiKeyLimitsForUser(int $userID): bool
 // ==============================================================================
 // 📞 onSubscriptionPlanChanged() - STUB caller for the (deferred) plan-change hook
 // ==============================================================================
+
+/**
+ * 🔑 Round 27 L2: limitFor() as the LIVE copy would answer it, on any copy.
+ *    On live it is limitFor() itself. On a test copy the plan carries live's
+ *    numbers in 'liveLimits' (siteCopyStricterPlan()), which are used
+ *    instead of the stricter ones, so a value written into a row every copy
+ *    shares (an API key's rate limits) is never a test copy's.
+ *
+ * @param string $limitKey The limit
+ * @param int    $userID   The member
+ * @return int -1 = no limit
+ */
+function liveLimitFor(string $limitKey, int $userID): int
+{
+    $plan = effectivePlanForGating($userID);
+    if (!isset($plan['liveLimits']) || !is_array($plan['liveLimits'])) {
+        return limitFor($limitKey, $userID);
+    }
+
+    $planLimit = 0;
+    if (array_key_exists($limitKey, $plan['liveLimits'])) {
+        $planLimit = (int) $plan['liveLimits'][$limitKey];
+    }
+    $pastDue = ($plan['subscriptionStatus'] === 'past_due');
+
+    return resolveLimitWithOverride($planLimit, userLimitOverrideFor($userID, $limitKey), $pastDue);
+}
+
+/**
+ * 🔑 Round 27 L2: the rate limits an API key really has on THIS copy. Live:
+ *    the numbers stored on the key, exactly as before. A test copy: for each,
+ *    the stricter of the stored number (live's) and this copy's own
+ *    limitFor() (already the stricter of its plan and live's), so a test
+ *    site never lets a key do more than either allows. -1 (no limit) is
+ *    read as the same large ceiling the key rows use.
+ *
+ * @param int $userID The key's owner
+ * @param int $perMin The stored per-minute number
+ * @param int $perDay The stored per-day number
+ * @return array{0: int, 1: int} [perMin, perDay]
+ */
+function apiKeyCopyRateLimits(int $userID, int $perMin, int $perDay): array
+{
+    $copy = 'live';
+    if (function_exists('siteCopyValuesCopy')) {
+        $copy = siteCopyValuesCopy();
+    }
+    if (!siteCopyIsTest($copy)) {
+        return [$perMin, $perDay];
+    }
+
+    $ownMin = limitFor('api_rate_limit_per_min', $userID);
+    $ownDay = limitFor('api_rate_limit_per_day', $userID);
+    if ($ownMin < 0) {
+        $ownMin = 1000000;
+    }
+    if ($ownDay < 0) {
+        $ownDay = 100000000;
+    }
+
+    return [min($perMin, $ownMin), min($perDay, $ownDay)];
+}
 
 /**
  * 📞 React to a subscription's plan/status changing (STUB - not yet called).

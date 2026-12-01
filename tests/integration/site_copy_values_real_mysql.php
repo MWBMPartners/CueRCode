@@ -43,6 +43,9 @@
  *      pricing list per copy, live-only actions refused, one person's own
  *      limit refused (decision 0078), the stricter limit and features when
  *      something is made or counted, "Use live values", and live as before.
+ *   R. Round 27 L2: an API key's stored rate limits are always live's (made
+ *      or re-synced on alpha), and alpha holds the key to its stricter own.
+ *   (Section P also proves round 27 M1: two plans' prices with one key.)
  *   O. Decision 0085: a copy that cannot tell which copy it is uses none of
  *      live's own settings (email, keys, addresses, payment mode), asks no
  *      outside service, refuses sign-in plainly, saves nothing, and shows a
@@ -363,6 +366,7 @@ require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_admin_plans.
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_migrations.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
+require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_keys.php';
 restore_error_handler();
 restore_exception_handler();
 ini_set('display_errors', 'stderr');
@@ -958,10 +962,95 @@ svCheck('P', $svUseLive['ok'] === true && $svLeft === 0 && $svUseAudit !== null 
 siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN, true);
 svCheck('P', adminPlansLoadPlan($svProID, false)['row']['planName'] === $svPro['planName'], 'alpha shows live\'s plan again');
 
+// 🔑 Round 27 M1: a price key is unique only WITHIN a plan. Another plan
+//    with a price of the same key must never get Pro's change, and "Use
+//    live values" on Pro must never remove the other plan's own change.
+if ($svMonthly !== null) {
+    $svTwin = svRow($svServer, 'SELECT `pricePointID`, `planID`, `amount`, `currency`, `isDefault` FROM `tblPlanPricePoints` WHERE `priceKey` = ? AND `planID` <> ? AND `isActive` = 1 ORDER BY `planID` LIMIT 1', 'si', [(string) $svMonthly['priceKey'], $svProID]);
+    svCheck('P', $svTwin !== null, 'round 27 M1: another plan has a price with Pro\'s monthly key (' . (string) $svMonthly['priceKey'] . ')');
+    if ($svTwin !== null) {
+        $svTwinPlan = (int) $svTwin['planID'];
+        /** 💷 Save one plan's monthly prices on alpha with one currency's amount changed. */
+        $svSaveMonthly = static function (int $svPlan, string $svCurrency, string $svAmount) use ($svAdmin): array {
+            $svRows = (array) adminPlansLoadPrices($svPlan, false);
+            $svAll  = [];
+            $svDefault = '0';
+            foreach (adminPlansCurrencySettings()['offered'] as $svCode) {
+                $svAll[$svCode] = '';
+            }
+            foreach ($svRows as $svRow) {
+                if ((string) $svRow['priceGroupKey'] === 'monthly' && (int) $svRow['isActive'] === 1) {
+                    $svAll[(string) $svRow['currency']] = rtrim(rtrim((string) $svRow['amount'], '0'), '.');
+                    $svDefault = (string) (int) $svRow['isDefault'];
+                }
+            }
+            $svAll[$svCurrency] = $svAmount;
+            return adminPricesSaveGroup($svAdmin, $svPlan, 'monthly', adminPlansPricesFingerprint($svRows), ['amount' => $svAll, 'valid_from_date' => '', 'valid_from_time' => '', 'valid_until_date' => '', 'valid_until_time' => '', 'recommended' => $svDefault]);
+        };
+        /** 💷 One plan's amount for a price key, as alpha shows it. */
+        $svAmountOn = static function (int $svPlan, string $svKey): string {
+            siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PRICE, true);
+            foreach ((array) adminPlansLoadPrices($svPlan, false) as $svRow) {
+                if ((string) $svRow['priceKey'] === $svKey) {
+                    return (string) $svRow['amount'];
+                }
+            }
+            return '';
+        };
+        siteCopyValuesPretend('alpha');
+        $svProSave = $svSaveMonthly($svProID, (string) $svMonthly['currency'], '1.11');
+        svCheck('P', $svProSave['ok'] === true && (float) $svAmountOn($svProID, (string) $svMonthly['priceKey']) === 1.11, 'round 27 M1: alpha changes Pro\'s monthly price (' . $svProSave['message'] . ')');
+        svCheck('P', (float) $svAmountOn($svTwinPlan, (string) $svMonthly['priceKey']) === (float) $svTwin['amount'], 'round 27 M1: the other plan\'s price with the same key keeps live\'s amount on alpha');
+        $svTwinSave = $svSaveMonthly($svTwinPlan, (string) $svTwin['currency'], '7.77');
+        svCheck('P', $svTwinSave['ok'] === true && (float) $svAmountOn($svTwinPlan, (string) $svMonthly['priceKey']) === 7.77 && (float) $svAmountOn($svProID, (string) $svMonthly['priceKey']) === 1.11, 'round 27 M1: each plan keeps its own change on alpha');
+        $svProUseLive = adminPlansUseLive($svAdmin, $svProID, adminPlansFormFingerprint(adminPlansLoadPlan($svProID, false)['row']));
+        svCheck('P', $svProUseLive['ok'] === true && (float) $svAmountOn($svProID, (string) $svMonthly['priceKey']) === (float) $svMonthly['amount'] && (float) $svAmountOn($svTwinPlan, (string) $svMonthly['priceKey']) === 7.77, 'round 27 M1: "Use live values" on Pro leaves the other plan\'s own change in place');
+        svCheck('P', svCount($svServer, "SELECT COUNT(*) FROM `tblSiteCopyValues` WHERE `dataKind` = 'price' AND `rowKey` = ?", 's', [$svTwinPlan . ':' . (string) $svMonthly['priceKey']]) === 1, 'round 27 M1: the change is kept under "<planID>:<priceKey>"');
+        adminPlansUseLive($svAdmin, $svTwinPlan, adminPlansFormFingerprint(adminPlansLoadPlan($svTwinPlan, false)['row']));
+        siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PRICE, true);
+    }
+}
+
 // 🟢 Live saves its own plan rows exactly as before.
 siteCopyValuesPretend('live');
 $svLiveSave = adminPlansUpdate($svAdmin, $svProID, adminPlansFormFingerprint(adminPlansLoadPlan($svProID, false)['row']), ['plan_name' => 'Pro live renamed']);
 svCheck('P', $svLiveSave['ok'] === true && svRow($svServer, 'SELECT `planName` FROM `tblSubscriptionPlans` WHERE `planID` = ?', 'i', [$svProID])['planName'] === 'Pro live renamed' && svCount($svServer, "SELECT COUNT(*) AS `c` FROM `tblSiteCopyValues` WHERE `dataKind` = 'plan'") === 0, 'live writes its own plan row, as before, and nothing for a test copy');
+
+// ==============================================================================
+// R. Round 27 L2: API key rate limits on rows every copy shares
+// ==============================================================================
+echo PHP_EOL . 'R. API key rate limits (round 27 L2)' . PHP_EOL;
+siteCopyValuesPretend('live');
+featuresCacheStore('clear', 'user:' . $svAdminID);
+$svKeyPlan = planForUser($svAdminID);
+$svLiveMin = limitFor('api_rate_limit_per_min', $svAdminID);
+$svLiveDay = limitFor('api_rate_limit_per_day', $svAdminID);
+svCheck('R', $svLiveMin > 2 && $svLiveDay > 2, 'live\'s plan "' . (string) $svKeyPlan['planKey'] . '" allows ' . $svLiveMin . ' a minute and ' . $svLiveDay . ' a day');
+// 🧪 alpha's own stricter numbers for that plan (as its plan screen would keep them).
+$svStricter = $svKeyPlan['limits'];
+$svStricter['api_rate_limit_per_min'] = 2;
+$svStricter['api_rate_limit_per_day'] = 2;
+$svStricterJson = (string) json_encode(['limitsJSON' => (string) json_encode($svStricter)]);
+$svPlanKeyR = (string) $svKeyPlan['planKey'];
+$svServer->query("DELETE FROM `tblSiteCopyValues` WHERE `siteCopy` = 'alpha' AND `dataKind` = 'plan'");
+$svInsertR = $svServer->prepare("INSERT INTO `tblSiteCopyValues` (`siteCopy`, `dataKind`, `rowKey`, `valueText`, `valueType`, `isEncrypted`) VALUES ('alpha', 'plan', ?, ?, 'json', 0)");
+$svInsertR->bind_param('ss', $svPlanKeyR, $svStricterJson);
+$svInsertR->execute();
+$svInsertR->close();
+$svServer->query("INSERT INTO `tblAPIKeys` (`apiKeyHash`, `apiKeyPrefix`, `apiKeyName`, `userID`, `permissions`, `rateLimitPerMin`, `rateLimitPerDay`, `isActive`) VALUES ('" . str_repeat('ab', 32) . "', 'cqr_it', 'IT key', " . $svAdminID . ", '[]', 1, 1, 1)");
+
+siteCopyValuesPretend('alpha');
+siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN, true);
+featuresCacheStore('clear', 'user:' . $svAdminID);
+featuresCacheStore('clear', 'plan:alpha:' . $svPlanKeyR);
+svCheck('R', limitFor('api_rate_limit_per_min', $svAdminID) === 2, 'alpha\'s own limit is the stricter 2 a minute');
+svCheck('R', resolveClampedApiKeyRateLimits($svAdminID) === [$svLiveMin, $svLiveDay], 'a key made on alpha is stored with LIVE\'s numbers, never alpha\'s');
+svCheck('R', syncApiKeyLimitsForUser($svAdminID) === true && svCount($svServer, 'SELECT COUNT(*) FROM `tblAPIKeys` WHERE `userID` = ? AND `rateLimitPerMin` = ? AND `rateLimitPerDay` = ?', 'iii', [$svAdminID, $svLiveMin, $svLiveDay]) >= 1, 'a re-sync run on alpha writes live\'s numbers onto the shared key rows');
+svCheck('R', apiKeyCopyRateLimits($svAdminID, $svLiveMin, $svLiveDay) === [2, 2], 'on alpha the key is held to the stricter 2 and 2');
+siteCopyValuesPretend('live');
+featuresCacheStore('clear', 'user:' . $svAdminID);
+svCheck('R', apiKeyCopyRateLimits($svAdminID, $svLiveMin, $svLiveDay) === [$svLiveMin, $svLiveDay], 'on live the same key has live\'s numbers: alpha\'s never reach live');
+$svServer->query("DELETE FROM `tblSiteCopyValues` WHERE `siteCopy` = 'alpha' AND `dataKind` = 'plan'");
 
 // ==============================================================================
 // 🏁 Clean up and report

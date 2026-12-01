@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Round-twenty-seven check findings (#210, 2026-12-01)
+
+- **M1 - a test site's price change stays on its own plan:** a test site kept its changes to a price under the price's name alone, which is unique only within a plan, so changing Pro's monthly price also changed Business's and Enterprise's there, and "Use live values" on one plan removed another plan's change. Changes are now kept under the plan and the price name together (`siteCopyPriceRowKey()`, "<planID>:<priceKey>"); a change kept the old way is no longer applied to every plan.
+- **L1 - the `.cuercode-copy` marker:** capitals ("Live") and a byte-order mark added by an editor are accepted, and an empty marker leaves a correctly named folder in charge. A marker naming a different copy from the folder still means "cannot tell" (decision 0085).
+- **L2 - API key limits across copies:** the rate limits stored on an API key (shared by every copy) are always live's numbers, even for a key made on a test site, and a test site holds a key to the stricter of those and its own limits when it is used; a test site's limits never reach live.
+- **L3 - a test-site plan save never locks live's subscriptions:** the counts of subscriptions, payments and purchases taken during a save lock those rows only on live, as before; on a test site (which never changes live's plans) they are plain reads.
+- **M2** is settled by decision 0086 (an unsure copy keeps refusing sign-in); `docs/INSTALL.md` now says that the cron output and the error log are the clue for a signed-out administrator.
+- Tests: `tests/test_site_copy.php`, `tests/test_site_copy_plans.php`, `tests/test_admin_plans.php`, and sections P and R of `tests/integration/site_copy_values_real_mysql.php` (two plans with the same price name; a key made and re-synced on alpha); the database checks for M1 failed on the code before.
+
 ### Changed - Each copy of the site runs its own timed jobs (#210 P5, 2026-12-01)
 
 - **Test sites run their own cron jobs, on their own rows only:** once upgrade `0042` is applied, alpha, beta and release-candidate each send their own queued emails and look after their own dynamic codes (takedowns, settling, deleted accounts' codes, waiting link checks, the daily danger re-check and the comparison with Go2My.Link), with their own Go2My.Link details and their own locks, so the copies never block each other. A copy never sends another copy's email or touches another copy's code.

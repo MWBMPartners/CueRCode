@@ -1788,7 +1788,8 @@ function adminPlansLoadPrices(int $planID, bool $lock): ?array
     if ($isTest) {
         $keys = [];
         foreach ($rows as $row) {
-            $keys[] = (string) $row['priceKey'];
+            // 🔑 Round 27 M1: kept under "<planID>:<priceKey>".
+            $keys[] = siteCopyPriceRowKey($row);
         }
         $own = ['state' => 'ready', 'rows' => []];
         if ($keys !== []) {
@@ -1801,6 +1802,26 @@ function adminPlansLoadPrices(int $planID, bool $lock): ?array
     }
 
     return $rows;
+}
+
+/**
+ * 🔒 Round 27 L3: the lock a count of live's subscriptions, payments and
+ *    purchases takes inside a save: ' LOCK IN SHARE MODE' on live, exactly
+ *    as before (so a sale cannot slip in between the check and the change).
+ *    A test copy never changes live's plan or price rows (it saves into its
+ *    own, decision 0073), so its counts lock nothing: a test-site save can
+ *    never hold up a real member's subscription or payment.
+ *
+ * @param bool $lock True inside a transaction
+ * @return string
+ */
+function adminPlansUsageLockClause(bool $lock): string
+{
+    if (!$lock || siteCopyIsTest(siteCopyValuesCopy())) {
+        return '';
+    }
+
+    return ' LOCK IN SHARE MODE';
 }
 
 /**
@@ -1868,10 +1889,9 @@ function adminPlansPriceReferences(array $pricePointIDs, bool $lock): ?array
         return null;
     }
 
-    $lockClause = '';
-    if ($lock) {
-        $lockClause = ' LOCK IN SHARE MODE';
-    }
+    // 🔒 Round 27 L3: shared locks on live's subscriptions, payments and
+    //    purchases only on live (adminPlansUsageLockClause()).
+    $lockClause = adminPlansUsageLockClause($lock);
 
     // 📋 The three tables that can point at a price (fixed names, never input).
     $tables = ['tblSubscriptions', 'tblPayments', 'tblOneOffPurchases'];
@@ -1915,10 +1935,9 @@ function adminPlansUsage(int $planID, bool $lock): ?array
         return null;
     }
 
-    $lockClause = '';
-    if ($lock) {
-        $lockClause = ' LOCK IN SHARE MODE';
-    }
+    // 🔒 Round 27 L3: shared locks on live's subscriptions, payments and
+    //    purchases only on live (adminPlansUsageLockClause()).
+    $lockClause = adminPlansUsageLockClause($lock);
 
     $priceSubquery = '(SELECT `pricePointID` FROM `tblPlanPricePoints` WHERE `planID` = ?)';
 
@@ -2007,10 +2026,9 @@ function adminPlansSoldCount(array $plan, bool $lock): ?int
         return null;
     }
 
-    $lockClause = '';
-    if ($lock) {
-        $lockClause = ' LOCK IN SHARE MODE';
-    }
+    // 🔒 Round 27 L3: shared locks on live's subscriptions, payments and
+    //    purchases only on live (adminPlansUsageLockClause()).
+    $lockClause = adminPlansUsageLockClause($lock);
 
     try {
         if ((string) $plan['planKind'] === 'standard') {
@@ -3010,16 +3028,19 @@ function adminPricesSaveGroup(array $admin, int $planID, string $groupKey, strin
             //    WHERE also names the plan: a price of another plan is never touched.
             if ($isTestCopy) {
                 // 🧪 #210 package B: this test copy's own amount.
-                $ownKey = '';
+                $ownKey   = '';
+                $ownRowKey = '';
                 foreach ($prices as $price) {
                     if ((int) $price['pricePointID'] === (int) $operation['pricePointID'] && (string) $price['currency'] === (string) $operation['currency']) {
-                        $ownKey = (string) $price['priceKey'];
+                        $ownKey    = (string) $price['priceKey'];
+                        // 🔑 Round 27 M1: kept under the plan AND the key.
+                        $ownRowKey = siteCopyPriceRowKey($price);
                     }
                 }
-                if ($ownKey === '') {
+                if ($ownKey === '' || $ownRowKey === '') {
                     throw new \RuntimeException('A price was not found.');
                 }
-                adminPlansCopyWrite(CUERCODE_SITE_COPY_KIND_PRICE, adminPricesLiveRow((int) $operation['pricePointID'], $planID), $ownKey, ['amount' => $operation['amount']]);
+                adminPlansCopyWrite(CUERCODE_SITE_COPY_KIND_PRICE, adminPricesLiveRow((int) $operation['pricePointID'], $planID), $ownRowKey, ['amount' => $operation['amount']]);
                 adminPlansAudit($admin, 'price.update', 'price_point', adminPricesEntityKey($plan, $ownKey), [
                     'amount' => ['old' => $operation['oldAmount'], 'new' => $operation['amount']],
                 ]);
@@ -3079,7 +3100,8 @@ function adminPricesSaveGroup(array $admin, int $planID, string $groupKey, strin
                 foreach (array_keys($changes) as $column) {
                     $ownWanted[$column] = $wanted[$column];
                 }
-                adminPlansCopyWrite(CUERCODE_SITE_COPY_KIND_PRICE, adminPricesLiveRow((int) $price['pricePointID'], $planID), (string) $price['priceKey'], $ownWanted);
+                // 🔑 Round 27 M1: kept under the plan AND the key.
+                adminPlansCopyWrite(CUERCODE_SITE_COPY_KIND_PRICE, adminPricesLiveRow((int) $price['pricePointID'], $planID), siteCopyPriceRowKey($price), $ownWanted);
                 adminPlansAudit($admin, 'price.update', 'price_point', adminPricesEntityKey($plan, (string) $price['priceKey']), $changes);
                 $changed++;
                 continue;
@@ -3882,10 +3904,12 @@ function adminPlansCopyDifferences(array $livePlan, array $livePrices, array $pl
 
     foreach ($livePrices as $price) {
         $priceKey = (string) $price['priceKey'];
-        if (!isset($priceChanges[$priceKey])) {
+        // 🔑 Round 27 M1: the change is kept under the plan AND the key.
+        $ownKey = siteCopyPriceRowKey($price);
+        if (!isset($priceChanges[$ownKey])) {
             continue;
         }
-        foreach ($priceChanges[$priceKey] as $column => $value) {
+        foreach ($priceChanges[$ownKey] as $column => $value) {
             if (!isset($labels[$column]) || !array_key_exists($column, $price)) {
                 continue;
             }
@@ -3935,7 +3959,8 @@ function adminPlansUseLive(array $admin, int $planID, string $fingerprint): arra
         $copy = siteCopyValuesCopy();
         $priceKeys = [];
         foreach ($livePrices as $price) {
-            $priceKeys[] = (string) $price['priceKey'];
+            // 🔑 Round 27 M1: only THIS plan's prices (plan and key).
+            $priceKeys[] = siteCopyPriceRowKey($price);
         }
         $planOwn  = siteCopyKindReadFresh($copy, CUERCODE_SITE_COPY_KIND_PLAN, [(string) $livePlan['planKey']], true);
         $priceOwn = ['state' => 'ready', 'rows' => []];

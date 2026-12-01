@@ -196,6 +196,13 @@ copy of `web/` on the server, and all of them share the live database.
   (`siteCopyMemberLimitRefusal()`, decision 0078) are live only. Features and
   limits have no edit screen (on live either), so a test copy's own limits
   can only differ once one exists; the reading side is built and tested.
+  Round 27 M1: a price's change is kept under `siteCopyPriceRowKey()`
+  ("<planID>:<priceKey>"), because a price key is unique only within its
+  plan. L3: inside a save, counts of live's subscriptions, payments and
+  purchases lock only on live (`adminPlansUsageLockClause()`). L2: API key
+  rows store live's limits (`liveLimitFor()`, from the plan's
+  `liveLimits`); a test copy applies `apiKeyCopyRateLimits()` (the stricter
+  of the stored and its own) in `validateAPIKey()`.
 - **Which copy wrote each row (#210 P4, upgrade 0042, `fn_site_copy_rows.php`):**
   `siteCopy` (`live`, `alpha`, `beta`, `rc`, `unknown`; default `live`) on
   `tblEmailQueue`, `tblQRRedirects`, `tblAbuseReports` (rows that are acted

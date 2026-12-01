@@ -419,9 +419,12 @@ function apiKeyAllowsDynamicCodes(array $auth): bool
  */
 function resolveClampedApiKeyRateLimits(int $userId): array
 {
-    if (function_exists('limitFor')) {
-        $perMin = limitFor('api_rate_limit_per_min', $userId);
-        $perDay = limitFor('api_rate_limit_per_day', $userId);
+    if (function_exists('liveLimitFor')) {
+        // 🔑 Round 27 L2: the key row is shared by every copy, so it gets
+        //    LIVE's numbers even when the key is made on a test site (which
+        //    applies its own stricter numbers when the key is used).
+        $perMin = liveLimitFor('api_rate_limit_per_min', $userId);
+        $perDay = liveLimitFor('api_rate_limit_per_day', $userId);
     } else {
         // 📌 Defensive fallback only - fn_features.php is always loaded
         // alongside this file by the router in normal operation.

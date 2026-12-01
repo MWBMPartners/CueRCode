@@ -75,7 +75,7 @@ if (!defined('CUERCODE_SITE_COPY_KIND_PLAN')) {
     define('CUERCODE_SITE_COPY_KIND_PLAN', 'plan');
 }
 
-/** @var string tblSiteCopyValues.dataKind of a test copy's price changes (rowKey = priceKey). */
+/** @var string tblSiteCopyValues.dataKind of a test copy's price changes (rowKey = siteCopyPriceRowKey(): "<planID>:<priceKey>"). */
 if (!defined('CUERCODE_SITE_COPY_KIND_PRICE')) {
     define('CUERCODE_SITE_COPY_KIND_PRICE', 'price');
 }
@@ -110,6 +110,26 @@ function siteCopyPlanColumns(): array
 function siteCopyPriceColumns(): array
 {
     return ['amount', 'validFrom', 'validUntil', 'isDefault'];
+}
+
+/**
+ * 🔑 Round 27 M1: the rowKey a test copy's change to one price is kept
+ *    under: "<planID>:<priceKey>". A price key is unique only within its
+ *    plan (Pro, Business and Enterprise each have a "monthly-gbp"), so the
+ *    plan is part of the key: a change to one plan's price never reaches
+ *    another plan's, and "Use live values" on one plan never removes
+ *    another plan's change. '' when the row lacks either. PURE.
+ *
+ * @param array<string, mixed> $priceRow A tblPlanPricePoints row (planID, priceKey)
+ * @return string
+ */
+function siteCopyPriceRowKey(array $priceRow): string
+{
+    if (!isset($priceRow['planID'], $priceRow['priceKey']) || (int) $priceRow['planID'] <= 0 || (string) $priceRow['priceKey'] === '') {
+        return '';
+    }
+
+    return (int) $priceRow['planID'] . ':' . (string) $priceRow['priceKey'];
 }
 
 /**
@@ -407,7 +427,7 @@ function siteCopyKindSave(string $kind, string $rowKey, array $changes): void
 
 /**
  * 🧠 Lay this copy's changes over a list of live rows (plans keyed by
- *    planKey, prices by priceKey). On live and unknown copies the list comes
+ *    planKey, prices by siteCopyPriceRowKey()). On live and unknown copies the list comes
  *    back unchanged without reading anything.
  *
  * @param array<int|string, array<string, mixed>> $rows      Live rows (keys kept)
@@ -424,17 +444,18 @@ function siteCopyOverlayList(array $rows, string $kind, ?array $changes = null):
         $changes = siteCopyKindRows($kind)['rows'];
     }
 
-    $keyColumn = 'planKey';
-    $columns   = siteCopyPlanColumns();
+    $columns = siteCopyPlanColumns();
     if ($kind === CUERCODE_SITE_COPY_KIND_PRICE) {
-        $keyColumn = 'priceKey';
-        $columns   = siteCopyPriceColumns();
+        $columns = siteCopyPriceColumns();
     }
 
     foreach ($rows as $index => $row) {
+        // 🔑 Round 27 M1: a price is found by its plan AND its key.
         $rowKey = '';
-        if (isset($row[$keyColumn])) {
-            $rowKey = (string) $row[$keyColumn];
+        if ($kind === CUERCODE_SITE_COPY_KIND_PRICE) {
+            $rowKey = siteCopyPriceRowKey($row);
+        } elseif (isset($row['planKey'])) {
+            $rowKey = (string) $row['planKey'];
         }
         if ($rowKey !== '' && isset($changes[$rowKey])) {
             $rows[$index] = siteCopyOverlayRow($row, $changes[$rowKey], $columns);

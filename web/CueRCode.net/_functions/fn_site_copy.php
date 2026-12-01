@@ -37,7 +37,9 @@
  *
  * 🔍 CROSS-CHECKS that turn any answer into 'unknown':
  *   - the folder name and the marker file name different copies;
- *   - the marker file exists but does not hold a copy name;
+ *   - the marker file exists but does not hold a copy name (round 27 L1:
+ *     capitals and a byte-order mark do not matter, and an EMPTY marker is
+ *     ignored when the folder name is a copy name);
  *   - a cron line starts with CUERCODE_SITE_COPY=<copy> (command line only)
  *     naming a different copy, or something that is not a copy name;
  *   - the credentials file (_auth_keys/auth_creds.php) defines the constant
@@ -120,11 +122,14 @@ function siteCopyNameIsValid(string $name): bool
 
 /**
  * 📄 Read the marker file in a copy folder. Only the first line counts, with
- *    spaces and line endings around it removed.
+ *    spaces and line endings around it removed. Round 27 L1: a byte-order
+ *    mark at the start (some editors add one) is ignored, and capitals do
+ *    not matter ("Live" means live), the same as the cron line.
  *
  * @param string $copyRoot The copy folder (with or without a trailing separator)
  * @return array{state: string, name: string} state: 'absent' (no file),
- *         'valid' (name is a copy name) or 'invalid' (unreadable or not a copy name)
+ *         'empty' (a file with nothing on its first line), 'valid' (name is
+ *         a copy name) or 'invalid' (unreadable or not a copy name)
  */
 function siteCopyReadMarker(string $copyRoot): array
 {
@@ -148,7 +153,12 @@ function siteCopyReadMarker(string $copyRoot): array
     $lines = preg_split('/\r\n|\r|\n/', $text);
     $first = '';
     if (is_array($lines) && isset($lines[0])) {
-        $first = trim($lines[0]);
+        // 🧾 Round 27 L1: without a UTF-8 byte-order mark, in lower case.
+        $first = strtolower(trim((string) preg_replace('/^\xEF\xBB\xBF/', '', $lines[0])));
+    }
+
+    if ($first === '') {
+        return ['state' => 'empty', 'name' => ''];
     }
 
     if (siteCopyNameIsValid($first)) {
@@ -224,6 +234,12 @@ function siteCopyWorkOut(string $copyRoot, array $declared, string $devOverride 
 
     // 🧱 A marker that does not name a copy is a mistake, whatever else says.
     if ($marker['state'] === 'invalid') {
+        return $unknown('marker_not_a_copy');
+    }
+
+    // 📭 Round 27 L1: an EMPTY marker says nothing, so a correctly named
+    //    folder still decides. With no copy folder name it is a mistake.
+    if ($marker['state'] === 'empty' && !siteCopyNameIsValid($folderName)) {
         return $unknown('marker_not_a_copy');
     }
 

@@ -709,9 +709,17 @@ function apFunctionBody(string $apSource, string $apName): string
 }
 
 // 🔒 Race safety: the counts are locking reads, the loaders lock, every save is one transaction.
-assertContains('LOCK IN SHARE MODE', apFunctionBody($apFunctions, 'adminPlansPriceReferences'), 'P1 counts are locking reads (see the newest purchases)');
-assertContains('LOCK IN SHARE MODE', apFunctionBody($apFunctions, 'adminPlansUsage'), 'P4 counts are locking reads');
-assertContains('LOCK IN SHARE MODE', apFunctionBody($apFunctions, 'adminPlansSoldCount'), 'sales are counted with a locking read');
+// 🔒 Round 27 L3: the lock comes from adminPlansUsageLockClause() (live: LOCK IN SHARE MODE, as before; a test copy: none).
+assertContains('$lockClause = adminPlansUsageLockClause($lock);', apFunctionBody($apFunctions, 'adminPlansPriceReferences'), 'P1 counts are locking reads (see the newest purchases)');
+assertContains('$lockClause = adminPlansUsageLockClause($lock);', apFunctionBody($apFunctions, 'adminPlansUsage'), 'P4 counts are locking reads');
+assertContains('$lockClause = adminPlansUsageLockClause($lock);', apFunctionBody($apFunctions, 'adminPlansSoldCount'), 'sales are counted with a locking read');
+assertContains("return ' LOCK IN SHARE MODE';", apFunctionBody($apFunctions, 'adminPlansUsageLockClause'), '...which is LOCK IN SHARE MODE on live');
+siteCopyValuesPretend('live');
+assertEquals(' LOCK IN SHARE MODE', adminPlansUsageLockClause(true), 'round 27 L3: live locks live\'s subscriptions, payments and purchases in a save, as before');
+assertEquals('', adminPlansUsageLockClause(false), 'round 27 L3: no lock outside a save');
+siteCopyValuesPretend('beta');
+assertEquals('', adminPlansUsageLockClause(true), 'round 27 L3: a test-site save locks none of live\'s subscriptions');
+siteCopyValuesPretend(null);
 assertContains('FOR UPDATE', apFunctionBody($apFunctions, 'adminPlansLoadPlan'), 'the plan row can be locked');
 assertContains('FOR UPDATE', apFunctionBody($apFunctions, 'adminPlansLoadPrices'), 'the price rows can be locked');
 foreach (['adminPlansCreate', 'adminPlansUpdate', 'adminPlansSetOnSale', 'adminPlansDelete', 'adminPlansNewVersion', 'adminPricesSaveGroup', 'adminPricesRetire', 'adminPricesDelete'] as $apSaver) {

@@ -414,7 +414,7 @@ function validateAPIKey(string $apiKey): array
 
     try {
         $stmt = dbQuery(
-            "SELECT `apiKeyID`, `apiKeyHash`, `rateLimitPerMin`, `rateLimitPerDay`, `isActive`, "
+            "SELECT `apiKeyID`, `apiKeyHash`, `userID`, `rateLimitPerMin`, `rateLimitPerDay`, `isActive`, "
             . "`permissions`, `expiresAt`, "
             // ⏱️ #158: the database (UTC) says whether the key has ended.
             . "(`expiresAt` IS NOT NULL AND `expiresAt` <= NOW()) AS `isExpired` "
@@ -513,6 +513,11 @@ function validateAPIKey(string $apiKey): array
     $result['apiKeyId']        = (int) $row['apiKeyID'];
     $result['rateLimitPerMin'] = (int) $row['rateLimitPerMin'];
     $result['rateLimitPerDay'] = (int) $row['rateLimitPerDay'];
+    // 🔑 Round 27 L2: on a test copy the stricter of the key's stored
+    //    numbers (live's) and the test copy's own; live: unchanged.
+    if (function_exists('apiKeyCopyRateLimits') && isset($row['userID'])) {
+        [$result['rateLimitPerMin'], $result['rateLimitPerDay']] = apiKeyCopyRateLimits((int) $row['userID'], $result['rateLimitPerMin'], $result['rateLimitPerDay']);
+    }
     $result['scopes']          = $normalizedScopes;
 
     // 📌 Update the lastUsedAt timestamp
