@@ -71,6 +71,14 @@ regexes = ['''^Plenty-Long-Pass-41$''']
 paths = ['''^tests/integration/human_check_real_mysql\.php$''']
 
 [[allowlists]]
+description = "Made-up password the upload test sends to a throwaway test site (#210 round 29 H1)"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "secret"
+regexes = ['''^Correct-Horse-210-battery$''']
+paths = ['''^tools/deploy/test-sftp-deploy\.sh$''']
+
+[[allowlists]]
 description = "Invented Go2My.Link keys in the connection test (stand-in server only)"
 targetRules = ["generic-api-key"]
 condition = "AND"
