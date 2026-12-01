@@ -86,6 +86,31 @@ assertFalse(str_contains($r30GateBody, '} elseif (isset($_SERVER[\'HTTP_X_API_KE
 assertContains('siteCopyTesterGateDecisionForAll($copy, $uri, $identities)', $r30GateBody, 'L1: the gate decides on everyone the request speaks for');
 
 // ==============================================================================
+// L2 More things that are not "only adding"
+// ==============================================================================
+$r30Def = static function (array $step): array {
+    return ['key' => '0099_x', 'description' => 'x', 'steps' => [$step]];
+};
+$r30Waits = [
+    'a bare KEY (the same as PRIMARY KEY)' => ['type' => 'add_column', 'table' => 'tblX', 'name' => 'c', 'sql' => 'ALTER TABLE `tblX` ADD COLUMN `c` INT NULL KEY'],
+    'a stored generated column'            => ['type' => 'add_column', 'table' => 'tblX', 'name' => 'c', 'sql' => 'ALTER TABLE `tblX` ADD COLUMN `c` INT GENERATED ALWAYS AS (`a` + 1) STORED'],
+    'a short generated column'             => ['type' => 'add_column', 'table' => 'tblX', 'name' => 'c', 'sql' => 'ALTER TABLE `tblX` ADD COLUMN `c` INT AS (`a` * 2) VIRTUAL NULL'],
+    'an index on a worked-out value'       => ['type' => 'add_index', 'table' => 'tblX', 'name' => 'i', 'sql' => 'ALTER TABLE `tblX` ADD INDEX `i` ((`a` + 1))'],
+];
+foreach ($r30Waits as $r30What => $r30Step) {
+    assertEquals([], migrationValidateDefinition($r30Def($r30Step), '0099_x'), 'L2: ' . $r30What . ' is a valid step (so only the add-only check can stop it)');
+    assertTrue(migrationAddOnlyProblems($r30Def($r30Step)) !== [], 'L2: ' . $r30What . ' waits for the live site');
+}
+$r30Adds = [
+    'key words only in a comment' => ['type' => 'add_column', 'table' => 'tblX', 'name' => 'c', 'sql' => 'ALTER TABLE `tblX` ADD COLUMN `c` INT NULL COMMENT \'not a KEY, not GENERATED AS anything\''],
+    'columns named `key` and `as`' => ['type' => 'add_column', 'table' => 'tblX', 'name' => 'key', 'sql' => 'ALTER TABLE `tblX` ADD COLUMN `key` INT NULL AFTER `as`'],
+    'an ordinary index'           => ['type' => 'add_index', 'table' => 'tblX', 'name' => 'i', 'sql' => 'ALTER TABLE `tblX` ADD INDEX `i` (`a`, `b`)'],
+];
+foreach ($r30Adds as $r30What => $r30Step) {
+    assertEquals([], migrationAddOnlyProblems($r30Def($r30Step)), 'L2: ' . $r30What . ' still only adds');
+}
+
+// ==============================================================================
 // L3 Closed first, final lock last
 // ==============================================================================
 $r30DeployAt   = (int) strpos($r30Script, 'write_header "${WORK}/deploy.lftp"');

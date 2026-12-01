@@ -834,7 +834,9 @@ function migrationStepCouldFillEmptySeedTable(array $step): bool
  *   waits       - a unique key or a link between tables (a rule existing rows
  *                 must follow), a change to existing rows, a wider column,
  *                 and a new plan, price, code type or logo (the starting-data
- *                 tables, which the live site would show at once).
+ *                 tables, which the live site would show at once). Round 30
+ *                 L2: also a column with a bare KEY (short for PRIMARY KEY),
+ *                 a generated column, and an index on a worked-out value.
  *
  * @param array<string, mixed> $definition A valid migration definition
  * @return array<int, string> Plain reasons, one per step that is not add-only
@@ -858,9 +860,24 @@ function migrationAddOnlyProblems(array $definition): array
         if ($type === 'add_index') {
             if (preg_match('/\bUNIQUE\b/i', $bare) === 1) {
                 $problems[] = $label . ' adds a unique key, a rule that existing rows must follow';
+            } elseif (preg_match('/``\s*\(\s*\(/', $bare) === 1) {
+                // 🧮 Round 30 L2 (#210): an index on a worked-out value
+                //    ("ADD INDEX `i` ((expr))") is a hidden generated column:
+                //    the value is worked out for every existing row, and an
+                //    existing row the expression fails on stops the upgrade.
+                $problems[] = $label . ' adds an index on a worked-out value, which works the value out for every existing row';
             }
-        } elseif ($type === 'add_column' && preg_match('/\b(UNIQUE|PRIMARY|CHECK|REFERENCES|FOREIGN|CONSTRAINT|AUTO_INCREMENT)\b/i', $bare) === 1) {
+        } elseif ($type === 'add_column' && preg_match('/\b(UNIQUE|PRIMARY|KEY|CHECK|REFERENCES|FOREIGN|CONSTRAINT|AUTO_INCREMENT)\b/i', $bare) === 1) {
+            // 🔑 Round 30 L2: a bare KEY on a column is MySQL's short form of
+            //    PRIMARY KEY, so it is a rule too.
             $problems[] = $label . ' adds a column with a key, a check or a link, a rule that existing rows must follow';
+        } elseif ($type === 'add_column' && preg_match('/\b(GENERATED|AS|STORED|VIRTUAL|PERSISTENT)\b/i', $bare) === 1) {
+            // 🧮 Round 30 L2: a generated column ("AS (expr)", with or
+            //    without GENERATED ALWAYS, STORED or VIRTUAL, and MariaDB's
+            //    PERSISTENT) is worked out from every existing row, and a
+            //    stored one rewrites them all; an existing row the expression
+            //    fails on stops the upgrade on the live database.
+            $problems[] = $label . ' adds a column worked out from other columns, which works it out for every existing row';
         } elseif ($type === 'create_table' && preg_match('/\b(REFERENCES|FOREIGN)\b/i', $bare) === 1) {
             // 🧱 A new table's own keys and checks bind only its own (new)
             //    rows; a link to another table also binds that table's rows.
