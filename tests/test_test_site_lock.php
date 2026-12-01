@@ -129,7 +129,7 @@ assertContains(CUERCODE_TEST_COPY_LOCK_WORDS, $tlClosedText, 'so does the closed
 assertContains("    Require all denied\n", $tlClosedText, 'the closed lock refuses everyone');
 assertFalse(str_contains($tlClosedText, 'Require expr'), '...with nothing let through');
 assertContains('Header always set X-Robots-Tag "noindex, nofollow"', $tlTestersText, 'the testers lock keeps search engines out');
-assertContains("Options -Indexes\n", $tlTestersText, 'and switches folder listings off');
+assertContains("Options -Indexes -MultiViews\n", $tlTestersText, 'and switches folder listings and MultiViews off (round 30 M2)');
 preg_match('/^    Require expr "(.*)"$/m', $tlTestersText, $tlExpr);
 $tlExprText = $tlExpr[1] ?? '';
 assertEquals(

@@ -196,7 +196,8 @@ TEST_COPY_LOCK_CLOSED='# =======================================================
 #    page). Every other file is refused, except the design files under
 #    /assets/ (by type: styles, scripts, pictures, fonts) and four plain
 #    files the pages ask for, none of which holds anyone's data. The
-#    installer's own folder keeps its own "Require all denied".
+#    installer's own folder keeps its own "Require all denied". Round 30
+#    M2: MultiViews is switched off, or "no file" would not mean no file.
 TEST_COPY_LOCK_TESTERS='# =============================================================================
 # 🔒 TEST COPY LOCK (#210) - written by tools/deploy/sftp-deploy.sh, not in git
 # =============================================================================
@@ -217,7 +218,10 @@ TEST_COPY_LOCK_TESTERS='# ======================================================
 <IfModule mod_headers.c>
     Header always set X-Robots-Tag "noindex, nofollow"
 </IfModule>
-Options -Indexes
+# No folder listings, and no MultiViews: with MultiViews on (some hosts have
+# it) an address with no file, such as /members-export, is answered with a
+# file of that name and any ending, such as members-export.csv.
+Options -Indexes -MultiViews
 # ============================ end of test copy lock ===========================
 '
 

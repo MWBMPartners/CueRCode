@@ -207,9 +207,12 @@ docker run -d --name "${WEBC}" --network "${NET}" --network-alias web -v "${VOL}
 docker exec "${WEBC}" bash -c '
     set -e
     docker-php-ext-install mysqli > /dev/null 2>&1
-    a2enmod rewrite headers > /dev/null
+    a2enmod rewrite headers negotiation > /dev/null
+    # 🗂️ Round 30 M2: MultiViews ON, as some hosts have it. Apache then
+    #    answers "/members-export" with members-export.csv, a file the
+    #    testers-only lock must still refuse.
     {
-        printf "%s\n" "<Directory /srv/home>" "    AllowOverride All" "    Require all granted" "</Directory>" "Alias /site /srv/home/svc"
+        printf "%s\n" "<Directory /srv/home>" "    AllowOverride All" "    Options +MultiViews" "    Require all granted" "</Directory>" "Alias /site /srv/home/svc"
         for copy in live alpha beta rc; do
             printf "%s\n" "<VirtualHost *:80>" "    ServerName ${copy}.test" "    DocumentRoot /srv/home/svc/${copy}/CueRCode.net/public_html" "</VirtualHost>"
         done
@@ -594,6 +597,18 @@ opcache_wait()
 for marker in alpha beta rc; do
     on_server "printf '%s\n' '${marker}' > '${L}/.cuercode-copy'"
     site_get live /
+# 🗂️ Round 30 M2: with MultiViews on, "/members-export" (no such file) would
+#    be answered with members-export.csv. The lock switches MultiViews off.
+on_server "printf 'email\nmember@example.invalid\n' > '${A}/CueRCode.net/public_html/members-export.csv' && chmod 644 '${A}/CueRCode.net/public_html/members-export.csv'"
+site_get alpha /members-export
+check "M2 alpha /members-export for a visitor, MultiViews on: refused, the file not served (got ${SITE_CODE})" eval '[ "${SITE_CODE}" != "200" ] && site_lacks "member@example.invalid"'
+site_get alpha /members-export "${TESTER_KEY}"
+check "M2 ...nor for the tester (got ${SITE_CODE})" eval '[ "${SITE_CODE}" != "200" ] && site_lacks "member@example.invalid"'
+site_get alpha /api/v1/openapi "${TESTER_KEY}"
+check "M2 ...nor the spec file by its name without .json (got ${SITE_CODE})" site_lacks '"openapi"'
+check "M2 the lock switches MultiViews off" on_server "grep -q '^Options -Indexes -MultiViews' '${A}/CueRCode.net/public_html/.htaccess'"
+on_server "rm -f '${A}/CueRCode.net/public_html/members-export.csv'"
+
     check "M1 live with its marker saying '${marker}': its pages still show (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "testers only" && site_lacks "test site"'
 done
 site_get live /login/
