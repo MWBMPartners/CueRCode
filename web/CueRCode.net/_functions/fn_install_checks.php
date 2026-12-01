@@ -430,3 +430,77 @@ function installOpenDatabase(string $host, string $user, string $password, strin
 
     return ['ok' => true, 'db' => $connection, 'error' => ''];
 }
+
+// ==============================================================================
+// 🧪 #210 P7: which copy of the site may run the setup page (decision 0082)
+// ==============================================================================
+
+/**
+ * 🧪 May this copy of the site run the setup page? '' = yes; otherwise the
+ *    plain reason (shown on the page). PURE.
+ *
+ *   - live: as before (its own checks decide);
+ *   - a test site (alpha, beta, rc) shares the live database, so its setup
+ *     page works only while that database is COMPLETELY empty: the shared
+ *     database is first set up from alpha, once (decision 0082);
+ *   - a copy that cannot tell which copy it is never sets anything up
+ *     (decision 0085).
+ *
+ * @param string   $copy       From siteCopyCurrent(): 'live', 'alpha', 'beta', 'rc' or 'unknown'
+ * @param int|null $tableCount Tables in the database (null = it could not be counted)
+ * @return string
+ */
+function installSiteCopyRefusal(string $copy, ?int $tableCount): string
+{
+    if ($copy === 'live') {
+        return '';
+    }
+
+    if (!in_array($copy, ['alpha', 'beta', 'rc'], true)) {
+        return 'This copy of the site cannot tell which copy it is (live, alpha, beta or rc), so its setup page changes nothing (decision 0085). '
+            . 'Its folder on the server must be named live, alpha, beta or rc (see docs/INSTALL.md, section 1). Nothing was changed.';
+    }
+
+    if ($tableCount === 0) {
+        return '';
+    }
+
+    if ($tableCount === null) {
+        return 'This is a test site, which shares the live database, and the setup page could not check that the database is empty, so it has not started. Nothing was changed.';
+    }
+
+    return 'This is a test site, which shares the live database, and the database already holds ' . $tableCount . ' table(s). '
+        . 'The setup page of a test site works only while the database is completely empty, so the shared database is set up once, from alpha (decision 0082). '
+        . 'To bring an existing database up to date, use Database upgrades in the admin area instead. Nothing was changed.';
+}
+
+/**
+ * 🔢 How many tables the connection's database holds (null = it could not
+ *    be counted). Prepared statement; reads only.
+ *
+ * @param \mysqli $db An open connection with the site database selected
+ * @return int|null
+ */
+function installCountDatabaseTables(\mysqli $db): ?int
+{
+    try {
+        $stmt = $db->prepare('SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE()');
+        if ($stmt === false || !$stmt->execute()) {
+            return null;
+        }
+        $result = $stmt->get_result();
+        $row    = false;
+        if ($result !== false) {
+            $row = $result->fetch_assoc();
+        }
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row) || !isset($row['found'])) {
+        return null;
+    }
+
+    return (int) $row['found'];
+}

@@ -769,7 +769,9 @@ assertEquals($migReportWithDetail, implode("\n", migrationFormatReport('apply', 
 $migRunnerSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_migrations.php');
 foreach (['dbQuery(', 'getDB(', 'getConfig(', 'logError(', 'logActivity(', 'require', 'include_once'] as $migForbiddenCall) {
     assertFalse(
-        (bool) preg_match('/^(?!\s*(\*|\/\/)).*\b' . preg_quote($migForbiddenCall, '/') . '/m', str_replace('return include $migrationFilePath;', '', $migRunnerSource)),
+        // 🏷️ #210 P7: the one allowed load is the copy code, which is pure on
+        //    loading (no database, no settings, no start-up).
+        (bool) preg_match('/^(?!\s*(\*|\/\/)).*\b' . preg_quote($migForbiddenCall, '/') . '/m', str_replace(['return include $migrationFilePath;', "require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';"], '', $migRunnerSource)),
         'fn_migrations.php code never uses ' . $migForbiddenCall . ' (works without the site start-up)'
     );
 }

@@ -131,6 +131,19 @@ if ($adminCliParsed['command'] === 'help') {
 }
 
 // ==============================================================================
+// 🧪 Step 3b (#210 P7): the copy rules - grant and revoke on live only
+// ==============================================================================
+// Which copy this is comes from the copy's folder or marker file, and a
+// "CUERCODE_SITE_COPY=" at the start of the command must agree with it.
+// ==============================================================================
+require_once dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . '_functions' . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
+$adminCliCopyRefusal = adminCliCopyRefusal((string) $adminCliParsed['command'], siteCopyCurrent());
+if ($adminCliCopyRefusal !== '') {
+    fwrite(STDERR, $adminCliCopyRefusal . PHP_EOL);
+    exit(CUERCODE_ADMIN_CLI_EXIT_REFUSED);
+}
+
+// ==============================================================================
 // 🆘 Step 4: a helpful message if the start-up code stops before we are ready
 // ==============================================================================
 // db_connect.php calls exit(1) when the credentials file is missing; nothing

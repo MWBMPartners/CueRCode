@@ -24,6 +24,12 @@
  *     php migrate.php --apply     apply every waiting upgrade, in number order
  *     php migrate.php --help      show the help
  *
+ * 🧪 #210 P7 (decision 0074): on a test site (alpha, beta, rc), which shares
+ *    the live database, --apply also needs --backup-confirmed, and applies
+ *    only upgrades that only add things (the rest wait for the live site);
+ *    a copy that cannot tell which copy it is applies nothing. The ledger's
+ *    "applied by" then starts with the copy's name ("alpha:cli:<user>").
+ *
  * Exit codes (plan §5.1): 0 up to date / applied / dry run done | 1 a step or
  * the database failed (fix it and run again - every step is safe to repeat) |
  * 2 refused, no upgrades applied (not the command line, another upgrade
@@ -200,7 +206,10 @@ try {
     } elseif ($migrateParsed['mode'] === 'dry-run') {
         $migrateResult = migrationApplyPending($migrateDb, 'cli:' . $migrateOsUser, true);
     } else {
-        $migrateResult = migrationApplyPending($migrateDb, 'cli:' . $migrateOsUser, false);
+        // 🧪 #210 P7 (decision 0074): on a test copy the engine applies only
+        //    with --backup-confirmed, and only upgrades that only add things;
+        //    an unknown copy applies nothing. Live ignores the option.
+        $migrateResult = migrationApplyPending($migrateDb, 'cli:' . $migrateOsUser, false, ['backupConfirmed' => migrationCliBackupConfirmed($migrateArguments)]);
     }
 
     $migrateExitCode = migrationExitCodeForResult($migrateParsed['mode'], $migrateResult);

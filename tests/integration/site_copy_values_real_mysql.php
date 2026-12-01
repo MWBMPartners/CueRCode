@@ -364,6 +364,7 @@ require_once $svSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_admin_settings.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_admin_plans.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_migrations.php';
+require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_install_checks.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_keys.php';
@@ -1091,6 +1092,52 @@ svCheck('S', humanCheckStateWrite(humanCheckHealthKey('turnstile'), 'down') === 
 siteCopyValuesPretend('live');
 svCheck('S', humanCheckCachedHealth('turnstile') === 'up' && svRow($svServer, "SELECT `stateValue` FROM `tblHumanCheckState` WHERE `stateKey` = 'alpha:health:turnstile'")['stateValue'] === 'down', 'alpha\'s "down" is kept under alpha\'s name and never reaches live');
 $svServer->query("DELETE FROM `tblSiteCopyValues` WHERE `rowKey` = 'test_site_email_testers'");
+
+// ==============================================================================
+// T. #210 P7: upgrades from a test site (decision 0074), the installer (0082)
+// ==============================================================================
+echo PHP_EOL . 'T. #210 P7: upgrades from a test site, and the setup page' . PHP_EOL;
+// 📂 Every real upgrade (all applied above) plus two made-up ones: 0098 only
+//    adds a table; 0099 changes existing rows. Removed at the end.
+$svUpDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuercode_it_p7_' . bin2hex(random_bytes(6));
+mkdir($svUpDir, 0700);
+foreach (glob(migrationDefaultDirectory() . DIRECTORY_SEPARATOR . '*.php') as $svFile) {
+    copy($svFile, $svUpDir . DIRECTORY_SEPARATOR . basename($svFile));
+}
+file_put_contents($svUpDir . DIRECTORY_SEPARATOR . '0098_it_add_only.php', "<?php\nreturn ['key' => '0098_it_add_only', 'description' => 'IT add only', 'steps' => [['type' => 'create_table', 'table' => 'tblItP7', 'sql' => 'CREATE TABLE IF NOT EXISTS `tblItP7` (`a` INT NULL)']]];\n");
+file_put_contents($svUpDir . DIRECTORY_SEPARATOR . '0099_it_changes_rows.php', "<?php\nreturn ['key' => '0099_it_changes_rows', 'description' => 'IT changes rows', 'steps' => [['type' => 'update_if_unchanged', 'table' => 'tblSettings', 'sql' => \"UPDATE `tblSettings` SET `description` = 'IT P7' WHERE `settingKey` = 'it_p7_none'\"]]];\n");
+$svInstallSql = migrationDefaultInstallSqlPath();
+$svT = migrationRun(getDB(), 'apply', 'it', $svUpDir, $svInstallSql, ['copy' => 'unknown', 'backupConfirmed' => true]);
+svCheck('T', $svT['status'] === 'copy_refused' && svCount($svServer, "SELECT COUNT(*) FROM `INFORMATION_SCHEMA`.`TABLES` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'tblItP7'") === 0, 'an unknown copy applies nothing, even with a backup confirmed');
+$svT = migrationRun(getDB(), 'apply', 'it', $svUpDir, $svInstallSql, ['copy' => 'alpha']);
+svCheck('T', $svT['status'] === 'copy_refused' && str_contains($svT['error'], 'backup') && svCount($svServer, "SELECT COUNT(*) FROM `tblSchemaMigrations` WHERE `migrationKey` LIKE '009%'") === 0, 'alpha applies nothing without a confirmed backup');
+$svT = migrationRun(getDB(), 'status', 'status', $svUpDir, $svInstallSql, ['copy' => 'alpha']);
+$svOutcomes = [];
+foreach ($svT['migrations'] as $svMigration) {
+    $svOutcomes[$svMigration['key']] = $svMigration['outcome'];
+}
+svCheck('T', $svOutcomes === ['0098_it_add_only' => 'pending', '0099_it_changes_rows' => 'waits_for_live'], 'alpha\'s status: 0098 can be applied, 0099 waits for the live site');
+$svT = migrationRun(getDB(), 'apply', 'it', $svUpDir, $svInstallSql, ['copy' => 'alpha', 'backupConfirmed' => true]);
+$svLedger = svRow($svServer, "SELECT `appliedBy` FROM `tblSchemaMigrations` WHERE `migrationKey` = '0098_it_add_only'");
+svCheck('T', $svT['status'] === 'ok' && is_array($svLedger) && $svLedger['appliedBy'] === 'alpha:it', 'alpha, with a backup confirmed, applies the add-only upgrade; the ledger says "alpha:it"');
+svCheck('T', svCount($svServer, "SELECT COUNT(*) FROM `tblSchemaMigrations` WHERE `migrationKey` = '0099_it_changes_rows'") === 0 && str_contains(implode(' ', migrationFormatReport('apply', $svT)), 'wait for the live site'), 'the upgrade that changes rows is not applied from alpha, and the report says it waits for live');
+$svT = migrationRun(getDB(), 'apply', 'it', $svUpDir, $svInstallSql, ['copy' => 'live']);
+$svLedger = svRow($svServer, "SELECT `appliedBy` FROM `tblSchemaMigrations` WHERE `migrationKey` = '0099_it_changes_rows'");
+svCheck('T', $svT['status'] === 'ok' && is_array($svLedger) && $svLedger['appliedBy'] === 'it', 'live applies it as before, with no new question; its "applied by" is unchanged');
+foreach (glob($svUpDir . DIRECTORY_SEPARATOR . '*.php') as $svFile) {
+    unlink($svFile);
+}
+rmdir($svUpDir);
+$svServer->query("DELETE FROM `tblSchemaMigrations` WHERE `migrationKey` IN ('0098_it_add_only', '0099_it_changes_rows')");
+$svServer->query('DROP TABLE IF EXISTS `tblItP7`');
+svCheck('T', installCountDatabaseTables(getDB()) > 30, 'the setup page counts the tables of a database in use');
+$svEmptyName = $svDbName . '_empty';
+$svServer->query('CREATE DATABASE `' . $svEmptyName . '`');
+$svEmpty = new \mysqli(svEnv('HOST'), svEnv('USER'), svEnv('PASS'), $svEmptyName, (int) svEnv('PORT'));
+svCheck('T', installCountDatabaseTables($svEmpty) === 0 && installSiteCopyRefusal('alpha', installCountDatabaseTables($svEmpty)) === '', 'an empty database counts 0, so alpha\'s setup page may run there');
+svCheck('T', str_contains(installSiteCopyRefusal('alpha', installCountDatabaseTables(getDB())), 'decision 0082'), 'alpha\'s setup page refuses the database in use');
+$svEmpty->close();
+$svServer->query('DROP DATABASE IF EXISTS `' . $svEmptyName . '`');
 
 // ==============================================================================
 // 🏁 Clean up and report

@@ -92,6 +92,14 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST' &
 // ==============================================================================
 $upgradesOverview     = adminUpgradeOverview();
 $upgradesWaiting      = count($upgradesOverview['pending']) + count($upgradesOverview['missingTables']);
+// 🧪 #210 P7 (decision 0074): on a test site, only upgrades that only add
+//    things can be applied here; the rest wait for the live site.
+$upgradesForLive      = (int) $upgradesOverview['waitsForLive'];
+$upgradesApplicable   = $upgradesWaiting - $upgradesForLive;
+$upgradesTestSite     = '';
+if (function_exists('siteCopyCurrent') && siteCopyIsTest(siteCopyCurrent())) {
+    $upgradesTestSite = siteCopyLabel(siteCopyCurrent());
+}
 $upgradesCanEdit      = adminReauthIsCurrent($adminUser);
 $upgradesTimezone     = adminDisplayTimezone();
 $upgradesTimezoneText = adminTimezoneLabel($upgradesTimezone);
@@ -129,6 +137,17 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
 
                     <?php echo adminRenderMessages($upgradesMessages); ?>
 
+                    <?php if ($upgradesTestSite !== '') { ?>
+                    <div class="alert alert-warning" role="note">
+                        <i class="fa-solid fa-flask me-1" aria-hidden="true"></i>
+                        This is the <?php echo adminEscape($upgradesTestSite); ?> test site, which shares the live database:
+                        an upgrade applied here changes the live database for good. Only upgrades that only add things
+                        (new tables, columns that may be empty or have a default, ordinary indexes, new settings) can
+                        be applied here, after you confirm a backup. Upgrades that change existing rows or add rules
+                        wait for the live site (decision 0074).
+                    </div>
+                    <?php } ?>
+
                     <div class="card shadow-sm mb-4">
                         <div class="card-header bg-transparent">
                             <h2 class="h5 mb-0"><i class="fa-solid fa-list-check me-2" aria-hidden="true"></i>Waiting upgrades</h2>
@@ -163,6 +182,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <?php if ($upgradesPending['description'] !== '') { ?>
                                         <br><span class="text-body-secondary"><?php echo adminEscape($upgradesPending['description']); ?></span>
                                         <?php } ?>
+                                        <?php if ($upgradesPending['waitsForLive'] !== '') { ?>
+                                        <br><?php echo adminStatusHtml('locked', 'Waits for the live site: ' . $upgradesPending['waitsForLive'] . '.'); ?>
+                                        <?php } ?>
                                     </li>
                                     <?php } ?>
                                 </ol>
@@ -182,7 +204,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </div>
                     </div>
 
-                    <?php if ($upgradesOverview['ok'] && $upgradesWaiting > 0) { ?>
+                    <?php if ($upgradesOverview['ok'] && $upgradesApplicable > 0) { ?>
                     <div class="card shadow-sm mb-4">
                         <div class="card-header bg-transparent">
                             <h2 class="h5 mb-0"><i class="fa-solid fa-play me-2" aria-hidden="true"></i>Apply the upgrades</h2>
@@ -190,7 +212,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <div class="card-body">
                             <?php if ($upgradesCanEdit) { ?>
                             <form method="POST" action="/admin/upgrades/"
-                                  data-admin-confirm="Apply <?php echo (int) $upgradesWaiting; ?> database upgrade(s) now?">
+                                  data-admin-confirm="Apply <?php echo (int) $upgradesApplicable; ?> database upgrade(s) now?">
                                 <?php echo csrfField(); ?>
                                 <input type="hidden" name="apply_upgrades" value="1">
                                 <div class="form-check mb-3">
@@ -204,7 +226,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     </div>
                                 </div>
                                 <button type="submit" class="btn btn-primary">
-                                    <i class="fa-solid fa-play me-1" aria-hidden="true"></i> Apply <?php echo (int) $upgradesWaiting; ?> upgrade(s)
+                                    <i class="fa-solid fa-play me-1" aria-hidden="true"></i> Apply <?php echo (int) $upgradesApplicable; ?> upgrade(s)
                                 </button>
                             </form>
                             <?php } else { ?>

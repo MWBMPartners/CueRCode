@@ -58,6 +58,12 @@ $serverRoot = dirname($siteRoot) . $ds;
 // error found by the fresh-install dry run (B9, 2026-11-25).
 require_once $siteRoot . '_functions' . $ds . 'fn_install_checks.php';
 
+// 🏷️ #210 P7 (decisions 0082, 0085): which copy of the site this is, from its
+//    folder or marker file (never from the request). A test site's setup page
+//    works only on a completely empty database; an unknown copy's never.
+require_once $siteRoot . '_functions' . $ds . 'fn_site_copy.php';
+$installCopy = siteCopyCurrent();
+
 /**
  * @var string Lock file path - prevents re-running the installer. Review fix
  *             M8: it now lives in _auth_keys/ (outside install/ and outside
@@ -353,6 +359,17 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$isLocked && $credsAvailable) {
                     'message' => 'Installation has already been completed (it finished while this request was waiting). Nothing was changed.'
                 ];
                 $isLocked = true;
+            } elseif (($installCopyRefusal = installSiteCopyRefusal($installCopy, installCountDatabaseTables($mysqli))) !== '') {
+                // ----------------------------------------------------------------
+                // 🧪 Step 3b2 (#210 P7, decision 0082): a test site shares the
+                //    live database, so its setup page works only while that
+                //    database is completely empty (counted inside the
+                //    installer's lock); an unknown copy's never. Nothing changed.
+                // ----------------------------------------------------------------
+                $results[] = [
+                    'status' => 'error',
+                    'message' => $installCopyRefusal
+                ];
             } elseif (($upgradeFileCheck = migrationDbChangedAppliedUpgrades($mysqli, migrationDefaultDirectory()))['ok'] !== true) {
                 // ----------------------------------------------------------------
                 // 🛑 Step 3c: upgrade files changed since this database applied
@@ -604,7 +621,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$isLocked && $credsAvailable) {
                 // later is exactly as safe as every other step above. (fn_migrations.php
                 // was already loaded just after connecting, in Step 3.)
                 // ----------------------------------------------------------------
-                $migrationResult = migrationApplyPending($mysqli, 'installer', false);
+                // 🧪 #210 P7: on a test site this is the first set-up of a
+                //    database found EMPTY above (decision 0082), so every
+                //    upgrade applies and no backup is needed; the ledger says
+                //    "alpha:installer". Live passes nothing new.
+                $installUpgradeOptions = [];
+                if ($installCopy !== 'live') {
+                    $installUpgradeOptions = ['freshInstall' => true];
+                }
+                $migrationResult = migrationApplyPending($mysqli, 'installer', false, $installUpgradeOptions);
                 $migrationsOk    = ($migrationResult['status'] === 'ok');
 
                 // 🔒 F3: the FULL technical detail (which can include raw

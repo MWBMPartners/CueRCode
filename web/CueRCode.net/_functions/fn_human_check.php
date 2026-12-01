@@ -2416,6 +2416,17 @@ function humanCheckCliSaveChoice(string $choice, string $actorLabel): array
         return ['ok' => false, 'changed' => false, 'message' => 'Only "auto" or "none" can be stored from the command line.'];
     }
 
+    // 🧪 #210 P7: the command line obeys the same copy rules as the settings
+    //    screen. Which human check protects the shared accounts is a shared
+    //    setting (decision 0083): changed on the live copy only; an unknown
+    //    copy saves nothing (decision 0085).
+    if (function_exists('siteCopySettingSaveRefusal')) {
+        $copyRefusal = siteCopySettingSaveRefusal('bot_protection_provider', $choice);
+        if ($copyRefusal !== '') {
+            return ['ok' => false, 'changed' => false, 'message' => $copyRefusal . ' Nothing was changed.'];
+        }
+    }
+
     if (!function_exists('getDB') || !function_exists('setConfig') || !function_exists('adminAuditWrite') || !function_exists('adminTableExists') || !function_exists('adminRollbackQuietly')) {
         return ['ok' => false, 'changed' => false, 'message' => 'The site start-up code is not loaded, so nothing was changed.'];
     }

@@ -3016,7 +3016,7 @@ function adminLoadMigrationEngine(): bool
  */
 function adminUpgradeOverview(): array
 {
-    $overview = ['ok' => false, 'pending' => [], 'missingTables' => [], 'applied' => [], 'warnings' => [], 'lines' => []];
+    $overview = ['ok' => false, 'pending' => [], 'missingTables' => [], 'applied' => [], 'warnings' => [], 'lines' => [], 'waitsForLive' => 0];
 
     if (!adminLoadMigrationEngine() || !function_exists('getDB')) {
         $overview['lines'][] = 'The database upgrade tool could not be loaded.';
@@ -3050,12 +3050,26 @@ function adminUpgradeOverview(): array
         }
     }
 
+    // 🧪 #210 P7 (decision 0074): on a test copy, the upgrades that wait
+    //    for the live site, and why.
+    $waitsForLive = [];
+    foreach ($status['migrations'] as $statusMigration) {
+        if (isset($statusMigration['outcome']) && $statusMigration['outcome'] === 'waits_for_live') {
+            $waitsForLive[(string) $statusMigration['key']] = implode('; ', (array) $statusMigration['problems']);
+        }
+    }
+    $overview['waitsForLive'] = count($waitsForLive);
+
     foreach ($status['pending'] as $pendingKey) {
         $description = '';
         if (isset($descriptions[$pendingKey])) {
             $description = $descriptions[$pendingKey];
         }
-        $overview['pending'][] = ['key' => (string) $pendingKey, 'description' => $description];
+        $waits = '';
+        if (isset($waitsForLive[(string) $pendingKey])) {
+            $waits = $waitsForLive[(string) $pendingKey];
+        }
+        $overview['pending'][] = ['key' => (string) $pendingKey, 'description' => $description, 'waitsForLive' => $waits];
     }
 
     if (isset($status['baseline']['missingTables']) && is_array($status['baseline']['missingTables'])) {
@@ -3139,7 +3153,9 @@ function adminRunUpgrades(array $admin): array
     }
 
     try {
-        $result = migrationApplyPending(getDB(), 'admin:' . (int) $admin['userID'], false);
+        // 🧪 #210 P7: the upgrades page sends no one here without the ticked
+        //    "I have a recent backup" box, which a test copy needs (0074).
+        $result = migrationApplyPending(getDB(), 'admin:' . (int) $admin['userID'], false, ['backupConfirmed' => true]);
     } catch (\Throwable $e) {
         $result = ['status' => 'failed', 'error' => get_class($e), 'migrations' => []];
     }
@@ -3266,6 +3282,34 @@ function adminSettingHasValue(string $key): bool
 // ==============================================================================
 // 🗄️ DATABASE: the command-line tool (plan §6.2)
 // ==============================================================================
+
+/**
+ * 🧪 #210 P7: may the admin-access tool do this on this copy? '' = yes;
+ *    otherwise the plain reason. PURE.
+ *
+ *    Every copy shares the live database, so granting or removing a Global
+ *    Admin from a test site would change a real account's power on the live
+ *    site with the test site's newest, least-tested code. Only the live copy
+ *    grants and revokes; "list" only reads, so it works everywhere. A copy
+ *    that cannot tell which copy it is changes nothing (decision 0085).
+ *
+ * @param string $command 'list', 'grant' or 'revoke'
+ * @param string $copy    From siteCopyCurrent()
+ * @return string
+ */
+function adminCliCopyRefusal(string $command, string $copy): string
+{
+    if ($command === 'list' || $copy === 'live') {
+        return '';
+    }
+
+    if (siteCopyIsTest($copy)) {
+        return 'This is the ' . siteCopyLabel($copy) . ' test site, which shares the live database, so Global Admins are granted and removed on the live site only '
+            . '(run this command in the live copy\'s folder). Nothing was changed.';
+    }
+
+    return 'Nothing was changed, because ' . siteCopyUnknownAdvice();
+}
 
 /**
  * 👤 Who is running the command-line tool, as "cli:<name>" for the audit log.

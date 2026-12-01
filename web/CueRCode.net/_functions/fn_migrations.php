@@ -105,6 +105,11 @@ if (basename($migrationScriptFilename) === basename(__FILE__)) {
 }
 unset($migrationScriptFilename);
 
+// 🏷️ #210 P7: which copy of the site this is (live, alpha, beta, rc or
+//    unknown). Pure on loading, so the command-line tool and the web
+//    installer (which load no start-up code) can load it too.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+
 // ==============================================================================
 // 📌 Constants
 // ==============================================================================
@@ -633,6 +638,14 @@ function migrationValidateStep(mixed $step, int $index): array
         if (preg_match('/^ALTER TABLE ' . $quotedTable . ' ADD COLUMN ' . $quotedName . ' /i', $squashed) !== 1) {
             $errors[] = $label . ': an add_column step must be ALTER TABLE `' . $table . '` ADD COLUMN `' . $name . '` ...';
         }
+        // 🧱 #210 P7 (decision 0074): every copy of the site shares one
+        //    database, and an older copy's code does not know a new column.
+        //    A column it cannot leave out (NOT NULL with no DEFAULT) would make
+        //    its inserts fail, so an added column must allow empty or have a
+        //    default. (Quoted text, such as a COMMENT, was blanked out above.)
+        if (preg_match('/\bNOT NULL\b/i', $squashed) === 1 && preg_match('/\bDEFAULT\b/i', $squashed) !== 1) {
+            $errors[] = $label . ': an added column must allow empty (NULL) or have a DEFAULT, so the copies of the site that share the database can still add rows (decision 0074)';
+        }
     } elseif ($type === 'add_index') {
         if (preg_match('/^ALTER TABLE ' . $quotedTable . ' ADD (INDEX|UNIQUE KEY) ' . $quotedName . ' ?\(/i', $squashed) !== 1) {
             $errors[] = $label . ': an add_index step must be ALTER TABLE `' . $table . '` ADD INDEX (or ADD UNIQUE KEY) `' . $name . '` (...)';
@@ -803,6 +816,112 @@ function migrationStepCouldFillEmptySeedTable(array $step): bool
     }
 
     return false;
+}
+
+/**
+ * 🧪 #210 P7 (decision 0074): why an upgrade is NOT one that only adds
+ *    things ([] = it only adds). A test site shares the live database, so it
+ *    may apply only upgrades that leave every existing row and every rule
+ *    exactly as they are; the others wait for the live site. PURE: looks at
+ *    the step types of an already-valid definition.
+ *
+ *   only adds   - a new table, a new column (always allowed to be empty or
+ *                 given a default, migrationValidateStep()), an ordinary
+ *                 index, a new row in any table but the starting-data ones;
+ *   waits       - a unique key or a link between tables (a rule existing rows
+ *                 must follow), a change to existing rows, a wider column,
+ *                 and a new plan, price, code type or logo (the starting-data
+ *                 tables, which the live site would show at once).
+ *
+ * @param array<string, mixed> $definition A valid migration definition
+ * @return array<int, string> Plain reasons, one per step that is not add-only
+ */
+function migrationAddOnlyProblems(array $definition): array
+{
+    $problems = [];
+    $position = 0;
+
+    foreach ($definition['steps'] as $step) {
+        $position++;
+        $type  = (string) $step['type'];
+        $table = (string) $step['table'];
+        $label = 'step ' . $position . ' (' . migrationDescribeStep($step) . ')';
+
+        if ($type === 'add_index') {
+            $blanked = migrationBlankQuotedText((string) $step['sql'])['text'];
+            if (preg_match('/\bUNIQUE\b/i', $blanked) === 1) {
+                $problems[] = $label . ' adds a unique key, a rule that existing rows must follow';
+            }
+        } elseif ($type === 'add_foreign_key') {
+            $problems[] = $label . ' adds a link between tables, a rule that existing rows must follow';
+        } elseif ($type === 'update_if_unchanged') {
+            $problems[] = $label . ' changes existing rows';
+        } elseif ($type === 'widen_decimal_column') {
+            $problems[] = $label . ' changes an existing column';
+        } elseif ($type === 'insert_if_missing' && in_array($table, migrationSeedProtectionTables(), true)) {
+            $problems[] = $label . ' adds starting data (plans, prices, code types or logos) that the live site would show at once';
+        } elseif (!in_array($type, ['create_table', 'add_column', 'add_index', 'insert_if_missing'], true)) {
+            // 🧱 A step type added later counts as "waits" until it is listed here.
+            $problems[] = $label . ' is a kind of step not yet known to only add things';
+        }
+    }
+
+    return $problems;
+}
+
+/**
+ * 🧪 #210 P7: the copy an upgrade run is for: $options['copy'] when given
+ *    (tests), otherwise this copy (siteCopyValuesCopy()).
+ *
+ * @param array<string, mixed> $options From migrationRun()
+ * @return string
+ */
+function migrationCopyFor(array $options): string
+{
+    if (isset($options['copy']) && is_string($options['copy'])) {
+        return $options['copy'];
+    }
+    if (function_exists('siteCopyValuesCopy')) {
+        return siteCopyValuesCopy();
+    }
+
+    return CUERCODE_SITE_COPY_UNKNOWN;
+}
+
+/**
+ * 🧪 #210 P7 (decisions 0074, 0085): may this copy run upgrades in this mode?
+ *    '' = yes; otherwise the plain reason. PURE.
+ *
+ *   - Looking (status, dry run) is always fine.
+ *   - The live copy: as before.
+ *   - A copy that cannot tell which copy it is applies nothing.
+ *   - A test copy applies only after a backup of the shared database is
+ *     confirmed (the admin page's tick, or --backup-confirmed), except the
+ *     installer's first set-up of an EMPTY database (decision 0082), which
+ *     has nothing to back up.
+ *
+ * @param string $mode            'status', 'dry-run' or 'apply'
+ * @param string $copy            From migrationCopyFor()
+ * @param bool   $backupConfirmed A backup of the shared database exists
+ * @param bool   $freshInstall    The installer, on a database it found empty
+ * @return string
+ */
+function migrationCopyApplyRefusal(string $mode, string $copy, bool $backupConfirmed, bool $freshInstall): string
+{
+    if ($mode !== 'apply' || $copy === 'live') {
+        return '';
+    }
+
+    if (!siteCopyIsKnown($copy)) {
+        return 'this copy of the site cannot tell which copy it is (live, alpha, beta or rc), so it applies no database upgrade (decision 0085).';
+    }
+
+    if ($freshInstall || $backupConfirmed) {
+        return '';
+    }
+
+    return 'this is the ' . siteCopyLabel($copy) . ' test site, which shares the live database, so an upgrade applied here changes the live database for good. '
+        . 'Confirm that a recent backup of the database exists first (tick the box on /admin/upgrades/, or add --backup-confirmed on the command line; decision 0074).';
 }
 
 /**
@@ -1503,6 +1622,12 @@ function migrationParseCliArgs(array $argv): array
     foreach ($arguments as $argument) {
         $argument = (string) $argument;
 
+        // 🧪 #210 P7: a test copy's "I have a backup" (read by
+        //    migrationCliBackupConfirmed()); it is not a mode.
+        if ($argument === '--backup-confirmed') {
+            continue;
+        }
+
         if (!array_key_exists($argument, $modes)) {
             return ['ok' => false, 'mode' => '', 'error' => 'Unknown option: ' . substr(preg_replace('/[^\x20-\x7E]/', '?', $argument), 0, 60)];
         }
@@ -1522,6 +1647,19 @@ function migrationParseCliArgs(array $argv): array
 }
 
 /**
+ * 🧪 #210 P7 (decision 0074): did the command line say a backup of the
+ *    shared database exists (--backup-confirmed)? A test copy applies
+ *    upgrades only with it. PURE.
+ *
+ * @param array<int, string> $argv Full argv (argv[0] is the script name)
+ * @return bool
+ */
+function migrationCliBackupConfirmed(array $argv): bool
+{
+    return in_array('--backup-confirmed', array_slice(array_values($argv), 1), true);
+}
+
+/**
  * 📖 The help text for the command line.
  *
  * @return array<int, string> Lines
@@ -1536,6 +1674,12 @@ function migrationCliUsage(): array
         '  php _includes/cli/migrate.php --dry-run   show what --apply would do; change nothing',
         '  php _includes/cli/migrate.php --apply     apply every waiting upgrade, in number order',
         '  php _includes/cli/migrate.php --help      show this help',
+        '',
+        'On a test site (alpha, beta, release-candidate), which shares the live database (#210):',
+        '  php _includes/cli/migrate.php --apply --backup-confirmed',
+        '  applies only the upgrades that only add things, after you confirm a backup of the',
+        '  database exists; upgrades that change existing rows or add rules wait for the live',
+        '  site (decision 0074). A copy that cannot tell which copy it is applies nothing.',
         '',
         'Exit codes:',
         '  0  up to date, applied, or dry run finished',
@@ -1564,7 +1708,7 @@ function migrationExitCodeForResult(string $mode, array $result): int
         return CUERCODE_MIGRATE_EXIT_FAILED;
     }
 
-    if ($status === 'busy' || $status === 'baseline_refused' || $status === 'invalid') {
+    if ($status === 'busy' || $status === 'baseline_refused' || $status === 'invalid' || $status === 'copy_refused') {
         return CUERCODE_MIGRATE_EXIT_REFUSED;
     }
 
@@ -1680,6 +1824,9 @@ function migrationFormatReport(string $mode, array $result, bool $includeErrorDe
                 $lines[] = 'FAILED ' . $key . ' - not recorded; fix the problem and run --apply again (every step is safe to repeat).';
             } elseif ($outcome === 'pending') {
                 $lines[] = 'Waiting: ' . $key;
+            } elseif ($outcome === 'waits_for_live') {
+                // 🧪 #210 P7 (decision 0074): only on a test copy.
+                $lines[] = 'Waits for the live site: ' . $key . ' (not applied from this test site):';
             } elseif ($outcome === 'invalid') {
                 $lines[] = 'Broken migration file ' . $key . ':';
             }
@@ -1722,8 +1869,35 @@ function migrationFormatReport(string $mode, array $result, bool $includeErrorDe
         }
     }
 
+    // 🧪 #210 P7: on a test copy some upgrades may wait for the live site.
+    $waitingForLive = 0;
+    if (isset($result['migrations']) && is_array($result['migrations'])) {
+        foreach ($result['migrations'] as $migration) {
+            if (isset($migration['outcome']) && $migration['outcome'] === 'waits_for_live') {
+                $waitingForLive++;
+            }
+        }
+    }
+
     // 🏁 Headline.
-    if ($status === 'busy') {
+    if ($status === 'copy_refused') {
+        $error = '';
+        if (isset($result['error']) && is_string($result['error'])) {
+            $error = $result['error'];
+        }
+        $lines[] = 'Refused: ' . $error . ' No upgrades were applied.';
+    } elseif ($status === 'ok' && $waitingForLive > 0 && $mode !== 'status') {
+        $pendingCount = 0;
+        if (isset($result['pending']) && is_array($result['pending'])) {
+            $pendingCount = count($result['pending']);
+        }
+        $doneWord = 'applied';
+        if ($mode === 'dry-run') {
+            $doneWord = 'would be applied (dry run, nothing was changed)';
+        }
+        $lines[] = ($pendingCount - $waitingForLive) . ' upgrade(s) ' . $doneWord . ' here; ' . $waitingForLive
+            . ' wait for the live site, because they change existing rows or add rules that existing rows must follow (decision 0074).';
+    } elseif ($status === 'busy') {
         $lines[] = 'Refused: another upgrade is running right now. Try again in a minute.';
     } elseif ($status === 'invalid') {
         $lines[] = 'Refused: a migration file is broken (see above). No upgrades were applied.';
@@ -3272,9 +3446,15 @@ function migrationDbCheckBaseline(\mysqli $db, string $installSqlPath, bool $may
  * @param string  $appliedBy      Who is running it ('installer', 'cli:<user>', 'admin:<id>')
  * @param string  $migrationsDir  Folder of migration files
  * @param string  $installSqlPath Path of install.sql
+ * @param array<string, mixed> $options #210 P7: 'copy' (tests; default this copy), 'backupConfirmed' (bool),
+ *                                      'freshInstall' (bool: the installer, on a database it found empty).
+ *                                      On a test copy an apply needs one of the two; only upgrades that only
+ *                                      add things are applied (migrationAddOnlyProblems()), the rest are
+ *                                      reported as 'waits_for_live'; the ledger's "applied by" starts with
+ *                                      the copy's name. An unknown copy applies nothing ('copy_refused').
  * @return array{status: string, mode: string, pending: array<int, string>, applied: array<int, array>, migrations: array<int, array>, baseline: array, warnings: array<int, string>, error: string}
  */
-function migrationRun(\mysqli $db, string $mode, string $appliedBy, string $migrationsDir, string $installSqlPath): array
+function migrationRun(\mysqli $db, string $mode, string $appliedBy, string $migrationsDir, string $installSqlPath, array $options = []): array
 {
     $result = [
         'status'     => 'failed',
@@ -3296,6 +3476,26 @@ function migrationRun(\mysqli $db, string $mode, string $appliedBy, string $migr
     if ($mode === 'apply') {
         $isApply = true;
     }
+
+    // 🧪 #210 P7 (decisions 0074, 0082, 0085): the copy rules, before
+    //    anything is read or locked. Live is unchanged.
+    $copy = migrationCopyFor($options);
+    $freshInstall = (isset($options['freshInstall']) && $options['freshInstall'] === true);
+    $backupConfirmed = (isset($options['backupConfirmed']) && $options['backupConfirmed'] === true);
+    $copyRefusal = migrationCopyApplyRefusal($mode, $copy, $backupConfirmed, $freshInstall);
+    if ($copyRefusal !== '') {
+        $result['status'] = 'copy_refused';
+        $result['error']  = ucfirst($copyRefusal);
+        return $result;
+    }
+    // 🏷️ The ledger's "applied by" names a test copy ("alpha:admin:7");
+    //    live's label is exactly as before.
+    if ($copy !== 'live') {
+        $appliedBy = $copy . ':' . $appliedBy;
+    }
+    // 🧱 A test copy (not the installer's first set-up) applies only the
+    //    upgrades that only add things; the rest wait for live.
+    $addOnlyRule = (siteCopyIsTest($copy) && !$freshInstall);
 
     // ⏱️ Long runs: lift the time limit where the host allows it. The tables
     //    are small today; this is a safety margin for the web installer.
@@ -3329,7 +3529,7 @@ function migrationRun(\mysqli $db, string $mode, string $appliedBy, string $migr
     }
 
     try {
-        $result = migrationRunLocked($db, $mode, $isApply, migrationSafeAppliedBy($appliedBy), $migrationsDir, $installSqlPath, $result);
+        $result = migrationRunLocked($db, $mode, $isApply, migrationSafeAppliedBy($appliedBy), $migrationsDir, $installSqlPath, $result, $addOnlyRule);
     } catch (\Throwable $unexpected) {
         $result['status'] = 'failed';
         $result['error']  = 'Stopped by an unexpected error (' . get_class($unexpected) . ': ' . $unexpected->getMessage() . ')';
@@ -3353,9 +3553,10 @@ function migrationRun(\mysqli $db, string $mode, string $appliedBy, string $migr
  * @param string  $migrationsDir  Folder of migration files
  * @param string  $installSqlPath Path of install.sql
  * @param array   $result         The result being built
+ * @param bool    $addOnlyRule    #210 P7: a test copy - apply only upgrades that only add things
  * @return array The finished result
  */
-function migrationRunLocked(\mysqli $db, string $mode, bool $isApply, string $appliedBy, string $migrationsDir, string $installSqlPath, array $result): array
+function migrationRunLocked(\mysqli $db, string $mode, bool $isApply, string $appliedBy, string $migrationsDir, string $installSqlPath, array $result, bool $addOnlyRule = false): array
 {
     // 📚 Read every migration file first (no database needed).
     $loaded = migrationLoadAll($migrationsDir);
@@ -3455,9 +3656,32 @@ function migrationRunLocked(\mysqli $db, string $mode, bool $isApply, string $ap
         return migrationDbExists($db, $query);
     };
 
+    // 🧪 #210 P7 (decision 0074): on a test copy, the first waiting upgrade
+    //    that does more than add, and every one after it (a later upgrade may
+    //    build on it), waits for the live site.
+    $waitsForLive = [];
+    if ($addOnlyRule) {
+        $blockedBy = '';
+        foreach ($plan['pending'] as $pendingKey) {
+            if ($blockedBy !== '') {
+                $waitsForLive[$pendingKey] = ['it comes after ' . $blockedBy . ', which waits for the live site'];
+                continue;
+            }
+            $reasons = migrationAddOnlyProblems($loaded['migrations'][$pendingKey]['definition']);
+            if ($reasons !== []) {
+                $waitsForLive[$pendingKey] = $reasons;
+                $blockedBy = $pendingKey;
+            }
+        }
+    }
+
     // 📋 --status: list what is waiting and stop.
     if ($mode === 'status') {
         foreach ($plan['pending'] as $pendingKey) {
+            if (isset($waitsForLive[$pendingKey])) {
+                $result['migrations'][] = ['key' => $pendingKey, 'outcome' => 'waits_for_live', 'stepsRun' => 0, 'stepsSkipped' => 0, 'problems' => $waitsForLive[$pendingKey]];
+                continue;
+            }
             $result['migrations'][] = ['key' => $pendingKey, 'outcome' => 'pending', 'stepsRun' => 0, 'stepsSkipped' => 0, 'problems' => []];
         }
         $result['status'] = 'ok';
@@ -3466,6 +3690,11 @@ function migrationRunLocked(\mysqli $db, string $mode, bool $isApply, string $ap
 
     // ▶️ Step 4: each waiting migration, in order.
     foreach ($plan['pending'] as $pendingKey) {
+        // 🧪 #210 P7: a test copy stops at the first that waits for live.
+        if (isset($waitsForLive[$pendingKey])) {
+            $result['migrations'][] = ['key' => $pendingKey, 'outcome' => 'waits_for_live', 'stepsRun' => 0, 'stepsSkipped' => 0, 'problems' => $waitsForLive[$pendingKey]];
+            continue;
+        }
         $migration  = $loaded['migrations'][$pendingKey];
         $definition = $migration['definition'];
         $startedAt  = hrtime(true);
@@ -3580,16 +3809,19 @@ function migrationDescribeStep(array $step): string
  * @param \mysqli $db        Connection with the site database selected
  * @param string  $appliedBy 'installer', 'cli:<os user>' or 'admin:<userID>'
  * @param bool    $dryRun    True = report only, change nothing
+ * @param array<string, mixed> $options #210 P7: 'backupConfirmed' (a test copy's "I have a backup"),
+ *                                      'freshInstall' (the installer, on a database it found empty),
+ *                                      'copy' (tests) - see migrationRun()
  * @return array See migrationRun()
  */
-function migrationApplyPending(\mysqli $db, string $appliedBy, bool $dryRun): array
+function migrationApplyPending(\mysqli $db, string $appliedBy, bool $dryRun, array $options = []): array
 {
     $mode = 'apply';
     if ($dryRun) {
         $mode = 'dry-run';
     }
 
-    return migrationRun($db, $mode, $appliedBy, migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+    return migrationRun($db, $mode, $appliedBy, migrationDefaultDirectory(), migrationDefaultInstallSqlPath(), $options);
 }
 
 /**
