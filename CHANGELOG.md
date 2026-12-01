@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Real-browser pass findings (#219, 2026-12-01)
+
+- **Barcodes on the generator (H1):** every barcode tile now previews and downloads (SVG or PNG) through `/api/v1/barcode` and `/api/v1/barcode/preview`; QR-only controls are hidden with a plain explanation, and without JavaScript the page says barcodes cannot be made there. `/generate` and `/preview` answer a barcode type with `400 BARCODE_WRONG_ENDPOINT`, naming the right address. Barcode refusals are plain sentences.
+- **Previews and error words (M4, M5):** the preview waits for a one-second pause, does not ask twice for an unchanged picture, and after "too many requests" says when it will try again. No drawing-library text in error answers. The request limits are unchanged.
+- **Layout (M1-M3, M11):** the preview card no longer covers "Bulk generate" on phones; the account page does not scroll sideways; long names are cut short in the top bar; the human check uses its compact size where the normal one does not fit.
+- **CDN unreachable (M6):** the committed style copies are used at once, and by `<noscript>` links without JavaScript.
+- **Developer pages (M7, M8, M10):** no decision or issue numbers in `openapi.json` (new polish check 13b); the API explorer is a light panel in both modes with a named servers list; reference endpoints open and close without JavaScript, with full-width fields.
+- **Gravatar (M9, decision 0100):** off unless a member switches it on. New database upgrade `0060_gravatar_choice` (apply it before the switch appears); members otherwise see their upload or an initial; privacy page section 5.5; `use_gravatar` in `PATCH /account/profile` and the data download.
+- **Smaller faults (Low 1-9, 11-17):** stray white bars, brand colour, saved-code type names, wording, web addresses with spaces and empty parts in codes, the typed address without JavaScript, footer links, tab names, keyboard use of code boxes and the type list, dead reset and confirmation links, the version file, the test-site API documentation refusal, the "limit saved" message, phone side menus and the one `http://` link. Not changed: grey browser pop-ups (Low 10) and dark mode without JavaScript (part of Low 6).
+
 ### Fixed - Round-thirty-one check findings (#217, 2026-12-01)
 
 - **L1 - the add-only upgrade check** also stops an index whose worked-out part is not the first one (`(\`a\`, (expr))`) and a `SERIAL` column (as a type or as `SERIAL DEFAULT VALUE`); both wait for the live site. A prefix length (`\`a\`(10)`) is still an ordinary index.
