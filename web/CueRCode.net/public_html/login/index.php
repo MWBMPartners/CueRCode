@@ -186,6 +186,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['login_submit'])) {
         $humanCheck = humanCheckVerifyRequest($_POST, ['purpose' => 'login', 'formRateLimit' => true]);
         if (!$humanCheck['ok']) {
             $loginError = $humanCheck['message'];
+        } elseif (humanCheckAdminOnlyRefusal($humanCheck, $postedEmail) !== '') {
+            // 🧪 Round 29 L1: a test site without its own keys: Global Admins only.
+            $loginError = humanCheckAdminOnlyRefusal($humanCheck, $postedEmail);
         }
     }
 

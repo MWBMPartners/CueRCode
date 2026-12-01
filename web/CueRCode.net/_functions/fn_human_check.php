@@ -668,6 +668,71 @@ function humanCheckIsOn(#[\SensitiveParameter] ?array $settings = null): bool
 }
 
 /**
+ * 🧪 Round 29 L1 (#210): is this a TEST copy whose human check would be off
+ *    only because it has no keys of its own (not because it is switched off
+ *    everywhere with 'none')? PURE given the copy.
+ *
+ * @param string      $choice The bot_protection_provider setting
+ * @param string|null $copy   null = this copy
+ * @return bool
+ */
+function humanCheckTestSiteWithoutKeys(string $choice, ?string $copy = null): bool
+{
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
+
+    return siteCopyIsTest($copy) && strtolower(trim($choice)) !== 'none';
+}
+
+/**
+ * 🧪 Round 29 L1 (#210): on a test site without its own human-check keys,
+ *    only a Global Admin may sign in. '' = go on; otherwise the ordinary
+ *    "wrong email or password" words (so the form never tells anyone which
+ *    addresses belong to Global Admins, and no password of anyone else is
+ *    ever tried without the check). Asked before the password is tried.
+ *
+ * @param array<string, mixed> $check From humanCheckVerifyRequest()
+ * @param string               $email The address typed in
+ * @return string
+ */
+function humanCheckAdminOnlyRefusal(array $check, string $email): string
+{
+    if (!isset($check['adminOnly']) || $check['adminOnly'] !== true) {
+        return '';
+    }
+
+    $isAdmin = false;
+    if (function_exists('dbQuery')) {
+        try {
+            // 📧 The exact email rule (fn_email_match.php), as sign-in uses.
+            if (!function_exists('emailExactMatchSql')) {
+                require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_email_match.php';
+            }
+            $stmt = dbQuery('SELECT `roleID`, `status` FROM `tblUsers` WHERE ' . emailExactMatchSql('email') . ' LIMIT 1', 'ss', emailExactMatchParams(trim($email)));
+            $row  = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            $isAdmin = (is_array($row) && (int) $row['roleID'] === 1 && (string) $row['status'] === 'active');
+        } catch (\Throwable $e) {
+            $isAdmin = false;
+        }
+    }
+    if ($isAdmin) {
+        return '';
+    }
+
+    // ⏱️ Spend about the time a password check takes, so the answer's speed
+    //    does not tell a Global Admin's address apart either.
+    if (function_exists('hashPassword')) {
+        hashPassword('not-a-password');
+    } else {
+        password_hash('not-a-password', PASSWORD_DEFAULT);
+    }
+
+    return 'Invalid email or password, or the account is not yet verified.';
+}
+
+/**
  * ❓ Decision 0085: does this copy refuse the protected forms because it
  *    cannot tell which copy it is? True on such a copy unless the human
  *    check is switched off ('none', the same setting on every copy). Its
@@ -1014,6 +1079,15 @@ function humanCheckResult(string $reason, string $provider): array
         ]);
     }
 
+    if ($reason === 'test_site_no_keys') {
+        // 🧪 Round 29 L1: a test site without its own human-check keys.
+        return array_merge($result, [
+            'message'   => 'This test site\'s human check is not set up yet, so this form is paused here. A Global Admin can sign in and enter its keys on /admin/settings/. Please try again later.',
+            'httpCode'  => 503,
+            'errorCode' => 'HUMAN_CHECK_UNAVAILABLE',
+        ]);
+    }
+
     if ($reason === 'copy_unknown') {
         // ❓ Decision 0085: this copy of the site cannot tell which copy it
         //    is, so it calls no human-check provider. The form is refused, in
@@ -1227,6 +1301,21 @@ function humanCheckVerifyRequest(#[\SensitiveParameter] array $input, array $opt
         $deps = humanCheckDependencies($settings, $options);
         humanCheckLogBounded($deps, 'log:copy_unknown', 'error', 'Human check: the protected forms are refused, because this copy of the site cannot tell which copy it is (decision 0085)', siteCopyUnknownAdvice());
         return humanCheckResult('copy_unknown', '');
+    }
+
+    // 🧪 Round 29 L1 (#210): a TEST site with no human-check keys of its own
+    //    (decision 0083: it never borrows live's) would otherwise run its
+    //    forms unchecked, against real live accounts. Unless the check is
+    //    switched off everywhere ('none'), it fails closed: signing in is
+    //    let through for Global Admins only (so one can enter the keys,
+    //    humanCheckAdminOnlyRefusal()), and every other form is refused.
+    if ($plan['state'] === 'off' && humanCheckTestSiteWithoutKeys((string) $settings['choice'])) {
+        if (isset($options['purpose']) && $options['purpose'] === 'login') {
+            $adminOnly = humanCheckResult('off', '');
+            $adminOnly['adminOnly'] = true;
+            return $adminOnly;
+        }
+        return humanCheckResult('test_site_no_keys', '');
     }
 
     if ($plan['state'] === 'off') {

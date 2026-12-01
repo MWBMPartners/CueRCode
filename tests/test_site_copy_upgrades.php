@@ -72,14 +72,26 @@ assertEquals([], migrationAddOnlyProblems($suDef([
     ['type' => 'create_table', 'table' => 'tblX', 'sql' => 'CREATE TABLE IF NOT EXISTS `tblX` (`a` INT)'],
     ['type' => 'add_column', 'table' => 'tblX', 'name' => 'c', 'sql' => 'ALTER TABLE `tblX` ADD COLUMN `c` INT NULL'],
     ['type' => 'add_index', 'table' => 'tblX', 'name' => 'i', 'sql' => 'ALTER TABLE `tblX` ADD INDEX `i` (`c`)'],
-    ['type' => 'insert_if_missing', 'table' => 'tblSettings', 'sql' => "INSERT INTO `tblSettings` (`settingKey`) VALUES ('k') ON DUPLICATE KEY UPDATE `settingKey` = `settingKey`"],
-])), 'a new table, a new column, an ordinary index and a new setting only add things');
+    ['type' => 'add_column', 'table' => 'tblX', 'name' => 'default', 'sql' => 'ALTER TABLE `tblX` ADD COLUMN `default` INT NULL COMMENT \'not UNIQUE, no CHECK\''],
+    ['type' => 'create_table', 'table' => 'tblZ', 'sql' => 'CREATE TABLE IF NOT EXISTS `tblZ` (`id` INT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY, `u` INT NULL UNIQUE)'],
+])), 'a new table (with its own keys), a new column (even one named `default`, with key words only in its comment) and an ordinary index only add things');
+// 🧾 Round 29 M3: new rows only into allow-listed tables (none yet); never these.
+foreach (['tblUsers', 'tblSettings', 'tblSiteCopyValues'] as $suNever) {
+    assertFalse(in_array($suNever, migrationAddOnlyInsertTables(), true), 'round 29 M3: ' . $suNever . ' is never on the allow-list');
+    assertTrue(migrationAddOnlyProblems($suDef([['type' => 'insert_if_missing', 'table' => $suNever, 'sql' => 'INSERT INTO `' . $suNever . '` (`a`) SELECT 1 ON DUPLICATE KEY UPDATE `a` = `a`']])) !== [], 'round 29 M3: adding rows to ' . $suNever . ' waits for the live site');
+}
+foreach (['UNIQUE', 'PRIMARY KEY', 'CHECK (`c` > 0)', 'REFERENCES `tblY` (`id`)', 'AUTO_INCREMENT', 'CONSTRAINT `k` CHECK (`c` > 0)'] as $suRule) {
+    assertTrue(migrationAddOnlyProblems($suDef([['type' => 'add_column', 'table' => 'tblX', 'name' => 'c', 'sql' => 'ALTER TABLE `tblX` ADD COLUMN `c` INT NULL ' . $suRule]])) !== [], 'round 29 M3: an added column with ' . $suRule . ' waits for the live site');
+}
+assertTrue(migrationAddOnlyProblems($suDef([['type' => 'create_table', 'table' => 'tblZ', 'sql' => 'CREATE TABLE IF NOT EXISTS `tblZ` (`c` INT, FOREIGN KEY (`c`) REFERENCES `tblUsers` (`userID`))']])) !== [], 'round 29 M3: a new table linked to an existing one waits for the live site');
+assertEquals([], migrationValidateDefinition(['key' => '0099_x', 'description' => 'x', 'steps' => [['type' => 'add_column', 'table' => 'tblX', 'name' => 'default', 'sql' => 'ALTER TABLE `tblX` ADD COLUMN `default` INT NOT NULL DEFAULT 0']]], '0099_x'), 'round 29 M3: a column named `default` WITH a default is fine');
+assertTrue(migrationValidateDefinition(['key' => '0099_x', 'description' => 'x', 'steps' => [['type' => 'add_column', 'table' => 'tblX', 'name' => 'default', 'sql' => 'ALTER TABLE `tblX` ADD COLUMN `default` INT NOT NULL']]], '0099_x') !== [], 'round 29 M3: a column named `default` with NO default is refused (its name is not a DEFAULT)');
 $suCases = [
     'unique key'  => [['type' => 'add_index', 'table' => 'tblX', 'name' => 'u', 'sql' => 'ALTER TABLE `tblX` ADD UNIQUE KEY `u` (`c`)'], 'unique key'],
     'foreign key' => [['type' => 'add_foreign_key', 'table' => 'tblX', 'name' => 'f', 'sql' => 'ALTER TABLE `tblX` ADD CONSTRAINT `f` FOREIGN KEY (`c`) REFERENCES `tblY` (`id`)'], 'link between tables'],
     'update'      => [['type' => 'update_if_unchanged', 'table' => 'tblX', 'sql' => "UPDATE `tblX` SET `c` = 1 WHERE `c` = 0"], 'changes existing rows'],
     'widen'       => [['type' => 'widen_decimal_column', 'table' => 'tblX', 'name' => 'c', 'sql' => 'ALTER TABLE `tblX` MODIFY COLUMN `c` DECIMAL(12,3) NOT NULL', 'expectComment' => ''], 'changes an existing column'],
-    'plan row'    => [['type' => 'insert_if_missing', 'table' => 'tblSubscriptionPlans', 'sql' => 'INSERT INTO `tblSubscriptionPlans` (`a`) SELECT 1 ON DUPLICATE KEY UPDATE `a` = `a`'], 'live site would show'],
+    'plan row'    => [['type' => 'insert_if_missing', 'table' => 'tblSubscriptionPlans', 'sql' => 'INSERT INTO `tblSubscriptionPlans` (`a`) SELECT 1 ON DUPLICATE KEY UPDATE `a` = `a`'], 'live site would use'],
     'unknown'     => [['type' => 'something_new', 'table' => 'tblX', 'sql' => 'x'], 'not yet known'],
 ];
 foreach ($suCases as $suName => $suCase) {

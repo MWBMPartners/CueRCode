@@ -2519,6 +2519,30 @@ function applyOAuthAccountLink(
             // 'pending' - the IdP already proved control of the mailbox),
             // passwordHash NULL (an SSO-only account until the owner sets
             // one - see fn_auth.php's tblUsers.passwordHash column comment).
+            //
+            // 🧪 Round 29 M1 (#210): only the LIVE copy makes new accounts.
+            //    A test site shares the live database, so an account made
+            //    there would be a real live account; an unsure copy makes
+            //    none either. Signing in to an EXISTING account (the cases
+            //    above) is unchanged.
+            $oauthCopy = 'live';
+            if (function_exists('siteCopyAccountsCopy')) {
+                $oauthCopy = siteCopyAccountsCopy();
+            } elseif (function_exists('siteCopyCurrent')) {
+                $oauthCopy = siteCopyCurrent();
+            }
+            if ($oauthCopy !== 'live') {
+                if (function_exists('logActivity')) {
+                    logActivity('sso_link_refused', 'Refused ' . $provider . ' sign-up on a copy that is not live', 'user', null, ['provider' => $provider]);
+                }
+                return [
+                    'success'   => false,
+                    'httpCode'  => 403,
+                    'errorCode' => 'TEST_SITE_NO_NEW_ACCOUNTS',
+                    'message'   => 'New accounts are made on the live site only (cuercode.net). Sign up there, then sign in here if you are a tester.',
+                    'data'      => [],
+                ];
+            }
             try {
                 $createUserStmt = dbQuery(
                     'INSERT INTO `tblUsers` (`email`, `passwordHash`, `displayName`, `status`, `emailVerifiedAt`) '

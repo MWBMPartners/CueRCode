@@ -643,7 +643,10 @@ function migrationValidateStep(mixed $step, int $index): array
         //    A column it cannot leave out (NOT NULL with no DEFAULT) would make
         //    its inserts fail, so an added column must allow empty or have a
         //    default. (Quoted text, such as a COMMENT, was blanked out above.)
-        if (preg_match('/\bNOT NULL\b/i', $squashed) === 1 && preg_match('/\bDEFAULT\b/i', $squashed) !== 1) {
+        //    Round 29 M3: back-quoted names are left out first, so a column
+        //    NAMED `default` is never read as a DEFAULT.
+        $bareColumn = migrationWithoutNames($squashed);
+        if (preg_match('/\bNOT NULL\b/i', $bareColumn) === 1 && preg_match('/\bDEFAULT\b/i', $bareColumn) !== 1) {
             $errors[] = $label . ': an added column must allow empty (NULL) or have a DEFAULT, so the copies of the site that share the database can still add rows (decision 0074)';
         }
     } elseif ($type === 'add_index') {
@@ -847,19 +850,33 @@ function migrationAddOnlyProblems(array $definition): array
         $table = (string) $step['table'];
         $label = 'step ' . $position . ' (' . migrationDescribeStep($step) . ')';
 
+        // 🔍 Round 29 M3 (#210): the words are looked for with quoted text
+        //    blanked AND back-quoted names left out (a column named `check`
+        //    or a COMMENT mentioning a key is not a rule).
+        $bare = migrationWithoutNames(migrationBlankQuotedText((string) $step['sql'])['text']);
+
         if ($type === 'add_index') {
-            $blanked = migrationBlankQuotedText((string) $step['sql'])['text'];
-            if (preg_match('/\bUNIQUE\b/i', $blanked) === 1) {
+            if (preg_match('/\bUNIQUE\b/i', $bare) === 1) {
                 $problems[] = $label . ' adds a unique key, a rule that existing rows must follow';
             }
+        } elseif ($type === 'add_column' && preg_match('/\b(UNIQUE|PRIMARY|CHECK|REFERENCES|FOREIGN|CONSTRAINT|AUTO_INCREMENT)\b/i', $bare) === 1) {
+            $problems[] = $label . ' adds a column with a key, a check or a link, a rule that existing rows must follow';
+        } elseif ($type === 'create_table' && preg_match('/\b(REFERENCES|FOREIGN)\b/i', $bare) === 1) {
+            // 🧱 A new table's own keys and checks bind only its own (new)
+            //    rows; a link to another table also binds that table's rows.
+            $problems[] = $label . ' links a new table to an existing one, a rule that existing rows must follow';
         } elseif ($type === 'add_foreign_key') {
             $problems[] = $label . ' adds a link between tables, a rule that existing rows must follow';
         } elseif ($type === 'update_if_unchanged') {
             $problems[] = $label . ' changes existing rows';
         } elseif ($type === 'widen_decimal_column') {
             $problems[] = $label . ' changes an existing column';
-        } elseif ($type === 'insert_if_missing' && in_array($table, migrationSeedProtectionTables(), true)) {
-            $problems[] = $label . ' adds starting data (plans, prices, code types or logos) that the live site would show at once';
+        } elseif ($type === 'insert_if_missing' && !in_array($table, migrationAddOnlyInsertTables(), true)) {
+            // 🧾 Round 29 M3: rows may be added from a test site only to a
+            //    table on the allow-list; any other new row (an account, a
+            //    setting, a test site's own value, a plan, a code type)
+            //    could change what the live site does at once.
+            $problems[] = $label . ' adds rows to ' . $table . ', which the live site would use at once';
         } elseif (!in_array($type, ['create_table', 'add_column', 'add_index', 'insert_if_missing'], true)) {
             // 🧱 A step type added later counts as "waits" until it is listed here.
             $problems[] = $label . ' is a kind of step not yet known to only add things';
@@ -867,6 +884,31 @@ function migrationAddOnlyProblems(array $definition): array
     }
 
     return $problems;
+}
+
+/**
+ * 🧾 Round 29 M3 (#210): the tables a test site's add-only upgrade may add
+ *    rows to. Empty for now: a table is listed only once a person has
+ *    checked that new rows in it can never change what the live site does.
+ *    Never tblUsers, tblSettings or tblSiteCopyValues (tests check this).
+ *
+ * @return array<int, string>
+ */
+function migrationAddOnlyInsertTables(): array
+{
+    return [];
+}
+
+/**
+ * 🏷️ Round 29 M3: SQL with every back-quoted name replaced by `` (empty), so
+ *    a name such as `default` or `check` is never read as a key word. PURE.
+ *
+ * @param string $sql
+ * @return string
+ */
+function migrationWithoutNames(string $sql): string
+{
+    return (string) preg_replace('/`[^`]*`/', '``', $sql);
 }
 
 /**

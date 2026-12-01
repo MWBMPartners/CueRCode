@@ -323,6 +323,12 @@ function handleAuthLogin(array $requestBody): void
 
     // 🤖 #163: the human check, before any password is tried.
     $humanCheck = requireHumanCheckForApi($requestBody, 'login');
+    // 🧪 Round 29 L1 (#210): a test site without its own human-check keys
+    //    lets only Global Admins sign in (humanCheckAdminOnlyRefusal()).
+    $adminOnlyRefusal = humanCheckAdminOnlyRefusal($humanCheck, (string) $email);
+    if ($adminOnlyRefusal !== '') {
+        errorResponse($adminOnlyRefusal, 401, 'INVALID_CREDENTIALS');
+    }
 
     $result = loginUser($email, $password, $clientIP, $userAgent);
 

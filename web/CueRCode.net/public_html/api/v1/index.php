@@ -186,19 +186,25 @@ if ($httpMethod === 'OPTIONS') {
 // ==============================================================================
 // 🔀 Parse the Route
 // ==============================================================================
-// The .htaccess RewriteRule passes the request path as ?route=...
-// For example:
-//   /api/v1/generate       -> route=generate
-//   /api/v1/download/abc   -> route=download/abc
-//   /api/v1/types          -> route=types
-//   /api/v1/               -> route= (empty)
-// @see https://www.php.net/manual/en/function.trim.php
+// The route comes from the request's PATH, never from its query text
+// (round 29 H1, #210): the .htaccess rule still adds ?route=..., but Apache
+// appends the visitor's own query after it and PHP keeps the last one, so a
+// visitor could name any route while the test-site gate judged the path.
+// apiRouteFromRequestUri() (fn_site_copy_accounts.php) is the one reading
+// that the gate uses too. For example:
+//   /api/v1/generate       -> generate
+//   /api/v1/download/abc   -> download/abc
+//   /api/v1/               -> '' (empty)
+// A path that cannot be trusted (a "." or ".." part, a NUL) is refused.
 // ==============================================================================
 
-if (isset($_GET['route'])) {
-    $route = $_GET['route'];
-} else {
-    $route = '';
+$route = null;
+if (isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI']) && function_exists('apiRouteFromRequestUri')) {
+    $route = apiRouteFromRequestUri($_SERVER['REQUEST_URI']);
+}
+if ($route === null) {
+    errorResponse('The request address could not be understood.', 400, 'BAD_REQUEST');
+    exit;
 }
 $route = trim($route, '/');
 $route = strtolower($route);

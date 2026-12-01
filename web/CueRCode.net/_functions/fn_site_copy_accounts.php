@@ -264,6 +264,37 @@ function siteCopyTesterRequestPath(string $requestUri): ?string
 }
 
 /**
+ * 🔀 The API route of a request, from its PATH only (round 29 H1, #210):
+ *    the ONE source of truth that the test-site gate and the API router
+ *    (public_html/api/v1/index.php) both use. The rewrite rule's ?route=
+ *    is never read: Apache adds the visitor's own query after it, and PHP
+ *    keeps the LAST "route", so "/api/v1/auth/login?route=generate" was
+ *    judged by the gate as the open sign-in route while the router ran
+ *    "generate". PURE.
+ *
+ * @param string $requestUri $_SERVER['REQUEST_URI']
+ * @return string|null The route ('' for the API's own address, e.g.
+ *                     "auth/login", "download/<id>"), or null when the path
+ *                     cannot be trusted (siteCopyTesterRequestPath())
+ */
+function apiRouteFromRequestUri(string $requestUri): ?string
+{
+    $path = siteCopyTesterRequestPath($requestUri);
+    if ($path === null) {
+        return null;
+    }
+
+    if ($path === '/api/v1' || $path === '/api/v1/' || $path === '/api/v1/index.php') {
+        return '';
+    }
+    if (str_starts_with($path, '/api/v1/')) {
+        return trim(substr($path, strlen('/api/v1/')), '/');
+    }
+
+    return '';
+}
+
+/**
  * 🚪 The gate's decision for one request on a copy. PURE.
  *
  * @param string     $copy   The copy
@@ -692,7 +723,16 @@ function siteCopyTesterGateRefuse(string $reason, bool $api, bool $offerSignIn =
         if (!headers_sent()) {
             header('Content-Type: application/json; charset=utf-8');
         }
-        echo json_encode(['success' => false, 'error' => ['code' => 'test_site_testers_only', 'message' => $reason]], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        // 📦 Round 29 L3: the API's usual reply shape (errorResponse(),
+        //    fn_response.php), written here so a refused visitor is not
+        //    logged as an API error. TEST_SITE_CLOSED when nobody can get in.
+        //    (Written 'errorCode' => '...' so tests/test_error_catalogue.php finds them.)
+        $codes = ['open' => ['errorCode' => 'TEST_SITE_TESTERS_ONLY'], 'closed' => ['errorCode' => 'TEST_SITE_CLOSED']];
+        $errorCode = $codes['open']['errorCode'];
+        if (!$offerSignIn) {
+            $errorCode = $codes['closed']['errorCode'];
+        }
+        echo json_encode(['success' => false, 'message' => $reason, 'data' => new \stdClass(), 'error_code' => $errorCode], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         exit;
     }
 

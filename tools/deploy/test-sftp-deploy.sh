@@ -217,6 +217,9 @@ docker exec "${WEBC}" bash -c '
     } > /etc/apache2/sites-enabled/zz-cuercode.conf
     apachectl -k graceful
 '
+# ⏳ Round 29 Info: wait until the web server answers (it restarts above),
+#    so the first request in section G never meets a server still starting.
+docker exec "${CLIENT}" bash -c 'for i in $(seq 1 60); do curl -s -o /dev/null http://web/ && exit 0; sleep 1; done; exit 1' || true
 
 echo ""
 echo "== A. Wrong settings stop the run before anything is written =="
@@ -495,9 +498,35 @@ check "alpha /login/ for a visitor: 200, the sign-in page (got ${SITE_CODE})" [ 
 site_get alpha /register/
 check "alpha /register/ for a visitor: 403, registration closed (got ${SITE_CODE})" [ "${SITE_CODE}" == "403" ]
 site_get alpha /api/v1/qrcodes
-check "alpha API for a visitor: 403 JSON (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_has test_site_testers_only'
+check "alpha API for a visitor: 403 JSON (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_has TEST_SITE_TESTERS_ONLY && site_has "\"success\":false"'
 site_get alpha / "${MEMBER_KEY}"
 check "alpha / for a member not ticked: 403 (got ${SITE_CODE})" [ "${SITE_CODE}" == "403" ]
+
+# 🔀 Round 29 H1: the route comes from the path the gate judged, never from
+#    the query. Before, "/api/v1/auth/login?route=generate" passed the gate
+#    as the open sign-in route and ran "generate".
+site_post()
+{
+    local -a key=()
+    if [[ -n "${4:-}" ]]; then
+        key=(-H "X-API-Key: $4")
+    fi
+    SITE_BODY="$(docker exec "${CLIENT}" curl -s -D - -H "Host: $1.test" -H 'Content-Type: application/json' ${key[@]+"${key[@]}"} --data "$3" "http://web$2" || true)"
+    SITE_CODE="$(head -n 1 <<< "${SITE_BODY}" | awk '{print $2}')"
+}
+for path in '/api/v1/auth/login?route=generate' '/api/v1//auth/login?route=generate' '/api/v1/auth/logout?route=generate' '/api/v1/auth/login?route=generate&route=generate'; do
+    site_post alpha "${path}" '{"type":"url","input":{"url":"https://example.com/"}}' "${MEMBER_KEY}"
+    check "H1 alpha ${path} for a member not ticked: no code made (got ${SITE_CODE})" eval 'site_lacks "\"image\"" && site_lacks "data:image"'
+done
+site_post alpha '/api/v1/auth/login?route=auth/register' '{"email":"h1-visitor@example.invalid","password":"Correct-Horse-210-battery","display_name":"H1"}'
+check "H1 alpha login?route=auth/register for a visitor: nothing registered (got ${SITE_CODE})" eval 'site_lacks "\"success\":true"'
+site_get alpha '/api/v1/index.php?route=types'
+check "H1 alpha index.php?route=types for a visitor: refused (got ${SITE_CODE})" [ "${SITE_CODE}" == "403" ]
+site_get live /api/v1/types
+check "H1 live /api/v1/types still answers (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_has "\"success\"" && site_lacks "error_code"'
+site_get live '/api/v1/types?route=generate'
+check "H1 live types?route=generate: still the types route (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "data:image"'
+
 site_get alpha / "${TESTER_KEY}"
 check "alpha / for the alpha tester: 200 (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_lacks "testers only"'
 site_get alpha / "${ADMIN_KEY}"

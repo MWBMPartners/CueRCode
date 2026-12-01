@@ -423,14 +423,17 @@ fi
 #    program's testers-only gate can be relied on: the start-up file runs the
 #    gate for every page, and the gate closes a copy that cannot tell which
 #    copy it is but shows any sign of being a test copy (a broken marker, a
-#    test folder name, the lock above). Otherwise the copy is locked to
+#    test folder name, the lock above), and the API router takes its route
+#    from the path the gate judged, never from the visitor's query text
+#    (round 29 H1). Otherwise the copy is locked to
 #    everyone, as before. (Every web page loading the start-up file is
 #    proved by tests/test_site_copy_accounts.php, which must pass before
 #    any upload.)
 GATE_READY="yes"
 if ! grep -q 'siteCopyTesterGate();' "${STAGE}/CueRCode.net/_includes/bootstrap.php" \
     || ! grep -q 'function siteCopyUnknownTestHints(' "${STAGE}/CueRCode.net/_functions/fn_site_copy.php" \
-    || ! grep -q 'siteCopyUnknownTestHints() !== \[\]' "${STAGE}/CueRCode.net/_functions/fn_site_copy_accounts.php"; then
+    || ! grep -q 'siteCopyUnknownTestHints() !== \[\]' "${STAGE}/CueRCode.net/_functions/fn_site_copy_accounts.php" \
+    || ! grep -q '$route = apiRouteFromRequestUri(' "${STAGE}/CueRCode.net/public_html/api/v1/index.php"; then
     GATE_READY="no"
 fi
 
