@@ -135,8 +135,12 @@ function siteCopyAccountFactsFromRow(?array $row): ?array
 
     return [
         'userID'        => (int) $row['userID'],
-        // 🔒 A suspended or deleted account counts as nothing, whatever its role.
-        'isGlobalAdmin' => ($roleID === CUERCODE_SITE_COPY_GLOBAL_ADMIN_ROLE && in_array($status, ['active', 'pending'], true)),
+        // 🔒 A suspended, deleted or not-yet-active ('pending') account counts
+        //    as nothing, whatever its role. Round 30 Info (#210): 'pending'
+        //    used to pass as a Global Admin; a tester has always needed
+        //    'active', and signing in needs it too (currentUser()), so a
+        //    waiting account's API key no longer opens a test site either.
+        'isGlobalAdmin' => ($roleID === CUERCODE_SITE_COPY_GLOBAL_ADMIN_ROLE && $status === 'active'),
         'isTestAccount' => (isset($row['isTestAccount']) && (int) $row['isTestAccount'] === 1),
         'testerSites'   => siteCopyTesterSitesFrom($testerSites),
         'status'        => $status,

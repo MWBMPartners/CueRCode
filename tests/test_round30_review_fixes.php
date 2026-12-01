@@ -156,3 +156,9 @@ $r30Docs = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . $r30D
 assertFalse(str_contains($r30Docs, "url: '/api/v1/openapi.json'"), 'L5: the docs page no longer names the file itself');
 assertContains('siteCopyApiSpecUrl(', $r30Docs, 'L5: it asks which address to read');
 
+// ==============================================================================
+// Info A Global Admin must be active to pass the gate as one
+// ==============================================================================
+assertFalse($r30Facts(1, '', 'pending')['isGlobalAdmin'], 'Info: a Global Admin whose account is not active yet does not pass the gate as one');
+assertTrue($r30Facts(1, '', 'active')['isGlobalAdmin'], 'Info: an active one does');
+
