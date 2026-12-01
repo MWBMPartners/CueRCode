@@ -114,8 +114,9 @@ $r25Held     = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_q
 $r25Changes  = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php');
 // 🧪 #210 P8: each now names the member acted on (a test account is allowed, decision 0078).
 assertEquals(2, substr_count($r25Takedown, '$memberRefusal = siteCopyCodeActionRefusal($redirectId);'), 'M2: suspending and lifting refuse on a test site (except a test account\'s code, or one made there: round 28 L2)');
-assertEquals(2, substr_count($r25Abuse, 'siteCopyMemberActionRefusal('), 'M2: filing and dismissing reports refuse on a test site');
-assertEquals(1, substr_count($r25Abuse, 'siteCopyCodeActionRefusal('), 'M2: settling a report follows the code rule (round 28 L2)');
+// 📣 #210 P8 (decision 0078): filing a report on a test site follows the code rule too (abuseReportCopyRefusal()).
+assertEquals(1, substr_count($r25Abuse, 'siteCopyMemberActionRefusal('), 'M2: dismissing reports refuses on a test site (except a test account\'s)');
+assertEquals(3, substr_count($r25Abuse, 'siteCopyCodeActionRefusal('), 'M2: settling and filing (with its comment) a report follow the code rule (round 28 L2, #210 P8)');
 assertTrue(str_contains($r25Links, '$memberRefusal = siteCopyMemberActionRefusal(null, $userId);') && str_contains($r25Links, '$memberRefusal = siteCopyMemberActionRefusal(null, siteCopyOwnerOfFlag($flagId));'), 'M2: trust and review flags refuse on a test site (except for a test account)');
 assertContains('$memberRefusal = siteCopyCodeActionRefusal($redirectId);', $r25Held, 'M2: the held-code actions refuse on a test site');
 assertContains('$memberRefusal = siteCopyCodeActionRefusal($redirectId);', $r25Changes, 'M2: ending a cooling-off refuses on a test site');

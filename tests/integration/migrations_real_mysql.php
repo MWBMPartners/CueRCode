@@ -611,6 +611,10 @@ function itLaterUpgrades(): array
         '0043_test_accounts_and_testers'      => ['steps' => 2, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
             'tblUsers' => ['isTestAccount', 'testerSites'],
         ]],
+        // 🧪 #210 decision 0088: the test sites' count of each day's link checks.
+        '0044_link_check_test_sites_share'    => ['steps' => 1, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
+            'tblLinkCheckUsage' => ['testChecks'],
+        ]],
     ];
 }
 

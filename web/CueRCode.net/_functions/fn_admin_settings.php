@@ -871,6 +871,14 @@ function adminSettingsRegistry(): array
         'min' => 10, 'max' => 90, 'rowOptional' => true, 'default' => CUERCODE_LINK_CHECK_RECHECK_SHARE_DEFAULT,
         'description' => 'Per cent of the daily link-check cap the daily re-check may use (#185)',
     ]);
+    // 🧪 Decision 0088 (#210): the test sites' share of those checks.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_LINK_CHECK_TEST_SITES_SHARE, 'section' => 'dynamic', 'subgroup' => 'Link-safety check (Google Web Risk)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
+        'label' => 'The test sites\' share of those checks, all test sites together (per cent)',
+        'help' => 'Whole number, 0 to 50. The default is ' . CUERCODE_LINK_CHECK_TEST_SITES_SHARE_DEFAULT . ' (decision 0088). The alpha, beta and release-candidate test sites together may use at most this part of the daily number (new links and re-checks alike); the rest is always kept for the live site. When it is used up, a test site\'s links wait until the next day. 0 gives the test sites no checks. It can be changed on the live site only.',
+        'min' => 0, 'max' => 50, 'rowOptional' => true, 'default' => CUERCODE_LINK_CHECK_TEST_SITES_SHARE_DEFAULT,
+        'description' => 'Per cent of the daily link-check cap the test sites may use together (decision 0088)',
+    ]);
     // 👤 #193 M2 (round-twelve review): one member cannot use up the day.
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_LINK_CHECK_QUEUE_RESERVE, 'section' => 'dynamic', 'subgroup' => 'Link-safety check (Google Web Risk)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',

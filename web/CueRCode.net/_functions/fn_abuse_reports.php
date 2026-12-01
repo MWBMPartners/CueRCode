@@ -696,6 +696,56 @@ function abuseReportCountLastHour(string $condition): int
 }
 
 /**
+ * 🧪 #210 P8 (decision 0078): may a report about this code be made on this
+ *    copy? '' = yes, otherwise the plain reason (shown on the report page,
+ *    which only testers reach on a test site). Live and an unknown copy: ''
+ *    (unchanged; an unknown copy's report is refused when it is stored).
+ *    A test site: only a code that exists and that the test site may act on
+ *    (siteCopyCodeActionRefusal(): a test account's code, or one made on
+ *    that test site, round 28 L2). Anything that cannot be read: refused.
+ *
+ * @param string      $code The short code reported
+ * @param string|null $copy null = this copy
+ * @return string
+ */
+function abuseReportCopyRefusal(string $code, ?string $copy = null): string
+{
+    if ($copy === null) {
+        $copy = 'live';
+        if (function_exists('siteCopyValuesCopy')) {
+            $copy = siteCopyValuesCopy();
+        } elseif (function_exists('siteCopyCurrent')) {
+            $copy = siteCopyCurrent();
+        }
+    }
+    if (!function_exists('siteCopyIsTest') || !siteCopyIsTest($copy)) {
+        return '';
+    }
+
+    $refusal = 'This is a test copy of CueRCode, which shares the live database, so a report made here can only be about a test account\'s code '
+        . 'or a code made on this test site (decision 0078). Please report this code on the live site, cuercode.net, or email us (the address is below).';
+
+    $redirectId = null;
+    if (function_exists('dbQuery')) {
+        try {
+            $stmt = dbQuery('SELECT `redirectID` FROM `tblQRRedirects` WHERE `shortCode` = ? LIMIT 1', 's', [$code]);
+            $row  = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if (is_array($row)) {
+                $redirectId = (int) $row['redirectID'];
+            }
+        } catch (\Throwable $e) {
+            $redirectId = null;
+        }
+    }
+    if ($redirectId === null || !function_exists('siteCopyCodeActionRefusal') || siteCopyCodeActionRefusal($redirectId, $copy) !== '') {
+        return $refusal;
+    }
+
+    return '';
+}
+
+/**
  * 📣 Store one report, count it, suspend the code when the rule says so, and
  *    tell the abuse mailbox and (once per window) the code's owner. The
  *    caller always gives the reporter the same answer, whatever this returns.
@@ -713,10 +763,10 @@ function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context)
     if (!function_exists('dynamicQrSuspend')) {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
     }
-    // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
-    //    code, report and account is a real member's.
-    //    A report filed here would count towards suspending a real code.
-    if (siteCopyMemberActionRefusal() !== '') {
+    // 👥 #210 (decision 0078): on a test site, only a report about a test
+    //    account's code or a code made on that test site (abuseReportCopyRefusal());
+    //    a report about a real member's code would count towards suspending it.
+    if (abuseReportCopyRefusal($report['code']) !== '') {
         return $result;
     }
     if (!function_exists('dbQuery') || !dynamicQrUpgrade0008Ready() || !dynamicQrUpgrade0009Ready()) {

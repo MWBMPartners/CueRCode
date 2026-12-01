@@ -1183,6 +1183,78 @@ $svKeyStmt->close();
 svCheck('U', siteCopyApiKeyOwner($svKeyRaw) === $svTestUser && siteCopyApiKeyOwner('cuercode_' . str_repeat('d', 40)) === null, 'an API key is traced to its owner for the gate (an unknown key to nobody)');
 
 // ==============================================================================
+// V. #210 P8: the test sites' share of the daily link checks (decision 0088),
+//    and abuse reports on a test site (decision 0078)
+// ==============================================================================
+echo PHP_EOL . 'V. #210 P8: the test sites\' share of the link checks, and reports' . PHP_EOL;
+svCheck('V', linkCheckUpgrade0044Ready(true) && svCount($svServer, "SELECT COUNT(*) FROM `tblSchemaMigrations` WHERE `migrationKey` = '0044_link_check_test_sites_share'") === 1, 'upgrade 0044 is applied by the normal upgrade run');
+siteCopyValuesPretend('live');
+svCheck('V', adminSaveSetting(['key' => 'link_check_cap_per_day'], '100', $svAdmin)['outcome'] === 'saved' && adminSaveSetting(['key' => 'link_check_queue_reserve_percent'], '0', $svAdmin)['outcome'] === 'saved', 'live sets 100 checks a day, no room kept for the queue');
+$svLc = linkCheckSettings();
+svCheck('V', $svLc['testSitesSharePercent'] === 10 && $svLc['testSitesLimit'] === 10 && $svLc['directLimit'] === 50, 'the test sites\' share starts at 10% (10 of 100); new links may use 50');
+siteCopyValuesPretend('alpha');
+svCheck('V', adminSaveSetting(['key' => 'link_check_test_sites_share_percent'], '40', $svAdmin)['outcome'] === 'refused', 'alpha cannot change the test sites\' share (shared, live only)');
+$svServer->query('DELETE FROM `tblLinkCheckUsage`');
+$svAlphaDays = [];
+for ($svI = 0; $svI < 12; $svI++) {
+    $svAlphaDays[] = linkCheckBudget('reserve', 'create', '', $svLc);
+}
+siteCopyValuesPretend('beta');
+$svBetaDay = linkCheckBudget('reserve', 'create', '', $svLc);
+$svBetaRecheck = linkCheckBudget('reserve', 'recheck', '', $svLc);
+$svUsage = svRow($svServer, 'SELECT `newChecks`, `recheckChecks`, `testChecks` FROM `tblLinkCheckUsage` WHERE `usageDate` = UTC_DATE()');
+svCheck('V', count(array_filter($svAlphaDays)) === 10 && $svBetaDay === '' && $svBetaRecheck === '' && (int) $svUsage['testChecks'] === 10 && (int) $svUsage['newChecks'] === 10, 'alpha gets 10 checks and then waits; beta, sharing the group, gets none (new or re-check); counted once in the day\'s total');
+siteCopyValuesPretend('live');
+$svLiveDays = [];
+for ($svI = 0; $svI < 41; $svI++) {
+    $svLiveDays[] = linkCheckBudget('reserve', 'create', '', $svLc);
+}
+$svLiveRecheck = linkCheckBudget('reserve', 'recheck', '', $svLc);
+svCheck('V', count(array_filter($svLiveDays)) === 40 && $svLiveRecheck !== '', 'live uses the rest of the new-link share (40) and its re-check share as before; the test sites never had more than their 10');
+siteCopyValuesPretend('alpha');
+linkCheckBudget('release', 'create', (string) $svAlphaDays[0], $svLc);
+$svUsage = svRow($svServer, 'SELECT `newChecks`, `testChecks` FROM `tblLinkCheckUsage` WHERE `usageDate` = UTC_DATE()');
+svCheck('V', (int) $svUsage['testChecks'] === 9 && (int) $svUsage['newChecks'] === 49, 'a check alpha gives back returns to the group and the day');
+$svMemberDay = linkCheckBudget('reserve', 'create', '', $svLc, $svTestUser);
+$svMemberAgain = linkCheckBudget('reserve', 'create', '', $svLc, $svTestUser);
+$svMemberUsed = svRow($svServer, 'SELECT `checks` FROM `tblLinkCheckMemberUsage` WHERE `userID` = ? AND `usageDate` = UTC_DATE()', 'i', [$svTestUser]);
+svCheck('V', $svMemberDay !== '' && $svMemberAgain === '' && (int) $svMemberUsed['checks'] === 1, 'a member on alpha: one check from the group\'s last place; the next waits and the member\'s own count is given back (allowances unchanged)');
+$svServer->query('ALTER TABLE `tblLinkCheckUsage` DROP COLUMN `testChecks`');
+linkCheckUpgrade0044Ready(true);
+$svBefore0044 = linkCheckBudget('reserve', 'recheck', '', $svLc);
+siteCopyValuesPretend('live');
+$svLiveBefore0044 = linkCheckBudget('reserve', 'recheck', '', $svLc);
+$svServer->query('ALTER TABLE `tblLinkCheckUsage` ADD COLUMN `testChecks` INT UNSIGNED NOT NULL DEFAULT 0');
+svCheck('V', $svBefore0044 === '' && $svLiveBefore0044 !== '' && linkCheckUpgrade0044Ready(true), 'before upgrade 0044 a test site makes no check (live is unchanged)');
+
+// 📣 Reports on a test site: about a test account's code, or a code made on
+//    that test site; never about a real member's live code.
+$svCodeStmt = $svServer->prepare("INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `siteCopy`) VALUES (?, ?, 'active', ?, 'https://example.com/v', 1, ?)");
+foreach ([['0c1d2e3f-0000-4000-8000-0000000000f1', 'SvTest1', $svTestUser, 'live'], ['0c1d2e3f-0000-4000-8000-0000000000f2', 'SvReal1', $svRealUser, 'live'], ['0c1d2e3f-0000-4000-8000-0000000000f3', 'SvAlph1', $svRealUser, 'alpha']] as $svCode) {
+    $svCodeStmt->bind_param('ssis', $svCode[0], $svCode[1], $svCode[2], $svCode[3]);
+    $svCodeStmt->execute();
+}
+$svCodeStmt->close();
+$svReport = static function (string $svShort): array {
+    static $svIp = 10;
+    $svIp++;
+    return abuseReportSubmit(['code' => $svShort, 'category' => 'other', 'details' => 'IT V', 'email' => ''], ['ip' => '198.51.100.' . $svIp, 'counted' => false]);
+};
+siteCopyValuesPretend('alpha');
+$svOnTest = $svReport('SvTest1');
+$svOnReal = $svReport('SvReal1');
+$svOnAlpha = $svReport('SvAlph1');
+$svOnNone = $svReport('SvNone1');
+svCheck('V', abuseReportCopyRefusal('SvTest1') === '' && $svOnTest['stored'] && (string) svRow($svServer, 'SELECT `siteCopy` FROM `tblAbuseReports` WHERE `reportID` = ?', 'i', [$svOnTest['reportID']])['siteCopy'] === 'alpha', 'a tester on alpha reports a test account\'s code: stored, tagged alpha');
+svCheck('V', $svOnAlpha['stored'] && abuseReportCopyRefusal('SvAlph1') === '', '...and a code made on alpha itself (round 28 L2)');
+svCheck('V', !$svOnReal['stored'] && str_contains(abuseReportCopyRefusal('SvReal1'), 'decision 0078') && !$svOnNone['stored'] && abuseReportCopyRefusal('SvNone1') !== '', 'a real member\'s live code, or a code that does not exist, is not reported from alpha (the page says why)');
+siteCopyValuesPretend('beta');
+svCheck('V', abuseReportCopyRefusal('SvAlph1') !== '', 'beta cannot report a code alpha made for a real member');
+siteCopyValuesPretend('live');
+$svOnLive = $svReport('SvReal1');
+svCheck('V', $svOnLive['stored'] && abuseReportCopyRefusal('SvReal1') === '' && abuseReportCopyRefusal('SvNone1') === '', 'live: reports as before');
+
+// ==============================================================================
 // 🏁 Clean up and report
 // ==============================================================================
 siteCopyValuesPretend(null);

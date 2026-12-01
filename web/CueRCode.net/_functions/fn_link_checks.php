@@ -127,6 +127,14 @@ if (!defined('CUERCODE_SETTING_LINK_CHECK_RECHECK_SHARE')) {
 if (!defined('CUERCODE_LINK_CHECK_RECHECK_SHARE_DEFAULT')) {
     define('CUERCODE_LINK_CHECK_RECHECK_SHARE_DEFAULT', 50);
 }
+/** @var string tblSettings key - the test sites' share of the cap, all test sites together, in per cent (decision 0088; no seeded row). */
+if (!defined('CUERCODE_SETTING_LINK_CHECK_TEST_SITES_SHARE')) {
+    define('CUERCODE_SETTING_LINK_CHECK_TEST_SITES_SHARE', 'link_check_test_sites_share_percent');
+}
+/** @var int The test sites' share until a Global Admin saves another (decision 0088: "starting at 10%"). */
+if (!defined('CUERCODE_LINK_CHECK_TEST_SITES_SHARE_DEFAULT')) {
+    define('CUERCODE_LINK_CHECK_TEST_SITES_SHARE_DEFAULT', 10);
+}
 /** @var string tblSettings key - failed links that pause a member's trust (decision 0053; no seeded row). */
 if (!defined('CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT')) {
     define('CUERCODE_SETTING_LINK_TRUST_FAILURE_LIMIT', 'link_trust_failure_limit');
@@ -255,7 +263,7 @@ if (!defined('CUERCODE_LINK_TRUST_FAILURE_OCCASIONS')) {
  *    daily allowance and each code's daily address changes are read here too.
  *
  * @param callable|null $configGetter Stand-in for getConfig() (tests)
- * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, queueReservePercent: int, queueReserve: int, directLimit: int, allowanceTrusted: int, allowanceMember: int, allowanceVisitor: int, changesPerDay: int, failureLimit: int, failureWindowDays: int, waitingMax: int, extraLivePerDay: int, queueKeepDays: int}
+ * @return array{dailyCap: int, recheckShare: int, recheckLimit: int, newLimit: int, queueReservePercent: int, queueReserve: int, directLimit: int, testSitesSharePercent: int, testSitesLimit: int, allowanceTrusted: int, allowanceMember: int, allowanceVisitor: int, changesPerDay: int, failureLimit: int, failureWindowDays: int, waitingMax: int, extraLivePerDay: int, queueKeepDays: int}
  */
 function linkCheckSettings(?callable $configGetter = null): array
 {
@@ -276,6 +284,13 @@ function linkCheckSettings(?callable $configGetter = null): array
     //    is always left for checks made straight away (90% of n < n).
     $queueReserve = intdiv($newLimit * $reservePct, 100);
 
+    // 🧪 Decision 0088 (#210): the most the test sites TOGETHER may use of
+    //    the day's checks (new and re-check alike), rounded down. They draw
+    //    on the same two shares as live, so the day's total never grows;
+    //    the rest of the day is always live's. Changed on live only (a
+    //    shared setting, decision 0083).
+    $testSitesShare = abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_CHECK_TEST_SITES_SHARE, CUERCODE_LINK_CHECK_TEST_SITES_SHARE_DEFAULT, 0, 50);
+
     return [
         'dailyCap'             => $dailyCap,
         'recheckShare'         => $recheckShare,
@@ -284,6 +299,8 @@ function linkCheckSettings(?callable $configGetter = null): array
         'queueReservePercent'  => $reservePct,
         'queueReserve'         => $queueReserve,
         'directLimit'          => $newLimit - $queueReserve,
+        'testSitesSharePercent' => $testSitesShare,
+        'testSitesLimit'       => intdiv($dailyCap * $testSitesShare, 100),
         // 👤 Decision 0057: each person's own daily allowance, by kind.
         'allowanceTrusted'     => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_ALLOWANCE_TRUSTED, CUERCODE_LINK_ALLOWANCE_TRUSTED_DEFAULT, 1, 100000),
         'allowanceMember'      => abuseReportNumberSetting($configGetter, CUERCODE_SETTING_LINK_ALLOWANCE_MEMBER, CUERCODE_LINK_ALLOWANCE_MEMBER_DEFAULT, 1, 100000),
@@ -438,6 +455,66 @@ function linkCheckUpgrade0021Ready(bool $forget = false): bool
 }
 
 /**
+ * 🔎 Has upgrade 0044 added tblLinkCheckUsage.testChecks (the test sites'
+ *    count of the day's checks, decision 0088)? Remembered once it has.
+ *    Before it, a test site makes no check (the safe direction: the
+ *    destination waits); live is unchanged.
+ *
+ * @param bool $forget True to ask again (tests, after an upgrade)
+ * @return bool
+ */
+function linkCheckUpgrade0044Ready(bool $forget = false): bool
+{
+    static $ready = false;
+
+    if ($forget) {
+        $ready = false;
+    }
+    if ($ready) {
+        return true;
+    }
+    if (!function_exists('dbQuery') || !linkCheckUpgrade0013Ready($forget)) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `found` FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` = ?',
+            'ss',
+            ['tblLinkCheckUsage', 'testChecks']
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    $ready = (is_array($row) && (int) $row['found'] === 1);
+
+    return $ready;
+}
+
+/**
+ * 🏷️ The copy a check is made for (decision 0088): siteCopyAccountsCopy()
+ *    (which a command-line test can pretend), otherwise siteCopyCurrent(),
+ *    otherwise 'live' (a script that does not know about copies at all).
+ *    Anything but 'live' counts in the test sites' share.
+ *
+ * @return string
+ */
+function linkCheckActingCopy(): string
+{
+    if (function_exists('siteCopyAccountsCopy')) {
+        return siteCopyAccountsCopy();
+    }
+    if (function_exists('siteCopyCurrent')) {
+        return siteCopyCurrent();
+    }
+
+    return 'live';
+}
+
+/**
  * 📅 Today's date in UTC, from the database's clock (the one every count
  *    uses), or '' when it cannot be read.
  *
@@ -485,6 +562,14 @@ function linkCheckTodayUtc(): string
  *   is used up the answer is CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED and
  *   nothing is counted against the shared cap.
  *
+ *   Decision 0088 (#210): on a test site the check is ALSO counted in the
+ *   test sites' own count (tblLinkCheckUsage.testChecks, upgrade 0044), in
+ *   the same statement: it is counted only while the day's share AND the
+ *   test sites' share (settings testSitesLimit) both have room, so requests
+ *   at the same moment from any copy can never go past either, and the rest
+ *   of the day is always kept for live. Before upgrade 0044 a test site
+ *   counts nothing and its check waits. Live is counted exactly as before.
+ *
  * @param string               $action   reserve | release
  * @param string               $occasion create, change, switch_on, restore, queued or recheck
  * @param string               $day      release: the day reserve gave
@@ -506,6 +591,12 @@ function linkCheckBudget(string $action, string $occasion, string $day = '', ?ar
     }
     $countMember = ($memberId !== null && $memberId > 0 && linkCheckUpgrade0016Ready());
 
+    // 🧪 Decision 0088: every copy but live counts in the test sites' share.
+    $testGroup = (linkCheckActingCopy() !== 'live');
+    if ($testGroup && !linkCheckUpgrade0044Ready()) {
+        return '';
+    }
+
     // 📌 The column is chosen from this fixed pair only (never from outside).
     $share  = linkCheckShareFor($occasion);
     $column = '`newChecks`';
@@ -526,6 +617,11 @@ function linkCheckBudget(string $action, string $occasion, string $day = '', ?ar
             }
             $release = dbQuery('UPDATE `tblLinkCheckUsage` SET ' . $column . ' = ' . $column . ' - 1 WHERE `usageDate` = ? AND ' . $column . ' > 0', 's', [$day]);
             $release->close();
+            if ($testGroup) {
+                // 🧪 Decision 0088: and back to the test sites' share.
+                $releaseTest = dbQuery('UPDATE `tblLinkCheckUsage` SET `testChecks` = `testChecks` - 1 WHERE `usageDate` = ? AND `testChecks` > 0', 's', [$day]);
+                $releaseTest->close();
+            }
             if ($countMember) {
                 $releaseMember = dbQuery('UPDATE `tblLinkCheckMemberUsage` SET `checks` = `checks` - 1 WHERE `userID` = ? AND `usageDate` = ? AND `checks` > 0', 'is', [$memberId, $day]);
                 $releaseMember->close();
@@ -560,7 +656,13 @@ function linkCheckBudget(string $action, string $occasion, string $day = '', ?ar
         $ensure = dbQuery('INSERT INTO `tblLinkCheckUsage` (`usageDate`) VALUES (?) ON DUPLICATE KEY UPDATE `usageDate` = `usageDate`', 's', [$today]);
         $ensure->close();
 
-        $count = dbQuery('UPDATE `tblLinkCheckUsage` SET ' . $column . ' = ' . $column . ' + 1 WHERE `usageDate` = ? AND ' . $column . ' < ?', 'si', [$today, $limit]);
+        if ($testGroup) {
+            // 🧪 Decision 0088: one statement, so the day's share and the
+            //    test sites' share are both checked and counted together.
+            $count = dbQuery('UPDATE `tblLinkCheckUsage` SET ' . $column . ' = ' . $column . ' + 1, `testChecks` = `testChecks` + 1 WHERE `usageDate` = ? AND ' . $column . ' < ? AND `testChecks` < ?', 'sii', [$today, $limit, (int) $settings['testSitesLimit']]);
+        } else {
+            $count = dbQuery('UPDATE `tblLinkCheckUsage` SET ' . $column . ' = ' . $column . ' + 1 WHERE `usageDate` = ? AND ' . $column . ' < ?', 'si', [$today, $limit]);
+        }
         $counted = ($count->affected_rows === 1);
         $count->close();
 

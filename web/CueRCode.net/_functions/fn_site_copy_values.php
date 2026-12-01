@@ -142,6 +142,8 @@ function siteCopySettingSharedKeys(): array
     return [
         // 🔢 The daily link-safety checks (decisions 0052, 0057)
         'link_check_cap_per_day', 'link_check_recheck_share_percent', 'link_check_queue_reserve_percent',
+        // 🧪 Decision 0088: the test sites' share (changed on live only)
+        'link_check_test_sites_share_percent',
         'link_check_allowance_trusted_per_day', 'link_check_allowance_member_per_day', 'link_check_allowance_visitor_per_day',
         // 🗑️ How long records are kept
         'email_queue_retention_days', 'email_queue_failed_retention_days', 'error_log_retention_days',
