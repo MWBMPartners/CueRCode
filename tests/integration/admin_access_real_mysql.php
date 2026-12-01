@@ -529,91 +529,11 @@ function aiCount(\mysqli $aiDb, string $aiSql, string $aiTypes = '', array $aiPa
  */
 function aiCliTty(string $aiDb, array $aiCliArguments, array $aiSteps): ?array
 {
-    $aiScriptTool = '';
-    foreach (['/usr/bin/script', '/bin/script'] as $aiCandidate) {
-        if (is_executable($aiCandidate)) {
-            $aiScriptTool = $aiCandidate;
-            break;
-        }
-    }
-    if ($aiScriptTool === '') {
-        return null;
-    }
+    // 🧰 #210: the pretend-terminal loop itself is shared with
+    //    first_admin_real_mysql.php (tests/lib/pretend_terminal.php).
+    require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATOR . 'pretend_terminal.php';
 
-    $aiInner = array_merge([PHP_BINARY, __FILE__, '--run-admin-cli', '--db=' . $aiDb], $aiCliArguments);
-
-    if (PHP_OS_FAMILY === 'Darwin' || PHP_OS_FAMILY === 'BSD') {
-        // BSD/macOS: script -q <transcript file> <command...>
-        $aiCommand = array_merge([$aiScriptTool, '-q', '/dev/null'], $aiInner);
-    } elseif (PHP_OS_FAMILY === 'Linux') {
-        // util-linux: script -q -e (pass the exit code on) -c "<command>" <transcript file>
-        $aiQuoted = [];
-        foreach ($aiInner as $aiPart) {
-            $aiQuoted[] = escapeshellarg($aiPart);
-        }
-        $aiCommand = [$aiScriptTool, '-q', '-e', '-c', implode(' ', $aiQuoted), '/dev/null'];
-    } else {
-        return null;
-    }
-
-    $aiProcess = proc_open($aiCommand, [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $aiPipes);
-    if (!is_resource($aiProcess)) {
-        return null;
-    }
-
-    stream_set_blocking($aiPipes[1], false);
-    stream_set_blocking($aiPipes[2], false);
-
-    $aiOut        = '';
-    $aiStep       = 0;
-    $aiSearchFrom = 0;
-    $aiDeadline   = microtime(true) + 90;
-
-    while (microtime(true) < $aiDeadline) {
-        $aiRead   = [$aiPipes[1], $aiPipes[2]];
-        $aiWrite  = null;
-        $aiExcept = null;
-        if (stream_select($aiRead, $aiWrite, $aiExcept, 0, 100000) > 0) {
-            foreach ($aiRead as $aiReadable) {
-                $aiChunk = fread($aiReadable, 8192);
-                if (is_string($aiChunk)) {
-                    $aiOut .= $aiChunk;
-                }
-            }
-        }
-
-        if ($aiStep < count($aiSteps)) {
-            $aiPromptAt = strpos($aiOut, $aiSteps[$aiStep][0], $aiSearchFrom);
-            if ($aiPromptAt !== false) {
-                fwrite($aiPipes[0], $aiSteps[$aiStep][1] . "\n");
-                $aiSearchFrom = $aiPromptAt + strlen($aiSteps[$aiStep][0]);
-                $aiStep++;
-            }
-        }
-
-        $aiStatus = proc_get_status($aiProcess);
-        if (!$aiStatus['running']) {
-            $aiOut .= (string) stream_get_contents($aiPipes[1]);
-            $aiOut .= (string) stream_get_contents($aiPipes[2]);
-            break;
-        }
-    }
-
-    fclose($aiPipes[0]);
-    fclose($aiPipes[1]);
-    fclose($aiPipes[2]);
-
-    // proc_get_status() reports the exit code once; proc_close() after that gives -1.
-    $aiExit = -1;
-    if (isset($aiStatus) && !$aiStatus['running']) {
-        $aiExit = (int) $aiStatus['exitcode'];
-        proc_close($aiProcess);
-    } else {
-        proc_terminate($aiProcess);
-        proc_close($aiProcess);
-    }
-
-    return ['exit' => $aiExit, 'out' => $aiOut, 'stepsDone' => $aiStep];
+    return testPretendTerminalRun(array_merge([PHP_BINARY, __FILE__, '--run-admin-cli', '--db=' . $aiDb], $aiCliArguments), $aiSteps);
 }
 
 /**

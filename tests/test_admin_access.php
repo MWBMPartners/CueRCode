@@ -871,15 +871,22 @@ assertContains('GLOBAL_ADMIN_CANNOT_ERASE', substr($aaAccountSource, (int) strpo
 assertContains('#[\\SensitiveParameter] string $plainPassword', (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_password.php'), 'verifyPassword() hides the password from stack traces (review finding J)');
 
 $aaCliSource  = (string) file_get_contents(CUERCODE_INCLUDES_DIR . 'cli' . DIRECTORY_SEPARATOR . 'admin_access.php');
-$aaWarnAt     = strpos($aaCliSource, "'WARNING: '");
-$aaRetypeAt   = strpos($aaCliSource, 'Type the email address again');
+// 🆕 #210: the order checks below are about grant and revoke, so they read
+//    from the start of their section ("Step 9"). The first-admin branch above
+//    it asks some of the same questions; tests/test_first_admin.php checks
+//    its own order.
+$aaGrantSectionAt = strpos($aaCliSource, 'Step 9: grant / revoke');
+assertTrue($aaGrantSectionAt !== false, 'admin_access.php has its "Step 9: grant / revoke" section');
+$aaCliGrantSource = substr($aaCliSource, (int) $aaGrantSectionAt);
+$aaWarnAt     = strpos($aaCliGrantSource, "'WARNING: '");
+$aaRetypeAt   = strpos($aaCliGrantSource, 'Type the email address again');
 assertTrue($aaWarnAt !== false && $aaRetypeAt !== false && $aaWarnAt < $aaRetypeAt, 'the command line prints its warnings BEFORE asking for the email to be retyped (review finding D)');
 
 // 🔐 Decision 0010, in the order the operator meets it.
-$aaPreviewAt  = strpos($aaCliSource, 'foreach (adminGrantPreviewLines(');
-$aaProblemAt  = strpos($aaCliSource, '$adminCliInputProblem = adminCliHiddenInputProblem();');
-$aaAskAt      = strpos($aaCliSource, '$adminCliAsked = adminCliAskNewPasswordHash();');
-$aaGrantAt    = strpos($aaCliSource, 'adminCliFinish(adminCliGrant(');
+$aaPreviewAt  = strpos($aaCliGrantSource, 'foreach (adminGrantPreviewLines(');
+$aaProblemAt  = strpos($aaCliGrantSource, '$adminCliInputProblem = adminCliHiddenInputProblem();');
+$aaAskAt      = strpos($aaCliGrantSource, '$adminCliAsked = adminCliAskNewPasswordHash();');
+$aaGrantAt    = strpos($aaCliGrantSource, 'adminCliFinish(adminCliGrant(');
 assertTrue($aaPreviewAt !== false && $aaPreviewAt < $aaRetypeAt, '0010: the account details (email, name, registration time) are shown BEFORE the typed confirmation');
 assertTrue($aaProblemAt !== false && $aaProblemAt < $aaRetypeAt, '0010: "can the password be typed hidden here?" is checked BEFORE anything is asked');
 assertTrue($aaAskAt !== false && $aaAskAt > $aaRetypeAt && $aaAskAt < $aaGrantAt, '0010: the new password is asked AFTER the typed confirmation and BEFORE the change');

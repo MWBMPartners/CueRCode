@@ -13,6 +13,18 @@
  *     php /home/<user>/<path>/CueRCode.net/_includes/cli/admin_access.php grant owner@example.com --activate
  *     php /home/<user>/<path>/CueRCode.net/_includes/cli/admin_access.php list
  *     php /home/<user>/<path>/CueRCode.net/_includes/cli/admin_access.php revoke someone@example.com
+ *     php /home/<user>/<path>/CueRCode.net/_includes/cli/admin_access.php first-admin owner@example.com
+ *
+ * 🆕 `first-admin` (#210): on a brand-new shared database (set up once from
+ * alpha, decision 0082) nobody can register on a test site and the live copy
+ * is not uploaded yet, so `grant` has no account to work on. `first-admin`
+ * makes a NEW account for that address and makes it the first Global Admin:
+ * only while NO account holds the Global Admin role (any status), on any
+ * copy that knows which copy it is, in a real terminal. The owner types the
+ * name, the email address again and the password (hidden, twice, the site's
+ * own rules); the address is marked as checked, so no email is needed. One
+ * run at a time (a database lock), and the account, role and audit row are
+ * written in one transaction (adminCliCreateFirstAdmin(), fn_admin.php).
  *
  * (On DreamHost the command-line PHP is typically /usr/local/php84/bin/php -
  * the same pattern as the email queue runner; not yet checked against the
@@ -135,6 +147,7 @@ if ($adminCliParsed['command'] === 'help') {
 // ==============================================================================
 // Which copy this is comes from the copy's folder or marker file, and a
 // "CUERCODE_SITE_COPY=" at the start of the command must agree with it.
+// first-admin works on any copy that knows which copy it is (#210).
 // ==============================================================================
 require_once dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . '_functions' . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 $adminCliCopyRefusal = adminCliCopyRefusal((string) $adminCliParsed['command'], siteCopyCurrent());
@@ -267,6 +280,88 @@ if ($adminCliParsed['command'] === 'list') {
     $adminCliLines[] = $adminCliWorking . ' working Global Admin(s).';
 
     adminCliFinish(['exitCode' => CUERCODE_ADMIN_CLI_EXIT_OK, 'message' => implode(PHP_EOL, $adminCliLines), 'warnings' => []]);
+}
+
+// ==============================================================================
+// 🆕 Step 8b (#210): first-admin - the very first Global Admin, on any copy
+// ==============================================================================
+// Only while NO account holds the Global Admin role. The order matters:
+//   1. look, and refuse straight away if a Global Admin (or an account with
+//      that address) already exists - nothing is asked;
+//   2. make sure the password can be typed hidden, before anything is asked;
+//   3. the name (shown), the email address again, the password (hidden,
+//      twice, the site's own rules) - only its HASH goes further;
+//   4. the account, its role and its audit row in ONE transaction, decided
+//      again under a lock (adminCliCreateFirstAdmin(), fn_admin.php).
+// ==============================================================================
+if ($adminCliParsed['command'] === 'first-admin') {
+    $adminCliEmail = $adminCliParsed['email'];
+    $adminCliCopy  = siteCopyCurrent();
+
+    $adminCliFirstRows = adminCliFindAccounts($adminCliEmail, false);
+    if ($adminCliFirstRows === null) {
+        adminCliFinish(['exitCode' => CUERCODE_ADMIN_CLI_EXIT_FAILED, 'message' => 'Nothing was changed: the account could not be looked up.', 'warnings' => []]);
+    }
+
+    $adminCliFirstDecision = adminFirstAdminDecision(adminCountGlobalAdminRoleHolders(false), $adminCliFirstRows);
+    if ($adminCliFirstDecision['ok'] !== true) {
+        $adminCliFirstExit = CUERCODE_ADMIN_CLI_EXIT_REFUSED;
+        if ($adminCliFirstDecision['code'] === 'count_failed') {
+            $adminCliFirstExit = CUERCODE_ADMIN_CLI_EXIT_FAILED;
+        }
+        adminCliFinish(['exitCode' => $adminCliFirstExit, 'message' => $adminCliFirstDecision['message'], 'warnings' => []]);
+    }
+
+    // ⌨️ The password is never read from a pipe, a file, an option or the
+    //    environment (the same rule as decision 0010).
+    $adminCliInputProblem = adminCliHiddenInputProblem();
+    if ($adminCliInputProblem !== '') {
+        adminCliFinish([
+            'exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED,
+            'message'  => 'Nothing was changed. The first Global Admin\'s password must be typed at a keyboard, hidden - but ' . $adminCliInputProblem
+                . '. Run the command yourself in an SSH terminal, not from a script, a pipe or a scheduled job.',
+            'warnings' => [],
+        ]);
+    }
+
+    fwrite(
+        STDOUT,
+        'No Global Admin exists yet. This makes a NEW account for ' . adminCliSafeDisplay($adminCliEmail, 255)
+        . ' and makes it the first Global Admin, from the ' . siteCopyLabel($adminCliCopy) . ' copy (every copy shares one database).' . PHP_EOL
+        . 'Its email address is marked as checked and no email is sent, so make sure the address is yours and spelt correctly.' . PHP_EOL
+    );
+
+    // 🪪 The name is shown as it is typed (it is not secret).
+    $adminCliName = null;
+    for ($adminCliNameTry = 1; $adminCliNameTry <= CUERCODE_ADMIN_CLI_PASSWORD_TRIES; $adminCliNameTry++) {
+        fwrite(STDOUT, 'Your name (shown on the site and in the admin area): ');
+        $adminCliNameCheck = adminCliDisplayNameCheck(fgets(STDIN));
+        if ($adminCliNameCheck['ok'] === true) {
+            $adminCliName = $adminCliNameCheck['name'];
+            break;
+        }
+        fwrite(STDOUT, $adminCliNameCheck['error'] . PHP_EOL);
+    }
+
+    if ($adminCliName === null) {
+        adminCliFinish(['exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED, 'message' => 'Nothing was changed: no acceptable name was typed.', 'warnings' => []]);
+    }
+
+    fwrite(STDOUT, 'Type the email address again to confirm: ');
+    if (!adminCliConfirmationMatches(fgets(STDIN), $adminCliEmail)) {
+        adminCliFinish(['exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED, 'message' => 'The email address did not match, so nothing was changed.', 'warnings' => []]);
+    }
+
+    // 🔑 Typed hidden twice, checked with the site's own rules and hashed
+    //    here; the plain password never leaves adminCliAskNewPasswordHash().
+    $adminCliAsked = adminCliAskNewPasswordHash();
+    if ($adminCliAsked['ok'] !== true) {
+        adminCliFinish(['exitCode' => $adminCliAsked['exitCode'], 'message' => $adminCliAsked['message'], 'warnings' => []]);
+    }
+    $adminCliFirstHash = (string) $adminCliAsked['hash'];
+    unset($adminCliAsked);
+
+    adminCliFinish(adminCliCreateFirstAdmin($adminCliEmail, (string) $adminCliName, adminCliActorLabel(), $adminCliFirstHash, $adminCliCopy));
 }
 
 // ==============================================================================
