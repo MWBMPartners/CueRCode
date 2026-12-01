@@ -751,21 +751,23 @@ function siteCopySettingEffective(string $key, ?array $liveRow): array
 // ==============================================================================
 
 /**
- * 👥 #210 round 25 M2: may this copy act on members' codes, abuse reports
- *    and trust? '' = yes (live, and a copy that cannot tell which copy it is,
- *    whose rules are being decided separately); otherwise the plain reason.
+ * 👥 #210 round 25 M2, P8: may this copy act on this member's codes,
+ *    abuse reports, trust or limits? '' = yes (live, and a copy that cannot
+ *    tell which copy it is, whose saves are refused elsewhere); otherwise the
+ *    plain reason.
  *
- *    Decision 0078: on a test site these actions work only for accounts
- *    marked as test accounts. Those marks do not exist yet, so every account
- *    is a real member's and a test site refuses them all: suspending or
- *    lifting a code, filing or settling an abuse report, granting or
- *    removing trust, closing a review flag, ending a cooling-off, and the
- *    held-code actions.
+ *    Decision 0078: on a test site these actions work only for accounts a
+ *    Global Admin has marked as test accounts (upgrade 0043, set on live):
+ *    suspending or lifting a code, settling an abuse report, granting or
+ *    removing trust, closing a review flag, ending a cooling-off, the
+ *    held-code actions and one person's own limit. With no member named (or
+ *    one that cannot be read) a test site refuses.
  *
- * @param string|null $copy null = this copy
+ * @param string|null $copy         null = this copy
+ * @param int|null    $targetUserID The member acted on (null = none known)
  * @return string
  */
-function siteCopyMemberActionRefusal(?string $copy = null): string
+function siteCopyMemberActionRefusal(?string $copy = null, ?int $targetUserID = null): string
 {
     if ($copy === null) {
         $copy = siteCopyValuesCopy();
@@ -775,8 +777,12 @@ function siteCopyMemberActionRefusal(?string $copy = null): string
         return '';
     }
 
-    return 'This is the ' . siteCopyLabel($copy) . ' test site, which shares the live database, so every code, report and account here is real. '
-        . 'Actions on members\' codes, reports and trust work on a test site only for test accounts, which do not exist yet: do this on the live site (decision 0078). Nothing was changed.';
+    $target = null;
+    if ($targetUserID !== null) {
+        $target = siteCopyAccountFacts($targetUserID);
+    }
+
+    return siteCopyMemberActionRefusalFor($copy, $target);
 }
 
 // ==============================================================================
@@ -913,3 +919,7 @@ function siteCopySettingRemove(string $key): bool
 
     return true;
 }
+
+// 🧪 #210 P8: test accounts and testers (siteCopyAccountFacts(), the rules).
+//    Loaded last: it needs only fn_site_copy.php, and is pure on loading.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_accounts.php';

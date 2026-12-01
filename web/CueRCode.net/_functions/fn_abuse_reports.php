@@ -1155,7 +1155,7 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
     if (!function_exists('siteCopyMemberActionRefusal')) {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
     }
-    $memberRefusal = siteCopyMemberActionRefusal();
+    $memberRefusal = siteCopyMemberActionRefusal(null, siteCopyOwnerOfReport($reportId));
     if ($memberRefusal !== '') {
         return ['ok' => false, 'message' => $memberRefusal];
     }

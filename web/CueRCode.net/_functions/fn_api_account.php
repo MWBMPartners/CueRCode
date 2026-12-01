@@ -2205,6 +2205,21 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         ];
     }
 
+    // 🧪 #210 P8 (decision 0076): a test site shares the live database, so
+    //    it deletes only accounts a Global Admin marked as test accounts;
+    //    others are told to use the live site. Checked before anything is
+    //    read or changed. Live: '' at once (unchanged).
+    $copyRefusal = siteCopyAccountDeletionRefusal($userID);
+    if ($copyRefusal !== '') {
+        return [
+            'success'   => false,
+            'httpCode'  => 403,
+            'errorCode' => 'TEST_SITE_REAL_ACCOUNT',
+            'message'   => $copyRefusal,
+            'data'      => [],
+        ];
+    }
+
     // 🔗 Decision 0050: what happens to the member's dynamic codes. Checked
     //    before anything else is read or changed.
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';

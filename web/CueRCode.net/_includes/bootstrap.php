@@ -265,6 +265,9 @@ $functionFiles = [
     // JavaScript (strict limits; the email sign-in link). Loaded after
     // fn_human_check.php and fn_auth.php, whose functions it uses.
     'fn_no_script_route.php',
+    // 🧪 #210 P8: test accounts, testers and the test-site gate (Step 4b).
+    //    Pure on loading; fn_site_copy_values.php loads it too.
+    'fn_site_copy_accounts.php',
 ];
 
 foreach ($functionFiles as $functionFile) {
@@ -357,6 +360,20 @@ if (session_status() === PHP_SESSION_NONE && php_sapi_name() !== 'cli') {
 
     // ▶️ Start the session
     session_start();
+}
+
+// ==============================================================================
+// 🚪 Step 4b: the test-site gate (#210 P8, decisions 0073 and 0077)
+// ==============================================================================
+// On a test copy (alpha, beta, rc) only Global Admins and the people ticked
+// for that test site get past this point; anyone else sees the sign-in pages
+// only. Every page, the API, downloads, the report page and redirects load
+// this file, so all of them are covered. It does nothing on live, on an
+// unknown copy (decisions 0085, 0086) and on the command line. It fails
+// closed (siteCopyTesterGate(), fn_site_copy_accounts.php).
+// ==============================================================================
+if (php_sapi_name() !== 'cli' && function_exists('siteCopyTesterGate')) {
+    siteCopyTesterGate();
 }
 
 // ==============================================================================

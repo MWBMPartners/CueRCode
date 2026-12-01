@@ -485,7 +485,7 @@ function adminDynamicCodeEndCoolingOff(array $admin, int $redirectId, string $re
     if (!function_exists('siteCopyMemberActionRefusal')) {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
     }
-    $memberRefusal = siteCopyMemberActionRefusal();
+    $memberRefusal = siteCopyMemberActionRefusal(null, siteCopyOwnerOfRedirect($redirectId));
     if ($memberRefusal !== '') {
         return ['ok' => false, 'message' => $memberRefusal];
     }

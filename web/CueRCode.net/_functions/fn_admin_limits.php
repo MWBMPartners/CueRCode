@@ -164,7 +164,7 @@ function adminSetUserLimitOverride(array $admin, int $userID, string $limitKey, 
     //    decisions 0073 and 0078), changes nobody's limit. #210 package B:
     //    on a test site only test accounts could be changed (0078), and
     //    there are none yet, so it refuses with that reason.
-    $copyRefusal = siteCopyMemberLimitRefusal();
+    $copyRefusal = siteCopyMemberLimitRefusal(null, $userID);
     if ($copyRefusal !== '') {
         return ['ok' => false, 'message' => $copyRefusal];
     }

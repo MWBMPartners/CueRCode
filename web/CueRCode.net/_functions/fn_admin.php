@@ -610,6 +610,8 @@ function adminAuditActionNames(): array
         'customer.lookup',
         'deal.create', 'deal.start', 'deal.update', 'deal.end',
         'payg.pack_create', 'payg.pack_update', 'payg.cap_update',
+        // 🧪 #210 P8: a Global Admin (on live) marks a test account and ticks testers.
+        'user.test_marks',
     ];
 }
 

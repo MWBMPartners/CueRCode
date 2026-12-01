@@ -533,7 +533,7 @@ function siteCopyPlansLiveOnlyRefusal(string $what, ?string $copy = null): strin
  * @param string|null $copy null = this copy
  * @return string
  */
-function siteCopyMemberLimitRefusal(?string $copy = null): string
+function siteCopyMemberLimitRefusal(?string $copy = null, ?int $targetUserID = null): string
 {
     if ($copy === null) {
         $copy = siteCopyValuesCopy();
@@ -547,7 +547,13 @@ function siteCopyMemberLimitRefusal(?string $copy = null): string
         return '';
     }
 
+    // 🧪 #210 P8 (decision 0078): a test account's own limit may be changed here.
+    if ($targetUserID !== null && siteCopyMemberActionRefusal($copy, $targetUserID) === '') {
+        return '';
+    }
+
     return 'This is the ' . siteCopyLabel($copy) . ' test site, which shares the live database, so every account here is real. '
-        . 'One person\'s own limit can be changed on a test site only for test accounts, which do not exist yet: do this on the live site (decision 0078). '
+        . 'One person\'s own limit can be changed on a test site only for accounts marked as test accounts (on the live site, under Testers and test accounts), '
+        . 'and this one is not: do this on the live site (decision 0078). '
         . 'Nothing was changed. The numbers shown here are the ones that apply on this test site: the stricter of its plan and live\'s.';
 }

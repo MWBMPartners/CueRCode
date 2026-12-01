@@ -633,7 +633,7 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
     //    harmful by the copy's re-check or waiting check) is NOT refused: a
     //    test copy's jobs look after the codes it made, and stopping a
     //    harmful code is never the risky direction.
-    $memberRefusal = siteCopyMemberActionRefusal();
+    $memberRefusal = siteCopyMemberActionRefusal(null, siteCopyOwnerOfRedirect($redirectId));
     if ($memberRefusal !== '' && $actorType !== 'system') {
         return $answer(false, 'refused', $memberRefusal);
     }
@@ -853,7 +853,7 @@ function dynamicQrRestore(int $redirectId, array $admin, string $reason, #[\Sens
     }
     // 👥 #210 round 25 M2 (decision 0078): never on a test site, where every
     //    code, report and account is a real member's.
-    $memberRefusal = siteCopyMemberActionRefusal();
+    $memberRefusal = siteCopyMemberActionRefusal(null, siteCopyOwnerOfRedirect($redirectId));
     if ($memberRefusal !== '') {
         return $answer(false, 'refused', $memberRefusal);
     }

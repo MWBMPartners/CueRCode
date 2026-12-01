@@ -365,6 +365,7 @@ require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_admin_settin
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_admin_plans.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_migrations.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_install_checks.php';
+require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_account.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
 require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_keys.php';
@@ -1138,6 +1139,48 @@ svCheck('T', installCountDatabaseTables($svEmpty) === 0 && installSiteCopyRefusa
 svCheck('T', str_contains(installSiteCopyRefusal('alpha', installCountDatabaseTables(getDB())), 'decision 0082'), 'alpha\'s setup page refuses the database in use');
 $svEmpty->close();
 $svServer->query('DROP DATABASE IF EXISTS `' . $svEmptyName . '`');
+
+// ==============================================================================
+// U. #210 P8: test accounts, testers and the test-site gate (decisions 0076-0078)
+// ==============================================================================
+echo PHP_EOL . 'U. #210 P8: test accounts, testers and the gate' . PHP_EOL;
+siteCopyAccountsReady(true);
+svCheck('U', siteCopyAccountsReady() && svCount($svServer, "SELECT COUNT(*) FROM `tblSchemaMigrations` WHERE `migrationKey` = '0043_test_accounts_and_testers'") === 1, 'upgrade 0043 is applied by the normal upgrade run');
+svCheck('U', svCount($svServer, 'SELECT COUNT(*) FROM `tblUsers` WHERE `isTestAccount` <> 0 OR `testerSites` <> \'\'') === 0, 'nobody starts as a test account or a tester');
+$svUserStmt = $svServer->prepare("INSERT INTO `tblUsers` (`email`, `emailVerifiedAt`, `passwordHash`, `displayName`, `status`, `roleID`) VALUES (?, '2026-11-01 09:00:00', 'x', 'IT member', 'active', 3)");
+$svTestEmail = 'test-account@it.cuercode.invalid';
+$svUserStmt->bind_param('s', $svTestEmail);
+$svUserStmt->execute();
+$svTestUser = (int) $svServer->insert_id;
+$svRealEmail = 'real-member@it.cuercode.invalid';
+$svUserStmt->bind_param('s', $svRealEmail);
+$svUserStmt->execute();
+$svRealUser = (int) $svServer->insert_id;
+$svUserStmt->close();
+siteCopyValuesPretend('alpha');
+svCheck('U', !siteCopyAccountSetTestMarks($svAdmin, $svTestUser, true, ['alpha'], 'IT')['ok'] && svCount($svServer, 'SELECT COUNT(*) FROM `tblUsers` WHERE `isTestAccount` = 1') === 0, 'alpha cannot mark an account (live only)');
+siteCopyValuesPretend('live');
+$svMarked = siteCopyAccountSetTestMarks($svAdmin, $svTestUser, true, ['alpha', 'gamma'], 'IT tester');
+svCheck('U', $svMarked['ok'] && (string) svRow($svServer, 'SELECT `testerSites` FROM `tblUsers` WHERE `userID` = ?', 'i', [$svTestUser])['testerSites'] === 'alpha', 'live marks a test account ticked for alpha (an unknown name is dropped)');
+svCheck('U', svCount($svServer, "SELECT COUNT(*) FROM `tblAdminAuditLog` WHERE `action` = 'user.test_marks' AND `entityKey` = ?", 's', [(string) $svTestUser]) === 1, 'the change is in the admin change log');
+$svTestFacts = siteCopyAccountFacts($svTestUser);
+$svRealFacts = siteCopyAccountFacts($svRealUser);
+$svAdminFacts = siteCopyAccountFacts($svAdminID);
+svCheck('U', siteCopyTesterGateDecision('alpha', '/account/', $svTestFacts)['allow'] && !siteCopyTesterGateDecision('beta', '/account/', $svTestFacts)['allow'], 'the tester may open alpha but not beta');
+svCheck('U', !siteCopyTesterGateDecision('alpha', '/account/', $svRealFacts)['allow'] && siteCopyTesterGateDecision('rc', '/admin/', $svAdminFacts)['allow'], 'an unticked member is refused; a Global Admin opens every test site');
+svCheck('U', siteCopyMemberActionRefusal('alpha', $svTestUser) === '' && str_contains(siteCopyMemberActionRefusal('alpha', $svRealUser), 'decision 0078') && siteCopyMemberActionRefusal('live', $svRealUser) === '', 'alpha acts on the test account only; live on anyone');
+svCheck('U', siteCopyAccountDeletionRefusal($svTestUser, 'beta') === '' && str_contains(siteCopyAccountDeletionRefusal($svRealUser, 'beta'), 'decision 0076'), 'a test site may delete only the test account');
+siteCopyValuesPretend('alpha');
+$svErase = eraseUserAccount($svRealUser, 'irrelevant', true);
+siteCopyValuesPretend('live');
+svCheck('U', $svErase['errorCode'] === 'TEST_SITE_REAL_ACCOUNT' && (string) svRow($svServer, 'SELECT `status` FROM `tblUsers` WHERE `userID` = ?', 'i', [$svRealUser])['status'] === 'active', 'deleting a real account from alpha is refused and nothing changes');
+$svKeyRaw = 'cuercode_' . str_repeat('c', 40);
+$svKeyStmt = $svServer->prepare("INSERT INTO `tblAPIKeys` (`apiKeyHash`, `apiKeyPrefix`, `apiKeyName`, `userID`, `permissions`, `rateLimitPerMin`, `rateLimitPerDay`, `isActive`) VALUES (?, 'cqr_u', 'IT U key', ?, '[]', 1, 1, 1)");
+$svKeyHash = hashAPIKey($svKeyRaw);
+$svKeyStmt->bind_param('si', $svKeyHash, $svTestUser);
+$svKeyStmt->execute();
+$svKeyStmt->close();
+svCheck('U', siteCopyApiKeyOwner($svKeyRaw) === $svTestUser && siteCopyApiKeyOwner('cuercode_' . str_repeat('d', 40)) === null, 'an API key is traced to its owner for the gate (an unknown key to nobody)');
 
 // ==============================================================================
 // 🏁 Clean up and report

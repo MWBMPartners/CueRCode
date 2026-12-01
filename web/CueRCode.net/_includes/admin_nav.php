@@ -63,6 +63,8 @@ $adminNavLinks = [
     'abuse'    => ['Abuse reports',     '/admin/abuse/',    'fa-solid fa-flag'],
     'held'     => ['Held dynamic codes', '/admin/held-codes/', 'fa-solid fa-circle-question'],
     'trust'    => ['Trusted members',   '/admin/trust/',    'fa-solid fa-handshake'],
+    // 🧪 #210 P8: who may open the test sites, and which accounts are test accounts.
+    'testers'  => ['Testers and test accounts', '/admin/testers/', 'fa-solid fa-flask'],
     'upgrades' => ['Database upgrades', '/admin/upgrades/', 'fa-solid fa-database'],
     'reauth'   => ['Confirm password',  '/admin/reauth/',   'fa-solid fa-key'],
 ];
