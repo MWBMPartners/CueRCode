@@ -1841,3 +1841,55 @@ html.cuercode-js .cuercode-js-starts-hidden {
     border-radius: 0.375rem;
 }
 
+/* ==============================================================================
+ * 📖 Developer pages: endpoint reference and code boxes (M10, #219)
+ * ============================================================================== */
+
+/* 📂 Each endpoint opens and closes; the marker is the browser's own triangle */
+.oapi-operation > summary {
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+
+.oapi-operation:not([open]) > summary {
+    border-bottom: 0;
+}
+
+/* 🔗 A linked endpoint stops below the sticky top bar */
+.oapi-operation {
+    scroll-margin-top: 5rem;
+}
+
+.oapi-operation > summary:focus-visible,
+.oapi-example:focus-visible,
+pre[tabindex]:focus-visible {
+    outline: 2px solid var(--cuercode-primary-light);
+    outline-offset: 2px;
+}
+
+/* 📐 Fields are full-width blocks, indented a little for each level */
+.oapi-schema dd {
+    margin-left: 0;
+}
+
+.oapi-nested {
+    min-width: 0;
+}
+
+/* 🧾 JSON keeps its line breaks and long lines wrap */
+.oapi-example {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.oapi-example code {
+    color: var(--bs-body-color);
+}
+
+/* ♿ #219: Bootstrap's pink code text is about 4.3:1 on pale grey boxes; this
+   darker shade is over 6:1. Dark mode keeps Bootstrap's light pink. */
+html:not([data-bs-theme="dark"]),
+[data-bs-theme="light"] {
+    --bs-code-color: #a3205f;
+}
+

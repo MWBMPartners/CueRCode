@@ -136,7 +136,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </div>
                         </noscript>
 
-                        <div id="swagger-ui"></div>
+                        <div id="swagger-ui" data-bs-theme="light"></div>
                     </div>
                 </div>
 
@@ -210,8 +210,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
             background: #2c7a7b !important;
         }
 
+        <?php /* ♿ White on this darker blue is 5.9:1 (the old teal was 2.9:1) */ ?>
         .swagger-ui .opblock.opblock-get .opblock-summary-method {
-            background: #38a89d !important;
+            background: #1f6b8f !important;
         }
 
         <?php /* Ensure proper padding within the card */ ?>
@@ -219,39 +220,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
             padding: 0 15px;
         }
 
-        <?php /* Dark mode support */ ?>
-        [data-bs-theme="dark"] .swagger-ui {
-            background-color: var(--bs-body-bg) !important;
-            color: var(--bs-body-color) !important;
-        }
-
-        [data-bs-theme="dark"] .swagger-ui .opblock .opblock-summary-description,
-        [data-bs-theme="dark"] .swagger-ui .opblock .opblock-summary-path,
-        [data-bs-theme="dark"] .swagger-ui .info .title,
-        [data-bs-theme="dark"] .swagger-ui .info p,
-        [data-bs-theme="dark"] .swagger-ui .info li,
-        [data-bs-theme="dark"] .swagger-ui table thead tr th,
-        [data-bs-theme="dark"] .swagger-ui table tbody tr td,
-        [data-bs-theme="dark"] .swagger-ui .model-title,
-        [data-bs-theme="dark"] .swagger-ui .model,
-        [data-bs-theme="dark"] .swagger-ui section.models h4,
-        [data-bs-theme="dark"] .swagger-ui .parameter__name,
-        [data-bs-theme="dark"] .swagger-ui .parameter__type,
-        [data-bs-theme="dark"] .swagger-ui .response-col_status,
-        [data-bs-theme="dark"] .swagger-ui .response-col_description {
-            color: var(--bs-body-color) !important;
-        }
-
-        [data-bs-theme="dark"] .swagger-ui .opblock .opblock-section-header {
-            background: rgba(255, 255, 255, 0.05) !important;
-        }
-
-        [data-bs-theme="dark"] .swagger-ui section.models {
-            border-color: var(--bs-border-color) !important;
-        }
-
-        [data-bs-theme="dark"] .swagger-ui section.models .model-container {
-            background: rgba(255, 255, 255, 0.02) !important;
+        <?php /* 🌙 M8 (#219): Swagger UI is drawn for a light page. In dark mode
+           its dark text sat on the dark background, and overriding it rule by
+           rule left much of it unreadable, so the explorer keeps its own light
+           panel (data-bs-theme="light" below) in both modes. */ ?>
+        #swagger-ui {
+            background-color: #ffffff;
+            color: #212529;
+            border-radius: var(--bs-card-inner-border-radius, 0.375rem);
         }
     </style>
 
@@ -344,6 +320,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                              assistive technology it is a level-2 heading. Attributes only -
                              Swagger (React) keeps managing the element itself. */ ?>
                     onComplete: function() {
+                        <?php /* ♿ M8 (#219): Swagger UI's "Servers" drop-down has no
+                                 name for screen readers. */ ?>
+                        window.setTimeout(function () {
+                            var serverLists = document.querySelectorAll('#swagger-ui .servers select');
+                            for (var s = 0; s < serverLists.length; s++) {
+                                serverLists[s].setAttribute('aria-label', 'API server address');
+                            }
+                        }, 0);
                         var swaggerTitles = document.querySelectorAll('#swagger-ui h1');
                         for (var i = 0; i < swaggerTitles.length; i++) {
                             swaggerTitles[i].setAttribute('role', 'heading');

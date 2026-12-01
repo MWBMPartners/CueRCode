@@ -525,7 +525,9 @@ function oapiRenderSchemaProperties(array $schemaOrRef, array $spec, int $depth 
         $requiredList = $resolved['required'];
     }
 
-    $html = '<dl class="row mb-0 oapi-schema">';
+    // 📐 M10 (#219): each field is a block the full width of its parent; the
+    //    old two-column list squeezed nested fields into a few words a line.
+    $html = '<dl class="mb-0 oapi-schema">';
 
     foreach ($resolved['properties'] as $propName => $propSchema) {
         if (!is_array($propSchema)) {
@@ -534,7 +536,7 @@ function oapiRenderSchemaProperties(array $schemaOrRef, array $spec, int $depth 
 
         $isRequired = in_array((string) $propName, $requiredList, true);
 
-        $html .= '<dt class="col-sm-4 col-lg-3 text-break">'
+        $html .= '<dt class="text-break">'
             . '<code>' . htmlspecialchars((string) $propName, ENT_QUOTES, 'UTF-8') . '</code>';
 
         if ($isRequired) {
@@ -542,7 +544,7 @@ function oapiRenderSchemaProperties(array $schemaOrRef, array $spec, int $depth 
         }
 
         $html .= '</dt>';
-        $html .= '<dd class="col-sm-8 col-lg-9 mb-3">';
+        $html .= '<dd class="mb-3">';
 
         $typeLabel = oapiPropertyTypeLabel($propSchema);
 
@@ -575,14 +577,14 @@ function oapiRenderSchemaProperties(array $schemaOrRef, array $spec, int $depth 
         $nestedResolved = oapiResolveSchema($propSchema, $spec, $depth + 1);
 
         if (isset($nestedResolved['properties']) && is_array($nestedResolved['properties']) && count($nestedResolved['properties']) > 0) {
-            $html .= '<div class="mt-2 ps-3 border-start">'
+            $html .= '<div class="mt-2 ps-2 border-start oapi-nested">'
                 . oapiRenderSchemaProperties($propSchema, $spec, $depth + 1) . '</div>';
         } elseif (isset($propSchema['items']) && is_array($propSchema['items'])) {
             // 📌 Array of objects: recurse into the items schema.
             $itemsResolved = oapiResolveSchema($propSchema['items'], $spec, $depth + 1);
 
             if (isset($itemsResolved['properties']) && is_array($itemsResolved['properties']) && count($itemsResolved['properties']) > 0) {
-                $html .= '<div class="mt-2 ps-3 border-start">'
+                $html .= '<div class="mt-2 ps-2 border-start oapi-nested">'
                     . '<div class="small text-body-secondary mb-1">Each item:</div>'
                     . oapiRenderSchemaProperties($propSchema['items'], $spec, $depth + 1) . '</div>';
             }
@@ -727,7 +729,7 @@ function oapiRenderParameters(array $parameters): string
         return '';
     }
 
-    $html = '<dl class="row mb-0">';
+    $html = '<dl class="mb-0 oapi-schema">';
 
     foreach ($parameters as $param) {
         if (!is_array($param) || !isset($param['name'])) {
@@ -739,13 +741,13 @@ function oapiRenderParameters(array $parameters): string
         $required    = isset($param['required']) && $param['required'] === true;
         $description = (isset($param['description']) && is_string($param['description'])) ? $param['description'] : '';
 
-        $html .= '<dt class="col-sm-3"><code>' . htmlspecialchars($name, ENT_QUOTES, 'UTF-8') . '</code>';
+        $html .= '<dt class="text-break"><code>' . htmlspecialchars($name, ENT_QUOTES, 'UTF-8') . '</code>';
 
         if ($required) {
             $html .= ' <span class="badge text-bg-danger">required</span>';
         }
 
-        $html .= '</dt><dd class="col-sm-9 mb-2">';
+        $html .= '</dt><dd class="mb-2">';
         $html .= '<span class="badge text-bg-secondary">' . htmlspecialchars($in, ENT_QUOTES, 'UTF-8') . '</span> ';
 
         if ($description !== '') {
@@ -784,7 +786,9 @@ function oapiRenderExampleValue($value): string
         $text    = ($encoded === false) ? '' : $encoded;
     }
 
-    return '<pre class="bg-body-tertiary p-2 rounded small mb-0 text-wrap"><code>'
+    // ⌨️ #219: the box can be reached with the keyboard (so it can be
+    //    scrolled), keeps the JSON's own line breaks, and says what it is.
+    return '<pre class="bg-body-tertiary p-2 rounded small mb-0 oapi-example" tabindex="0" aria-label="Example"><code>'
         . htmlspecialchars($text, ENT_QUOTES, 'UTF-8')
         . '</code></pre>';
 }
