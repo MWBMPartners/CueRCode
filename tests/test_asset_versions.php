@@ -83,7 +83,7 @@ foreach ($avLocal as $avAddress) {
     $avWant = $avPath . '?v=' . substr((string) hash_file('xxh128', $avFile), 0, 12);
     assertEquals($avWant, html_entity_decode($avAddress, ENT_QUOTES, 'UTF-8'), '#206 M1: ' . $avPath . ' is named with the fingerprint of the file on disk');
 }
-foreach (['/assets/js/cuercode-head.js', '/assets/js/cuercode-common.js', '/assets/js/cuercode-page.js', '/assets/js/cuercode-fallback-jquery.js', '/assets/js/cuercode-fallback-bootstrap.js', '/assets/js/cuercode-generator.js', '/assets/css/cuercode.css'] as $avNeeded) {
+foreach (['/assets/js/cuercode-head.js', '/assets/js/cuercode-common.js', '/assets/js/cuercode-page.js', '/assets/js/cuercode-fallback-jquery.js', '/assets/js/cuercode-fallback-bootstrap.js', '/assets/js/cuercode-fallback-css.js', '/assets/js/cuercode-generator.js', '/assets/css/cuercode.css'] as $avNeeded) {
     assertTrue(str_contains($avHtml, '"' . cuercodeAssetUrl($avNeeded) . '"'), '#206 M1: the page loads ' . $avNeeded . ' by its versioned address');
 }
 
@@ -159,8 +159,8 @@ $avShared = $avHeaderSource . $avFooter;
 $avPins = [
     ['cuercode-fallback-jquery.js', '/assets/vendor/jquery/jquery.min.js', '/jquery@(\d+\.\d+\.\d+)\/dist\/jquery\.min\.js/'],
     ['cuercode-fallback-bootstrap.js', '/assets/vendor/bootstrap/js/bootstrap.bundle.min.js', '/bootstrap@(\d+\.\d+\.\d+)\/dist\/js\/bootstrap\.bundle\.min\.js/'],
-    ['cuercode-head.js', '/assets/vendor/bootstrap/css/bootstrap.min.css', '/bootstrap@(\d+\.\d+\.\d+)\/dist\/css\/bootstrap\.min\.css/'],
-    ['cuercode-head.js', '/assets/vendor/fontawesome/css/all.min.css', '/font-awesome\/(\d+\.\d+\.\d+)\/css\/all\.min\.css/'],
+    ['cuercode-fallback-css.js', '/assets/vendor/bootstrap/css/bootstrap.min.css', '/bootstrap@(\d+\.\d+\.\d+)\/dist\/css\/bootstrap\.min\.css/'],
+    ['cuercode-fallback-css.js', '/assets/vendor/fontawesome/css/all.min.css', '/font-awesome\/(\d+\.\d+\.\d+)\/css\/all\.min\.css/'],
 ];
 foreach ($avPins as $avPin) {
     preg_match($avPin[2], $avShared, $avCdn);

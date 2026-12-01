@@ -350,6 +350,19 @@ if ($headerShowAdminLink && function_exists('siteCopyCurrent') && !siteCopyIsKno
           crossorigin="anonymous"
           id="fontawesome-css">
     <?php /* ====================================================================
+         🔄 M6 (#219): the committed copies of both styles, used at once when the
+         CDN copies did not arrive. With JavaScript, the script below checks as
+         soon as the two links above have loaded or failed. Without it, the
+         <noscript> links load the same files (a second copy of identical
+         rules when the CDN is reachable). Both come BEFORE the site's own
+         stylesheet, which must keep the last word.
+         ==================================================================== */ ?>
+    <noscript>
+        <link href="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/vendor/bootstrap/css/bootstrap.min.css'), ENT_QUOTES, 'UTF-8'); ?>" rel="stylesheet">
+        <link href="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/vendor/fontawesome/css/all.min.css'), ENT_QUOTES, 'UTF-8'); ?>" rel="stylesheet">
+    </noscript>
+    <script src="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/js/cuercode-fallback-css.js'), ENT_QUOTES, 'UTF-8'); ?>"></script>
+    <?php /* ====================================================================
          🎨 CSS: Custom CueRCode Styles
          ==================================================================== */ ?>
     <link href="<?php echo htmlspecialchars(cuercodeAssetUrl('/assets/css/cuercode.css'), ENT_QUOTES, 'UTF-8'); ?>" rel="stylesheet">
@@ -369,8 +382,8 @@ if ($headerShowAdminLink && function_exists('siteCopyCurrent') && !siteCopyIsKno
          ==================================================================== */ ?>
     <script><?php echo CUERCODE_SCRIPT_MARK_JS; ?></script>
     <?php /* ====================================================================
-         🎨 Early page setup: CDN style fallbacks, light/dark mode and the
-         colourblind palette (FG-023), applied before first paint. It must stay
+         🎨 Early page setup: light/dark mode and the colourblind palette
+         (FG-023), applied before first paint. It must stay
          here as a blocking file script. No other inline scripts in this file:
          the admin area refuses them (#154).
          @see https://developer.mozilla.org/en-US/docs/Web/CSS/@media/prefers-color-scheme
