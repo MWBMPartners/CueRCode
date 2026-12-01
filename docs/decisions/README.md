@@ -96,3 +96,4 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0084](0084-stop-shrinking-files-before-upload.md) | 2026-11-30 | Owner: stop shrinking script and style files before upload | Current; built in 6e5ea15 |
 | [0085](0085-a-copy-that-cannot-tell-which-it-is-sends-and-takes-nothing.md) | 2026-11-30 | Owner: a copy that cannot tell which it is sends no email, takes no payments and calls no outside service | Current; built in 7309496, 5a50380 |
 | [0086](0086-protected-forms-stay-closed-on-a-copy-that-cannot-tell.md) | 2026-12-01 | Owner: protected forms stay closed on a copy that cannot tell which copy it is | Current; built in 5a50380 |
+| [0087](0087-lead-choices-for-copy-tags-and-jobs.md) | 2026-12-01 | Lead (owner may overrule): per-site record tags and scheduled jobs | Current (unapproved); built in e0455dd, 63d4b91 |
