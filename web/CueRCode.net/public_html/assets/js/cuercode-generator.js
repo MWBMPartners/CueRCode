@@ -72,6 +72,34 @@
     var previewReady = false;
 
     /**
+     * ⏳ M4 (#219): how long to wait after the last change before asking for a
+     * preview, so that clicking through several choices makes one request.
+     * (The site's request limits are unchanged.)
+     * @type {number}
+     */
+    var PREVIEW_PAUSE_MS = 1000;
+
+    /**
+     * ⏳ M4: after a "too many requests" answer, no preview is asked for before
+     * this time (milliseconds since 1970); 0 when not waiting.
+     * @type {number}
+     */
+    var previewWaitUntil = 0;
+
+    /**
+     * ⏳ M4: the timer that asks for the preview again when the wait ends.
+     * @type {number|null}
+     */
+    var previewWaitTimer = null;
+
+    /**
+     * 🔁 M4: the request whose picture is on screen ('' when none), so that
+     * choices which change nothing do not ask again.
+     * @type {string}
+     */
+    var shownPreviewKey = '';
+
+    /**
      * 📌 Allowed file extensions for logo uploads
      * @type {Array<string>}
      */
@@ -840,12 +868,24 @@
             currentPreviewXHR = null;
         }
 
-        /* 📌 Show loading state */
-        showPreviewLoading();
-
         /* 📌 The request for a QR code or a barcode (H1, #219) */
         var request = currentRequest('preview');
         var isBarcode = barcodeSymbology(selectedType) !== '';
+        var requestKey = request.url + ' ' + JSON.stringify(request.body);
+
+        /* ⏳ M4: still inside a wait the server asked for: say so, ask later */
+        if (Date.now() < previewWaitUntil) {
+            showPreviewWait();
+            return;
+        }
+
+        /* 🔁 M4: the picture on screen is already for exactly these choices */
+        if (requestKey === shownPreviewKey) {
+            return;
+        }
+
+        /* 📌 Show loading state */
+        showPreviewLoading();
 
         /* 📌 Make the preview AJAX call */
         currentPreviewXHR = CueRCode.ajax({
@@ -879,6 +919,7 @@
                         .attr('alt', isBarcode ? 'Generated barcode preview' : 'Generated QR code preview')
                         .toggleClass('cuercode-barcode-preview', isBarcode);
                     previewReady = true;
+                    shownPreviewKey = requestKey;
 
                     /* 📌 Enable the download + save-to-account buttons */
                     $('#btn-download').prop('disabled', false);
@@ -910,6 +951,12 @@
                     return;
                 }
 
+                /* ⏳ M4: too many requests: wait as long as asked, then try again */
+                if (xhr.status === 429) {
+                    startPreviewWait(CueRCode.retryAfterSeconds(xhr));
+                    return;
+                }
+
                 /* 📌 Show error state in preview panel */
                 var errorMsg = 'We couldn\'t create a preview. Please try again.';
                 if (xhr.status === 0) {
@@ -931,18 +978,53 @@
     }
 
     /**
-     * 👁️ Debounced preview trigger (500ms delay)
+     * ⏳ M4 (#219): say in the preview panel that the site is asking us to wait,
+     * and when the preview will update.
+     */
+    function showPreviewWait() {
+        var seconds = Math.max(1, Math.ceil((previewWaitUntil - Date.now()) / 1000));
+        var when = new Date(previewWaitUntil).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
+        showPreviewError(
+            'Too many previews just now. You can carry on choosing: the preview will update by itself in '
+            + CueRCode.waitWords(seconds) + ' (at about ' + when + ').'
+        );
+        $('#btn-download').prop('disabled', true);
+        $('#btn-save-account').prop('disabled', true).attr('aria-disabled', 'true');
+        $('#preview-status').removeClass('bg-danger').addClass('bg-secondary').text('Waiting');
+    }
+
+    /**
+     * ⏳ M4: begin a wait of the given length and set one timer to try again.
+     *
+     * @param {number} seconds
+     */
+    function startPreviewWait(seconds) {
+        previewReady = false;
+        previewWaitUntil = Date.now() + (seconds * 1000);
+        if (previewWaitTimer !== null) {
+            window.clearTimeout(previewWaitTimer);
+        }
+        previewWaitTimer = window.setTimeout(function () {
+            previewWaitTimer = null;
+            previewWaitUntil = 0;
+            executePreview();
+        }, (seconds * 1000) + 500);
+        showPreviewWait();
+    }
+
+    /**
+     * 👁️ Debounced preview trigger (waits for a pause, PREVIEW_PAUSE_MS)
      *
      * Wraps executePreview with CueRCode.debounce() so that rapid changes
-     * (e.g. typing in a text field) only fire one preview request after
-     * the user stops making changes for 500ms.
+     * (e.g. typing in a text field, or clicking through design choices) only
+     * fire one preview request after the visitor pauses.
      *
      * @type {Function}
      * @see CueRCode.debounce()
      */
     var triggerPreview = CueRCode.debounce(function () {
         executePreview();
-    }, 500);
+    }, PREVIEW_PAUSE_MS);
 
     // ==========================================================================
     // 👁️ Preview Panel State Management
@@ -955,6 +1037,7 @@
      * placeholder icon and message.
      */
     function showPreviewPlaceholder() {
+        shownPreviewKey = '';
         $('#qr-preview-placeholder').removeClass('d-none');
         $('#qr-preview-note').addClass('d-none').text('');
         $('#qr-preview-loading').addClass('d-none');
@@ -973,6 +1056,7 @@
      * loading spinner animation.
      */
     function showPreviewLoading() {
+        shownPreviewKey = '';
         $('#qr-preview-placeholder').addClass('d-none');
         $('#qr-preview-note').addClass('d-none').text('');
         $('#qr-preview-loading').removeClass('d-none');
@@ -1017,6 +1101,7 @@
      * @param {string} message - The error message to display
      */
     function showPreviewError(message) {
+        shownPreviewKey = '';
         $('#qr-preview-placeholder').addClass('d-none');
         $('#qr-preview-note').addClass('d-none').text('');
         $('#qr-preview-loading').addClass('d-none');
@@ -1708,7 +1793,12 @@
                 }
                 /* 🐛 The API's explanation is in `message`, not `error` */
                 errorMsg = getApiErrorText(xhr.responseJSON, errorMsg);
-                CueRCode.notify(errorMsg, 'danger');
+                if (xhr.status === 429) {
+                    /* ⏳ M4: when to try again */
+                    errorMsg = 'Too many requests just now. Please try again in '
+                        + CueRCode.waitWords(CueRCode.retryAfterSeconds(xhr)) + '.';
+                }
+                CueRCode.notify(errorMsg, 'danger', 9000);
             },
             complete: function () {
                 /* 📌 Restore the download button state */
@@ -2055,14 +2145,16 @@
      * Visitors never see a raw status number.
      *
      * @param {number} status The HTTP status of the failed response
+     * @param {number} [retryAfter] Seconds the server asks us to wait (429, M4)
      * @returns {string} A short sentence saying what happened and what to do
      */
-    function bulkErrorTextForStatus(status) {
+    function bulkErrorTextForStatus(status, retryAfter) {
         if (status === 413) {
             return 'That is too many rows to create in one go. Split your list into smaller batches and try again.';
         }
         if (status === 429) {
-            return 'Too many requests just now. Please wait a minute and try again.';
+            var wait = retryAfter ? CueRCode.waitWords(retryAfter) : 'about 1 minute';
+            return 'Too many requests just now. Please try again in ' + wait + '.';
         }
         if (status >= 500) {
             return 'Something went wrong on our side while creating your ZIP. Please try again in a few minutes.';
@@ -2147,7 +2239,8 @@
                (too many rows / too many requests); everything else shows the
                server's own explanation when there is one, else a generic line. */
             return response.json().then(function (data) {
-                var message = bulkErrorTextForStatus(response.status);
+                var retryAfter = parseInt(response.headers.get('Retry-After'), 10) || 0;
+                var message = bulkErrorTextForStatus(response.status, retryAfter);
                 /* 📦 #208 M1: a request too large in bytes (not too many rows)
                    has the server's own plain explanation. */
                 var tooManyBytes = response.status === 413 && data && data.error_code === 'PAYLOAD_TOO_LARGE';

@@ -708,7 +708,8 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
         $payload = buildQRPayload($typeName, $inputData);
         $result['payload'] = $payload;
     } catch (\Throwable $e) {
-        $result['error'] = 'Preview payload build failed: ' . $e->getMessage();
+        $result['error']        = 'Preview payload build failed: ' . $e->getMessage();
+        $result['visitorError'] = qrGenerationVisitorError($e, 'input');
         return $result;
     }
 
@@ -729,7 +730,11 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
 
         $qrOptions = buildQROptions($customization);
     } catch (\Throwable $e) {
-        $result['error'] = 'Preview options build failed: ' . $e->getMessage();
+        $result['error']        = 'Preview options build failed: ' . $e->getMessage();
+        $result['visitorError'] = qrGenerationVisitorError($e, 'options');
+        if (function_exists('logError')) {
+            logError('warning', 'QR preview options build failed', $e->getMessage());
+        }
         return $result;
     }
 
@@ -740,7 +745,11 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
         $qrcode   = qrCodeRendererFor($qrOptions);
         $qrOutput = $qrcode->render($payload);
     } catch (\Throwable $e) {
-        $result['error'] = 'Preview QR generation failed: ' . $e->getMessage();
+        $result['error']        = 'Preview QR generation failed: ' . $e->getMessage();
+        $result['visitorError'] = qrGenerationVisitorError($e, 'drawing');
+        if (function_exists('logError')) {
+            logError('warning', 'QR preview render failed', $e->getMessage(), ['typeName' => $typeName, 'payloadLength' => strlen($payload)]);
+        }
         return $result;
     }
 
@@ -987,6 +996,14 @@ function generateUUIDv4(): string
 function qrGenerationVisitorError(\Throwable $error, string $stage): string
 {
     if ($error instanceof \InvalidArgumentException && $stage === 'input') {
+        // 🗣️ M5 (#219): two of our own messages are written for developers.
+        if (str_starts_with($error->getMessage(), 'Unknown QR code type:')) {
+            return 'That kind of QR code is not known. Please choose another type.';
+        }
+        if (str_starts_with($error->getMessage(), 'Payload builder for type')) {
+            return 'Please fill in the details needed for this kind of QR code.';
+        }
+
         return $error->getMessage();
     }
 

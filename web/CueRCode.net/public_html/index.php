@@ -371,7 +371,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST)) {
         if (!$noScriptRate['allowed']) {
             http_response_code(429);
             header('Retry-After: ' . (int) $noScriptRate['retryAfter']);
-            $generatedResult = ['success' => false, 'error' => 'You have made a lot of codes in a short time. Please wait a little and try again.'];
+            $generatedResult = ['success' => false, 'error' => 'You have made a lot of codes in a short time. Please wait a little and try again. You can try again in ' . plainWaitWords((int) $noScriptRate['retryAfter']) . '.'];
         } elseif ($noScriptForm['error'] !== null) {
             $generatedResult = ['success' => false, 'error' => $noScriptForm['error']];
         } else {

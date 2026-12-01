@@ -2151,7 +2151,8 @@
                                         "summary": "Rate limit exceeded",
                                         "value": {
                                             "success": false,
-                                            "message": "Rate limit exceeded. Please wait before making another request.",
+                                            "message": "Too many requests just now. Please try again in about 1 minute.",
+                                            "retry_after": 60,
                                             "data": {},
                                             "error_code": "RATE_LIMIT_EXCEEDED",
                                             "timestamp": "2026-07-10T12:00:00+00:00"
@@ -4222,7 +4223,8 @@
                                 "summary": "Too many requests",
                                 "value": {
                                     "success": false,
-                                    "message": "Rate limit exceeded. Please wait before making another request.",
+                                    "message": "Too many requests just now. Please try again in about 1 minute.",
+                                    "retry_after": 60,
                                     "data": {},
                                     "error_code": "RATE_LIMIT_EXCEEDED",
                                     "timestamp": "2026-02-27T12:00:00+00:00"
@@ -4237,7 +4239,7 @@
                         "examples": {
                             "rate_limited_xml": {
                                 "summary": "Too many requests (XML)",
-                                "value": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<?xml-stylesheet type=\"text/xsl\" href=\"/assets/xsl/api-response.xsl\"?>\n<response><success>false</success><message>Rate limit exceeded. Please wait before making another request.</message><data></data><error_code>RATE_LIMIT_EXCEEDED</error_code><timestamp>2026-02-27T12:00:00+00:00</timestamp></response>"
+                                "value": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<?xml-stylesheet type=\"text/xsl\" href=\"/assets/xsl/api-response.xsl\"?>\n<response><success>false</success><message>Too many requests just now. Please try again in about 1 minute.</message><data></data><error_code>RATE_LIMIT_EXCEEDED</error_code><retry_after>60</retry_after><timestamp>2026-02-27T12:00:00+00:00</timestamp></response>"
                             }
                         }
                     }

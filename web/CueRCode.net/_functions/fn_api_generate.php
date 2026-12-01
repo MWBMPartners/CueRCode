@@ -190,6 +190,27 @@ function validateRequestFieldLengths(array $requestData): ?string
 }
 
 // ==============================================================================
+// 🗣️ apiQrFailureMessage() - a failed QR code, in plain words (M5)
+// ==============================================================================
+
+/**
+ * 🗣️ The sentence an API caller (and so a visitor) is given when a QR code or
+ *    preview could not be made: the result's plain "visitorError", never the
+ *    drawing library's text. PURE.
+ *
+ * @param array<string, mixed> $result From generateQRCode() or generatePreview()
+ * @return string
+ */
+function apiQrFailureMessage(array $result): string
+{
+    if (isset($result['visitorError']) && is_string($result['visitorError']) && $result['visitorError'] !== '') {
+        return $result['visitorError'];
+    }
+
+    return 'The QR code could not be made. Please try again.';
+}
+
+// ==============================================================================
 // 🧭 apiRefuseBarcodeType() - a barcode type sent to a QR code endpoint (H1)
 // ==============================================================================
 
@@ -400,13 +421,10 @@ function handleGenerate(array $requestData, array $auth = []): void
     // 📌 Step 6: Handle result
     // ==================================================================
     if (!$result['success']) {
-        if (isset($result['error'])) {
-            $generationError = $result['error'];
-        } else {
-            $generationError = 'Unknown error.';
-        }
+        // 🗣️ M5 (#219): plain words only; the library's own message is in
+        //    the log (generateQRCode()).
         errorResponse(
-            'QR code generation failed: ' . $generationError,
+            apiQrFailureMessage($result),
             422,
             'GENERATION_FAILED'
         );
@@ -814,13 +832,9 @@ function handlePreview(array $requestData): void
     // 📌 Step 6: Handle result
     // ==================================================================
     if (!$result['success']) {
-        if (isset($result['error'])) {
-            $previewError = $result['error'];
-        } else {
-            $previewError = 'Unknown error.';
-        }
+        // 🗣️ M5 (#219): plain words only (generatePreview() logs the rest).
         errorResponse(
-            'QR code preview failed: ' . $previewError,
+            apiQrFailureMessage($result),
             422,
             'GENERATION_FAILED'
         );

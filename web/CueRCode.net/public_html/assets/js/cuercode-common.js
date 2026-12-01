@@ -262,6 +262,53 @@ CueRCode.getCSRFToken = function () {
 };
 
 // ==============================================================================
+// ⏳ Waiting words (M4, #219)
+// ==============================================================================
+
+/**
+ * ⏳ How many seconds a "too many requests" answer asks for: the Retry-After
+ * header, else "retry_after" in the answer, else a minute.
+ *
+ * @param {Object} xhr - The failed request (jqXHR)
+ * @returns {number} Whole seconds, at least 1
+ */
+CueRCode.retryAfterSeconds = function (xhr) {
+    var seconds = NaN;
+    if (xhr && typeof xhr.getResponseHeader === 'function') {
+        seconds = parseInt(xhr.getResponseHeader('Retry-After'), 10);
+    }
+    if (isNaN(seconds) && xhr && xhr.responseJSON) {
+        seconds = parseInt(xhr.responseJSON.retry_after, 10);
+    }
+    if (isNaN(seconds) || seconds < 1) {
+        seconds = 60;
+    }
+    return seconds;
+};
+
+/**
+ * ⏳ A wait said in everyday words (the same words as plainWaitWords() on the
+ * server).
+ *
+ * @param {number} seconds
+ * @returns {string} For example "45 seconds" or "about 2 minutes"
+ */
+CueRCode.waitWords = function (seconds) {
+    if (seconds < 60) {
+        return seconds === 1 ? '1 second' : seconds + ' seconds';
+    }
+    var minutes = Math.ceil(seconds / 60);
+    if (minutes === 1) {
+        return 'about 1 minute';
+    }
+    if (minutes < 60) {
+        return 'about ' + minutes + ' minutes';
+    }
+    var hours = Math.ceil(seconds / 3600);
+    return hours === 1 ? 'about 1 hour' : 'about ' + hours + ' hours';
+};
+
+// ==============================================================================
 // 📡 AJAX Wrapper
 // ==============================================================================
 
@@ -306,7 +353,7 @@ CueRCode.ajax = function (options) {
             } else if (xhr.status === 403) {
                 CueRCode.notify('Your session has expired. Refresh the page, then try again.', 'danger');
             } else if (xhr.status === 429) {
-                CueRCode.notify('Too many requests just now. Please wait a minute and try again.', 'warning');
+                CueRCode.notify('Too many requests just now. Please try again in ' + CueRCode.waitWords(CueRCode.retryAfterSeconds(xhr)) + '.', 'warning');
             } else if (xhr.status >= 500) {
                 CueRCode.notify('Something went wrong on our side. Please try again in a few minutes.', 'danger');
             } else if (xhr.status === 0) {
