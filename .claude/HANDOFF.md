@@ -5,6 +5,9 @@
 
 **Written:** 2026-12-01, about 09:45 UTC. **State: paused cleanly.** Nothing is running: no agents, no background jobs, no watchers. Nothing is half-merged and the working tree is clean once this file is committed.
 
+## 0. ⚡ Latest (the whole of this file is current; start here)
+Paused on 2026-12-01. Next action: section 3, item 1, after asking the questions in section 5.
+
 ## 1. Goal
 Owner: work autonomously to the **first launch**: free service plus dynamic QR codes, nobody charged (decision 0023); the free service launches first if Go2My.Link is not live (0028). Ask the owner before anything outside the standing approvals. **The owner merges the pull request into `alpha`; no AI tool does.**
 
