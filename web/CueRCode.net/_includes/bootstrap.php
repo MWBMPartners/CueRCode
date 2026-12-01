@@ -296,7 +296,16 @@ foreach ($functionFiles as $functionFile) {
 // @see https://www.php.net/manual/en/function.session-start.php
 // ==============================================================================
 
-if (session_status() === PHP_SESSION_NONE && php_sapi_name() !== 'cli') {
+// 🧰 #216: the set-up wizard (public_html/install/index.php) loads the
+//    application only once the database it set up exists, and keeps its OWN
+//    session (its own cookie name, path and lifetime, setupWizardStartSession(),
+//    fn_setup_wizard.php) and its own access rules (the one-time setup key).
+//    It defines CUERCODE_SETUP_WIZARD before loading this file, so the site's
+//    session, the test-site gate and the page-end email sending are left to
+//    it. No other file defines that constant (a test checks this).
+$bootstrapForSetupWizard = defined('CUERCODE_SETUP_WIZARD');
+
+if (session_status() === PHP_SESSION_NONE && php_sapi_name() !== 'cli' && !$bootstrapForSetupWizard) {
     // 🔧 Configure session parameters before starting
     // @see https://www.php.net/manual/en/function.session-set-cookie-params.php
     $sessionLifetime = 3600; // Default 1 hour
@@ -380,7 +389,7 @@ if (session_status() === PHP_SESSION_NONE && php_sapi_name() !== 'cli') {
 // The upload lets visitors reach a test copy's PHP pages only because of
 // this gate (tools/deploy/sftp-deploy.sh checks the program has it).
 // ==============================================================================
-if (php_sapi_name() !== 'cli' && function_exists('siteCopyTesterGate')) {
+if (php_sapi_name() !== 'cli' && function_exists('siteCopyTesterGate') && !$bootstrapForSetupWizard) {
     siteCopyTesterGate();
 }
 
@@ -452,7 +461,7 @@ ini_set('log_errors', '1');
 // @see fn_email.php - maybeProcessEmailQueueOnShutdown()
 // ==============================================================================
 
-if (php_sapi_name() !== 'cli' && function_exists('maybeProcessEmailQueueOnShutdown')) {
+if (php_sapi_name() !== 'cli' && function_exists('maybeProcessEmailQueueOnShutdown') && !$bootstrapForSetupWizard) {
     maybeProcessEmailQueueOnShutdown();
 }
 

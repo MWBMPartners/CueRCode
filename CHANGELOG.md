@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - The step-by-step set-up wizard (#216, decisions 0092-0094, 2026-12-01)
+
+- **`/install/` is now an eight-step set-up wizard** in place of the single-page installer: 1 check the server (PHP and its extensions, folders, the credentials file, the database connection and version, HTTPS), 2 create the tables, starting data and every upgrade, 3 create the first Global Admin, 4 the website address, 5 email with a real test email, 6 the human-check keys with a real test, 7 the exact cron lines for this copy, 8 a final checklist and Finish, which writes the install lock, deletes the wizard's own files, closes `install/.htaccess` and signs out.
+- **Safety:** a one-time setup key written to `CueRCode.net/_auth_keys/setup-key.txt` and never shown (proof of access to the server's files), with at most 10 wrong keys in 15 minutes; only an empty database or one the wizard itself started; once an admin exists, the later steps also need that admin's password; every step decided again on the server for every request; its own session (`CUERCODE_SETUP`, path `/install/`, HttpOnly, SameSite=Strict, Secure over HTTPS, 30-minute idle limit); form tokens and a same-site check; HTTPS required (a test server may allow HTTP in its credentials file); no inline script or style under its own strict policy; a copy that cannot tell which copy it is, and a finished site, are refused before any key is made.
+- Settings are saved through the admin settings screen's own code and the per-copy settings layer (a test site's address stays its own; live is unchanged). The admin is made by the same code as `first-admin` (`adminCreateFirstGlobalAdmin()`, shared; the command stays as the fallback, decision 0094).
+- Works without JavaScript (only trying the human check needs it); responsive from 320 px; light and dark follow the computer's setting.
+- The upload never sends or removes the wizard's files in `_auth_keys` (`setup-*`).
+- `docs/INSTALL.md` section 3 is now the wizard, in plain steps; README, checklist steps 10-14, section 5 and troubleshooting follow.
+- Tests: `tests/test_setup_wizard.php` (new), `tests/integration/setup_wizard_real_mysql.php` (new, required: the whole wizard over real HTTP on a real database, two browsers at once, a database in use, an interrupted set-up, too many wrong keys; it fails on the old installer), the installer checks in `test_install_checks.php`, `test_migrations.php` and `test_site_copy_upgrades.php` moved to the wizard's code, and real Apache checks in `tools/deploy/test-sftp-deploy.sh`.
+
 ### Fixed - Round-thirty-one check findings (#217, 2026-12-01)
 
 - **L1 - the add-only upgrade check** also stops an index whose worked-out part is not the first one (`(\`a\`, (expr))`) and a `SERIAL` column (as a type or as `SERIAL DEFAULT VALUE`); both wait for the live site. A prefix length (`\`a\`(10)`) is still an ordinary index.

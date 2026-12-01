@@ -4396,36 +4396,19 @@ function adminCountGlobalAdminRoleHolders(bool $forUpdate = false): int
 }
 
 /**
- * 🆕 `first-admin` (#210): make a NEW account and make it the FIRST Global
- *    Admin - only while no account holds the role - with its audit row, in
- *    ONE transaction.
+ * 🆕 `first-admin` (#210): the command-line way in to
+ *    adminCreateFirstGlobalAdmin(). It refuses anything but the command
+ *    line here too, so no web page can reach it by mistake; the set-up
+ *    wizard (#216, decision 0092) calls the shared core directly, only
+ *    after its own proof of server access.
  *
- * Why it is safe:
- *   - It works only while NO account holds the Global Admin role
- *     (adminFirstAdminDecision()), decided again INSIDE the transaction with
- *     locking reads, so it can never add a Global Admin next to an existing
- *     one, and never takes over an existing account.
- *   - One run at a time: a database "named lock" (GET_LOCK, named for this
- *     database) is held from before the transaction until after it ends, so
- *     two runs at the same moment cannot both see "no Global Admin": the
- *     second waits, then sees the first one's account and refuses.
- *   - It is reached only from the command line (_includes/cli/admin_access.php
- *     refuses anything else, and has no web address); the password is typed
- *     hidden there and only its HASH arrives here. Plain text is refused.
- *   - The account is active with its email address marked as checked (the
- *     person at the server's keyboard vouches for it: no email is needed),
- *     and nothing is ever written about the password except its hash in
- *     tblUsers. The audit row (action admin.grant, so the admin area's "first
- *     seen" check knows how this admin came to be) records what was done and
- *     on which copy - never the password, its hash or the email address.
- *
- * @param string $email           Email address (normalised here again)
+ * @param string $email           Email address (normalised again in the core)
  * @param string $displayName     The name the owner typed
  * @param string $actorLabel      From adminCliActorLabel()
  * @param string $newPasswordHash From adminCliAskNewPasswordHash() (a hash, never the password)
  * @param string $copy            From siteCopyCurrent() - which copy it runs on
  * @param int    $lockWaitSeconds Longest to wait for another run to finish
- * @return array{exitCode: int, message: string, warnings: array<int, string>}
+ * @return array{exitCode: int, message: string, warnings: array<int, string>, userID: int}
  */
 function adminCliCreateFirstAdmin(
     string $email,
@@ -4435,29 +4418,88 @@ function adminCliCreateFirstAdmin(
     string $copy,
     int $lockWaitSeconds = CUERCODE_ADMIN_FIRST_ADMIN_LOCK_WAIT
 ): array {
-    // 🚫 Command line only, here too: no web page may ever make a Global
-    //    Admin, even if one called this function by mistake.
+    // 🚫 Command line only: no web page may reach this wrapper.
     //    @see https://www.php.net/manual/en/reserved.constants.php (PHP_SAPI)
     if (PHP_SAPI !== 'cli') {
-        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED, 'message' => 'Nothing was changed: the first Global Admin can only be made from the server command line.', 'warnings' => []];
+        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED, 'message' => 'Nothing was changed: the first Global Admin can only be made from the server command line.', 'warnings' => [], 'userID' => 0];
+    }
+
+    return adminCreateFirstGlobalAdmin($email, $displayName, ['actorType' => 'cli', 'actorLabel' => $actorLabel, 'via' => 'cli'], $newPasswordHash, $copy, $lockWaitSeconds);
+}
+
+/**
+ * 🆕 Make a NEW account and make it the FIRST Global Admin - only while no
+ *    account holds the role - with its audit row, in ONE transaction (#210).
+ *    Shared by the command line (`first-admin`, decision 0094) and the web
+ *    set-up wizard (#216, decision 0092).
+ *
+ * Why it is safe:
+ *   - It works only while NO account holds the Global Admin role
+ *     (adminFirstAdminDecision()), decided again INSIDE the transaction with
+ *     locking reads, so it can never add a Global Admin next to an existing
+ *     one, and never takes over an existing account.
+ *   - One run at a time: a database "named lock" (GET_LOCK, named for this
+ *     database) is held from before the transaction until after it ends, so
+ *     two runs at the same moment (two terminals, two browsers, or one of
+ *     each) cannot both see "no Global Admin": the second waits, then sees
+ *     the first one's account and refuses.
+ *   - Who may call it: the command line (PHP_SAPI 'cli', $actor['via']
+ *     'cli'), or the set-up wizard ($actor['via'] 'setup-wizard') only once
+ *     that request has proved access to the server with the one-time setup
+ *     key (setupWizardMarkProven(), fn_setup_wizard.php). Anything else is
+ *     refused before the database is touched.
+ *   - Only a password HASH arrives here; plain text is refused.
+ *   - The account is active with its email address marked as checked (the
+ *     person with access to the server vouches for it: no email is needed),
+ *     and nothing is ever written about the password except its hash in
+ *     tblUsers. The audit row (action admin.grant, so the admin area's "first
+ *     seen" check knows how this admin came to be) records what was done and
+ *     on which copy - never the password, its hash or the email address.
+ *
+ * @param string                $email           Email address (normalised here again)
+ * @param string                $displayName     The name the owner typed
+ * @param array<string, string> $actor           actorType ('cli' or 'system'), actorLabel, via ('cli' or 'setup-wizard')
+ * @param string                $newPasswordHash A password hash, never the password
+ * @param string                $copy            From siteCopyCurrent() - which copy it runs on
+ * @param int                   $lockWaitSeconds Longest to wait for another run to finish
+ * @return array{exitCode: int, message: string, warnings: array<int, string>, userID: int}
+ */
+function adminCreateFirstGlobalAdmin(
+    string $email,
+    string $displayName,
+    array $actor,
+    #[\SensitiveParameter] string $newPasswordHash,
+    string $copy,
+    int $lockWaitSeconds = CUERCODE_ADMIN_FIRST_ADMIN_LOCK_WAIT
+): array {
+    $via = '';
+    if (isset($actor['via']) && is_string($actor['via'])) {
+        $via = $actor['via'];
+    }
+
+    // 🚪 Only the two known ways in, each with its own proof.
+    $viaAllowed = ($via === 'cli' && PHP_SAPI === 'cli')
+        || ($via === 'setup-wizard' && function_exists('setupWizardIsProven') && setupWizardIsProven());
+    if (!$viaAllowed) {
+        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED, 'message' => 'Nothing was changed: the first Global Admin can only be made from the server command line or the set-up wizard.', 'warnings' => [], 'userID' => 0];
     }
 
     // 🛡️ Only a real password hash is ever stored - never plain text by mistake.
     //    @see https://www.php.net/manual/en/function.password-get-info.php
     $hashInfo = password_get_info($newPasswordHash);
     if (!isset($hashInfo['algoName']) || $hashInfo['algoName'] === 'unknown') {
-        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_FAILED, 'message' => 'Nothing was changed: the new password was not in its stored (hashed) form.', 'warnings' => []];
+        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_FAILED, 'message' => 'Nothing was changed: the new password was not in its stored (hashed) form.', 'warnings' => [], 'userID' => 0];
     }
 
     // 📧 The same tidy form as sign-up stores (trimmed, lower case).
     $email = adminNormaliseEmail($email);
     if ($email === '') {
-        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED, 'message' => 'Nothing was changed: that does not look like an email address.', 'warnings' => []];
+        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED, 'message' => 'Nothing was changed: that does not look like an email address.', 'warnings' => [], 'userID' => 0];
     }
 
     $nameCheck = adminCliDisplayNameCheck($displayName);
     if ($nameCheck['ok'] !== true) {
-        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED, 'message' => 'Nothing was changed: ' . $nameCheck['error'], 'warnings' => []];
+        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED, 'message' => 'Nothing was changed: ' . $nameCheck['error'], 'warnings' => [], 'userID' => 0];
     }
 
     // 🏷️ Decision 0085: a copy that cannot tell which copy it is changes nothing.
@@ -4466,11 +4508,11 @@ function adminCliCreateFirstAdmin(
         if (function_exists('siteCopyUnknownAdvice')) {
             $why = siteCopyUnknownAdvice();
         }
-        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED, 'message' => 'Nothing was changed, because ' . $why, 'warnings' => []];
+        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED, 'message' => 'Nothing was changed, because ' . $why, 'warnings' => [], 'userID' => 0];
     }
 
     if (!function_exists('getDB') || !function_exists('dbQuery') || !adminLoadMigrationEngine() || !function_exists('migrationLockNameSqlExpression')) {
-        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_FAILED, 'message' => 'Nothing was changed: the database is not available.', 'warnings' => []];
+        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_FAILED, 'message' => 'Nothing was changed: the database is not available.', 'warnings' => [], 'userID' => 0];
     }
 
     $db = getDB();
@@ -4493,7 +4535,7 @@ function adminCliCreateFirstAdmin(
     }
 
     if (!is_array($lockRow) || $lockRow['gotLock'] === null) {
-        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_FAILED, 'message' => 'Nothing was changed: the database could not make sure this is the only first-admin run. Run it again.', 'warnings' => []];
+        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_FAILED, 'message' => 'Nothing was changed: the database could not make sure this is the only first-admin run. Run it again.', 'warnings' => [], 'userID' => 0];
     }
 
     if ((int) $lockRow['gotLock'] !== 1) {
@@ -4501,6 +4543,7 @@ function adminCliCreateFirstAdmin(
             'exitCode' => CUERCODE_ADMIN_CLI_EXIT_REFUSED,
             'message'  => 'Nothing was changed: another first-admin run is in progress against this database. Wait for it to finish, then check with "list".',
             'warnings' => [],
+            'userID'   => 0,
         ];
     }
 
@@ -4526,7 +4569,7 @@ function adminCliCreateFirstAdmin(
             if ($decision['code'] === 'count_failed') {
                 $exitCode = CUERCODE_ADMIN_CLI_EXIT_FAILED;
             }
-            return ['exitCode' => $exitCode, 'message' => $decision['message'], 'warnings' => []];
+            return ['exitCode' => $exitCode, 'message' => $decision['message'], 'warnings' => [], 'userID' => 0];
         }
 
         // ✍️ The account: active, email checked now (UTC), the typed
@@ -4557,10 +4600,18 @@ function adminCliCreateFirstAdmin(
             $copyLabel = siteCopyLabel($copy);
         }
 
-        $audited = adminAuditWrite([
+        $actorLabelText = 'unknown';
+        if (isset($actor['actorLabel']) && is_string($actor['actorLabel'])) {
+            $actorLabelText = $actor['actorLabel'];
+        }
+
+        // 🧾 Who acted: the command line, or the set-up wizard (#216), which
+        //    is recorded as the system with its own label and the request's
+        //    address and browser (adminAuditRequestContext()).
+        $auditEntry = [
             'actorType'   => 'cli',
             'actorUserID' => null,
-            'actorLabel'  => $actorLabel,
+            'actorLabel'  => $actorLabelText,
             'action'      => 'admin.grant',
             'entityType'  => 'user',
             'entityKey'   => (string) $userID,
@@ -4568,7 +4619,15 @@ function adminCliCreateFirstAdmin(
             'changes'     => $changes,
             'reason'      => 'First Global Admin (#210): no account held the Global Admin role, so this new account was made at the command line on the '
                 . $copyLabel . ' copy, with its email address marked as checked and a password typed at the keyboard (hidden). No email was sent.',
-        ]);
+        ];
+        if ($via === 'setup-wizard') {
+            $auditEntry['actorType'] = 'system';
+            $auditEntry['reason']    = 'First Global Admin (#216, decision 0092): no account held the Global Admin role, so this new account was made in the web set-up wizard on the '
+                . $copyLabel . ' copy, after the one-time setup key proved access to the server; its email address is marked as checked. No email was sent.';
+            $auditEntry = array_merge($auditEntry, adminAuditRequestContext());
+        }
+
+        $audited = adminAuditWrite($auditEntry);
 
         if (!$audited) {
             throw new \RuntimeException('the audit row could not be written');
@@ -4596,13 +4655,20 @@ function adminCliCreateFirstAdmin(
                 'message'  => 'Nothing was changed: the database already has an account with an address it counts as the same as this one (for example the same letters with different accents).'
                     . ' Use another address, or make that account a Global Admin with "grant <email> --activate" on the live copy.',
                 'warnings' => [],
+                'userID'   => 0,
             ];
         }
 
         if (function_exists('logError')) {
             logError('error', 'Command-line first Global Admin failed', get_class($e) . ': ' . $e->getMessage());
         }
-        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_FAILED, 'message' => 'Nothing was changed: ' . $e->getMessage() . '. Run it again.', 'warnings' => []];
+        // 🔒 #216: a web page never shows the database's own words (they
+        //    can name tables, columns or the address); the log has them.
+        $failure = $e->getMessage();
+        if ($via !== 'cli') {
+            $failure = 'the database refused the change (the server error log has the detail)';
+        }
+        return ['exitCode' => CUERCODE_ADMIN_CLI_EXIT_FAILED, 'message' => 'Nothing was changed: ' . $failure . '. Try again.', 'warnings' => [], 'userID' => 0];
     } finally {
         // 🔓 Free the lock whatever happened.
         try {
@@ -4619,6 +4685,7 @@ function adminCliCreateFirstAdmin(
         'message'  => 'Done: account #' . $userID . ' (' . $email . ') was made and is now the first Global Admin: active, with its email address marked as checked'
             . ' and the password you typed. No email was sent. Sign in at /login/ on this copy (or any other once it is uploaded).',
         'warnings' => [],
+        'userID'   => $userID,
     ];
 }
 

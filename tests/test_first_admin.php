@@ -190,7 +190,12 @@ assertTrue(strpos($faCli, 'adminCliCopyRefusal(') < strpos($faCli, "dirname(__DI
 $faFn = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_admin.php');
 $faCreateAt = strpos($faFn, 'function adminCliCreateFirstAdmin(');
 assertTrue($faCreateAt !== false, 'adminCliCreateFirstAdmin() exists');
-$faCreate = substr($faFn, (int) $faCreateAt, 12000);
+// 🧩 #216: the body is the shared core adminCreateFirstGlobalAdmin(), which
+//    the command-line wrapper calls (the set-up wizard calls it too).
+$faCreate = substr($faFn, (int) $faCreateAt, 16000);
+assertContains("return adminCreateFirstGlobalAdmin(\$email, \$displayName, ['actorType' => 'cli', 'actorLabel' => \$actorLabel, 'via' => 'cli']", $faCreate, 'the command-line wrapper hands over to the shared core as the command line');
+assertContains("(\$via === 'cli' && PHP_SAPI === 'cli')", $faCreate, 'the core lets in the command line only from the command line');
+assertContains("(\$via === 'setup-wizard' && function_exists('setupWizardIsProven') && setupWizardIsProven())", $faCreate, 'and the set-up wizard only once it has proved access to the server');
 assertContains('GET_LOCK(', $faCreate, 'one first-admin run at a time (a database named lock)');
 assertContains('migrationLockNameSqlExpression()', $faCreate, 'the lock name is the shared per-database one (fn_migrations.php)');
 assertContains('adminCountGlobalAdminRoleHolders(true)', $faCreate, 'the Global Admin count is read again, locked, inside the transaction');

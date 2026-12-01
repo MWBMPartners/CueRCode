@@ -362,6 +362,42 @@ check "alpha's robots.txt disallows everything" on_server "grep -qx 'Disallow: /
 check "alpha gets the installer before it is installed" exists "${A}/CueRCode.net/public_html/install/index.php"
 check "...still behind its own deny-all .htaccess" exists "${A}/CueRCode.net/public_html/install/.htaccess"
 check "the live copy was not touched by alpha" content_is "${L}/.cuercode-copy" "live"
+
+# 🧭 #216: the set-up wizard on real Apache, behind alpha's closed lock. The
+#    owner opens only install/ (docs/INSTALL.md section 3: a "Require ip"
+#    line; "Require all granted" stands in for it here). The web server's
+#    view of the files is read-only, so the key file is made on the server,
+#    as an owner can make one by hand.
+wz_get()
+{
+    WZ_BODY="$(docker exec "${CLIENT}" curl -s -D - -H "Host: alpha.test" "http://web$1" || true)"
+    WZ_CODE="$(head -n 1 <<< "${WZ_BODY}" | awk '{print $2}')"
+}
+WZ_KEY="HARNESS$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n' | tr 'a-f' 'A-F')"
+on_server "printf '%s\n' '# CueRCode set-up key' '${WZ_KEY}' > '${A}/CueRCode.net/_auth_keys/setup-key.txt' && chmod 644 '${A}/CueRCode.net/_auth_keys/setup-key.txt' && chown deployer:deployer '${A}/CueRCode.net/_auth_keys/setup-key.txt' && cp -p '${A}/CueRCode.net/public_html/install/.htaccess' /tmp/wz-htaccess && printf 'Require all granted\n' > '${A}/CueRCode.net/public_html/install/.htaccess'"
+wz_get /install/
+check "#216 the wizard over plain HTTP (no credentials file saying otherwise): refused, asks for https (got ${WZ_CODE})" eval '[ "${WZ_CODE}" == "403" ] && grep -q "Please use the secure address" <<< "${WZ_BODY}"'
+# 🛡️ Apache's "Header set" in public_html/.htaccess replaces the policy the
+#    page sends with the site's own; the wizard needs nothing outside either
+#    (no inline script or style), and it is never framed.
+WZ_CSP="$(grep -i '^Content-Security-Policy:' <<< "${WZ_BODY}" | head -n 1 | cut -c1-90)"
+check "#216 ...under a content security policy that allows only this site's own scripts (${WZ_CSP}...)" eval 'grep -qi "^Content-Security-Policy: default-src .self.; script-src .self." <<< "${WZ_BODY}" && grep -qiE "^Content-Security-Policy: .*frame-ancestors .(none|self)." <<< "${WZ_BODY}" && ! grep -qiE "<script>|<script [^>]*>[^<]|<style" <<< "${WZ_BODY}"'
+on_server "printf '%s\n' '<?php' \"define('CUERCODE_SETUP_ALLOW_HTTP', true);\" > '${A}/CueRCode.net/_auth_keys/auth_creds.php' && chmod 644 '${A}/CueRCode.net/_auth_keys/auth_creds.php'"
+wz_get /install/
+check "#216 with HTTP allowed for this test server: the key page (got ${WZ_CODE})" eval '[ "${WZ_CODE}" == "200" ] && grep -q "Prove you can reach the server" <<< "${WZ_BODY}"'
+check "#216 ...which never shows the key" eval '! grep -q "${WZ_KEY}" <<< "${WZ_BODY}"'
+wz_get /install/setup.css
+check "#216 the wizard's own styles are served from install/ (got ${WZ_CODE})" eval '[ "${WZ_CODE}" == "200" ] && grep -q "Set-up wizard styles" <<< "${WZ_BODY}"'
+wz_get '/install/?asset=human-check'
+check "#216 ...and the human-check script, through the wizard (got ${WZ_CODE})" eval '[ "${WZ_CODE}" == "200" ] && grep -q "cuercodeHumanCheckLoaded" <<< "${WZ_BODY}"'
+wz_get /
+check "#216 the rest of alpha stays closed meanwhile (got ${WZ_CODE})" [ "${WZ_CODE}" == "403" ]
+on_server "rm -f '${A}/CueRCode.net/_auth_keys/auth_creds.php' && cp -p /tmp/wz-htaccess '${A}/CueRCode.net/public_html/install/.htaccess' && rm -f /tmp/wz-htaccess"
+wz_get /install/
+check "#216 with install/ closed again: refused (got ${WZ_CODE})" [ "${WZ_CODE}" == "403" ]
+run_deploy refs/heads/alpha push ""
+check "#216 an upload during the set-up keeps the wizard's key file" exists "${A}/CueRCode.net/_auth_keys/setup-key.txt"
+
 on_server "printf '' > '${A}/CueRCode.net/public_html/install/.installed.lock' && chown deployer:deployer '${A}/CueRCode.net/public_html/install/.installed.lock'"
 run_deploy refs/heads/alpha workflow_dispatch ""
 check "alpha with only the OLDER installer lock (dry run): the installer is left out" out_has "Installer: left out"

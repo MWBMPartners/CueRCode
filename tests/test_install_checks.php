@@ -120,8 +120,12 @@ assertEquals(['The folder "_uploads" exists but the website is not allowed to wr
 assertEquals(1, count(installPreflightProblems('8.3.9', $allExtensions, $goodFolders)), 'M7: PHP older than 8.4 is refused');
 assertEquals(3, count(installPreflightProblems('8.4.0', array_values(array_diff($allExtensions, ['gd', 'zip'])), [['ok' => false, 'message' => 'x'], $goodFolders[0]])), 'M7: every problem is listed');
 $installerSource = (string) file_get_contents(dirname(__DIR__) . '/web/CueRCode.net/public_html/install/index.php');
-assertTrue(str_contains($installerSource, 'installPreflightProblems(PHP_VERSION, get_loaded_extensions(), $postFolderChecks)'), 'M7: the POST handler itself calls the prerequisite check');
-assertTrue(strpos($installerSource, 'installPreflightProblems(PHP_VERSION') < strpos($installerSource, 'installOpenDatabase(DB_HOST'), 'M7: ...before the database is touched');
+// 🧭 #216: the set-up wizard works the server check out again on EVERY
+//    request, and every form that changes anything is refused unless it
+//    passes (setupWizardStepRefusal(), tests/test_setup_wizard.php).
+assertContains("installExtensionChecks(get_loaded_extensions())", $installerSource, 'M7: the wizard checks the extensions on every request');
+assertTrue(strpos($installerSource, 'installExtensionChecks(get_loaded_extensions())') < strpos($installerSource, '$setupConnection = installOpenDatabase('), 'M7: ...before the database is touched');
+assertTrue(strpos($installerSource, "'requirementsOk' => $setupRequirementsOk") < strpos($installerSource, "setupRequireStep('database');"), 'M7: ...and the database step is refused unless the check passes');
 
 // 🔒 M8: the lock lives outside install/, and the old place still counts.
 $lockBase = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuercode_lock_' . bin2hex(random_bytes(4)) . DIRECTORY_SEPARATOR;
@@ -157,11 +161,11 @@ chmod($lockBase . 'public_html' . DIRECTORY_SEPARATOR . 'install', 0700);
 rmdir($lockBase . 'public_html' . DIRECTORY_SEPARATOR . 'install');
 rmdir($lockBase . 'public_html');
 rmdir($lockBase);
-assertContains('$postFolderChecks[] = installLockFolderCheck($lockPaths);', $installerSource, 'F9: the POST handler adds the lock-folder check to the prerequisites it re-checks');
-assertTrue(strpos($installerSource, 'installLockFolderCheck($lockPaths)') < strpos($installerSource, 'installOpenDatabase(DB_HOST'), 'F9: ...before the database is touched');
-assertContains("'name' => 'Folder for the install lock (_auth_keys, or install as a fallback)'", $installerSource, 'F9: the page shows it in the prerequisites list (so the Install button is hidden too)');
+assertContains('$setupLockCheck = installLockFolderCheck($setupLockPaths);', $installerSource, 'F9: the wizard\'s server check includes the lock folder');
+assertTrue(strpos($installerSource, 'installLockFolderCheck($setupLockPaths)') < strpos($installerSource, '$setupConnection = installOpenDatabase('), 'F9: ...before the database is touched');
+assertContains("setupAddRequirement('Folder for the \"set-up finished\" lock'", $installerSource, 'F9: the page shows it in the server check (a problem there stops every later step)');
 assertFalse(str_contains($installerSource, "'Could not create lock file. Please manually restrict access to /install/'"), 'F9: the old "finish with a warning" message is gone');
-assertContains("'message' => 'The database is installed, but the installer could not write its lock file, so it is NOT switched off. '", $installerSource, 'F9: an unexpected lock failure afterwards is an ERROR saying what to do');
+assertContains('The wizard could not write its "set-up finished" lock file, so it is still open.', $installerSource, 'F9: an unexpected lock failure at Finish is an ERROR saying what to do (the wizard stays open, so nothing is lost)');
 $gitignore = (string) file_get_contents(dirname(__DIR__) . DIRECTORY_SEPARATOR . '.gitignore');
 assertContains("\n**/_auth_keys/.installed.lock\n", $gitignore, 'F9: .gitignore keeps the lock file out of the repository');
 
@@ -184,7 +188,7 @@ assertFalse($openFailed['ok'], 'C1-5: installOpenDatabase() reports a failed con
 assertTrue($openFailed['db'] === null, 'C1-5: ...with no connection object');
 assertTrue($openFailed['error'] !== '', 'C1-5: ...and the technical detail kept for the server log');
 assertFalse((bool) preg_match('/^(?!\s*(\/\/|\*|#)).*@new \\\\mysqli\(/m', $installerSource), 'C1-5: no code line of the installer uses @new mysqli() any more (comments may still mention it)');
-assertContains('installOpenDatabase(DB_HOST, DB_USER, DB_PASS, DB_NAME, (int) $dbPort)', $installerSource, 'C1-5: the installer connects through installOpenDatabase()');
+assertContains('$setupConnection = installOpenDatabase((string) DB_HOST, (string) DB_USER, (string) DB_PASS, (string) DB_NAME, $setupDbPort);', $installerSource, 'C1-5: the wizard connects through installOpenDatabase()');
 assertContains('set_exception_handler(', $installerSource, 'C1-5: anything unexpected after connecting shows a plain page, not raw database text');
 
 // ==============================================================================
@@ -192,20 +196,23 @@ assertContains('set_exception_handler(', $installerSource, 'C1-5: anything unexp
 //    behaviour itself is proven on real MySQL/MariaDB in
 //    tests/integration/migrations_real_mysql.php Scenario L).
 // ==============================================================================
-$posLock      = strpos($installerSource, 'migrationDbAcquireInstallerLock($mysqli)');
-$posRecheck   = strpos($installerSource, '} elseif (installIsLocked($lockPaths)) {');
-$posInstall   = strpos($installerSource, 'migrationDbRunInstallSql($mysqli, $installSQL)');
-$posSeedState = strpos($installerSource, '$seedState = migrationDbSeedDataState($mysqli);');
-$posSeedRun   = strpos($installerSource, 'migrationDbRunSeedSql($mysqli, $seedSQL, migrationDefaultDirectory())');
-$posFinal     = strpos($installerSource, '$finalSeedState = migrationDbSeedDataState($mysqli);');
-$posLockFile  = strpos($installerSource, '@file_put_contents($lockFile, $lockContent)');
-assertTrue($posLock !== false && $posInstall !== false && $posLock < $posInstall, 'C1-2: the installer takes its database lock before creating any table');
-assertTrue($posRecheck !== false && $posLock < $posRecheck && $posRecheck < $posInstall, 'C1-2: ...and checks the lock FILE again once it has the lock');
+// 🧭 #216: the wizard's database step (setupWizardRunDatabase(),
+//    fn_setup_wizard.php), run by the page under the installer's lock.
+$icWizardFile = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_setup_wizard.php');
+$icWizardDbAt = (int) strpos($icWizardFile, 'function setupWizardRunDatabase(');
+$icWizardDb   = substr($icWizardFile, $icWizardDbAt, (int) strpos($icWizardFile, 'function setupWizardDatabaseComplete(') - $icWizardDbAt);
+$posLock      = strpos($installerSource, '$setupLock = migrationDbAcquireInstallerLock($setupDb);');
+$posRecheck   = strpos($installerSource, '$setupTablesNow = installCountDatabaseTables($setupDb);');
+$posRun       = strpos($installerSource, '$setupRun = setupWizardRunDatabase(');
+$posSeedState = strpos($icWizardDb, '$seedState = migrationDbSeedDataState($db);');
+$posSeedRun   = strpos($icWizardDb, '$seedRun = migrationDbRunSeedSql($db, $seedSql, migrationDefaultDirectory());');
+$posFinal     = strpos($icWizardDb, '$finalSeed = migrationDbSeedDataState($db);');
+assertTrue($posLock !== false && $posRun !== false && $posLock < $posRun, 'C1-2: the wizard takes the installer\'s database lock before creating any table');
+assertTrue($posRecheck !== false && $posLock < $posRecheck && $posRecheck < $posRun, 'C1-2: ...and checks again, under the lock, that the database is still empty or its own');
 assertTrue($posSeedState !== false && $posSeedRun !== false && $posSeedState < $posSeedRun, 'C1-1: it asks how much starting data is there before loading any');
-assertFalse(str_contains($installerSource, '$mysqli->multi_query($seedSQL)'), 'C1-1: the starting data is no longer loaded with a bare multi_query() (it goes through the all-or-nothing loader)');
-assertTrue($posFinal !== false && $posLockFile !== false && $posFinal < $posLockFile, 'C1-1: the starting data is checked complete before the lock file is written');
-assertMatches("/\\\$seedState\\['state'\\] === 'partial'\\) \\{.*?\\\$seedStepFailed = true;/s", $installerSource, 'C1-1: a PART-loaded database stops the install (no lock)');
-assertContains('delete the seed_data_loaded row from the', $installerSource, 'decision 0018: the skip message tells the owner how to force a clean re-seed (remove the seed_data_loaded setting first)');
-assertMatches("/\\\$seedState\\['marker'\\] === true\\) \\{\\s*\\\$results\\[\\] = \\[\\s*'status' => 'info'/s", $installerSource, 'decision 0018: a present marker is reported as an information message, not an error');
-assertMatches("/elseif \\(!file_exists\\(\\\$seedSQLPath\\)\\) \\{\\s*\\\$results\\[\\] = \\[\\s*'status' => 'error',.*?\\\$seedStepFailed = true;/s", $installerSource, 'C1-3: a missing seed file is an error that stops the install (no lock)');
+assertFalse(str_contains($icWizardDb, 'multi_query('), 'C1-1: the starting data is never loaded with a bare multi_query() (it goes through the all-or-nothing loader)');
+assertTrue($posFinal !== false, 'C1-1: the starting data is checked complete at the end of the step');
+assertMatches("/\\\$seedState\\['state'\\] === 'partial'\\) \\{\\s*return \\['ok' => false/s", $icWizardDb, 'C1-1: a PART-loaded database stops the step (not done, so no Finish and no lock)');
+assertMatches("/\\\$seedState\\['state'\\] === 'complete'\\) \\{\\s*\\\$lines\\[\\] = \\['status' => 'info'/s", $icWizardDb, 'decision 0018: starting data already there (the marker) is skipped, as information, never loaded twice');
+assertMatches("/if \\(!is_string\\(\\\$seedSql\\)\\) \\{\\s*return \\['ok' => false/s", $icWizardDb, 'C1-3: a missing seed file stops the step (not done)');
 

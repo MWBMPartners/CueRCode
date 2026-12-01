@@ -1156,76 +1156,51 @@ assertEquals('info', migrationReportLineSeverity(''), 'severity: an empty line i
 //    database behaviour is proven in tests/integration/migrations_real_mysql.php)
 // ==============================================================================
 
+// 🧭 #216: the single-page installer became the set-up wizard. Its database
+//    step is setupWizardRunDatabase() (_functions/fn_setup_wizard.php), run by
+//    the page (public_html/install/index.php) under the installer's lock;
+//    the same findings are checked there.
 $migInstallerSource = (string) file_get_contents(
     dirname(CUERCODE_FUNCTIONS_DIR) . DIRECTORY_SEPARATOR . 'public_html' . DIRECTORY_SEPARATOR
     . 'install' . DIRECTORY_SEPARATOR . 'index.php'
 );
+$migWizardFile = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_setup_wizard.php');
+$migWizardDbAt = (int) strpos($migWizardFile, 'function setupWizardRunDatabase(');
+$migWizardDb   = substr($migWizardFile, $migWizardDbAt, (int) strpos($migWizardFile, 'function setupWizardDatabaseComplete(') - $migWizardDbAt);
 
-// F3: the installer must call migrationFormatReport() with $includeErrorDetail
-// = false for what it SHOWS, but must still write the full-detail version to
-// the server's error log first - the detail must not simply vanish.
-assertContains("migrationFormatReport('apply', \$migrationResult, false)", $migInstallerSource, 'installer (F3): shows the report with $includeErrorDetail = false (generic lines only, nothing raw shown to the public)');
-assertContains("migrationFormatReport('apply', \$migrationResult, true)", $migInstallerSource, 'installer (F3): still builds the FULL-detail report before logging it');
+// F3: the report shown is the generic one; the full detail goes to the log.
+assertContains("migrationFormatReport('apply', \$migrationResult, false)", $migWizardDb, 'wizard (F3): shows the report with $includeErrorDetail = false (generic lines only)');
+$migTrueDetailCallPosition = strpos($migWizardDb, "migrationFormatReport('apply', \$migrationResult, true)");
+assertTrue(is_int($migTrueDetailCallPosition), 'wizard (F3): finds the full-detail migrationFormatReport() call');
+assertContains('error_log(', substr($migWizardDb, max(0, (int) $migTrueDetailCallPosition - 250), 250), 'wizard (F3): the full-detail report is built as an argument to error_log(), not shown');
 
-// The true-detail call must sit INSIDE an error_log(...) call, not be echoed
-// to the page - checked by looking at the text immediately BEFORE it for the
-// nearest unclosed "error_log(" (a simple, readable window check rather than
-// a brittle exact-whitespace string match).
-$migTrueDetailCallPosition = strpos($migInstallerSource, "migrationFormatReport('apply', \$migrationResult, true)");
-assertTrue(is_int($migTrueDetailCallPosition), 'installer (F3): finds the full-detail migrationFormatReport() call');
-$migTextBeforeTrueDetailCall = substr($migInstallerSource, max(0, $migTrueDetailCallPosition - 250), 250);
-assertContains('error_log(', $migTextBeforeTrueDetailCall, 'installer (F3): the full-detail report is built as an argument to error_log(), not echoed to the page');
+// F2/F4: the connection's character set and strict mode are put back after
+// install.sql and seed_data.sql, before any upgrade step runs.
+$migApplyPendingCallPosition = strpos($migWizardDb, '$migrationResult = migrationApplyPending(');
+assertTrue(is_int($migApplyPendingCallPosition), 'wizard: finds the real migrationApplyPending() call site');
+$migCharsetAt = strpos($migWizardDb, '$db->set_charset($charset);');
+$migStrictAt  = strpos($migWizardDb, '$db->query($strictMode);');
+assertTrue(is_int($migCharsetAt) && $migCharsetAt > (int) strpos($migWizardDb, 'migrationDbRunSeedSql(') && $migCharsetAt < $migApplyPendingCallPosition, 'wizard (F2/F4): the character set is put back after the starting data and before the upgrades');
+assertTrue(is_int($migStrictAt) && $migStrictAt < $migApplyPendingCallPosition, 'wizard (F2/F4): strict SQL mode is put back before the upgrades');
+assertContains('NO_ENGINE_SUBSTITUTION', $migWizardDb, 'wizard (F2/F4): ...the same strict mode the page set when it connected');
+assertEquals(1, substr_count($migInstallerSource, 'NO_ENGINE_SUBSTITUTION'), 'wizard (F2/F4): the page sets strict mode once, on connecting');
 
-// F2/F4: the connection's character set and strict SQL mode are put back
-// after the installer's own install.sql/seed_data.sql multi_query() calls,
-// before the upgrade tool (migrationApplyPending()) ever runs a migration
-// step on this connection.
-// 📍 The ACTUAL call site, not the file header's "@see ... migrationApplyPending()"
-// mention (which appears earlier in the file and would otherwise make an
-// "is it before the call?" check pass for the wrong reason).
-$migApplyPendingCallPosition = strpos($migInstallerSource, '$migrationResult = migrationApplyPending(');
-assertTrue(is_int($migApplyPendingCallPosition), 'installer: finds the real migrationApplyPending() call site');
+// F1: a failed starting-data load stops before the upgrades and the step is
+// not done; the wizard can only finish (and write its lock) once the
+// database step is complete, starting data included.
+$migSeedFailAt = strpos($migWizardDb, "if (\$seedRun['ok'] !== true) {");
+assertTrue(is_int($migSeedFailAt) && $migSeedFailAt < $migApplyPendingCallPosition, 'wizard (F1): a failed starting-data load is caught before the upgrades run');
+assertContains("return ['ok' => false", substr($migWizardDb, (int) $migSeedFailAt, 700), 'wizard (F1): ...and the step stops there, not done');
+assertContains("\$seed['state'] !== 'complete'", $migWizardFile, 'wizard (F1): the database step counts as done only with ALL the starting data');
+assertTrue(strpos($migInstallerSource, "setupRequireStep('finish');") < strpos($migInstallerSource, "\$setupLockPaths['primary']"), 'wizard (F1): the lock file is written only after Finish is allowed (which needs the database step done)');
 
-assertEquals(2, substr_count($migInstallerSource, '$mysqli->set_charset($dbCharset)'), 'installer (F2/F4): sets the charset twice - once in Step 3 (first connect) and once again in Step 5a, before the upgrade tool runs');
-$migFirstCharsetPosition  = strpos($migInstallerSource, '$mysqli->set_charset($dbCharset)');
-$migSecondCharsetPosition = strpos($migInstallerSource, '$mysqli->set_charset($dbCharset)', $migFirstCharsetPosition + 1);
-assertTrue(
-    $migSecondCharsetPosition !== false && $migSecondCharsetPosition < $migApplyPendingCallPosition,
-    'installer (F2/F4): the second charset restore happens BEFORE migrationApplyPending() runs'
-);
-
-assertEquals(2, substr_count($migInstallerSource, 'NO_ENGINE_SUBSTITUTION'), 'installer (F2/F4): reapplies strict SQL mode twice - once in Step 3, once in Step 5a');
-$migFirstStrictModePosition  = strpos($migInstallerSource, 'NO_ENGINE_SUBSTITUTION');
-$migSecondStrictModePosition = strpos($migInstallerSource, 'NO_ENGINE_SUBSTITUTION', $migFirstStrictModePosition + 1);
-assertTrue(
-    $migSecondStrictModePosition !== false && $migSecondStrictModePosition < $migApplyPendingCallPosition,
-    'installer (F2/F4): strict SQL mode is reapplied a second time before migrationApplyPending() runs'
-);
-
-// F1: a seed_data.sql failure must be tracked and must stop the lock file
-// (the "installation is complete, now locked" marker) from ever being written.
-assertContains('$seedStepFailed', $migInstallerSource, 'installer (F1): tracks whether seed_data.sql itself failed');
-assertTrue(
-    strpos($migInstallerSource, 'if (!$seedStepFailed)') < strpos($migInstallerSource, '$overallSuccess = true;', strpos($migInstallerSource, 'if (!$seedStepFailed)')),
-    'installer (F1): $overallSuccess is only ever set true when seed_data.sql did NOT fail'
-);
-assertTrue(
-    strpos($migInstallerSource, '$overallSuccess = true;') < strpos($migInstallerSource, 'file_put_contents($lockFile'),
-    'installer (F1): the lock file is only ever considered after $overallSuccess is decided'
-);
-
-// 🔎 Codex round 2 (2026-11-25), installer side: a "partial" database is
-//    described from the per-row check (R1-1), with advice for BOTH a new
-//    database and a site already in use; a refused load (R1-2, a table that
-//    is not InnoDB) shows its plain-English reason; the final check before the
-//    lock file names what is missing.
-assertContains("\$seedState['summary']", $migInstallerSource, 'installer (R1-1): the part-loaded message says exactly which starting rows are there');
-assertContains('If this site is ALREADY IN USE, do not empty anything', $migInstallerSource, 'installer (R1-1): never advises emptying tables on a site that is already in use');
-assertContains('.installed.lock in _auth_keys/', $migInstallerSource, 'installer (R1-1): names the real lock file to put back');
-assertContains("\$seedRun['refusal'] !== ''", $migInstallerSource, 'installer (R1-2): a refused starting-data load is told apart from a failed one');
-assertContains("'message' => \$seedRun['refusal']", $migInstallerSource, 'installer (R1-2): the refusal reason is shown in plain words');
-assertContains("\$finalSeedState['summary']", $migInstallerSource, 'installer (R1-1): the final check before the lock file names what is missing');
-assertFalse(str_contains($migInstallerSource, "\$finalSeedState['empty']"), 'installer (R1-1): the final check no longer reports only empty tables (a table can be part-filled)');
+// R1-1 / R1-2: a part-loaded database says exactly what is there; a refused
+// load shows its plain reason; the final check names what is missing.
+assertContains("\$seedState['summary']", $migWizardDb, 'wizard (R1-1): the part-loaded message says exactly which starting rows are there');
+assertContains('Start again with an empty database', $migWizardDb, 'wizard (R1-1): the wizard only ever sets up an empty database, and says so');
+assertContains("\$seedRun['refusal'] !== ''", $migWizardDb, 'wizard (R1-2): a refused starting-data load is told apart from a failed one');
+assertContains('$message = $seedRun[\'refusal\'];', $migWizardDb, 'wizard (R1-2): the refusal reason is shown in plain words');
+assertContains("\$finalSeed['state'] !== 'complete'", $migWizardDb, 'wizard (R1-1): the final check needs every starting row');
 
 // 🛑 Recheck finding 1 (7n Phase 2 recheck, decision 0036): an upgrade file
 //    that has CHANGED since this database applied it means the database is
@@ -1242,19 +1217,20 @@ assertContains('empty database', $migChangedMessage, 'recheck F1: the refusal sa
 assertFalse(str_contains($migChangedMessage, 'checksum') || str_contains($migChangedMessage, 'tblSchemaMigrations'), 'recheck F1: the refusal is plain words (no checksum or table names)');
 assertEquals('', migrationChangedUpgradesRefusal([]), 'recheck F1: no changed upgrade, no refusal');
 
-// 🔎 The installer asks BEFORE it changes anything: the check comes after the
-//    one-installer lock and before install.sql, seed_data.sql and the upgrades.
-$migChangedCheckAt = strpos($migInstallerSource, '= migrationDbChangedAppliedUpgrades($mysqli, migrationDefaultDirectory())');
-assertTrue(is_int($migChangedCheckAt), 'recheck F1: the installer checks for upgrade files changed since they were applied');
+// 🔎 The wizard asks BEFORE it changes anything: the check comes first in
+//    its database step (which the page runs under the installer's lock),
+//    before install.sql, seed_data.sql and the upgrades.
+$migChangedCheckAt = strpos($migWizardDb, '= migrationDbChangedAppliedUpgrades($db, migrationDefaultDirectory())');
+assertTrue(is_int($migChangedCheckAt), 'recheck F1: the wizard checks for upgrade files changed since they were applied');
 assertTrue(
     is_int($migChangedCheckAt)
-    && $migChangedCheckAt > (int) strpos($migInstallerSource, '$installerLockState = migrationDbAcquireInstallerLock($mysqli);')
-    && $migChangedCheckAt < (int) strpos($migInstallerSource, '$installRun = migrationDbRunInstallSql($mysqli, $installSQL);')
-    && $migChangedCheckAt < (int) strpos($migInstallerSource, '$seedRun = migrationDbRunSeedSql(')
-    && $migChangedCheckAt < $migApplyPendingCallPosition,
+    && $migChangedCheckAt < (int) strpos($migWizardDb, '$installRun = migrationDbRunInstallSql($db, $installSql);')
+    && $migChangedCheckAt < (int) strpos($migWizardDb, '$seedRun = migrationDbRunSeedSql(')
+    && $migChangedCheckAt < $migApplyPendingCallPosition
+    && strpos($migInstallerSource, '$setupLock = migrationDbAcquireInstallerLock($setupDb);') < strpos($migInstallerSource, '$setupRun = setupWizardRunDatabase('),
     'recheck F1: ...under the installer lock, and before install.sql, the starting data and the upgrades run'
 );
-assertContains("migrationChangedUpgradesRefusal(\$upgradeFileCheck['changed'])", $migInstallerSource, 'recheck F1: the installer shows the plain refusal');
+assertContains("migrationChangedUpgradesRefusal(\$upgradeFileCheck['changed'])", $migWizardDb, 'recheck F1: the wizard shows the plain refusal');
 
 // 🛑 Codex finding 2.P1 (7n Phase 2 review): an upgrade recorded as applied
 //    whose file is MISSING, cannot be loaded or no longer passes the checks
@@ -1270,8 +1246,8 @@ assertContains('_includes/sql/migrations/', $migUnusableMessage, 'finding 2.P1: 
 assertContains('empty database', $migUnusableMessage, 'finding 2.P1: ...and the other way out (start from an empty database)');
 assertFalse(str_contains($migUnusableMessage, 'checksum') || str_contains($migUnusableMessage, 'tblSchemaMigrations'), 'finding 2.P1: the refusal is plain words');
 assertEquals('', migrationUnusableUpgradesRefusal([]), 'finding 2.P1: nothing unusable, no refusal');
-assertContains("\$upgradeFileCheck['unusable'] !== []", $migInstallerSource, 'finding 2.P1: the installer stops, before changing anything, when an applied upgrade cannot be repeated');
-assertContains("migrationUnusableUpgradesRefusal(\$upgradeFileCheck['unusable'])", $migInstallerSource, 'finding 2.P1: ...and shows the plain refusal');
+assertContains("\$upgradeFileCheck['unusable'] !== []", $migWizardDb, 'finding 2.P1: the wizard stops, before changing anything, when an applied upgrade cannot be repeated');
+assertContains("migrationUnusableUpgradesRefusal(\$upgradeFileCheck['unusable'])", $migWizardDb, 'finding 2.P1: ...and shows the plain refusal');
 assertFalse(str_contains($migInstallerSource, "\$seedRun['skipped'] !== []"), 'finding 2.P1: the installer no longer loads the starting data and only WARNS about upgrades it could not repeat');
 $migSeedRunSource = substr($migRunnerSource, (int) strpos($migRunnerSource, 'function migrationDbRunSeedSql('));
 $migSeedRunSource = substr($migSeedRunSource, 0, (int) strpos($migSeedRunSource, 'function migrationDbRunSeedTransaction('));

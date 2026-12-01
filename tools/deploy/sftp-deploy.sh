@@ -126,6 +126,9 @@ EXCLUDES=(
     '(^|/)_auth_keys/[^/]*\.php$'
     # The installer's lock (new place and the older one inside install/)
     '(^|/)\.installed\.lock$'
+    # The set-up wizard's key, progress and failed-try files (#216): made on
+    # the server by the wizard, deleted by it when the set-up is finished
+    '(^|/)_auth_keys/setup-[^/]*$'
     # Password files
     '(^|/)\.htpasswd[^/]*$'
     # Uploaded pictures, backups and logs (only their deny-all .htaccess is

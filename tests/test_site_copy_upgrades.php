@@ -149,9 +149,12 @@ assertContains('decision 0082', installSiteCopyRefusal('alpha', 1), 'alpha refus
 assertContains('could not check', installSiteCopyRefusal('beta', null), 'a test site refuses when it cannot count the tables');
 assertContains('decision 0085', installSiteCopyRefusal('unknown', 0), 'an unknown copy never sets anything up, even on an empty database');
 $suInstaller = (string) file_get_contents($suSite . 'public_html' . DIRECTORY_SEPARATOR . 'install' . DIRECTORY_SEPARATOR . 'index.php');
-$suRefusalAt = strpos($suInstaller, 'installSiteCopyRefusal($installCopy, installCountDatabaseTables($mysqli))');
-assertTrue($suRefusalAt !== false && $suRefusalAt > (int) strpos($suInstaller, 'migrationDbAcquireInstallerLock($mysqli)') && $suRefusalAt < (int) strpos($suInstaller, 'migrationDbRunInstallSql('), 'the installer checks the copy inside its lock and before creating anything');
-assertContains("\$installUpgradeOptions = ['freshInstall' => true];", $suInstaller, 'a test site\'s installer marks its first set-up');
+// 🧭 #216: the set-up wizard refuses an unknown copy before anything else,
+//    and re-counts the tables inside the installer's lock before creating any.
+assertTrue(strpos($suInstaller, 'if (!siteCopyIsKnown($setupCopy)) {') < strpos($suInstaller, '$setupKey = setupWizardEnsureKey($setupPaths);'), 'the wizard refuses a copy that cannot tell which it is before it even writes a key');
+$suRecount = strpos($suInstaller, '$setupTablesNow = installCountDatabaseTables($setupDb);');
+assertTrue($suRecount !== false && $suRecount > (int) strpos($suInstaller, '$setupLock = migrationDbAcquireInstallerLock($setupDb);') && $suRecount < (int) strpos($suInstaller, '$setupRun = setupWizardRunDatabase('), 'the wizard checks the database is still empty (or its own) inside its lock and before creating anything');
+assertContains("\$upgradeOptions = ['freshInstall' => true];", (string) file_get_contents($suSite . '_functions' . DIRECTORY_SEPARATOR . 'fn_setup_wizard.php'), 'a test site\'s wizard marks its first set-up');
 
 // ==============================================================================
 // 5️⃣ The command-line tools and the admin page follow the same rules

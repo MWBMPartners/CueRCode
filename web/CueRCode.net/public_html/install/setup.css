@@ -1,0 +1,428 @@
+/**
+ * ==============================================================================
+ * 🎨 CueRCode - Set-up wizard styles (#216)
+ * ==============================================================================
+ *
+ * Path: public_html/install/setup.css
+ *
+ * Loaded after Bootstrap 5.3.3 (jsDelivr). It lives in the install folder
+ * because, on alpha, the rest of the site (/assets/ included) is closed
+ * while the wizard is there. It:
+ *   1. uses the site's brand colours and button look (assets/css/cuercode.css);
+ *   2. follows the computer's light or dark setting with no JavaScript, by
+ *      giving Bootstrap's own colour variables their dark values;
+ *   3. lays the steps out beside the form on wide screens and above it on
+ *      narrow ones (320 px and up), with no sideways scrolling;
+ *   4. keeps the page readable if Bootstrap cannot be loaded.
+ *
+ * @package     CueRCode
+ * @subpackage  Installation
+ * @copyright   2025-2026 MWBM Partners Ltd
+ * @version     1.0.0
+ * @since       2026-12-01 (#216)
+ */
+
+/* 🎨 Brand (the same values as assets/css/cuercode.css) */
+:root {
+    --cuercode-primary: #2c7a7b;
+    --cuercode-primary-dark: #1a4a4a;
+    --cuercode-accent: #4fd1c5;
+    --setup-link: #1d6566;
+    --setup-header-from: #2c7a7b;
+    --setup-header-to: #1a4a4a;
+    --setup-good: #146c43;
+    --setup-bad: #b02a37;
+    --setup-note: #8a5a00;
+    color-scheme: light dark;
+}
+
+/* 🌙 Dark: Bootstrap 5.3's own dark values, chosen by the computer's
+      setting (the page has no data-bs-theme, so these win over :root). */
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bs-body-color: #dee2e6;
+        --bs-body-color-rgb: 222, 226, 230;
+        --bs-body-bg: #212529;
+        --bs-body-bg-rgb: 33, 37, 41;
+        --bs-emphasis-color: #fff;
+        --bs-secondary-color: rgba(222, 226, 230, 0.75);
+        --bs-secondary-bg: #343a40;
+        --bs-tertiary-color: rgba(222, 226, 230, 0.5);
+        --bs-tertiary-bg: #2b3035;
+        --bs-heading-color: inherit;
+        --bs-link-color: #4fd1c5;
+        --bs-link-hover-color: #dee2e6;
+        --bs-link-color-rgb: 79, 209, 197;
+        --bs-link-hover-color-rgb: 222, 226, 230;
+        --bs-code-color: #e685b5;
+        --bs-border-color: #495057;
+        --bs-border-color-translucent: rgba(255, 255, 255, 0.15);
+        --bs-form-valid-color: #75b798;
+        --bs-form-valid-border-color: #75b798;
+        --bs-form-invalid-color: #ea868f;
+        --bs-form-invalid-border-color: #ea868f;
+        --bs-primary-text-emphasis: #6ea8fe;
+        --bs-secondary-text-emphasis: #a7acb1;
+        --bs-success-text-emphasis: #75b798;
+        --bs-info-text-emphasis: #6edff6;
+        --bs-warning-text-emphasis: #ffda6a;
+        --bs-danger-text-emphasis: #ea868f;
+        --bs-primary-bg-subtle: #031633;
+        --bs-secondary-bg-subtle: #161719;
+        --bs-success-bg-subtle: #051b11;
+        --bs-info-bg-subtle: #032830;
+        --bs-warning-bg-subtle: #332701;
+        --bs-danger-bg-subtle: #2c0b0e;
+        --bs-primary-border-subtle: #084298;
+        --bs-secondary-border-subtle: #41464b;
+        --bs-success-border-subtle: #0f5132;
+        --bs-info-border-subtle: #087990;
+        --bs-warning-border-subtle: #997404;
+        --bs-danger-border-subtle: #842029;
+        --setup-link: #4fd1c5;
+        --setup-good: #75b798;
+        --setup-bad: #ea868f;
+        --setup-note: #ffda6a;
+    }
+    .form-control, .form-select {
+        background-color: #2b3035;
+        color: #dee2e6;
+    }
+    .btn-outline-secondary {
+        --bs-btn-color: #ced4da;
+        --bs-btn-border-color: #6c757d;
+    }
+    .btn-outline-primary {
+        --bs-btn-color: #4fd1c5;
+        --bs-btn-border-color: #4fd1c5;
+        --bs-btn-hover-bg: #2c7a7b;
+        --bs-btn-hover-border-color: #2c7a7b;
+    }
+    .btn-link {
+        --bs-btn-color: #4fd1c5;
+    }
+}
+
+/* 📄 Page (also the look when Bootstrap could not be loaded) */
+body.setup-page {
+    margin: 0;
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    line-height: 1.5;
+    background-color: var(--bs-body-bg, #fff);
+    color: var(--bs-body-color, #212529);
+    overflow-wrap: anywhere;
+}
+
+/* 🔗 Links in the brand colour (never a button styled as a link: its own
+      colours keep its text readable on the brand background) */
+.setup-page a:not(.btn) {
+    color: var(--setup-link);
+}
+
+.setup-page .btn-link {
+    --bs-btn-color: var(--setup-link);
+    --bs-btn-hover-color: var(--setup-link);
+}
+
+.setup-page code {
+    overflow-wrap: anywhere;
+}
+
+.setup-skip {
+    position: absolute;
+    left: 0.5rem;
+    top: 0.5rem;
+    z-index: 10;
+    padding: 0.5rem 0.75rem;
+    background: #fff;
+    color: #1a4a4a;
+}
+
+/* 🏷️ Header in the brand gradient (as the landing page) */
+.setup-header {
+    background: linear-gradient(135deg, var(--setup-header-from), var(--setup-header-to));
+    color: #fff;
+    padding: 1.25rem 0;
+}
+
+.setup-header-inner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.25rem 1rem;
+}
+
+.setup-brand {
+    font-size: 1.5rem;
+    font-weight: 700;
+}
+
+.setup-tagline {
+    opacity: 0.95;
+}
+
+.setup-copy {
+    display: inline-block;
+    margin-left: 0.5rem;
+    padding: 0.05rem 0.5rem;
+    border: 1px solid rgba(255, 255, 255, 0.7);
+    border-radius: 1rem;
+    font-size: 0.875rem;
+}
+
+/* 🧱 Steps beside the step on wide screens, above it on narrow ones */
+.setup-layout {
+    flex: 1 0 auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1.5rem;
+    padding-top: 1.5rem;
+    padding-bottom: 2rem;
+}
+
+@media (min-width: 992px) {
+    .setup-layout {
+        grid-template-columns: 17rem minmax(0, 1fr);
+    }
+    .setup-layout-single {
+        grid-template-columns: minmax(0, 46rem);
+        justify-content: center;
+    }
+}
+
+.setup-main {
+    min-width: 0;
+    max-width: 46rem;
+}
+
+.setup-main:focus {
+    outline: none;
+}
+
+/* 🔢 The step list */
+.setup-steps {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.25rem;
+}
+
+@media (min-width: 576px) and (max-width: 991.98px) {
+    .setup-steps {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+.setup-step-link {
+    display: flex;
+    gap: 0.75rem;
+    align-items: center;
+    padding: 0.4rem 0.6rem;
+    border-radius: 0.5rem;
+    color: inherit;
+    text-decoration: none;
+    border: 1px solid transparent;
+}
+
+a.setup-step-link:hover {
+    border-color: var(--bs-border-color, #dee2e6);
+}
+
+.setup-step-current .setup-step-link {
+    border-color: var(--cuercode-primary);
+    background-color: rgba(44, 122, 123, 0.08);
+}
+
+.setup-step-number {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1.9rem;
+    height: 1.9rem;
+    border-radius: 50%;
+    border: 2px solid var(--bs-border-color, #adb5bd);
+    font-weight: 600;
+}
+
+.setup-step-done .setup-step-number {
+    border-color: var(--setup-good);
+    color: var(--setup-good);
+}
+
+.setup-step-current .setup-step-number {
+    border-color: var(--cuercode-primary);
+    background-color: var(--cuercode-primary);
+    color: #fff;
+}
+
+.setup-step-text {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.setup-step-status {
+    font-size: 0.8125rem;
+    color: var(--bs-secondary-color, #6c757d);
+}
+
+.setup-step-locked .setup-step-link {
+    opacity: 0.75;
+}
+
+/* ✅ Check lists: a word as well as a colour */
+.setup-checks {
+    list-style: none;
+    padding: 0;
+    margin: 0 0 1.5rem;
+    border: 1px solid var(--bs-border-color, #dee2e6);
+    border-radius: 0.5rem;
+}
+
+.setup-check {
+    display: flex;
+    gap: 0.75rem;
+    padding: 0.6rem 0.75rem;
+    border-top: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+.setup-check:first-child {
+    border-top: 0;
+}
+
+.setup-check-word {
+    flex: 0 0 5.5rem;
+    font-weight: 700;
+}
+
+.setup-check-pass .setup-check-word {
+    color: var(--setup-good);
+}
+
+.setup-check-fail .setup-check-word {
+    color: var(--setup-bad);
+}
+
+.setup-check-warn .setup-check-word {
+    color: var(--setup-note);
+}
+
+.setup-check-text {
+    min-width: 0;
+}
+
+/* 📱 Narrow screens: the word above its line, so the text keeps its width */
+@media (max-width: 575.98px) {
+    .setup-check {
+        flex-direction: column;
+        gap: 0.1rem;
+    }
+    .setup-check-word {
+        flex-basis: auto;
+    }
+}
+
+/* 📝 Forms and actions */
+.setup-form {
+    margin-bottom: 1.5rem;
+}
+
+.setup-form .form-control {
+    max-width: 32rem;
+}
+
+.setup-key-input {
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    letter-spacing: 0.05em;
+}
+
+.setup-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin-bottom: 1.5rem;
+}
+
+.setup-form-inline {
+    display: inline-block;
+    margin: 0;
+}
+
+.setup-instructions li {
+    margin-bottom: 0.35rem;
+}
+
+.setup-cron {
+    margin-bottom: 1.5rem;
+}
+
+.setup-cron-line {
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    font-size: 0.875rem;
+    resize: vertical;
+}
+
+.setup-signout {
+    margin-top: 2rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+/* 🔘 Buttons in the brand colour (as assets/css/cuercode.css) */
+.setup-page .btn-primary {
+    --bs-btn-bg: #2c7a7b;
+    --bs-btn-border-color: #2c7a7b;
+    --bs-btn-hover-bg: #1a4a4a;
+    --bs-btn-hover-border-color: #1a4a4a;
+    --bs-btn-active-bg: #1a4a4a;
+    --bs-btn-active-border-color: #1a4a4a;
+    --bs-btn-focus-shadow-rgb: 44, 122, 123;
+}
+
+.setup-page .btn-outline-primary {
+    --bs-btn-color: #1d6566;
+    --bs-btn-border-color: #2c7a7b;
+    --bs-btn-hover-bg: #2c7a7b;
+    --bs-btn-hover-border-color: #2c7a7b;
+    --bs-btn-active-bg: #1a4a4a;
+    --bs-btn-focus-shadow-rgb: 44, 122, 123;
+}
+
+/* 📏 No Bootstrap: plain but tidy */
+.setup-page .container {
+    width: 100%;
+    max-width: 1140px;
+    margin-left: auto;
+    margin-right: auto;
+    padding-left: 1rem;
+    padding-right: 1rem;
+    box-sizing: border-box;
+}
+
+.setup-footer {
+    flex-shrink: 0;
+    padding: 1rem 0;
+    font-size: 0.875rem;
+    color: var(--bs-secondary-color, #6c757d);
+    border-top: 1px solid var(--bs-border-color, #dee2e6);
+}
+
+/* 🌙 Dark: the brand outline button and links, after the light rules above */
+@media (prefers-color-scheme: dark) {
+    .setup-page .btn-outline-primary {
+        --bs-btn-color: #4fd1c5;
+        --bs-btn-border-color: #4fd1c5;
+        --bs-btn-hover-color: #fff;
+        --bs-btn-hover-bg: #2c7a7b;
+        --bs-btn-hover-border-color: #2c7a7b;
+    }
+    .setup-skip {
+        background: #212529;
+        color: #4fd1c5;
+    }
+}

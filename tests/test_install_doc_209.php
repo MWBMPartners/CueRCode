@@ -57,5 +57,5 @@ $idMissing = installRecommendedExtensionChecks(['mysqli']);
 assertTrue($idMissing[0]['ok'] === false && str_contains($idMissing[0]['message'], 'Recommended, not required'), 'missing intl: a plain "recommended, not required" message');
 assertTrue(installRecommendedExtensionChecks(['INTL'])[0]['ok'] === true, 'intl loaded (any capitals): fine');
 $idInstaller = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'install' . DIRECTORY_SEPARATOR . 'index.php');
-assertTrue(str_contains($idInstaller, 'installRecommendedExtensionChecks(get_loaded_extensions())') && str_contains($idInstaller, "'ok' => true,\n        'warning' => !\$extCheck['ok'],"), 'the installer shows it as a warning row that never blocks');
+assertTrue(str_contains($idInstaller, 'installRecommendedExtensionChecks(get_loaded_extensions())') && str_contains($idInstaller, "' This does not stop the set-up.', 'warn');"), 'the set-up wizard shows it as a note that never blocks (#216)');
 assertContains('intl', $idDoc, 'INSTALL.md mentions intl');

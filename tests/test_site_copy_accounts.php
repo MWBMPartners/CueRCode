@@ -142,7 +142,10 @@ foreach ($saEntries as $saFile) {
     $saCount++;
     $saRelative = str_replace($saSite . 'public_html' . DIRECTORY_SEPARATOR, '', $saFile->getPathname());
     $saText = (string) file_get_contents($saFile->getPathname());
-    if (!str_contains($saText, '_includes/bootstrap.php') && !str_contains($saText, "_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php")) {
+    // 🧭 #216: the set-up wizard loads the start-up file only once its own
+    //    database exists, and without the gate (its own rules: the setup
+    //    key, an empty database, decision 0082), so it is listed as open.
+    if ($saRelative === 'install' . DIRECTORY_SEPARATOR . 'index.php' || (!str_contains($saText, '_includes/bootstrap.php') && !str_contains($saText, "_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php"))) {
         $saOpen[] = $saRelative;
     }
 }
@@ -150,6 +153,14 @@ sort($saOpen);
 // 🧾 infoAppVer.php only fills a variable (it prints nothing); the setup page
 //    has its own rule (decision 0082: an empty database only).
 assertEquals(['infoAppVer.php', 'install' . DIRECTORY_SEPARATOR . 'index.php'], $saOpen, 'every other web entry point (' . $saCount . ' files) loads the start-up file, so the gate covers it');
+$saSkippers = [];
+foreach (new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($saSite, \FilesystemIterator::SKIP_DOTS)) as $saFile) {
+    if ($saFile->isFile() && $saFile->getExtension() === 'php' && str_contains((string) file_get_contents($saFile->getPathname()), "define('CUERCODE_SETUP_WIZARD'")) {
+        $saSkippers[] = str_replace($saSite, '', $saFile->getPathname());
+    }
+}
+assertEquals(['public_html' . DIRECTORY_SEPARATOR . 'install' . DIRECTORY_SEPARATOR . 'index.php'], $saSkippers, '#216: only the set-up wizard defines CUERCODE_SETUP_WIZARD, the one thing that makes the start-up file leave out the gate');
+assertContains("function_exists('siteCopyTesterGate') && !$bootstrapForSetupWizard", $saBootstrap, '#216: ...and the start-up file leaves the gate out only for it');
 $saInfo = (string) file_get_contents($saSite . 'public_html' . DIRECTORY_SEPARATOR . 'infoAppVer.php');
 assertFalse(str_contains($saInfo, 'echo') || str_contains($saInfo, 'print'), 'infoAppVer.php prints nothing');
 $saAccount = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php');
