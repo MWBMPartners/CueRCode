@@ -592,6 +592,17 @@ for path in /api/v1/openapi.json /error_log /assets/css/ /install/; do
     site_get alpha "${path}" "${TESTER_KEY}"
     check "alpha ${path} even for the tester: refused (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_lacks "member@example.invalid" && site_lacks "Index of"'
 done
+# 📖 Round 30 L5: the API documentation works on a test site for testers,
+#    reading the description through a PHP page (so the gate still runs);
+#    the description file itself stays refused there.
+site_get alpha /api/docs/ "${TESTER_KEY}"
+check "L5 alpha /api/docs/ for the tester points at the description it can read (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_has "/api/docs/openapi.php"'
+site_get alpha /api/docs/openapi.php "${TESTER_KEY}"
+check "L5 ...and that description answers the tester (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_has "\"openapi\"" && site_has "application/json"'
+site_get alpha /api/docs/openapi.php
+check "L5 ...but not a visitor (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "403" ] && site_lacks "\"openapi\""'
+site_get live /api/docs/
+check "L5 live /api/docs/ is unchanged: it reads /api/v1/openapi.json (got ${SITE_CODE})" eval '[ "${SITE_CODE}" == "200" ] && site_has "/api/v1/openapi.json" && site_lacks "/api/docs/openapi.php"'
 site_get alpha /nope-404 "${TESTER_KEY}"
 check "alpha a missing page for the tester: 404 (got ${SITE_CODE})" [ "${SITE_CODE}" == "404" ]
 # 🗂️ Round 30 M2: with MultiViews on, "/members-export" (no such file) would

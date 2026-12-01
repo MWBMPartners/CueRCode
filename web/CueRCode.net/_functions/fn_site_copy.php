@@ -598,6 +598,33 @@ function siteCopyUnknownAdvice(): string
 }
 
 /**
+ * 📖 Round 30 L5 (#210): the address the API documentation reads the API
+ *    description from. PURE.
+ *
+ *   live (and an unsure copy) - '/api/v1/openapi.json', the file itself,
+ *                               exactly as before;
+ *   alpha, beta, rc           - '/api/docs/openapi.php', a PHP page that
+ *                               sends the same file. A test copy's web
+ *                               server refuses every file that is not a
+ *                               PHP page or a design file (the testers-only
+ *                               lock, tools/deploy/sftp-deploy.sh), so the
+ *                               file itself is refused there and the docs
+ *                               page was blank; the PHP page runs the
+ *                               testers-only gate first, like every page.
+ *
+ * @param string $copy From siteCopyCurrent() (or a test's value)
+ * @return string
+ */
+function siteCopyApiSpecUrl(string $copy): string
+{
+    if (siteCopyIsTest($copy)) {
+        return '/api/docs/openapi.php';
+    }
+
+    return '/api/v1/openapi.json';
+}
+
+/**
  * 🔤 A copy's name as people say it.
  *
  * @param string $copy A copy name or 'unknown'

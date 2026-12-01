@@ -82,6 +82,11 @@ $developersActive = 'reference';
 $openApiSpecPath = __DIR__ . '/../../api/v1/openapi.json';
 $openApiSpec     = null;
 
+// 📖 Round 30 L5 (#210): the address of the raw description for the links
+//    below: the file itself on live, the gated page on a test copy (which
+//    refuses the file). @see _functions/fn_site_copy.php - siteCopyApiSpecUrl()
+$openApiSpecUrl = siteCopyApiSpecUrl(siteCopyCurrent());
+
 if (function_exists('loadOpenApiSpecFromFile')) {
     $openApiSpec = loadOpenApiSpecFromFile($openApiSpecPath);
 }
@@ -113,7 +118,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         The endpoint reference is temporarily unavailable (the specification at
                         <code>/api/v1/openapi.json</code> could not be read). Please use the
                         <a href="/api/docs/" class="alert-link">interactive Swagger UI</a> or the
-                        <a href="/api/v1/openapi.json" class="alert-link">raw specification file</a> instead.
+                        <a href="<?php echo htmlspecialchars($openApiSpecUrl, ENT_QUOTES, 'UTF-8'); ?>" class="alert-link">raw specification file</a> instead.
                     </div>
                     <?php } else {
                         $specInfo    = (isset($openApiSpec['info']) && is_array($openApiSpec['info'])) ? $openApiSpec['info'] : [];
@@ -128,7 +133,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <?php echo htmlspecialchars((string) (isset($openApiSpec['openapi']) ? $openApiSpec['openapi'] : '3.0.3'), ENT_QUOTES, 'UTF-8'); ?>,
                         API version <?php echo htmlspecialchars($specVersion, ENT_QUOTES, 'UTF-8'); ?>,
                         <?php echo (int) $pathCount; ?> path<?php echo ($pathCount === 1) ? '' : 's'; ?>).
-                        <a href="/api/v1/openapi.json">View the raw spec</a> ·
+                        <a href="<?php echo htmlspecialchars($openApiSpecUrl, ENT_QUOTES, 'UTF-8'); ?>">View the raw spec</a> ·
                         <a href="/api/docs/">Open in Swagger UI</a>.
                     </p>
 

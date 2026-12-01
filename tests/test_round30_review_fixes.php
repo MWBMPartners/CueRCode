@@ -138,3 +138,21 @@ assertEquals('', humanCheckTestSiteSignInNotice($r30NoKeys, 'unknown'), 'L4: nor
 $r30Login = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . $r30Ds . 'login' . $r30Ds . 'index.php');
 assertContains('humanCheckTestSiteSignInNotice()', $r30Login, 'L4: the sign-in page shows it');
 
+// ==============================================================================
+// L5 The API documentation on a test site
+// ==============================================================================
+foreach (['alpha', 'beta', 'rc'] as $r30Copy) {
+    assertEquals('/api/docs/openapi.php', siteCopyApiSpecUrl($r30Copy), 'L5: ' . $r30Copy . ' reads the description through the gated page');
+}
+foreach (['live', 'unknown'] as $r30Copy) {
+    assertEquals('/api/v1/openapi.json', siteCopyApiSpecUrl($r30Copy), 'L5: ' . $r30Copy . ' reads the file itself, as before');
+}
+$r30SpecPage = CUERCODE_SITE_ROOT . 'public_html' . $r30Ds . 'api' . $r30Ds . 'docs' . $r30Ds . 'openapi.php';
+assertTrue(is_file($r30SpecPage), 'L5: the gated description page exists');
+$r30SpecText = (string) @file_get_contents($r30SpecPage);
+assertContains("require_once __DIR__ . '/../../../_includes/bootstrap.php';", $r30SpecText, 'L5: it loads the start-up file, so the gate runs first');
+assertContains("'openapi.json'", $r30SpecText, 'L5: it answers with the description file');
+$r30Docs = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . $r30Ds . 'api' . $r30Ds . 'docs' . $r30Ds . 'index.php');
+assertFalse(str_contains($r30Docs, "url: '/api/v1/openapi.json'"), 'L5: the docs page no longer names the file itself');
+assertContains('siteCopyApiSpecUrl(', $r30Docs, 'L5: it asks which address to read');
+

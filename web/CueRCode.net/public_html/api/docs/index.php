@@ -7,7 +7,8 @@
  * Path: public_html/api/docs/index.php
  *
  * Renders the interactive API documentation using Swagger UI, pointed at the
- * OpenAPI 3.0 specification file at /api/v1/openapi.json.
+ * OpenAPI 3.0 specification file at /api/v1/openapi.json (on a test copy, the
+ * same file sent by /api/docs/openapi.php; round 30 L5, siteCopyApiSpecUrl()).
  *
  * 🌐 CDN-first with local fallback (Issue #111): the Swagger UI library is
  * loaded from jsDelivr, pinned to version 5.33.0, with a Subresource
@@ -64,6 +65,13 @@ $bodyClass       = 'page-api-docs';
 $pageCSS         = [];
 $pageJS          = [];
 
+// 📖 Round 30 L5 (#210): where the API description is read from. Live reads
+//    /api/v1/openapi.json as before; a test copy refuses that file (only PHP
+//    pages and design files are served there), so it reads the same file
+//    through /api/docs/openapi.php, which runs the testers-only gate first.
+//    @see _functions/fn_site_copy.php - siteCopyApiSpecUrl()
+$apiDocsSpecUrl = siteCopyApiSpecUrl(siteCopyCurrent());
+
 // ==============================================================================
 // 📄 Load Header Template
 // ==============================================================================
@@ -113,19 +121,18 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                              required graceful fallback: one plain-English sentence
                              plus a normal link straight to the machine-readable
                              specification, so the content is still reachable without
-                             JavaScript. The href below is the SAME path the page
+                             JavaScript. The href below is the SAME address the page
                              passes to SwaggerUIBundle's `url` option further down
-                             this file ('/api/v1/openapi.json') - kept as the same
-                             literal string in both places on purpose, so a future
-                             change to one is easy to spot needs making to the other
-                             too. This needs no Content-Security-Policy change: it is
+                             this file ($apiDocsSpecUrl: '/api/v1/openapi.json' on
+                             live, '/api/docs/openapi.php' on a test copy, round 30
+                             L5) - one variable for both, so they never differ. This needs no Content-Security-Policy change: it is
                              an ordinary same-origin link, not a script or a style. */ ?>
                         <noscript>
                             <div class="alert alert-info m-3" role="note">
                                 <i class="fa-solid fa-circle-info me-1" aria-hidden="true"></i>
                                 This interactive API explorer needs JavaScript to run.
                                 You can still read the full API specification directly:
-                                <a href="/api/v1/openapi.json">/api/v1/openapi.json</a>
+                                <a href="<?php echo htmlspecialchars($apiDocsSpecUrl, ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($apiDocsSpecUrl, ENT_QUOTES, 'UTF-8'); ?></a>
                             </div>
                         </noscript>
 
@@ -293,7 +300,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
             if (typeof SwaggerUIBundle !== 'undefined' && typeof SwaggerUIStandalonePreset !== 'undefined') {
                 var ui = SwaggerUIBundle({
                     <?php /* 📌 URL to the OpenAPI specification */ ?>
-                    url: '/api/v1/openapi.json',
+                    url: <?php echo json_encode($apiDocsSpecUrl, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>,
 
                     <?php /* 📌 DOM element to render into */ ?>
                     dom_id: '#swagger-ui',
@@ -363,12 +370,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                    copy are loaded above (see the <script> tags near the
                    bottom of this page). Point visitors at the raw
                    machine-readable spec so they aren't left stuck. The
-                   openapi.json path is a fixed string, not user input, but
+                   description's address is fixed by the code (siteCopyApiSpecUrl()), not user input, but
                    it's still emitted via json_encode() with the JSON_HEX_*
                    flags (safe inside a <script> block and an HTML
                    attribute) to stay consistent with this project's
                    "always escape output" house rule. */ ?>
-                var specPath = <?php echo json_encode('/api/v1/openapi.json', JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>;
+                var specPath = <?php echo json_encode($apiDocsSpecUrl, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP); ?>;
                 document.getElementById('swagger-ui').innerHTML =
                     '<div class="alert alert-warning m-4">'
                     + '<i class="fa-solid fa-triangle-exclamation me-2" aria-hidden="true"></i>'
