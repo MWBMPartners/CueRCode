@@ -209,6 +209,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     }
 
     // ------------------------------------------------------------------
+    // 🖼️ Gravatar on or off (decision 0100)
+    // ------------------------------------------------------------------
+    if (isset($_POST['gravatar_submit'])) {
+        if (!accountPagePostCsrfValid()) {
+            $profileMessage = ['success' => false, 'text' => 'Your session has expired. Please reload the page and try again.'];
+        } else {
+            $wantsGravatar = isset($_POST['use_gravatar']) && (string) $_POST['use_gravatar'] === '1';
+            if (setUserGravatarChoice($currentUserId, $wantsGravatar)) {
+                $gravatarSaidNow = 'off';
+                if ($wantsGravatar) {
+                    $gravatarSaidNow = 'on';
+                }
+                $profileMessage = ['success' => true, 'text' => 'Gravatar pictures are now ' . $gravatarSaidNow . '.'];
+                if (function_exists('logActivity')) {
+                    logActivity('profile_updated', 'User changed their Gravatar choice', 'user', $currentUserId, ['useGravatar' => $wantsGravatar]);
+                }
+            } else {
+                $profileMessage = ['success' => false, 'text' => 'Your picture choice could not be saved. Please try again later.'];
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
     // 🗑️ Remove current avatar
     // ------------------------------------------------------------------
     if (isset($_POST['avatar_remove_submit'])) {
@@ -502,7 +525,14 @@ if ($currentUserData === null) {
 $displayName = $currentUserData['displayName'] ?? '';
 $userEmail   = $currentUserData['email'];
 $avatarPath  = $currentUserData['avatarPath'] ?? null;
-$avatarUrl   = function_exists('resolveAvatarUrl') ? resolveAvatarUrl($avatarPath, $userEmail, 128) : '/assets/img/branding/avatar-default.svg';
+// 🖼️ Decision 0100: Gravatar only when the member switched it on (off to start).
+$gravatarReady  = function_exists('userGravatarReady') && userGravatarReady();
+$gravatarChosen = $gravatarReady && userGravatarChosen($currentUserId);
+if (function_exists('resolveAvatarUrl')) {
+    $avatarUrl = resolveAvatarUrl($avatarPath, $userEmail, 128, $gravatarChosen, (string) $displayName);
+} else {
+    $avatarUrl = cuercodeAssetUrl('/assets/img/branding/avatar-default.svg');
+}
 
 // ==============================================================================
 // 💳 Plan usage (Epic E4 framework - planForUser()/limitFor())
@@ -690,7 +720,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </form>
                             <?php } ?>
                             <p class="form-text mt-2 mb-0">
-                                Avatar priority: your upload &gt; Gravatar &gt; default icon.
+                                A picture you upload is shown first. Without one you see your initial,
+                                or your Gravatar picture if you switch that on.
                             </p>
                         </div>
                         <div class="col-md-9">
@@ -721,6 +752,26 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <i class="fa-solid fa-floppy-disk me-1" aria-hidden="true"></i> Save changes
                                 </button>
                             </form>
+                            <?php if ($gravatarReady) { ?>
+                            <?php /* 🖼️ Decision 0100: its own small form, so it works with and
+                                 without JavaScript. Off unless the member switches it on. */ ?>
+                            <form method="POST" action="/account/#profile-section" class="mt-4 border-top pt-3" id="gravatar-form">
+                                <?php echo csrfField(); ?>
+                                <input type="hidden" name="gravatar_submit" value="1">
+                                <div class="form-check form-switch mb-2">
+                                    <input class="form-check-input" type="checkbox" role="switch" id="profile-use-gravatar"
+                                           name="use_gravatar" value="1" aria-describedby="profile-gravatar-help"
+                                           <?php if ($gravatarChosen) { echo 'checked'; } ?>>
+                                    <label class="form-check-label" for="profile-use-gravatar">Show my Gravatar picture</label>
+                                </div>
+                                <p class="form-text mt-0" id="profile-gravatar-help">
+                                    Gravatar is an outside service. While this is on, your browser asks it for your
+                                    picture, sending a scrambled form of your email address.
+                                    <a href="/privacy#gravatar">What is sent</a>.
+                                </p>
+                                <button type="submit" class="btn btn-sm btn-outline-primary">Save picture choice</button>
+                            </form>
+                            <?php } ?>
                         </div>
                     </div>
                 </div>

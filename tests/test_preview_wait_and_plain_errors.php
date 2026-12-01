@@ -62,3 +62,6 @@ assertEquals('That kind of QR code is not known. Please choose another type.', a
 assertEquals('The QR code could not be made. Please try again.', apiQrFailureMessage(['error' => 'Fatal: bits 123 > 99']), 'M5: with no plain words, a general sentence is used, never the raw error');
 $pwHandlers = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_generate.php');
 assertFalse(str_contains($pwHandlers, "'QR code preview failed: '") || str_contains($pwHandlers, "'QR code generation failed: '"), 'M5: neither endpoint passes the raw error on');
+
+// 🧹 Free this file's variables (later tests measure the memory left).
+unset($pwAuth, $pwDs, $pwHandlers, $pwLong, $pwMessage, $pwPublic, $pwRouter, $pwScript, $pwSeconds, $pwUnknown, $pwWords);

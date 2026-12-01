@@ -66,3 +66,6 @@ JS;
     $lfRun = testRunNodeScript($lfNode, $lfHarness, [$lfPublic . 'assets' . $lfDs . 'js' . $lfDs . 'cuercode-human-check.js']);
     assertEquals('270:compact 303:compact 304:normal 500:normal', trim($lfRun['out']), 'M11: compact below 304 px, normal otherwise (' . trim($lfRun['err']) . ')');
 }
+
+// 🧹 Free this file's variables (later tests measure the memory left).
+unset($lfAccount, $lfCss, $lfDs, $lfHarness, $lfHeader, $lfNode, $lfPage, $lfPublic, $lfRun);

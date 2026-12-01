@@ -36,3 +36,6 @@ foreach (['"#000000"', "'#333'", '/account/#api-keys-section', '&#39;', 'bg=#212
     assertEquals(0, preg_match($pnPattern, $pnGood), 'M7: ...and leaves "' . $pnGood . '" alone');
 }
 assertEquals(0, preg_match($pnPattern, $pnSpec, $pnFound), 'M7: openapi.json holds no project numbers ' . json_encode($pnFound));
+
+// 🧹 Free this file's variables (later tests measure the memory left).
+unset($pnBad, $pnCheck, $pnFound, $pnGood, $pnLine, $pnPattern, $pnSpec, $pnToken);

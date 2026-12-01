@@ -219,7 +219,16 @@ if ($headerCurrentUser !== null) {
         $headerUserDisplayName = $headerUserEmail;
     }
     if (function_exists('resolveAvatarUrl')) {
-        $headerAvatarUrl = resolveAvatarUrl($headerCurrentUser['avatarPath'] ?? null, $headerUserEmail, 40);
+        // 🖼️ Decision 0100: Gravatar only when this member switched it on.
+        $headerUseGravatar = false;
+        if (function_exists('userGravatarChosen')) {
+            $headerUseGravatar = userGravatarChosen((int) $headerCurrentUser['userID']);
+        }
+        $headerAvatarPath = null;
+        if (isset($headerCurrentUser['avatarPath'])) {
+            $headerAvatarPath = $headerCurrentUser['avatarPath'];
+        }
+        $headerAvatarUrl = resolveAvatarUrl($headerAvatarPath, $headerUserEmail, 40, $headerUseGravatar, (string) $headerUserDisplayName);
     } else {
         $headerAvatarUrl = cuercodeAssetUrl('/assets/img/branding/avatar-default.svg');
     }

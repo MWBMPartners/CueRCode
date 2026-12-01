@@ -42,3 +42,6 @@ assertContains('oapi-nested', $apHtml, 'M10: ...they are indented blocks');
 $apExample = oapiRenderExampleValue(['a' => 1]);
 assertContains('tabindex="0"', $apExample, '#219: an example box can be reached with the keyboard');
 assertFalse(str_contains($apExample, 'text-wrap'), '#219: ...and keeps its line breaks');
+
+// 🧹 Free this file's variables (later tests measure the memory left).
+unset($apDocs, $apDs, $apExample, $apHtml, $apPublic, $apRef);

@@ -57,3 +57,6 @@ JS;
     assertContains('/assets/vendor/bootstrap/css/bootstrap.min.css?v=5.3.3', (string) ($sfResult['failed'] ?? ''), 'M6: the local Bootstrap styles are written in when they did not');
     assertContains('/assets/vendor/fontawesome/css/all.min.css?v=6.5.1', (string) ($sfResult['failed'] ?? ''), 'M6: ...and the local icon styles');
 }
+
+// 🧹 Free this file's variables (later tests measure the memory left).
+unset($sfCdn, $sfCheck, $sfDs, $sfHarness, $sfHeader, $sfNode, $sfNoscript, $sfOwn, $sfResult, $sfRun, $sfScript);

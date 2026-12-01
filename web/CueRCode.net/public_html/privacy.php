@@ -179,7 +179,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <li><a href="#data-collected">2. Information we collect</a></li>
                                 <li><a href="#purposes">3. Purposes &amp; lawful bases</a></li>
                                 <li><a href="#cookies">4. Cookies, localStorage &amp; similar technologies</a></li>
-                                <li><a href="#sharing">5. How we share information</a> (including <a href="#human-check">5.1 the human check</a>, <a href="#link-safety">5.2 checking where dynamic QR codes lead</a> , <a href="#abuse-reports">5.3 reports about dynamic QR codes</a> and <a href="#dynamic-scans">5.4 when a dynamic QR code is scanned</a>)</li>
+                                <li><a href="#sharing">5. How we share information</a> (including <a href="#human-check">5.1 the human check</a>, <a href="#link-safety">5.2 checking where dynamic QR codes lead</a> , <a href="#abuse-reports">5.3 reports about dynamic QR codes</a>, <a href="#dynamic-scans">5.4 when a dynamic QR code is scanned</a> and <a href="#gravatar">5.5 Gravatar profile pictures</a>)</li>
                                 <li><a href="#transfers">6. International data transfers</a></li>
                                 <li><a href="#retention">7. Data retention</a> (including <a href="#dynamic-codes-deleted">7.2 dynamic QR codes when you erase your account</a>)</li>
                                 <li><a href="#security">8. Data security</a></li>
@@ -519,6 +519,27 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             To make and manage the link, we send Go2My.Link the code&rsquo;s destination, its short
                             address and two internal reference numbers of the code &mdash; never the owner&rsquo;s name
                             or email address.
+                        </p>
+
+                        <?php /* ============================================================
+                             5.5 Gravatar - decision 0100 (#219): off unless the member
+                             switches it on (account page, fn_auth.php resolveAvatarUrl())
+                             ============================================================ */ ?>
+                        <h3 id="gravatar" class="h6 mt-3 mb-2">5.5 Gravatar Profile Pictures (Only If You Switch Them On)</h3>
+                        <p>
+                            Gravatar (gravatar.com) is an outside service, run by Automattic, that stores profile
+                            pictures against email addresses. It is <strong>off</strong> for every account unless
+                            you switch on &ldquo;Show my Gravatar picture&rdquo; on your account page. While it is
+                            off, we send Gravatar nothing: you see a picture you uploaded, or your initial.
+                        </p>
+                        <p>
+                            While it is on and you have not uploaded a picture, your browser asks Gravatar for your
+                            picture whenever our pages show it to you. The request contains a scrambled form (an MD5
+                            fingerprint) of your email address, written in lower case, and the picture size. As with
+                            any web request, Gravatar also receives your IP address and details of your browser.
+                            The fingerprint can be matched by someone who already knows your email address. Gravatar
+                            handles what it receives under its own privacy policy. You can switch it off at any time
+                            on your account page.
                         </p>
 
                         <?php /* ============================================================

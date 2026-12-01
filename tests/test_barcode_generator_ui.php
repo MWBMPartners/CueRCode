@@ -83,3 +83,6 @@ preg_match('/<select class="form-select" id="barcode-format">(.*?)<\/select>/s',
 preg_match_all('/value="([a-z]+)"/', $buSelect[1] ?? '', $buOffered);
 assertEquals(['svg', 'png'], $buOffered[1], 'H1: only the formats the barcode service makes are offered');
 assertContains('without JavaScript this page cannot make barcodes', $buPage, 'H1: without JavaScript the page says barcodes cannot be made there');
+
+// 🧹 Free this file's variables (later tests measure the memory left).
+unset($buBad, $buDs, $buExample, $buExamples, $buField, $buFormat, $buHandlers, $buLong, $buMessage, $buOffered, $buPage, $buPublic, $buRendered, $buRow, $buRows, $buScript, $buSeed, $buSelect, $buStart, $buSymbology, $buValue);

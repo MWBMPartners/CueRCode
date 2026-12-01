@@ -2781,7 +2781,7 @@
                     "Account"
                 ],
                 "summary": "Update your own display name and/or avatar",
-                "description": "Own-account only - the caller's identity is resolved server-side from the CSRF session context, never from a request field. Accepts any combination of display_name, avatar_base64, and remove_avatar (see AccountProfileUpdateRequest). **Session-only.** Account management is reserved for an interactive (CSRF/session) caller - an X-API-Key-authenticated request gets `403 ACCOUNT_MANAGEMENT_FORBIDDEN` regardless of that key's scopes (API keys are for programmatic QR operations only, never account control).",
+                "description": "Own-account only - the caller's identity is resolved server-side from the CSRF session context, never from a request field. Accepts any combination of display_name, avatar_base64, remove_avatar and use_gravatar (see AccountProfileUpdateRequest). `use_gravatar` true needs the site's latest database upgrade (`503 DATABASE_UPGRADE_NEEDED`). **Session-only.** Account management is reserved for an interactive (CSRF/session) caller - an X-API-Key-authenticated request gets `403 ACCOUNT_MANAGEMENT_FORBIDDEN` regardless of that key's scopes (API keys are for programmatic QR operations only, never account control).",
                 "operationId": "updateAccountProfile",
                 "security": [
                     {
@@ -6110,7 +6110,7 @@
             },
             "AccountProfileUpdateRequest": {
                 "type": "object",
-                "description": "At least one of display_name, avatar_base64, or remove_avatar must be supplied. avatar_base64 and remove_avatar are mutually exclusive in effect (an upload takes precedence if both are somehow sent).",
+                "description": "At least one of display_name, avatar_base64, remove_avatar or use_gravatar must be supplied. avatar_base64 and remove_avatar are mutually exclusive in effect (an upload takes precedence if both are somehow sent).",
                 "properties": {
                     "display_name": {
                         "type": "string",
@@ -6122,6 +6122,10 @@
                         "type": "string",
                         "description": "A 'data:image/{png,jpeg,gif,webp};base64,...' data URI. SVG is explicitly rejected for avatars (to prevent stored cross-site scripting).",
                         "example": "data:image/png;base64,iVBORw0KGgo..."
+                    },
+                    "use_gravatar": {
+                        "type": "boolean",
+                        "description": "Show your Gravatar picture when you have not uploaded one. Off for every account until switched on. While on, your browser asks gravatar.com for the picture, sending an MD5 fingerprint of your email address; while off, nothing is sent."
                     },
                     "remove_avatar": {
                         "type": "boolean",
@@ -6330,6 +6334,10 @@
                     "last_name": {
                         "type": "string",
                         "nullable": true
+                    },
+                    "use_gravatar": {
+                        "type": "boolean",
+                        "description": "Whether you switched Gravatar pictures on."
                     },
                     "has_custom_avatar": {
                         "type": "boolean",
