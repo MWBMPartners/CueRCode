@@ -16,14 +16,15 @@ Owner (2026-11-27): work autonomously until the **first version** can be launche
 - **Not verified anywhere:** real browser pass; DreamHost; real Microsoft mail; real human-check providers; HTTPS/HSTS; MySQL 8.4 for the newest scenarios.
 
 ### In flight (watched, this session) — 2026-12-01 morning
-**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): `53c0cfb` sent (round thirty, end to end: safe with upload and dynamic codes off). Do not mark it ready or merge it; the owner does. Never create `SFTP_ENABLED`; `CUERCODE_DEPLOY_ENABLED` stays off until the round-thirty findings are fixed and the owner has done `docs/INSTALL.md` section 1a.
-Local, not yet sent: `bdab506`, `df840b0` (first Global Admin, decision 0091).
-1. **Opus builder in flight** in this folder: round-thirty findings (`.claude/plans/launch-round30-review-report.md`). Do not edit its files while it runs.
-2. **Codex review in flight** of `82855d0..53c0cfb` in five pieces, background task, on its own clone in the session's temporary folder.
+**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): `53c0cfb` on GitHub, **all 15 checks pass**. Do not mark it ready or merge it; the owner does. Never create `SFTP_ENABLED`; `CUERCODE_DEPLOY_ENABLED` stays off until the owner has done `docs/INSTALL.md` section 1a.
+Local, not yet sent: `bdab506`..`411c2a3` (first Global Admin; round-thirty fixes; unit 14703/14703, 20 database scripts on MySQL 8.4, upload test 234/234).
+1. **Opus check in flight** (round thirty-one) of `53c0cfb..411c2a3`.
+2. **Opus browser and polish pass in flight** (#137, #163) on an export of `411c2a3`.
+3. **Codex review queued** to start at 09:25 (allowance used up until 09:20): `82855d0..53c0cfb` in five pieces, background task.
 
 ### Next (order)
-1. Opus check of the builder's commits and the first-admin commits → send. Fix Codex findings → check → send.
-2. Real-browser and polish pass (#137, #163) → tell the owner #202 is ready for their merge.
+1. Send `411c2a3` if round thirty-one passes. Fix browser and Codex findings → check → send.
+2. Tell the owner #202 is ready for their merge.
 - Go2My.Link needs: its issues #358-#363.
 - Stopped containers not restarted by us: `g2ml-local-web`, `g2ml-local-mysql`, `g2ml-m337-db`; three empty reviewer containers `r18rv-*` remain.
 - Move finished review reports in `.claude/plans/` to `history/` with an outcome line.
