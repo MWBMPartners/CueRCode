@@ -108,3 +108,5 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0096](0096-update-checker-and-installer-before-alpha.md) | 2026-12-01 | Owner: an update checker and an in-site installer, both before the first alpha upload | Current; not yet built |
 | [0097](0097-each-site-is-updated-one-way.md) | 2026-12-01 | Owner: each site is updated one way, by the GitHub upload or from inside the site | Current; not yet built |
 | [0098](0098-updates-must-be-signed-with-the-owners-key.md) | 2026-12-01 | Owner: in-site updates install only if signed with the owner's key | Current; not yet built |
+| [0099](0099-legal-gaps-drafted-for-the-owner-to-check.md) | 2026-12-01 | Owner: the legal gaps are drafted for the owner to check; a solicitor reviews before public launch | Current; not yet built |
+| [0100](0100-gravatar-is-off-unless-a-member-chooses-it.md) | 2026-12-01 | Owner: Gravatar is off unless a member switches it on | Current; not yet built |
