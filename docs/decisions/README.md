@@ -100,3 +100,4 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0088](0088-test-sites-get-a-small-share-of-the-daily-link-checks.md) | 2026-12-01 | Owner: test sites together get a small share (10%, adjustable) of the daily link checks | Current; built in 0cb8fed |
 | [0089](0089-test-site-takedowns-by-their-own-jobs-are-enough.md) | 2026-12-01 | Owner: takedowns on test sites by their own jobs are enough | Current; built in 63d4b91 |
 | [0090](0090-a-test-site-may-settle-codes-made-on-it.md) | 2026-12-01 | Owner: a test site may act on codes made on it, even a real member's | Current; built in 5178fe0 |
+| [0091](0091-first-global-admin-made-by-a-server-command.md) | 2026-12-01 | Lead (owner may overrule): the first Global Admin is made by a server command | Current (unapproved); built in bdab506, df840b0 |
