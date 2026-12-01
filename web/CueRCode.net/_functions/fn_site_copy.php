@@ -361,15 +361,16 @@ function siteCopyJobRefusal(string $copy): string
 }
 
 /**
- * 💾 May this copy save plans, prices and people's limits? '' = yes,
- *    otherwise the plain reason to show. (Settings have their own rule since
- *    #210 P3: siteCopySettingSaveRefusal() in fn_site_copy_values.php.)
+ * 💾 The notice about saving on this copy: '' on live, otherwise the plain
+ *    words the admin pages show (_includes/admin_nav.php). The rules
+ *    themselves: settings, siteCopySettingSaveRefusal(); plans and prices,
+ *    siteCopyPlansSaveRefusal() and siteCopyPlansLiveOnlyRefusal(); one
+ *    person's own limit, siteCopyMemberLimitRefusal() (#210 package B).
  *
  *   - An unknown copy never saves (it cannot tell whose values it would write).
- *   - A test copy does not save plans, prices or limits yet: they share the
- *     live database, and decision 0073 rules out a test site changing live
- *     plans or limits. A test site's own plans, prices and limits are the
- *     part of #210 P3 still to be built; its settings are its own already.
+ *   - A test copy saves its own settings, plans and prices (never live's
+ *     rows, decision 0073); creating or deleting plans and prices, and
+ *     people's own limits (decision 0078), are done on live.
  *
  * @param string|null $copy From siteCopyCurrent(); null = this copy
  * @return string
@@ -385,8 +386,9 @@ function siteCopySaveRefusal(?string $copy = null): string
     }
 
     if (siteCopyIsTest($copy)) {
-        return 'This is the ' . siteCopyLabel($copy) . ' test site, which shares the live database. Settings saved here apply to this test site only. '
-            . 'Plans, prices and people\'s limits cannot be changed on a test site yet: change them on the live site.';
+        return 'This is the ' . siteCopyLabel($copy) . ' test site, which shares the live database. Settings, plans and prices saved here apply to this test site only '
+            . '(live\'s are never changed from here), and the stricter of this site\'s limits and live\'s applies. Creating or deleting plans and prices, '
+            . 'and one person\'s own limits, are done on the live site (decisions 0073 and 0078).';
     }
 
     return '';

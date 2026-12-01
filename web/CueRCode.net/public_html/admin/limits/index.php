@@ -225,7 +225,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <dt class="col-sm-5">Plan</dt>
                                 <dd class="col-sm-7"><?php echo adminEscape($limitsPerson['planName']); ?><?php if ($limitsPerson['pastDue']) { ?> (payment overdue - their own number is ignored until it is paid)<?php } ?></dd>
                                 <dt class="col-sm-5">Plan's number of dynamic codes</dt>
-                                <dd class="col-sm-7"><?php echo adminEscape(adminLimitsNumberText((int) $limitsPerson['planNumber'])); ?></dd>
+                                <dd class="col-sm-7"><?php echo adminEscape(adminLimitsNumberText((int) $limitsPerson['planNumber'])); ?><?php
+                                    // 🧪 #210 package B: on a test site, this site's number (the stricter of its plan and live's) and live's.
+                                    if (siteCopyIsTest(siteCopyValuesCopy())) { ?> on this test site (the stricter of its plan and live's); live: <?php echo adminEscape(adminLimitsNumberText((int) $limitsPerson['livePlanNumber'])); ?><?php } ?></dd>
                                 <dt class="col-sm-5">Their own number</dt>
                                 <dd class="col-sm-7"><?php echo adminEscape($limitsOwnText); ?></dd>
                                 <?php if ($limitsPerson['own'] !== null) { ?>

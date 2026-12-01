@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Test sites keep their own plans and prices (#210 package B, decision 0073, 2026-12-01)
+
+- **A test site's own plans and prices:** on a test site, a Global Admin can change an existing plan's details (name, description, button, display order, sale dates, most that may be sold, price promise), whether it is on sale, and the amount, dates and "recommended" of its existing prices. They apply on that test site only and are kept in `tblSiteCopyValues` (upgrade `0040`, no new upgrade) as just the values that differ from live, so everything else follows live. Live's plan and price rows are never written - nor locked - from a test site. **Use live values** on the plan's details page puts the plan and its prices back to live's (audited as `plan.use_live`); the change log names the copy (`alpha:pro`).
+- **What is shown:** the plan list marks what a test site has changed, the plan's details page lists each value with live's beside it, and the test site's pricing page shows its own plans and prices.
+- **The stricter limit (Go2My.Link D-086):** when a member makes or counts something on a test site, a feature is on only when it is on there and on live, and each limit is the stricter of the two (`siteCopyPlanLimitDirections()` says which way is stricter for each limit; a test fails if a new limit is not listed). `/admin/limits/` shows the number on the test site and live's.
+- **Still done on live only:** creating, copying (new version) or deleting a plan, adding a price in a new currency, retiring or deleting a price, and one person's own limit (decision 0078: only for test accounts, which do not exist yet). Each says so plainly and changes nothing. Payments on a test site stay practice money (decision 0083).
+- **Live is unchanged:** it reads and writes its rows exactly as before and never reads the test sites' rows.
+- Tests: `tests/test_site_copy_plans.php` and section P of `tests/integration/site_copy_values_real_mysql.php` (live's plan, price and own-limit rows fingerprinted before and after; both fail on the code before).
+
 ### Changed - A copy that cannot tell which copy it is sends and takes nothing (#210, decision 0085, 2026-11-30)
 
 - **No outside service, no payments, no email:** a copy of the site whose folder name or `.cuercode-copy` marker is missing or wrong still shows its pages, but now uses none of the settings each copy must have of its own (addresses, keys for outside services, payment mode, the email and dynamic-code switches, saved tokens) - not even live's - and every function that opens a connection to Go2My.Link, Google, a human-check provider, a sign-in provider or Microsoft refuses first (`siteCopyOutsideCallRefusal()`). A new check fails if any function in `_functions/` opens a connection without asking, so a future PayPal call cannot forget. Before, such a copy used live's keys and addresses.

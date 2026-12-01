@@ -56,6 +56,8 @@ unset($adminLimitsScriptFilename);
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
 // 🏷️ #210 P1: siteCopySaveRefusal() - may this copy of the site save?
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
+// 👥 #210 package B: siteCopyMemberLimitRefusal() (decision 0078).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_plans.php';
 
 /** @var int The largest number a person's own limit may be (-1 means no limit). */
 if (!defined('CUERCODE_ADMIN_LIMIT_OVERRIDE_MAX')) {
@@ -159,8 +161,10 @@ function adminSetUserLimitOverride(array $admin, int $userID, string $limitKey, 
     }
 
     // 🏷️ #210 P1: an unknown copy, or a test copy (shared live database,
-    //    decisions 0073 and 0078), changes nobody's limit.
-    $copyRefusal = siteCopySaveRefusal();
+    //    decisions 0073 and 0078), changes nobody's limit. #210 package B:
+    //    on a test site only test accounts could be changed (0078), and
+    //    there are none yet, so it refuses with that reason.
+    $copyRefusal = siteCopyMemberLimitRefusal();
     if ($copyRefusal !== '') {
         return ['ok' => false, 'message' => $copyRefusal];
     }
@@ -331,8 +335,19 @@ function adminLimitsFindPerson(int $userID, string $limitKey = 'dynamic_codes'):
         $held = dynamicQrCountHeldCodes($userID);
     }
 
+    // 🧪 #210 package B: on a test copy, live's own plan number too (the
+    //    number above is the stricter of this test site's and live's).
+    $livePlanNumber = $planNumber;
+    if (isset($plan['liveLimits']) && is_array($plan['liveLimits'])) {
+        $livePlanNumber = 0;
+        if (array_key_exists($limitKey, $plan['liveLimits'])) {
+            $livePlanNumber = (int) $plan['liveLimits'][$limitKey];
+        }
+    }
+
     return [
         'user'       => $user,
+        'livePlanNumber' => $livePlanNumber,
         'planName'   => (string) $plan['planName'],
         'pastDue'    => ($plan['subscriptionStatus'] === 'past_due'),
         'planNumber' => $planNumber,

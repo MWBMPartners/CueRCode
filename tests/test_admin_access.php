@@ -268,7 +268,7 @@ assertEquals(
         'dynamic_code.suspend', 'dynamic_code.restore', 'abuse.report_update', 'abuse.report_bulk_dismiss',
         'link_trust.update', 'link_trust.pause', 'link_trust.flag', 'link_trust.flag_review', 'dynamic_code.cooling_off_end',
         'dynamic_code.held_check', 'dynamic_code.held_confirm', 'dynamic_code.held_not_made',
-        'plan.create', 'plan.update', 'plan.update_reduction', 'plan.new_version', 'plan.retire', 'plan.restore', 'plan.delete',
+        'plan.create', 'plan.update', 'plan.update_reduction', 'plan.new_version', 'plan.retire', 'plan.restore', 'plan.delete', 'plan.use_live',
         'price.create', 'price.update', 'price.retire', 'price.delete', 'entitlement.update', 'apikeys.resync',
         'discount.create', 'discount.update', 'discount.disable', 'discount.eligibility_grant', 'discount.eligibility_revoke',
         'customer.lookup', 'deal.create', 'deal.start', 'deal.update', 'deal.end', 'payg.pack_create', 'payg.pack_update', 'payg.cap_update',

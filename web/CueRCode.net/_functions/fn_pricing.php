@@ -143,17 +143,41 @@ function listPublicPlansForDisplay(): array
         // dbQuery()'s prepared-statement wrapper for consistency with every
         // other query in this codebase (house rule: MySQLi, prepared
         // statements for ALL queries).
-        $stmt = dbQuery(
-            'SELECT * FROM `tblSubscriptionPlans` '
-            . 'WHERE `isActive` = 1 AND `sortOrder` > 0 '
-            . 'ORDER BY `sortOrder` ASC, `planID` ASC'
-        );
+        //
+        // 🧪 #210 package B: a test copy shows ITS OWN plans and prices (its
+        //    changes laid over live's), so it reads every plan and makes the
+        //    "on sale and shown" test after its own values are in. Live:
+        //    exactly the query and order as before.
+        $pricingIsTestCopy = (function_exists('siteCopyValuesCopy') && siteCopyIsTest(siteCopyValuesCopy()));
+        if ($pricingIsTestCopy) {
+            $stmt = dbQuery('SELECT * FROM `tblSubscriptionPlans` ORDER BY `sortOrder` ASC, `planID` ASC');
+        } else {
+            $stmt = dbQuery(
+                'SELECT * FROM `tblSubscriptionPlans` '
+                . 'WHERE `isActive` = 1 AND `sortOrder` > 0 '
+                . 'ORDER BY `sortOrder` ASC, `planID` ASC'
+            );
+        }
 
         $result = $stmt->get_result();
 
+        $fetchedRows = [];
+        while (($fetchedRow = $result->fetch_assoc()) !== null) {
+            $fetchedRows[] = $fetchedRow;
+        }
+        if ($pricingIsTestCopy) {
+            $fetchedRows = siteCopyOverlayList($fetchedRows, CUERCODE_SITE_COPY_KIND_PLAN);
+            $fetchedRows = array_values(array_filter($fetchedRows, static function (array $candidate): bool {
+                return (int) $candidate['isActive'] === 1 && (int) $candidate['sortOrder'] > 0;
+            }));
+            usort($fetchedRows, static function (array $first, array $second): int {
+                return [(int) $first['sortOrder'], (int) $first['planID']] <=> [(int) $second['sortOrder'], (int) $second['planID']];
+            });
+        }
+
         $planRows = [];
         $nowUtc   = gmdate('Y-m-d H:i:s');
-        while (($row = $result->fetch_assoc()) !== null) {
+        foreach ($fetchedRows as $row) {
             // 🚪 Ordinary plans inside their sale dates only.
             if (!pricingPlanIsOnGrid($row, $nowUtc)) {
                 continue;
@@ -230,6 +254,13 @@ function listPublicPlansForDisplay(): array
                 $pricesByPlan[(int) $pricedRow['planID']][] = $pricedRow;
             }
             $pricedStmt->close();
+
+            // 🧪 #210 package B: a test copy's own amounts and dates.
+            if ($pricingIsTestCopy) {
+                foreach ($pricesByPlan as $pricedPlanID => $pricedRows) {
+                    $pricesByPlan[$pricedPlanID] = siteCopyOverlayList($pricedRows, CUERCODE_SITE_COPY_KIND_PRICE);
+                }
+            }
 
             foreach ($planRows as $planIndex => $planRow) {
                 $planPrices = [];

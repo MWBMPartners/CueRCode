@@ -179,10 +179,23 @@ copy of `web/` on the server, and all of them share the live database.
 - **Tests (in-process):** `siteCopyValuesPretend('alpha')` (command line only)
   makes the layer act as another copy; the real page is run as alpha with
   `CUERCODE_DEV_SITE_COPY=alpha`.
-- **Still to build in P3:** each test copy's own plans, prices and people's
-  limits, with "the stricter limit applies" when something is created on a
-  test copy (Go2My.Link D-086). Until then those screens stay read-only on a
-  test copy.
+- **Plans and prices (#210 package B, `fn_site_copy_plans.php`):** a test
+  copy's changes to a plan (dataKind `plan`, rowKey = planKey) or a price
+  (`price`, rowKey = priceKey) are kept in `tblSiteCopyValues` as a JSON
+  object of only the columns that differ from live (`siteCopyOverlayMerge()`;
+  the allowed columns are `siteCopyPlanColumns()` and
+  `siteCopyPriceColumns()`), laid over live's rows when read
+  (`siteCopyOverlayList()`): the admin loaders, the pricing list and
+  `planByKey()`. A test copy never writes or locks live's plan or price rows;
+  in a save it locks its own row. `planByKey()` on a test copy gives the
+  stricter plan (`siteCopyStricterPlan()`: features on only in both, limits
+  by `siteCopyPlanLimitDirections()`, -1 = no limit), so `limitFor()` and
+  `featureEnabled()` apply D-086 with no change. Creating, copying or
+  deleting plans, new-currency prices, retiring or deleting prices
+  (`siteCopyPlansLiveOnlyRefusal()`) and one person's own limit
+  (`siteCopyMemberLimitRefusal()`, decision 0078) are live only. Features and
+  limits have no edit screen (on live either), so a test copy's own limits
+  can only differ once one exists; the reading side is built and tested.
 
 **An unmarked developer checkout** (folder `web`, no marker) is **unknown**:
 it shows live's values except the 'own' group (decision 0085: no addresses,

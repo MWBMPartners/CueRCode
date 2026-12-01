@@ -60,6 +60,10 @@ if (basename($scriptFilename) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 🧪 #210 package B: a test copy's own plans (siteCopyKindRows(),
+//    siteCopyStricterPlan()). Pure on loading.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_plans.php';
+
 // ==============================================================================
 // 🏷️ Fallback plan keys
 // ==============================================================================
@@ -203,6 +207,16 @@ function planByKey(string $planKey): ?array
 {
     $cacheKey = 'plan:' . $planKey;
 
+    // 🧪 #210 package B: on a test copy the plan is the stricter of its own
+    //    and live's (decision 0073, Go2My.Link D-086), cached apart from live's.
+    $siteCopy = 'live';
+    if (function_exists('siteCopyValuesCopy')) {
+        $siteCopy = siteCopyValuesCopy();
+    }
+    if (siteCopyIsTest($siteCopy)) {
+        $cacheKey = 'plan:' . $siteCopy . ':' . $planKey;
+    }
+
     if (featuresCacheStore('has', $cacheKey)) {
         return featuresCacheStore('get', $cacheKey);
     }
@@ -263,6 +277,19 @@ function planByKey(string $planKey): ?array
         'limits'       => $limitsDecoded,
         'isActive'     => (int) $row['isActive'],
     ];
+
+    // ⚖️ #210 package B: what a member may make or use on a test copy: a
+    //    feature only when on in both, each limit the stricter number. The
+    //    name shown is the test copy's; 'liveLimits' keeps live's numbers
+    //    (the admin limits page shows both). Live: unchanged.
+    if (siteCopyIsTest($siteCopy)) {
+        $ownRows = siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN)['rows'];
+        $ownChanges = [];
+        if (isset($ownRows[$planKey])) {
+            $ownChanges = $ownRows[$planKey];
+        }
+        $plan = siteCopyStricterPlan($plan, $ownChanges);
+    }
 
     featuresCacheStore('set', $cacheKey, $plan);
 

@@ -58,6 +58,34 @@ if ($plansReady) {
     $plansCurrencies = adminPlansCurrencySettings();
 }
 
+// 🧪 #210 package B: on a test site, what it has changed per plan (its own
+//    plan values, and any of the plan's prices). Empty on live.
+$plansCopyChanged = [];
+if ($plansReady && siteCopyIsTest(siteCopyValuesCopy())) {
+    $plansCopyLabels = adminPlansCopyColumnLabels();
+    foreach (siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN)['rows'] as $plansCopyKey => $plansCopyColumns) {
+        foreach (array_keys($plansCopyColumns) as $plansCopyColumn) {
+            if (isset($plansCopyLabels[$plansCopyColumn])) {
+                $plansCopyChanged[(string) $plansCopyKey][] = $plansCopyLabels[$plansCopyColumn];
+            }
+        }
+    }
+    if (is_array($plansAll) && is_array($plansPrices)) {
+        $plansCopyPriceRows = siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PRICE)['rows'];
+        foreach ($plansAll as $plansCopyPlanID => $plansCopyPlan) {
+            if (!isset($plansPrices[$plansCopyPlanID])) {
+                continue;
+            }
+            foreach ($plansPrices[$plansCopyPlanID] as $plansCopyPrice) {
+                if (isset($plansCopyPriceRows[(string) $plansCopyPrice['priceKey']])) {
+                    $plansCopyChanged[(string) $plansCopyPlan['planKey']][] = 'prices';
+                    break;
+                }
+            }
+        }
+    }
+}
+
 $plansLoaded = ($plansAll !== null && $plansPrices !== null && $plansPaying !== null && $plansCurrencies['ok']);
 
 // 🗂️ Plans by kind, in the kind order of adminPlansKinds().
@@ -163,6 +191,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <h3 class="h5 mb-1 text-break"><?php echo adminEscape($plansRow['planName']); ?></h3>
                                     <p class="small text-body-secondary mb-2">Key: <code><?php echo adminEscape($plansRow['planKey']); ?></code></p>
                                     <p class="mb-1"><?php echo adminStatusHtml($plansStatus['kind'], $plansStatus['text']); ?></p>
+                                    <?php
+                                    // 🧪 #210 package B: on a test site, which plans it has changed
+                                    //    (the details page lists this site's value and live's).
+                                    if (isset($plansCopyChanged[(string) $plansRow['planKey']])) { ?>
+                                    <p class="mb-1 small"><?php echo adminStatusHtml('warning', 'Changed on this test site: ' . implode(', ', $plansCopyChanged[(string) $plansRow['planKey']]) . '. Live\'s values are on the details page.'); ?></p>
+                                    <?php } ?>
                                     <p class="mb-2 small">
                                         <i class="fa-solid fa-users me-1" aria-hidden="true"></i>
                                         Paying subscribers: <?php echo (int) $plansPayingCount; ?>

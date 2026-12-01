@@ -100,6 +100,9 @@ if (basename($adminPlansScriptFilename) === basename(__FILE__)) {
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
 // 🏷️ #210 P1: siteCopySaveRefusal() - may this copy of the site save?
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
+// 🧪 #210 package B: a test copy keeps its own plans and prices
+//    (siteCopyKindSave(), siteCopyOverlayList(), siteCopyPlansSaveRefusal()).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_plans.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin_settings.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_money.php';
 // 🗓️ The live price-list rules shared with the public page (review finding F6).
@@ -1585,8 +1588,13 @@ function adminPlansLoadPlan(int $planID, bool $lock): array
         return ['ok' => ($planID <= 0), 'row' => null];
     }
 
+    // 🧪 #210 package B: a test copy never locks (or writes) live's plan
+    //    row; it locks its OWN row of changes instead, below.
+    $copy   = siteCopyValuesCopy();
+    $isTest = siteCopyIsTest($copy);
+
     $lockClause = '';
-    if ($lock) {
+    if ($lock && !$isTest) {
         $lockClause = ' FOR UPDATE';
     }
 
@@ -1605,7 +1613,106 @@ function adminPlansLoadPlan(int $planID, bool $lock): array
         return ['ok' => true, 'row' => null];
     }
 
+    // 🧪 #210 package B: this test copy's own values laid over live's row.
+    //    A save (lock) is refused when its own rows cannot be read.
+    if ($isTest) {
+        $planKey = (string) $row['planKey'];
+        $own = siteCopyKindReadFresh($copy, CUERCODE_SITE_COPY_KIND_PLAN, [$planKey], $lock);
+        if ($own['state'] !== 'ready' && $lock) {
+            return ['ok' => false, 'row' => null];
+        }
+        $changes = null;
+        if (isset($own['rows'][$planKey])) {
+            $changes = $own['rows'][$planKey];
+        }
+        $row = siteCopyOverlayRow($row, $changes, siteCopyPlanColumns());
+    }
+
     return ['ok' => true, 'row' => $row];
+}
+
+/**
+ * 📥 LIVE's own plan row, never with a test copy's values (#210 package B:
+ *    a test copy compares with it to keep only what differs). Never locked.
+ *
+ * @param int $planID Plan ID
+ * @return array<string, mixed>|null Null when missing or unreadable
+ */
+function adminPlansLiveRow(int $planID): ?array
+{
+    try {
+        $stmt = dbQuery('SELECT ' . adminPlansColumnList() . ' FROM `tblSubscriptionPlans` WHERE `planID` = ? LIMIT 1', 'i', [$planID]);
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return $row;
+}
+
+/**
+ * 📥 LIVE's own price row (never a test copy's values, never locked).
+ *
+ * @param int $pricePointID Price ID
+ * @param int $planID       Its plan (a price of another plan is never read)
+ * @return array<string, mixed>|null
+ */
+function adminPricesLiveRow(int $pricePointID, int $planID): ?array
+{
+    try {
+        $stmt = dbQuery('SELECT ' . adminPlansPriceColumnList() . ' FROM `tblPlanPricePoints` WHERE `pricePointID` = ? AND `planID` = ? LIMIT 1', 'ii', [$pricePointID, $planID]);
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return $row;
+}
+
+/**
+ * 🧪 #210 package B: save a test copy's own values for one plan or price,
+ *    keeping only what differs from LIVE's row (so a value set back to
+ *    live's follows live again). Inside the save's transaction; THROWS when
+ *    live's row or the copy's row cannot be read or written.
+ *
+ * @param string                    $kind    CUERCODE_SITE_COPY_KIND_PLAN or _PRICE
+ * @param array<string, mixed>|null $liveRow LIVE's row (adminPlansLiveRow() / adminPricesLiveRow())
+ * @param string                    $rowKey  The plan key or price key
+ * @param array<string, mixed>      $values  column => the value wanted on this copy
+ * @return void
+ * @throws \RuntimeException
+ */
+function adminPlansCopyWrite(string $kind, ?array $liveRow, string $rowKey, array $values): void
+{
+    if ($liveRow === null) {
+        throw new \RuntimeException('Live\'s row could not be read.');
+    }
+
+    $columns = siteCopyPlanColumns();
+    if ($kind === CUERCODE_SITE_COPY_KIND_PRICE) {
+        $columns = siteCopyPriceColumns();
+    }
+
+    $own = siteCopyKindReadFresh(siteCopyValuesCopy(), $kind, [$rowKey], true);
+    if ($own['state'] !== 'ready') {
+        throw new \RuntimeException('The test copy\'s own rows could not be read.');
+    }
+    $existing = [];
+    if (isset($own['rows'][$rowKey])) {
+        $existing = $own['rows'][$rowKey];
+    }
+
+    siteCopyKindSave($kind, $rowKey, siteCopyOverlayMerge($liveRow, $existing, $values, $columns));
 }
 
 /**
@@ -1634,7 +1741,8 @@ function adminPlansLoadAllPlans(): ?array
         return null;
     }
 
-    return $plans;
+    // 🧪 #210 package B: a test copy's own values (live: unchanged).
+    return siteCopyOverlayList($plans, CUERCODE_SITE_COPY_KIND_PLAN);
 }
 
 /**
@@ -1650,8 +1758,12 @@ function adminPlansLoadPrices(int $planID, bool $lock): ?array
         return null;
     }
 
+    // 🧪 #210 package B: a test copy never locks live's price rows.
+    $copy   = siteCopyValuesCopy();
+    $isTest = siteCopyIsTest($copy);
+
     $lockClause = '';
-    if ($lock) {
+    if ($lock && !$isTest) {
         $lockClause = ' FOR UPDATE';
     }
 
@@ -1669,6 +1781,23 @@ function adminPlansLoadPrices(int $planID, bool $lock): ?array
             logError('error', 'Admin plans: prices could not be read', get_class($e));
         }
         return null;
+    }
+
+    // 🧪 #210 package B: this test copy's own amounts and dates, its rows
+    //    locked for a save (refused when they cannot be read).
+    if ($isTest) {
+        $keys = [];
+        foreach ($rows as $row) {
+            $keys[] = (string) $row['priceKey'];
+        }
+        $own = ['state' => 'ready', 'rows' => []];
+        if ($keys !== []) {
+            $own = siteCopyKindReadFresh($copy, CUERCODE_SITE_COPY_KIND_PRICE, $keys, $lock);
+        }
+        if ($own['state'] !== 'ready' && $lock) {
+            return null;
+        }
+        $rows = siteCopyOverlayList($rows, CUERCODE_SITE_COPY_KIND_PRICE, $own['rows']);
     }
 
     return $rows;
@@ -1702,6 +1831,11 @@ function adminPlansLoadAllPrices(): ?array
             logError('error', 'Admin plans: the price list could not be read', get_class($e));
         }
         return null;
+    }
+
+    // 🧪 #210 package B: a test copy's own amounts and dates (live: unchanged).
+    foreach ($byPlan as $owner => $ownerRows) {
+        $byPlan[$owner] = siteCopyOverlayList($ownerRows, CUERCODE_SITE_COPY_KIND_PRICE);
     }
 
     return $byPlan;
@@ -2089,8 +2223,9 @@ function adminPlansInTransaction(callable $work): array
     }
 
     // 🏷️ #210 P1: every plan and price save comes through here. An unknown
-    //    copy, or a test copy (shared live database, decision 0073), saves nothing.
-    $copyRefusal = siteCopySaveRefusal();
+    //    copy saves nothing. #210 package B: a test copy saves into its OWN
+    //    rows (never live's), unless they cannot be read.
+    $copyRefusal = siteCopyPlansSaveRefusal();
     if ($copyRefusal !== '') {
         return adminPlansResult(false, $copyRefusal);
     }
@@ -2157,7 +2292,8 @@ function adminPlansInTransaction(callable $work): array
  */
 function adminPlansAudit(array $admin, string $action, string $entityType, string $entityKey, array $changes, ?string $reason = null): void
 {
-    $entry = adminAuditEntryForAdmin($admin, $action, $entityType, $entityKey, 'success', $changes, $reason);
+    // 🧪 #210 package B: on a test copy the key names it ("alpha:pro").
+    $entry = adminAuditEntryForAdmin($admin, $action, $entityType, siteCopyAuditKey($entityKey), 'success', $changes, $reason);
 
     if (!adminAuditWrite($entry)) {
         throw new \RuntimeException('The admin change log row could not be written.');
@@ -2219,6 +2355,12 @@ function adminPlansBindType(mixed $value): string
  */
 function adminPlansCreate(array $admin, array $post): array
 {
+    // 🧪 #210 package B: a new plan would be a live row.
+    $liveOnly = siteCopyPlansLiveOnlyRefusal('create a plan');
+    if ($liveOnly !== '') {
+        return adminPlansResult(false, $liveOnly);
+    }
+
     $plans = adminPlansLoadAllPlans();
     $currencies = adminPlansCurrencySettings();
     if ($plans === null || !$currencies['ok']) {
@@ -2378,6 +2520,21 @@ function adminPlansUpdate(array $admin, int $planID, string $fingerprint, array 
             return adminPlansResult(true, 'Nothing was different, so nothing was saved.');
         }
 
+        // 🧪 #210 package B: a test copy keeps the changes as its own values
+        //    (never live's row); a plan's key or kind is never its own.
+        if (siteCopyIsTest(siteCopyValuesCopy())) {
+            $wanted = [];
+            foreach (array_keys($changes) as $column) {
+                if (!in_array($column, siteCopyPlanColumns(), true)) {
+                    return adminPlansResult(false, siteCopyPlansLiveOnlyRefusal('change a plan\'s key or kind'));
+                }
+                $wanted[$column] = $checked['values'][$column];
+            }
+            adminPlansCopyWrite(CUERCODE_SITE_COPY_KIND_PLAN, adminPlansLiveRow($planID), (string) $current['planKey'], $wanted);
+            adminPlansAudit($admin, 'plan.update', 'plan', (string) $current['planKey'], $changes);
+            return adminPlansResult(true, 'Saved for this test site only: ' . count($changes) . ' change(s), recorded in the admin change log.', ['planID' => $planID, 'changed' => true]);
+        }
+
         $sets = [];
         $types = '';
         $params = [];
@@ -2434,8 +2591,13 @@ function adminPlansSetOnSale(array $admin, int $planID, string $fingerprint, boo
             if ($isActive) {
                 return adminPlansResult(true, 'This plan is already on sale.');
             }
-            $stmt = dbQuery('UPDATE `tblSubscriptionPlans` SET `isActive` = 1 WHERE `planID` = ?', 'i', [$planID]);
-            $stmt->close();
+            if (siteCopyIsTest(siteCopyValuesCopy())) {
+                // 🧪 #210 package B: on sale on this test site only.
+                adminPlansCopyWrite(CUERCODE_SITE_COPY_KIND_PLAN, adminPlansLiveRow($planID), (string) $plan['planKey'], ['isActive' => 1]);
+            } else {
+                $stmt = dbQuery('UPDATE `tblSubscriptionPlans` SET `isActive` = 1 WHERE `planID` = ?', 'i', [$planID]);
+                $stmt->close();
+            }
             adminPlansAudit($admin, 'plan.restore', 'plan', (string) $plan['planKey'], ['isActive' => ['old' => 0, 'new' => 1]]);
             return adminPlansResult(true, 'The plan is on sale again.', ['planID' => $planID, 'changed' => true]);
         }
@@ -2457,8 +2619,13 @@ function adminPlansSetOnSale(array $admin, int $planID, string $fingerprint, boo
             return adminPlansResult(false, 'Tick the box to confirm, then press the button again. Nothing was changed.', ['errors' => ['confirm_retire' => 'Tick this box to confirm.']]);
         }
 
-        $stmt = dbQuery('UPDATE `tblSubscriptionPlans` SET `isActive` = 0 WHERE `planID` = ?', 'i', [$planID]);
-        $stmt->close();
+        if (siteCopyIsTest(siteCopyValuesCopy())) {
+            // 🧪 #210 package B: off sale on this test site only.
+            adminPlansCopyWrite(CUERCODE_SITE_COPY_KIND_PLAN, adminPlansLiveRow($planID), (string) $plan['planKey'], ['isActive' => 0]);
+        } else {
+            $stmt = dbQuery('UPDATE `tblSubscriptionPlans` SET `isActive` = 0 WHERE `planID` = ?', 'i', [$planID]);
+            $stmt->close();
+        }
         adminPlansAudit($admin, 'plan.retire', 'plan', (string) $plan['planKey'], ['isActive' => ['old' => 1, 'new' => 0]]);
 
         return adminPlansResult(true, 'The plan is off sale. Anyone already on it keeps it.', ['planID' => $planID, 'changed' => true]);
@@ -2478,6 +2645,12 @@ function adminPlansSetOnSale(array $admin, int $planID, string $fingerprint, boo
  */
 function adminPlansDelete(array $admin, int $planID, string $fingerprint, bool $confirmed): array
 {
+    // 🧪 #210 package B: deleting would remove a live row.
+    $liveOnly = siteCopyPlansLiveOnlyRefusal('delete a plan');
+    if ($liveOnly !== '') {
+        return adminPlansResult(false, $liveOnly);
+    }
+
     return adminPlansInTransaction(function () use ($admin, $planID, $fingerprint, $confirmed): array {
         $loaded = adminPlansLoadPlan($planID, true);
         if (!$loaded['ok']) {
@@ -2547,6 +2720,12 @@ function adminPlansDelete(array $admin, int $planID, string $fingerprint, bool $
 function adminPlansNewVersion(array $admin, int $planID, string $fingerprint, string $newKey, bool $confirmed): array
 {
     $newKey = trim($newKey);
+
+    // 🧪 #210 package B: a new version adds live rows and takes live's off sale.
+    $liveOnly = siteCopyPlansLiveOnlyRefusal('make a new version of a plan');
+    if ($liveOnly !== '') {
+        return adminPlansResult(false, $liveOnly);
+    }
 
     return adminPlansInTransaction(function () use ($admin, $planID, $fingerprint, $newKey, $confirmed): array {
         $loaded = adminPlansLoadPlan($planID, true);
@@ -2774,6 +2953,17 @@ function adminPricesSaveGroup(array $admin, int $planID, string $groupKey, strin
             return adminPlansResult(false, 'There is a problem. Nothing was saved.', ['errors' => $processed['errors']]);
         }
 
+        // 🧪 #210 package B: a test copy changes only prices live already
+        //    has; a new price (another currency) would be a live row.
+        $isTestCopy = siteCopyIsTest(siteCopyValuesCopy());
+        if ($isTestCopy) {
+            foreach ($processed['operations'] as $operation) {
+                if ($operation['op'] === 'create') {
+                    return adminPlansResult(false, siteCopyPlansLiveOnlyRefusal('add a price in a currency this plan has no price in yet'));
+                }
+            }
+        }
+
         $changed = 0;
         $isDefault = 0;
         if ($processed['recommended']) {
@@ -2818,6 +3008,24 @@ function adminPricesSaveGroup(array $admin, int $planID, string $groupKey, strin
             // ✏️ An amount change on an UNBOUGHT price (the frozen test ran in
             //    adminPlansProcessPriceGroup() with the locked counts). The
             //    WHERE also names the plan: a price of another plan is never touched.
+            if ($isTestCopy) {
+                // 🧪 #210 package B: this test copy's own amount.
+                $ownKey = '';
+                foreach ($prices as $price) {
+                    if ((int) $price['pricePointID'] === (int) $operation['pricePointID'] && (string) $price['currency'] === (string) $operation['currency']) {
+                        $ownKey = (string) $price['priceKey'];
+                    }
+                }
+                if ($ownKey === '') {
+                    throw new \RuntimeException('A price was not found.');
+                }
+                adminPlansCopyWrite(CUERCODE_SITE_COPY_KIND_PRICE, adminPricesLiveRow((int) $operation['pricePointID'], $planID), $ownKey, ['amount' => $operation['amount']]);
+                adminPlansAudit($admin, 'price.update', 'price_point', adminPricesEntityKey($plan, $ownKey), [
+                    'amount' => ['old' => $operation['oldAmount'], 'new' => $operation['amount']],
+                ]);
+                $changed++;
+                continue;
+            }
             $stmt = dbQuery(
                 'UPDATE `tblPlanPricePoints` SET `amount` = ? WHERE `pricePointID` = ? AND `planID` = ? AND `currency` = ?',
                 'siis',
@@ -2865,6 +3073,18 @@ function adminPricesSaveGroup(array $admin, int $planID, string $groupKey, strin
                 continue;
             }
 
+            if ($isTestCopy) {
+                // 🧪 #210 package B: this test copy's own dates and "recommended".
+                $ownWanted = [];
+                foreach (array_keys($changes) as $column) {
+                    $ownWanted[$column] = $wanted[$column];
+                }
+                adminPlansCopyWrite(CUERCODE_SITE_COPY_KIND_PRICE, adminPricesLiveRow((int) $price['pricePointID'], $planID), (string) $price['priceKey'], $ownWanted);
+                adminPlansAudit($admin, 'price.update', 'price_point', adminPricesEntityKey($plan, (string) $price['priceKey']), $changes);
+                $changed++;
+                continue;
+            }
+
             $sets = [];
             $types = '';
             $params = [];
@@ -2908,6 +3128,12 @@ function adminPricesSaveGroup(array $admin, int $planID, string $groupKey, strin
  */
 function adminPricesRetire(array $admin, int $planID, int $pricePointID, string $fingerprint, bool $confirmed): array
 {
+    // 🧪 #210 package B: retiring changes a live price row for good.
+    $liveOnly = siteCopyPlansLiveOnlyRefusal('retire a price');
+    if ($liveOnly !== '') {
+        return adminPlansResult(false, $liveOnly);
+    }
+
     return adminPlansInTransaction(function () use ($admin, $planID, $pricePointID, $fingerprint, $confirmed): array {
         // 🔒 The currencies FIRST, inside the transaction, with a shared lock
         //    (see adminPlansCurrencySettings()).
@@ -2972,6 +3198,12 @@ function adminPricesRetire(array $admin, int $planID, int $pricePointID, string 
  */
 function adminPricesDelete(array $admin, int $planID, int $pricePointID, string $fingerprint, bool $confirmed): array
 {
+    // 🧪 #210 package B: deleting would remove a live row.
+    $liveOnly = siteCopyPlansLiveOnlyRefusal('delete a price');
+    if ($liveOnly !== '') {
+        return adminPlansResult(false, $liveOnly);
+    }
+
     return adminPlansInTransaction(function () use ($admin, $planID, $pricePointID, $fingerprint, $confirmed): array {
         // 🔒 The currencies FIRST, inside the transaction, with a shared lock
         //    (see adminPlansCurrencySettings()).
@@ -3072,6 +3304,12 @@ function adminPricesFindOwn(array $prices, int $pricePointID): ?array
  */
 function adminMirrorLegacyPlanPrices(array $admin, int $planID, string $currency, array $emptiedGroups = []): array
 {
+    // 🧪 #210 package B: the older price columns are live's plan row; a test
+    //    copy never writes them (its pricing page reads the price list).
+    if (siteCopyIsTest(siteCopyValuesCopy())) {
+        return ['changed' => false, 'warnings' => []];
+    }
+
     if (!moneyCurrencyCanBeOffered($currency)) {
         throw new \RuntimeException('The main currency is not one prices can be set in.');
     }
@@ -3572,6 +3810,238 @@ function adminPlansFormFieldsHtml(array $values, array $errors, bool $creating, 
         'error' => $error('promise_months'),
     ]);
     $html .= '</fieldset>';
+
+    return $html;
+}
+
+// ==============================================================================
+// 🧪 #210 package B: a test copy's own plan values, shown and put back
+// ==============================================================================
+
+/**
+ * 🏷️ The words for each column a test copy may change, for the "this test
+ *    site / live" list. PURE.
+ *
+ * @return array<string, string>
+ */
+function adminPlansCopyColumnLabels(): array
+{
+    return [
+        'planName'           => 'Name',
+        'description'        => 'Description',
+        'ctaMode'            => 'What the plan button does',
+        'contactUrl'         => 'Where "Contact us" goes',
+        'sortOrder'          => 'Display order',
+        'availableFrom'      => 'On sale from',
+        'availableUntil'     => 'On sale until',
+        'maxSales'           => 'Most that may be sold',
+        'pricePromiseMode'   => 'Price promise for existing customers',
+        'pricePromiseMonths' => 'Months the price is kept',
+        'isActive'           => 'On sale',
+        'featuresJSON'       => 'Features',
+        'limitsJSON'         => 'Limits',
+        'amount'             => 'Amount',
+        'validFrom'          => 'Price from',
+        'validUntil'         => 'Price until',
+        'isDefault'          => 'Recommended',
+    ];
+}
+
+/**
+ * 🧾 What this test copy has changed on one plan and its prices, each with
+ *    this copy's value and live's: [] on live, or when nothing is changed.
+ *    PURE: the live rows and the changes are handed in.
+ *
+ * @param array<string, mixed>                $livePlan    LIVE's plan row
+ * @param array<int, array<string, mixed>>    $livePrices  LIVE's price rows of that plan
+ * @param array<string, array<string, mixed>> $planChanges planKey => changed columns
+ * @param array<string, array<string, mixed>> $priceChanges priceKey => changed columns
+ * @return array<int, array{what: string, copy: string, live: string}>
+ */
+function adminPlansCopyDifferences(array $livePlan, array $livePrices, array $planChanges, array $priceChanges): array
+{
+    $labels = adminPlansCopyColumnLabels();
+    $lines  = [];
+    $text   = static function (mixed $value): string {
+        $asText = siteCopyColumnText($value);
+        if ($asText === null || $asText === '') {
+            return '(empty)';
+        }
+        return $asText;
+    };
+
+    $planKey = (string) $livePlan['planKey'];
+    if (isset($planChanges[$planKey])) {
+        foreach ($planChanges[$planKey] as $column => $value) {
+            if (!isset($labels[$column]) || !array_key_exists($column, $livePlan)) {
+                continue;
+            }
+            $lines[] = ['what' => $labels[$column], 'copy' => $text($value), 'live' => $text($livePlan[$column])];
+        }
+    }
+
+    foreach ($livePrices as $price) {
+        $priceKey = (string) $price['priceKey'];
+        if (!isset($priceChanges[$priceKey])) {
+            continue;
+        }
+        foreach ($priceChanges[$priceKey] as $column => $value) {
+            if (!isset($labels[$column]) || !array_key_exists($column, $price)) {
+                continue;
+            }
+            $lines[] = ['what' => $labels[$column] . ' (' . $priceKey . ', ' . (string) $price['currency'] . ')', 'copy' => $text($value), 'live' => $text($price[$column])];
+        }
+    }
+
+    return $lines;
+}
+
+/**
+ * ↩️ "Use live values" (plan.use_live): this test copy drops its own values
+ *    for one plan and all of its prices, so they follow live again. One
+ *    transaction with its audit row (naming the copy). Test copies only.
+ *
+ * @param array<string, mixed> $admin       From requireGlobalAdminPage()
+ * @param int                  $planID      Plan ID
+ * @param string               $fingerprint The form's hidden fingerprint
+ * @return array See adminPlansResult()
+ */
+function adminPlansUseLive(array $admin, int $planID, string $fingerprint): array
+{
+    if (!siteCopyIsTest(siteCopyValuesCopy())) {
+        return adminPlansResult(false, 'Only a test site has values of its own to put back. Nothing was changed.');
+    }
+
+    return adminPlansInTransaction(function () use ($admin, $planID, $fingerprint): array {
+        $loaded = adminPlansLoadPlan($planID, true);
+        if (!$loaded['ok']) {
+            throw new \RuntimeException('The plan could not be read.');
+        }
+        if ($loaded['row'] === null) {
+            return adminPlansResult(false, 'That plan does not exist (it may have just been deleted).');
+        }
+        if ($fingerprint === '' || !hash_equals(adminPlansFormFingerprint($loaded['row']), $fingerprint)) {
+            return adminPlansResult(false, adminPlansStaleMessage(), ['stale' => true]);
+        }
+        if (adminPlansLoadPrices($planID, true) === null) {
+            throw new \RuntimeException('The prices could not be read.');
+        }
+
+        $livePlan   = adminPlansLiveRow($planID);
+        $livePrices = adminPlansLivePrices($planID);
+        if ($livePlan === null || $livePrices === null) {
+            throw new \RuntimeException('Live\'s plan could not be read.');
+        }
+        $copy = siteCopyValuesCopy();
+        $priceKeys = [];
+        foreach ($livePrices as $price) {
+            $priceKeys[] = (string) $price['priceKey'];
+        }
+        $planOwn  = siteCopyKindReadFresh($copy, CUERCODE_SITE_COPY_KIND_PLAN, [(string) $livePlan['planKey']], true);
+        $priceOwn = ['state' => 'ready', 'rows' => []];
+        if ($priceKeys !== []) {
+            $priceOwn = siteCopyKindReadFresh($copy, CUERCODE_SITE_COPY_KIND_PRICE, $priceKeys, true);
+        }
+        if ($planOwn['state'] !== 'ready' || $priceOwn['state'] !== 'ready') {
+            throw new \RuntimeException('The test copy\'s own rows could not be read.');
+        }
+
+        $lines = adminPlansCopyDifferences($livePlan, $livePrices, $planOwn['rows'], $priceOwn['rows']);
+        if ($lines === []) {
+            return adminPlansResult(true, 'This plan already follows the live site: nothing was changed.');
+        }
+
+        siteCopyKindSave(CUERCODE_SITE_COPY_KIND_PLAN, (string) $livePlan['planKey'], []);
+        foreach (array_keys($priceOwn['rows']) as $priceKey) {
+            siteCopyKindSave(CUERCODE_SITE_COPY_KIND_PRICE, (string) $priceKey, []);
+        }
+
+        $changes = [];
+        foreach ($lines as $line) {
+            $changes[$line['what']] = ['old' => $line['copy'], 'new' => $line['live']];
+        }
+        adminPlansAudit($admin, 'plan.use_live', 'plan', (string) $livePlan['planKey'], $changes, 'Follows the live plan and prices again');
+
+        return adminPlansResult(true, 'This plan and its prices follow the live site again (' . count($lines) . ' value(s) put back), recorded in the admin change log.', ['planID' => $planID, 'changed' => true]);
+    });
+}
+
+/**
+ * 📥 LIVE's own price rows of one plan (never a test copy's values).
+ *
+ * @param int $planID Plan ID
+ * @return array<int, array<string, mixed>>|null
+ */
+function adminPlansLivePrices(int $planID): ?array
+{
+    try {
+        $stmt = dbQuery('SELECT ' . adminPlansPriceColumnList() . ' FROM `tblPlanPricePoints` WHERE `planID` = ? ORDER BY `sortOrder`, `pricePointID`', 'i', [$planID]);
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    return $rows;
+}
+
+/**
+ * 🧾 The "this test site / live" card for the plan edit page: '' on live.
+ *    Lists every value this test copy has of its own, with live's beside
+ *    it, and the "Use live values" button.
+ *
+ * @param int    $planID   Plan ID
+ * @param string $selfPath The page's own address
+ * @param string $fp       The plan form fingerprint
+ * @param bool   $canEdit  Whether saving is possible now (fresh password)
+ * @return string HTML
+ */
+function adminPlansCopyCardHtml(int $planID, string $selfPath, string $fp, bool $canEdit): string
+{
+    $copy = siteCopyValuesCopy();
+    if (!siteCopyIsTest($copy)) {
+        return '';
+    }
+
+    $livePlan   = adminPlansLiveRow($planID);
+    $livePrices = adminPlansLivePrices($planID);
+    if ($livePlan === null || $livePrices === null) {
+        return '';
+    }
+    $lines = adminPlansCopyDifferences(
+        $livePlan,
+        $livePrices,
+        siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN)['rows'],
+        siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PRICE)['rows']
+    );
+
+    $html  = '<div class="card shadow-sm mb-4" id="plan-copy-values">';
+    $html .= '<div class="card-header bg-transparent"><h2 class="h5 mb-0">This ' . adminEscape(siteCopyLabel($copy)) . ' test site and live</h2></div>';
+    $html .= '<div class="card-body">';
+    if ($lines === []) {
+        $html .= '<p class="mb-0">This plan and its prices follow the live site: nothing here is changed on this test site. '
+            . 'Anything you change here applies to this test site only; live\'s plan is never changed from here.</p>';
+        $html .= '</div></div>';
+        return $html;
+    }
+
+    $html .= '<p>These values are this test site\'s own; everything else follows live. When a member makes or counts something here, '
+        . 'the stricter of this test site\'s limits and live\'s applies.</p>';
+    $html .= '<ul class="list-unstyled mb-3">';
+    foreach ($lines as $line) {
+        $html .= '<li class="mb-1"><strong>' . adminEscape($line['what']) . ':</strong> this test site <code>' . adminEscape($line['copy'])
+            . '</code>, live <code>' . adminEscape($line['live']) . '</code></li>';
+    }
+    $html .= '</ul>';
+    $html .= '<form method="POST" action="' . adminEscape($selfPath) . '">' . csrfField()
+        . '<input type="hidden" name="plan_action" value="use_live">'
+        . '<input type="hidden" name="fp" value="' . adminEscape($fp) . '">';
+    $disabled = '';
+    if (!$canEdit) {
+        $disabled = ' disabled';
+    }
+    $html .= '<button type="submit" class="btn btn-outline-secondary"' . $disabled . '><i class="fa-solid fa-rotate-left me-1" aria-hidden="true"></i> Use live values</button>';
+    $html .= '</form></div></div>';
 
     return $html;
 }

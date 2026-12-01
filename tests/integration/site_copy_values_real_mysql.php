@@ -38,6 +38,11 @@
  *      unset 'own' settings, read-only shared settings; the button works.
  *   K-N. Round twenty-five and #210 part 2 (email only from live, stricter
  *      limits, live's key counts with live, unset own settings are off).
+ *   P. #210 package B: alpha's own plan name, sale status and price amount
+ *      (live's rows never change - fingerprinted before and after), the
+ *      pricing list per copy, live-only actions refused, one person's own
+ *      limit refused (decision 0078), the stricter limit and features when
+ *      something is made or counted, "Use live values", and live as before.
  *   O. Decision 0085: a copy that cannot tell which copy it is uses none of
  *      live's own settings (email, keys, addresses, payment mode), asks no
  *      outside service, refuses sign-in plainly, saves nothing, and shows a
@@ -626,7 +631,7 @@ svCheck('J', $svPage['exit'] === 0 && isset($svPage['state']['copy']) && $svPage
 svCheck('J', str_contains($svPage['html'], 'id="copy-email_from_name"') && str_contains($svPage['html'], 'Live: Live Sender Three.') && str_contains($svPage['html'], 'name="use_live" value="email_from_name"'), 'a changed following setting shows "this test site / live" and a "Use live value" button');
 svCheck('J', str_contains($svPage['html'], 'id="settings-copy-unset"') && str_contains($svPage['html'], '<li>Send emails</li>') && !str_contains($svPage['html'], $svAlphaKey), 'the unset own settings are listed; no key is on the page');
 svCheck('J', (bool) preg_match('/<fieldset disabled><div class="mb-4">[^<]*<label for="f-email_queue_retention_days"/', $svPage['html']), 'a shared setting is shown read-only');
-svCheck('J', str_contains($svPage['html'], 'Settings saved here apply to this test site only'), 'the admin notice says settings here apply to this test site only');
+svCheck('J', str_contains($svPage['html'], 'Settings, plans and prices saved here apply to this test site only'), 'the admin notice says settings, plans and prices here apply to this test site only');
 // ⏎ Round 25 L1: Enter presses a form's FIRST submit button, which must be a
 //    plain save, never "Use live value".
 $svFirstButtons = [];
@@ -796,6 +801,167 @@ if ($svLiveEmailWas !== null) {
     $svEmailRestore = (string) $svLiveEmailWas['settingValue'];
 }
 adminSaveSetting(['key' => 'email_enabled'], $svEmailRestore, $svAdmin);
+
+// ==============================================================================
+// P. #210 package B: each test copy's own plans and prices
+// ==============================================================================
+echo PHP_EOL . 'P. Package B: a test copy\'s own plans and prices; live\'s rows never change' . PHP_EOL;
+require_once $svSiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_admin_limits.php';
+
+/**
+ * 🧮 Everything in live's plan, price and own-limit rows, as one fingerprint.
+ */
+function svPlanTablesPrint(\mysqli $svDb): string
+{
+    $svText = '';
+    foreach (['tblSubscriptionPlans' => 'planID', 'tblPlanPricePoints' => 'pricePointID', 'tblUserLimitOverrides' => 'userID'] as $svTable => $svOrder) {
+        $svResult = $svDb->query('SELECT * FROM `' . $svTable . '` ORDER BY `' . $svOrder . '`');
+        $svText .= $svTable . json_encode($svResult->fetch_all(MYSQLI_ASSOC));
+    }
+    return hash('sha256', $svText);
+}
+
+siteCopyValuesPretend('live');
+clearConfigCache();
+featuresCacheStore('clearAll');
+$svPro = svRow($svServer, "SELECT `planID`, `planName`, `limitsJSON`, `featuresJSON` FROM `tblSubscriptionPlans` WHERE `planKey` = 'pro'");
+$svProID = (int) $svPro['planID'];
+$svLivePrint = svPlanTablesPrint($svServer);
+
+// ✏️ The plan form, as alpha: alpha's own name and order; live's row untouched.
+siteCopyValuesPretend('alpha');
+siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN, true);
+$svAlphaPlan = adminPlansLoadPlan($svProID, false)['row'];
+$svUpdate = adminPlansUpdate($svAdmin, $svProID, adminPlansFormFingerprint($svAlphaPlan), ['plan_name' => 'Pro on alpha']);
+svCheck('P', $svUpdate['ok'] === true && str_contains($svUpdate['message'], 'this test site only'), 'alpha saves a plan\'s name for itself (' . $svUpdate['message'] . ')');
+$svOwnPlan = svCopyRow($svServer, 'alpha', 'pro');
+$svOwnPlanRow = svRow($svServer, "SELECT `valueText` FROM `tblSiteCopyValues` WHERE `siteCopy` = 'alpha' AND `dataKind` = 'plan' AND `rowKey` = 'pro'");
+svCheck('P', $svOwnPlanRow !== null && json_decode((string) $svOwnPlanRow['valueText'], true) === ['planName' => 'Pro on alpha'], 'alpha keeps only what differs from live: ' . (string) ($svOwnPlanRow['valueText'] ?? 'nothing'));
+svCheck('P', adminPlansLoadPlan($svProID, false)['row']['planName'] === 'Pro on alpha', 'alpha\'s plan screen shows its own name');
+$svAudit = svRow($svServer, "SELECT `entityKey` FROM `tblAdminAuditLog` WHERE `action` = 'plan.update' ORDER BY `auditID` DESC LIMIT 1");
+svCheck('P', $svAudit !== null && $svAudit['entityKey'] === 'alpha:pro', 'the change log names the copy (alpha:pro)');
+siteCopyValuesPretend('live');
+svCheck('P', adminPlansLoadPlan($svProID, false)['row']['planName'] === $svPro['planName'], 'live still shows live\'s name');
+
+// 🏷️ Off sale on alpha only (a plan no setting depends on): alpha's pricing
+//    list leaves it out, live's keeps it.
+siteCopyValuesPretend('live');
+$svLiveShown = listPublicPlansForDisplay();
+$svSettingPlans = (array) adminPlansSettingPlanKeys(false);
+$svOffKey = '';
+$svOffID  = 0;
+foreach ($svLiveShown as $svShown) {
+    if ($svOffKey === '' && adminPlansProtectedReason((string) $svShown['planKey'], $svSettingPlans) === '') {
+        $svOffKey = (string) $svShown['planKey'];
+        $svOffID  = (int) $svShown['planID'];
+    }
+}
+siteCopyValuesPretend('alpha');
+siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN, true);
+$svOff = adminPlansSetOnSale($svAdmin, $svOffID, adminPlansFormFingerprint((array) adminPlansLoadPlan($svOffID, false)['row']), false, true);
+siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN, true);
+$svAlphaKeys = array_column(listPublicPlansForDisplay(), 'planKey');
+siteCopyValuesPretend('live');
+$svLiveKeys = array_column(listPublicPlansForDisplay(), 'planKey');
+svCheck('P', $svOffKey !== '' && $svOff['ok'] === true && !in_array($svOffKey, $svAlphaKeys, true) && in_array($svOffKey, $svLiveKeys, true), 'off sale on alpha: alpha\'s pricing page leaves ' . $svOffKey . ' out, live\'s still shows it (' . $svOff['message'] . ')');
+siteCopyValuesPretend('alpha');
+siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN, true);
+$svBackOn = adminPlansSetOnSale($svAdmin, $svOffID, adminPlansFormFingerprint((array) adminPlansLoadPlan($svOffID, false)['row']), true, false);
+svCheck('P', $svBackOn['ok'] === true && svRow($svServer, "SELECT `valueText` FROM `tblSiteCopyValues` WHERE `siteCopy` = 'alpha' AND `dataKind` = 'plan' AND `rowKey` = ?", 's', [$svOffKey]) === null, 'back on sale on alpha: the same as live again, so alpha keeps no value for it');
+
+// 💷 A price amount on alpha only.
+siteCopyValuesPretend('alpha');
+siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PRICE, true);
+$svAlphaPrices = (array) adminPlansLoadPrices($svProID, false);
+$svMonthly = null;
+foreach ($svAlphaPrices as $svPrice) {
+    if ((string) $svPrice['priceGroupKey'] === 'monthly' && (int) $svPrice['isActive'] === 1 && $svMonthly === null) {
+        $svMonthly = $svPrice;
+    }
+}
+$svCurrencies = adminPlansCurrencySettings();
+$svAmounts = [];
+foreach ($svCurrencies['offered'] as $svCurrency) {
+    $svAmounts[$svCurrency] = '';
+    foreach ($svAlphaPrices as $svPrice) {
+        if ((string) $svPrice['priceGroupKey'] === 'monthly' && (int) $svPrice['isActive'] === 1 && (string) $svPrice['currency'] === $svCurrency) {
+            $svAmounts[$svCurrency] = rtrim(rtrim((string) $svPrice['amount'], '0'), '.');
+        }
+    }
+}
+svCheck('P', $svMonthly !== null, 'Pro has a monthly price to change (' . (string) ($svMonthly['priceKey'] ?? 'none') . ')');
+if ($svMonthly !== null) {
+    $svAmounts[(string) $svMonthly['currency']] = '1.23';
+    $svPriceSave = adminPricesSaveGroup($svAdmin, $svProID, 'monthly', adminPlansPricesFingerprint($svAlphaPrices), ['amount' => $svAmounts, 'valid_from_date' => '', 'valid_from_time' => '', 'valid_until_date' => '', 'valid_until_time' => '', 'recommended' => (string) (int) $svMonthly['isDefault']]);
+    siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PRICE, true);
+    $svAlphaAfter = [];
+    foreach ((array) adminPlansLoadPrices($svProID, false) as $svPrice) {
+        $svAlphaAfter[(string) $svPrice['priceKey']] = (string) $svPrice['amount'];
+    }
+    svCheck('P', $svPriceSave['ok'] === true && isset($svAlphaAfter[(string) $svMonthly['priceKey']]) && (float) $svAlphaAfter[(string) $svMonthly['priceKey']] === 1.23, 'alpha saves its own monthly amount (' . $svPriceSave['message'] . ')');
+    $svNewCurrency = '';
+    foreach ($svAmounts as $svCurrency => $svAmount) {
+        if ($svAmount === '' && $svNewCurrency === '') {
+            $svNewCurrency = $svCurrency;
+        }
+    }
+    if ($svNewCurrency !== '') {
+        $svAddAmounts = $svAmounts;
+        $svAddAmounts[$svNewCurrency] = '2.00';
+        $svAdd = adminPricesSaveGroup($svAdmin, $svProID, 'monthly', adminPlansPricesFingerprint((array) adminPlansLoadPrices($svProID, false)), ['amount' => $svAddAmounts, 'recommended' => (string) (int) $svMonthly['isDefault']] + ['valid_from_date' => '', 'valid_from_time' => '', 'valid_until_date' => '', 'valid_until_time' => '']);
+        svCheck('P', $svAdd['ok'] === false && str_contains($svAdd['message'], 'live site'), 'alpha cannot add a price in a new currency (it would be a live row)');
+    }
+}
+
+// 🚫 What only live does: refused on alpha, and nothing changes.
+siteCopyValuesPretend('alpha');
+$svFp = adminPlansFormFingerprint(adminPlansLoadPlan($svProID, false)['row']);
+$svCreate  = adminPlansCreate($svAdmin, ['plan_key' => 'alpha_made', 'plan_kind' => 'ordinary', 'plan_name' => 'Made on alpha']);
+$svDelete  = adminPlansDelete($svAdmin, $svProID, $svFp, true);
+$svVersion = adminPlansNewVersion($svAdmin, $svProID, $svFp, 'pro_v9', true);
+$svOwnLimit = adminSetUserLimitOverride($svAdmin, $svAdminID, 'dynamic_codes', 50, 'Test from alpha');
+svCheck('P', $svCreate['ok'] === false && $svDelete['ok'] === false && $svVersion['ok'] === false && str_contains($svCreate['message'], 'only be done on the live site'), 'alpha cannot create, delete or copy a plan');
+svCheck('P', $svOwnLimit['ok'] === false && str_contains($svOwnLimit['message'], 'decision 0078'), 'alpha cannot set one person\'s own limit (decision 0078)');
+
+// ⚖️ The stricter limit when something is made or counted (D-086).
+siteCopyValuesPretend('alpha');
+$svLiveLimits = json_decode((string) $svPro['limitsJSON'], true);
+$svLiveFeatures = json_decode((string) $svPro['featuresJSON'], true);
+$svOwnLimits = $svLiveLimits;
+$svOwnLimits['dynamic_codes'] = 1;
+$svOwnLimits['api_keys'] = (int) $svLiveLimits['api_keys'] + 100;
+$svOwnFeatures = $svLiveFeatures;
+$svOwnFeatures['dynamic_qr'] = false;
+siteCopyKindSave(CUERCODE_SITE_COPY_KIND_PLAN, 'pro', ['planName' => 'Pro on alpha', 'isActive' => '0', 'limitsJSON' => json_encode($svOwnLimits), 'featuresJSON' => json_encode($svOwnFeatures)]);
+featuresCacheStore('clearAll');
+$svAlphaGate = planByKey('pro');
+siteCopyValuesPretend('live');
+featuresCacheStore('clearAll');
+$svLiveGate = planByKey('pro');
+svCheck('P', $svAlphaGate['limits']['dynamic_codes'] === 1 && $svAlphaGate['limits']['api_keys'] === (int) $svLiveLimits['api_keys'] && $svAlphaGate['features']['dynamic_qr'] === false, 'on alpha the stricter applies: its lower code limit, live\'s lower key limit, its feature switched off');
+svCheck('P', $svLiveGate['limits'] == $svLiveLimits && $svLiveGate['features'] == $svLiveFeatures && $svLiveGate['planName'] === $svPro['planName'], 'live\'s plan is exactly live\'s');
+siteCopyValuesPretend('alpha');
+$svPerson = adminLimitsFindPerson($svAdminID, 'dynamic_codes');
+svCheck('P', is_array($svPerson) && array_key_exists('livePlanNumber', $svPerson), 'the limits page has this test site\'s number and live\'s');
+
+// 🧮 After all that, live's plan, price and own-limit rows are exactly as they were.
+svCheck('P', svPlanTablesPrint($svServer) === $svLivePrint, 'live\'s plans, prices and people\'s own limits did not change at all');
+
+// ↩️ "Use live values": alpha's plan and prices follow live again.
+siteCopyValuesPretend('alpha');
+siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN, true);
+siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PRICE, true);
+$svUseLive = adminPlansUseLive($svAdmin, $svProID, adminPlansFormFingerprint(adminPlansLoadPlan($svProID, false)['row']));
+$svLeft = svCount($svServer, "SELECT COUNT(*) AS `c` FROM `tblSiteCopyValues` WHERE `siteCopy` = 'alpha' AND `dataKind` IN ('plan', 'price')");
+$svUseAudit = svRow($svServer, "SELECT `entityKey` FROM `tblAdminAuditLog` WHERE `action` = 'plan.use_live' ORDER BY `auditID` DESC LIMIT 1");
+svCheck('P', $svUseLive['ok'] === true && $svLeft === 0 && $svUseAudit !== null && $svUseAudit['entityKey'] === 'alpha:pro', 'Use live values drops alpha\'s plan and price values, audited as plan.use_live naming alpha (' . $svUseLive['message'] . ')');
+siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN, true);
+svCheck('P', adminPlansLoadPlan($svProID, false)['row']['planName'] === $svPro['planName'], 'alpha shows live\'s plan again');
+
+// 🟢 Live saves its own plan rows exactly as before.
+siteCopyValuesPretend('live');
+$svLiveSave = adminPlansUpdate($svAdmin, $svProID, adminPlansFormFingerprint(adminPlansLoadPlan($svProID, false)['row']), ['plan_name' => 'Pro live renamed']);
+svCheck('P', $svLiveSave['ok'] === true && svRow($svServer, 'SELECT `planName` FROM `tblSubscriptionPlans` WHERE `planID` = ?', 'i', [$svProID])['planName'] === 'Pro live renamed' && svCount($svServer, "SELECT COUNT(*) AS `c` FROM `tblSiteCopyValues` WHERE `dataKind` = 'plan'") === 0, 'live writes its own plan row, as before, and nothing for a test copy');
 
 // ==============================================================================
 // 🏁 Clean up and report

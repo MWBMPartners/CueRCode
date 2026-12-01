@@ -63,7 +63,7 @@ $editPosted   = null;     // what was typed in the details form, after a refused
 $editPostedFp = '';
 
 // ==============================================================================
-// 📤 POST: one of the five actions
+// 📤 POST: one of the six actions (use_live: test sites only, #210)
 // ==============================================================================
 if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
     // 🛡️ CSRF → same site → fresh password (plan §6.3, §6.4).
@@ -103,6 +103,9 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
             //    again until the page is reloaded (when the form was out of date).
             $editPostedFp = $editFp;
         }
+    } elseif ($editAction === 'use_live') {
+        // 🧪 #210 package B: a test site puts this plan and its prices back to live's.
+        $editResult = adminPlansUseLive($adminUser, $editPlanID, $editFp);
     } elseif ($editAction === 'on_sale') {
         $editResult = adminPlansSetOnSale($adminUser, $editPlanID, $editFp, true, $editConfirmed);
     } elseif ($editAction === 'off_sale') {
@@ -280,6 +283,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </form>
                         </div>
                     </div>
+
+                    <?php /* 🧪 #210 package B: this test site's own values beside live's ('' on live) */ ?>
+                    <?php echo adminPlansCopyCardHtml($editPlanID, $editSelfPath, $editFp, $editCanEdit); ?>
 
                     <?php /* 🏷️ On sale / off sale */ ?>
                     <div class="card shadow-sm mb-4">

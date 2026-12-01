@@ -599,7 +599,7 @@ function adminAuditActionNames(): array
         // 🧑‍🔧 #209: a Global Admin looks a held code up again, confirms it
         //    (only when the look-up proves it CueRCode's) or marks it not made.
         'dynamic_code.held_check', 'dynamic_code.held_confirm', 'dynamic_code.held_not_made',
-        'plan.create', 'plan.update', 'plan.update_reduction', 'plan.new_version', 'plan.retire', 'plan.restore', 'plan.delete',
+        'plan.create', 'plan.update', 'plan.update_reduction', 'plan.new_version', 'plan.retire', 'plan.restore', 'plan.delete', 'plan.use_live',
         'price.create', 'price.update', 'price.retire', 'price.delete',
         'entitlement.update', 'apikeys.resync',
         'discount.create', 'discount.update', 'discount.disable', 'discount.eligibility_grant', 'discount.eligibility_revoke',

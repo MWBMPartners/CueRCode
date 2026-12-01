@@ -157,9 +157,9 @@ assertTrue(strpos($scSave, 'siteCopySettingSaveRefusal($key)') !== false && strp
 $scSection = $scRead('fn_admin_settings.php', 'adminSettingsSaveSection', 2000);
 assertTrue(strpos($scSection, 'siteCopySettingSaveRefusal()') !== false && strpos($scSection, 'siteCopySettingSaveRefusal()') < strpos($scSection, 'begin_transaction()'), 'a settings section: checked before the transaction starts');
 $scPlans = $scRead('fn_admin_plans.php', 'adminPlansInTransaction', 2000);
-assertTrue(strpos($scPlans, 'siteCopySaveRefusal()') !== false && strpos($scPlans, 'siteCopySaveRefusal()') < strpos($scPlans, 'begin_transaction()'), 'every plan and price save: checked before the transaction starts');
+assertTrue(strpos($scPlans, 'siteCopyPlansSaveRefusal()') !== false && strpos($scPlans, 'siteCopyPlansSaveRefusal()') < strpos($scPlans, 'begin_transaction()'), 'every plan and price save: checked before the transaction starts (#210 package B: a test copy saves into its own rows)');
 $scLimits = $scRead('fn_admin_limits.php', 'adminSetUserLimitOverride', 3000);
-assertTrue(strpos($scLimits, 'siteCopySaveRefusal()') !== false && strpos($scLimits, 'siteCopySaveRefusal()') < strpos($scLimits, 'adminTableExists('), 'a person\'s own limit: checked before the database is touched');
+assertTrue(strpos($scLimits, 'siteCopyMemberLimitRefusal()') !== false && strpos($scLimits, 'siteCopyMemberLimitRefusal()') < strpos($scLimits, 'adminTableExists('), 'a person\'s own limit: checked before the database is touched (decision 0078 on a test copy)');
 $scShutdown = $scRead('fn_email.php', 'maybeProcessEmailQueueOnShutdown', 4000);
 assertTrue(strpos($scShutdown, 'siteCopyMayRunJobs(siteCopyCurrent())') !== false && strpos($scShutdown, 'siteCopyMayRunJobs(siteCopyCurrent())') < strpos($scShutdown, 'register_shutdown_function('), 'the page-shutdown email sending asks before it registers');
 $scNav = (string) file_get_contents(CUERCODE_INCLUDES_DIR . 'admin_nav.php');

@@ -494,15 +494,17 @@ function siteCopyValuesErrorState(\Throwable $error): string
 }
 
 /**
- * 📥 Read a test copy's setting rows from the database, fresh.
+ * 📥 Read a test copy's rows of one kind from the database, fresh.
  *
  * @param string             $copy      A test copy ('alpha', 'beta' or 'rc')
  * @param array<int, string> $keys      Only these keys ([] = all of them)
  * @param bool               $forUpdate Lock the rows (inside a transaction)
+ * @param string             $kind      dataKind: 'setting' (the default), or
+ *                                      'plan' / 'price' (fn_site_copy_plans.php)
  * @return array{state: string, rows: array<string, array<string, mixed>>}
  *         state: 'ready', 'missing' or 'unreadable'; rows: key => valueText, valueType, isEncrypted, updatedAt
  */
-function siteCopyValuesReadRows(string $copy, array $keys = [], bool $forUpdate = false): array
+function siteCopyValuesReadRows(string $copy, array $keys = [], bool $forUpdate = false, string $kind = CUERCODE_SITE_COPY_KIND_SETTING): array
 {
     if (!siteCopyIsTest($copy) || !function_exists('dbQuery')) {
         return ['state' => 'unreadable', 'rows' => []];
@@ -510,7 +512,7 @@ function siteCopyValuesReadRows(string $copy, array $keys = [], bool $forUpdate 
 
     $sql    = 'SELECT `rowKey`, `valueText`, `valueType`, `isEncrypted`, `updatedAt` FROM `tblSiteCopyValues` WHERE `siteCopy` = ? AND `dataKind` = ?';
     $types  = 'ss';
-    $params = [$copy, CUERCODE_SITE_COPY_KIND_SETTING];
+    $params = [$copy, $kind];
     if ($keys !== []) {
         // The placeholder list is built from the NUMBER of keys only.
         $sql   .= ' AND `rowKey` IN (' . implode(', ', array_fill(0, count($keys), '?')) . ')';

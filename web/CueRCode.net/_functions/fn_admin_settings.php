@@ -2824,7 +2824,8 @@ function adminSettingsRunAfterSave(string $name, array $admin = []): bool
     if ($name === 'legacy_price_mirror') {
         // 🧪 #210 P3: the copy writes the shared PLAN rows, which a test site
         //    never changes (decision 0073); its own main currency is kept for
-        //    it alone. Plans per test site are a later part of #210 P3.
+        //    it alone, and its pricing page reads the price list (with its
+        //    own amounts, fn_site_copy_plans.php), not these older columns.
         if (siteCopyIsTest(siteCopyValuesCopy())) {
             return true;
         }
