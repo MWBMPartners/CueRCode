@@ -509,7 +509,7 @@ if ($headerShowAdminLink && function_exists('siteCopyCurrent') && !siteCopyIsKno
                             <img src="<?php echo htmlspecialchars($headerAvatarUrl, ENT_QUOTES, 'UTF-8'); ?>"
                                  alt="" width="28" height="28" class="rounded-circle"
                                  data-cuercode-fallback="avatar">
-                            <span class="d-none d-md-inline"><?php echo htmlspecialchars($headerUserDisplayName, ENT_QUOTES, 'UTF-8'); ?></span>
+                            <span class="d-none d-md-inline cuercode-account-name"><?php echo htmlspecialchars($headerUserDisplayName, ENT_QUOTES, 'UTF-8'); ?></span>
                         </button>
                         <ul class="dropdown-menu dropdown-menu-end" role="menu" aria-label="Account menu">
                             <li role="presentation">

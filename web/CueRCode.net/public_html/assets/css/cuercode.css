@@ -205,6 +205,34 @@ a:hover {
 }
 
 /**
+ * 🔐 M2 (#219): a session's browser description wraps inside its row, even
+ * when it is one very long word.
+ */
+.cuercode-session-detail {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+
+/**
+ * 👤 M3 (#219): a long display name is cut short with "…" instead of pushing
+ * the top bar off the screen. The full name stays in the button's spoken
+ * label and on the account page.
+ */
+.cuercode-account-name {
+    max-width: 16rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (min-width: 992px) and (max-width: 1199.98px) {
+    .cuercode-account-name {
+        max-width: 7rem;
+    }
+}
+
+/**
  * 🌙 Theme toggle button should not appear as a standard link.
  */
 #theme-toggle {
@@ -858,12 +886,19 @@ a:hover {
 
 /**
  * 📌 Preview card sticky positioning for desktop.
- * The `sticky-lg-top` class is handled by Bootstrap, but we set the
- * `top` offset to account for the fixed navbar height (via inline style
- * in HTML: `top: 80px`). A z-index ensures it layers correctly.
+ * The `sticky-lg-top` class (Bootstrap) makes it stick from 992 px; the
+ * `top` offset for the fixed navbar belongs to that width only. M1 (#219):
+ * it used to be an inline style, which also pushed the card 80 px DOWN on
+ * phones (a card is position: relative), over the "Bulk generate" heading.
  */
 #preview-card {
     z-index: 10;
+}
+
+@media (min-width: 992px) {
+    #preview-card {
+        top: 80px;
+    }
 }
 
 

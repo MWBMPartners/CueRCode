@@ -1439,7 +1439,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                      👁️ Right Column: Preview + Download
                      ======================================================== */ ?>
                 <div class="col-lg-5">
-                    <div class="card shadow-sm sticky-lg-top" id="preview-card" style="top: 80px;">
+                    <div class="card shadow-sm sticky-lg-top" id="preview-card">
                         <div class="card-header bg-transparent">
                             <div class="d-flex justify-content-between align-items-center">
                                 <h2 class="h6 mb-0">

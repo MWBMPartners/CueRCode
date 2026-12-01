@@ -916,12 +916,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <?php foreach ($activeSessions as $sessionItem) { ?>
                         <li class="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2"
                             data-session-id="<?php echo htmlspecialchars($sessionItem['id'], ENT_QUOTES, 'UTF-8'); ?>">
-                            <div>
+                            <div class="cuercode-session-detail">
                                 <div>
                                     <?php if ($sessionItem['is_current']) { ?>
                                     <span class="badge text-bg-success me-1">This device</span>
                                     <?php } ?>
-                                    <code><?php echo htmlspecialchars($sessionItem['masked_id'], ENT_QUOTES, 'UTF-8'); ?></code>
+                                    <?php /* M2 (#219): only the last few characters are shown; the long
+                                         row of dots pushed phones sideways. */ ?>
+                                    <span class="small">Session ending <code><?php echo htmlspecialchars(mb_substr($sessionItem['masked_id'], -8), ENT_QUOTES, 'UTF-8'); ?></code></span>
                                 </div>
                                 <small class="text-body-secondary">
                                     <?php echo htmlspecialchars((string) ($sessionItem['ip'] ?? 'Unknown IP'), ENT_QUOTES, 'UTF-8'); ?>
