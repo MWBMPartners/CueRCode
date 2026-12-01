@@ -15,15 +15,15 @@ Owner (2026-11-27): work autonomously until the **first version** can be launche
 - Owner decisions 0023-0039 recorded 2026-11-27. First-launch plan: `.claude/plans/first-launch-plan.md`; dynamic QR issues #164-#172; later second link checker #173.
 - **Not verified anywhere:** real browser pass; DreamHost; real Microsoft mail; real human-check providers; HTTPS/HSTS; MySQL 8.4 for the newest scenarios.
 
-### In flight (watched, this session) — 2026-12-01 early morning
-**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): `8c8ea19` on GitHub. Do not mark it ready or merge it; the owner does. Never create `SFTP_ENABLED`; `CUERCODE_DEPLOY_ENABLED` stays off until #210 is finished and checked.
-Local, not yet sent: `90f9400`..`18c0c37` (unit 14361/14361, 19 database scripts on MySQL 8.4, upload test 144/144).
-1. **Opus check in flight** (round twenty-nine) of `8c8ea19..18c0c37`.
-2. **Opus builder in flight** in this folder: rest of #210 (shared uploads folder, opening the test-site lock, decision 0088, documents). Do not edit its files while it runs.
+### In flight (watched, this session) — 2026-12-01 morning
+**Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): `18c0c37` on GitHub, **all 15 checks pass**. Do not mark it ready or merge it; the owner does. Never create `SFTP_ENABLED`; `CUERCODE_DEPLOY_ENABLED` stays off until the owner has done the set-up in `docs/INSTALL.md` section 1a.
+Local, not yet sent: `209f5f8`..`a07585b` (#210 finished: shared pictures, testers-only test sites, decision 0088, round-29 fixes, documents).
+1. **Opus end-to-end check in flight** (round thirty) of the test-site arrangement and `18c0c37..HEAD`.
+2. **Opus builder in flight** in this folder: first Global Admin on a new shared database. Do not edit its files while it runs.
 
 ### Next (order)
-1. Send `18c0c37` if round twenty-nine passes → check the builder's commits → send.
-2. Whole check of the test-copy arrangement end to end, then Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → tell the owner #202 is ready for their merge.
+1. Send after round thirty passes → fix its findings → check.
+2. Codex over everything since `82855d0` → real-browser and polish pass (#137, #163) → tell the owner #202 is ready for their merge.
 - Go2My.Link needs: its issues #358-#363.
 - Stopped containers not restarted by us: `g2ml-local-web`, `g2ml-local-mysql`, `g2ml-m337-db`; three empty reviewer containers `r18rv-*` remain.
 - Move finished review reports in `.claude/plans/` to `history/` with an outcome line.
