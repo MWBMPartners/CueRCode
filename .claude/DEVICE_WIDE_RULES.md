@@ -93,3 +93,16 @@ machine-made, and fix them:
 Automate what can be automated: a check script in the repo, run in CI on every
 push. Do the rest by eye in a real browser at several screen sizes. Record what
 you checked and what you couldn't.
+
+## One grouped dependency-update PR per target branch (owner directive, 2026-12-14)
+
+When GitHub Security or Dependabot monitors, updates or secures dependencies,
+create ONE pull request per target branch holding ALL the updates for that
+branch, not a separate pull request for each dependency or alert. This keeps
+the number of open pull requests small and cuts the risk of merge race
+conditions (two PRs changing the same files, or the second one going stale
+the moment the first merges). Use Dependabot grouping for version AND security
+updates; do the same for any hand-made security fix. Where there are several
+branches, merge the lower tiers first and the main branch last. Alerts GitHub
+flags must be checked and fixed, not left open.
+

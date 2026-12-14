@@ -79,6 +79,7 @@ These instructions MUST be followed for EVERY prompt/action:
 
 - **Runners:** ALL GitHub Actions workflow jobs MUST use `runs-on: ubuntu-latest` — including the SFTP deploy (`.github/workflows/deploy.yml`) and any future deploy/build/test workflows. Do NOT introduce macOS, Windows, or self-hosted runners without an explicit, documented reason.
 - **Branch cadence:** four-tier `work-in-progress → alpha → beta → release-candidate → main` (see DEV_NOTES.md "Branch Model & CI/CD Cadence"). Scanning, Dependabot, and security-fix propagation cover all four tier branches.
+- **One grouped Dependabot / security-update PR per target branch (owner directive, 2026-12-14):** when GitHub Security or Dependabot monitors, updates or secures dependencies, ALL the updates aimed at one branch go into a SINGLE pull request for that branch (never one PR per dependency or per alert), so there are fewer pull requests to merge and less risk of merge race conditions. Configure it in `.github/dependabot.yml` with a group per ecosystem per branch that covers both version updates and security updates (`applies-to`). A hand-made security fix follows the same rule: one PR per branch holding all its fixes. Merge order stays: tier branches first, `main` last. Security alerts that GitHub flags are checked and fixed, not left open.
 
 ## Standing Rules (owner directive, revised 2026-09-23, #108)
 
@@ -147,7 +148,7 @@ All code goes through review by Codex. Issues it finds get fixed automatically, 
 - **When Codex runs out of allowance (owner decision, 2026-09-25):** split the review into small pieces and retry each after the allowance resets. If a piece is still stuck, a separate Opus reviewer fills in — recorded as a *stand-in*, not the usual cross-system review — and Codex re-checks that piece later. Don't buy extra allowance without asking the owner.
 
 ### 🚫 No PR stacking
-Don't create multiple pull requests. Commit everything to `work-in-progress`; ONE pull request `work-in-progress → alpha` gets created later. This avoids merge race conditions between PRs. (Dependabot's own PRs are the exception — they're automatic.)
+Don't create multiple pull requests. Commit everything to `work-in-progress`; ONE pull request `work-in-progress → alpha` gets created later. This avoids merge race conditions between PRs. (Dependabot's own PRs are the exception — they're automatic — but they must be grouped: ONE PR per target branch for all its dependency updates, see CI/CD above.)
 
 ### 🔁 AI-tool (LLM) fallback
 If an AI service (Claude Code, Codex, or any other) or its agents becomes unavailable or runs out of tokens/credits, hand the work to another suitable AI tool — as long as that can be done without losing context or progress. Switch back to the main tool for the project (Claude Code here) as often as possible. Once the main tool is available again, do a FULL review of work done by the fallback tool. The cross-tool reviews help catch differences in approach. This is why the handoff document must always be up to the minute. This rule is deliberately tool-agnostic. A device-wide copy of this rule is in `.claude/DEVICE_WIDE_RULES.md`.

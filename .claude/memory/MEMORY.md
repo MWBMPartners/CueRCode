@@ -15,3 +15,4 @@
 - [feedback_polish_check.md](feedback_polish_check.md) - Polish check: `php tools/check_site_polish.php` + real-browser pass at 6 widths before alpha PRs; no "AI-made" tells (2026-10-05, #137)
 - [project_overview.md](project_overview.md) - CueRCode QR code service, branch cadence, current state pointer
 - [user_role.md](user_role.md) - Developer at MWBM Partners Ltd, prefers detailed comments, full PHP notation, thorough GitHub project management
+- [feedback_grouped_dependency_prs.md](feedback_grouped_dependency_prs.md) - One grouped PR per target branch for Dependabot/security updates; merge tiers first, main last (2026-12-14)
