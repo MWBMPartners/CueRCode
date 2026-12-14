@@ -19,7 +19,7 @@
 
 - [ ] Enable **Dependabot alerts** + **Dependabot security updates**.
 - [ ] Enable **Secret scanning** + **push protection**.
-- [ ] **GitHub Advanced Security / Code Security** for CodeQL (per-committer cost on private repos). Decision received: **"Both"** (Semgrep now + GHAS for CodeQL). After enabling, remove the two transitional `continue-on-error` lines in `.github/workflows/codeql.yml`.
+- [ ] **GitHub Advanced Security / Code Security** for CodeQL (per-committer cost on private repos). Decision received: **"Both"** (Semgrep now + GHAS for CodeQL). Done 2026-12-14: the two transitional `continue-on-error` lines are removed (#221).
 - [x] **Vendored-library dependency coverage** (PHP libs + CDN JS have no manifest, so Dependabot can't see them). Choose: **(A)** metadata-only `composer.json`/`package.json` for advisory PRs, or **(B)** a scheduled "vendored-deps watch" Action.
       → **Answered 2026-10-05: a monthly scheduled watch job (option B)** — HANDOFF task 7p.
 - [x] **Merge PR #72** (deps/security → `main`) — done (2026-09-23 audit: `main` now has `.github/dependabot.yml`).

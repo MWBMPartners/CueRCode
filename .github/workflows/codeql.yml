@@ -12,14 +12,11 @@
 #    .github/workflows/ci.yml. Secret scanning is covered by the gitleaks CI
 #    job and (once enabled) GitHub-native secret scanning.
 #
-# ⏳ CodeQL result upload requires GitHub Advanced Security / "Code Security"
-#    on this PRIVATE repo. Until it is enabled, the analyse step's upload fails
-#    with a configuration error, so the init + analyse STEPS carry
-#    continue-on-error to keep the PR check from failing (job-level
-#    continue-on-error does NOT change a job's own check-run conclusion, so it
-#    must be set per-step). The analysis still runs; once GHAS is enabled,
-#    results appear in the Security tab — then REMOVE the two continue-on-error
-#    lines so CodeQL failures block again.
+# ✅ Result upload works (the repository is public, so GitHub code scanning is
+#    available): the analyse step's log shows "Successfully uploaded results".
+#    The old transitional `continue-on-error` lines are therefore REMOVED, so a
+#    CodeQL failure now fails the check instead of being silently ignored
+#    (2026-12-14, #221).
 #
 # A workflow file must physically exist on a branch for push/PR scans of that
 # branch to run; the scheduled scan runs from the default branch.
@@ -70,28 +67,25 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # PHP is unsupported by CodeQL; JavaScript/TypeScript is our surface.
+        # PHP is unsupported by CodeQL; JavaScript/TypeScript is our browser
+        # code, and `actions` scans our own workflow files for unsafe patterns.
         language:
           - javascript-typescript
+          - actions
 
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Initialise CodeQL
-        # ⏳ TRANSITIONAL — see header note; remove once GHAS is enabled.
-        continue-on-error: true
-        uses: github/codeql-action/init@v4.38.0
+        uses: github/codeql-action/init@v4.39.5
         with:
           languages: ${{ matrix.language }}
+          build-mode: none
           # 'security-extended' widens the query set beyond the default.
           queries: security-extended
 
       - name: Perform CodeQL analysis
-        # ⏳ TRANSITIONAL — result upload needs GitHub Advanced Security on this
-        #    private repo; keeps the PR check from failing until GHAS is on.
-        #    Remove once GHAS is enabled so CodeQL failures block again.
-        continue-on-error: true
-        uses: github/codeql-action/analyze@v4.38.0
+        uses: github/codeql-action/analyze@v4.39.5
         with:
           category: "/language:${{ matrix.language }}"
