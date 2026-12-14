@@ -16,6 +16,7 @@ Owner (2026-11-27): work autonomously until the **first version** can be launche
 - **Not verified anywhere:** real browser pass; DreamHost; real Microsoft mail; real human-check providers; HTTPS/HSTS; MySQL 8.4 for the newest scenarios.
 
 ### In flight (watched, this session) — 2026-12-01 morning
+- **2026-12-14 GitHub Security trial (#221):** new standing rule = ONE grouped Dependabot/security PR per target branch (CLAUDE.md, device-wide copy, AGENTS, `.OpenAI`, memory); `dependabot.yml` has a security-updates group per branch (live only once on `main`). Dependabot alerts 0, Semgrep 0 findings. Merged beta #200 (after-merge checks watched). **Owner:** switch on Dependabot security updates/alerts, code-scanning default setup, AI secret detection (this session is blocked from those APIs), and tell us what Security → Code/Secret scanning shows. Open Dependabot PRs: #152 alpha, #201 RC (secret-scan flake, owner re-run), #199 main (merge LAST).
 **Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): `53c0cfb` sent (round thirty, end to end: safe with upload and dynamic codes off). Do not mark it ready or merge it; the owner does. Never create `SFTP_ENABLED`; `CUERCODE_DEPLOY_ENABLED` stays off until the round-thirty findings are fixed and the owner has done `docs/INSTALL.md` section 1a.
 Local, not yet sent: `bdab506`, `df840b0` (first Global Admin, decision 0091).
 1. **Opus builder in flight** in this folder: round-thirty findings (`.claude/plans/launch-round30-review-report.md`). Do not edit its files while it runs.
