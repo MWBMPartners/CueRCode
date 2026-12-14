@@ -434,13 +434,15 @@ function fetchQrCodeRowByUuid(string $uuid): ?array
 
     try {
         $stmt = dbQuery(
-            'SELECT q.`qrID`, q.`qrUUID`, q.`qrTypeID`, t.`typeName`, q.`qrPayload`, '
-            . 'q.`qrOptions`, q.`qrOutputFormat`, q.`qrFilePath`, q.`qrFileSize`, '
-            . 'q.`userID`, q.`isPublic`, q.`qrLabel`, q.`downloadCount`, '
-            . 'q.`createdAt`, q.`updatedAt` '
-            . 'FROM `tblQRCodes` AS q '
-            . 'LEFT JOIN `tblQRCodeTypes` AS t ON q.`qrTypeID` = t.`typeID` '
-            . 'WHERE q.`qrUUID` = ? AND q.`deletedAt` IS NULL '
+            // 🔤 Round-nine review, Info 8: every name back-quoted, aliases too.
+            'SELECT `q`.`qrID`, `q`.`qrUUID`, `q`.`qrTypeID`, `t`.`typeName`, `q`.`qrPayload`, '
+            . '`q`.`qrOptions`, `q`.`qrOutputFormat`, `q`.`qrFilePath`, `q`.`qrFileSize`, '
+            . '`q`.`userID`, `q`.`isPublic`, `q`.`qrLabel`, `q`.`downloadCount`, '
+            . '`q`.`createdAt`, `q`.`updatedAt`, '
+            . '(SELECT COUNT(*) FROM `tblQRRedirects` AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` '
+            . 'FROM `tblQRCodes` AS `q` '
+            . 'LEFT JOIN `tblQRCodeTypes` AS `t` ON `q`.`qrTypeID` = `t`.`typeID` '
+            . 'WHERE `q`.`qrUUID` = ? AND `q`.`deletedAt` IS NULL '
             . 'LIMIT 1',
             's',
             [$uuid]
@@ -608,6 +610,83 @@ function releaseSaveLimitLock(int $userId): void
 }
 
 // ------------------------------------------------------------------------
+// 📄 qrPatchDrawnLayout() - a PATCH records only the PDF layout it draws
+//    (#197)
+// ------------------------------------------------------------------------
+
+/** @var string What a PATCH answers when it could not redraw a print layout (#197). */
+if (!defined('CUERCODE_QR_PATCH_LAYOUT_NOTE')) {
+    define('CUERCODE_QR_PATCH_LAYOUT_NOTE', 'Changing a saved code redraws a PDF in the Standard layout only, so this code is now a Standard PDF and is recorded as one. To get the accessible, tactile or label-sheet layout, make the code again with POST /generate.');
+}
+
+/**
+ * 📄 The customisation a PATCH keeps, saying only what it really drew (#197).
+ *
+ * regenerateQrOutputForPatch() draws every PDF in the Standard layout (the
+ * accessible, tactile and label-sheet layouts need the original typed
+ * details for their caption, which are not kept). Before this, a code made
+ * in, say, the tactile layout and then restyled was drawn Standard but still
+ * recorded as tactile. Now:
+ *   - a PDF is recorded with pdf_layout 'standard', and when another layout
+ *     was asked for (or kept) the answer carries a plain note saying so;
+ *   - any other format keeps no pdf_layout at all (it has no layout).
+ * PURE.
+ *
+ * @param array<string, mixed> $customization After buildCustomizationFromRequest()
+ * @return array{customization: array<string, mixed>, note: string|null}
+ */
+function qrPatchDrawnLayout(array $customization): array
+{
+    $format = 'png';
+    if (isset($customization['format']) && is_string($customization['format'])) {
+        $format = strtolower(trim($customization['format']));
+    }
+
+    $askedLayout = 'standard';
+    if (isset($customization['pdf_layout']) && is_string($customization['pdf_layout'])) {
+        $askedLayout = strtolower(trim($customization['pdf_layout']));
+    }
+
+    if ($format !== 'pdf') {
+        unset($customization['pdf_layout']);
+
+        return ['customization' => $customization, 'note' => null];
+    }
+
+    $customization['pdf_layout'] = 'standard';
+    $note = null;
+    if ($askedLayout !== '' && $askedLayout !== 'standard') {
+        $note = CUERCODE_QR_PATCH_LAYOUT_NOTE;
+    }
+
+    return ['customization' => $customization, 'note' => $note];
+}
+
+// ------------------------------------------------------------------------
+// 🖼️ qrPatchNeedsLogoAgain() - a restyle of a code made with an uploaded
+//    logo, without the logo (#195 M1)
+// ------------------------------------------------------------------------
+
+/**
+ * 🖼️ Does this merged PATCH customisation (the kept choices with the new
+ *    ones on top) still ask for the uploaded logo the record no longer holds
+ *    (#195 M1: a kept record says only "upload", qrOptionsForStorage())? Then
+ *    the new picture cannot be drawn as asked, and the PATCH is refused
+ *    (400 LOGO_NOT_KEPT) instead of silently leaving the logo out. PURE.
+ *
+ * @param array<string, mixed> $mergedRaw
+ * @return bool
+ */
+function qrPatchNeedsLogoAgain(array $mergedRaw): bool
+{
+    if (!isset($mergedRaw['logo']) || !is_string($mergedRaw['logo']) || strtolower(trim($mergedRaw['logo'])) !== 'upload') {
+        return false;
+    }
+
+    return !isset($mergedRaw['logo_data']) || !is_string($mergedRaw['logo_data']) || trim($mergedRaw['logo_data']) === '';
+}
+
+// ------------------------------------------------------------------------
 // 🎨 regenerateQrOutputForPatch() - Re-render an existing payload with new
 //    customisation (PATCH /qrcodes/{uuid} when "customization" is supplied)
 // ------------------------------------------------------------------------
@@ -625,10 +704,9 @@ function releaseSaveLimitLock(int $userId): void
  *
  * ⚠️ Scope note: unlike generateQRCode(), this does NOT apply the E5/#49
  * accessible/tactile/Avery PDF composition step (fn_qr_accessible_pdf.php) -
- * a `pdf_layout` other than 'standard' passed here still renders the
- * STANDARD chillerlan PDF. Regenerating an accessible/tactile/Avery PDF
- * layout in place is deferred; use POST /generate + POST /save for those
- * layouts today.
+ * every PDF is drawn in the STANDARD layout. The PATCH handler records it as
+ * Standard and tells the caller (qrPatchDrawnLayout(), #197); use POST
+ * /generate + POST /save for those layouts.
  *
  * @param string $payload       The QR code's existing, already-encoded payload string.
  * @param array  $customization Sanitised customisation (buildCustomizationFromRequest() shape).
@@ -673,8 +751,26 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
             }
         }
 
-        $qrOptions = buildQROptions($customization);
-        $qrcode    = new \chillerlan\QRCode\QRCode($qrOptions);
+        // 📄 #195 M3: a PDF with a logo, a frame or a see-through background
+        //    is drawn as the preview's PNG first and put on a PDF page.
+        $drawFormat = $format;
+        if ($format === 'pdf' && qrPdfNeedsPicture($customization)) {
+            $drawFormat = 'png';
+        }
+
+        // 🧠 #197 M1: that picture is drawn at most CUERCODE_QR_PDF_PICTURE_MAX_PX
+        //    wide and enlarged on the PDF page (as generateQRCode() does).
+        $drawOverrides = ['format' => $drawFormat];
+        $pdfPageScale  = 1.0;
+        if ($drawFormat !== $format) {
+            $pdfPicturePlan        = qrPdfPicturePlan($customization);
+            $drawOverrides['size'] = $pdfPicturePlan['size'];
+            $pdfPageScale          = $pdfPicturePlan['pageScale'];
+        }
+
+        $qrOptions = buildQROptions(array_merge($customization, $drawOverrides));
+        // 🔳 #194: CueRCode's writers for solid corner markers when chosen.
+        $qrcode    = qrCodeRendererFor($qrOptions);
         $qrOutput  = $qrcode->render($payload);
     } catch (\Throwable $e) {
         $result['error'] = 'Failed to regenerate QR code image: ' . $e->getMessage();
@@ -692,30 +788,58 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
 
     // 📌 Post-process: logo overlay (mirrors generateQRCode() Step 5).
     if (!empty($customization['logo'])) {
+        // 📌 Declared before the try so the finally block below can always see it.
+        $logoPath = null;
         try {
-            $logoPath = null;
             if (function_exists('getLogoPath')) {
                 $logoPath = getLogoPath($customization['logo']);
             }
 
             if ($logoPath !== null) {
+                // 📌 Full notation (project rule): each option with its default.
+                if (isset($customization['logo_size_pct'])) {
+                    $patchLogoSizePct = (int) $customization['logo_size_pct'];
+                } else {
+                    $patchLogoSizePct = 20;
+                }
+                if (isset($customization['logo_padding'])) {
+                    $patchLogoPadding = (bool) $customization['logo_padding'];
+                } else {
+                    $patchLogoPadding = true;
+                }
+                if (isset($customization['logo_padding_pct'])) {
+                    $patchLogoPaddingPct = (int) $customization['logo_padding_pct'];
+                } else {
+                    $patchLogoPaddingPct = 15;
+                }
+                if (isset($customization['logo_padding_shape'])) {
+                    $patchLogoPaddingShape = $customization['logo_padding_shape'];
+                } else {
+                    $patchLogoPaddingShape = 'circle';
+                }
+
                 $logoConfig = [
-                    'size_pct'      => isset($customization['logo_size_pct']) ? (int) $customization['logo_size_pct'] : 20,
-                    'padding'       => isset($customization['logo_padding']) ? (bool) $customization['logo_padding'] : true,
-                    'padding_pct'   => isset($customization['logo_padding_pct']) ? (int) $customization['logo_padding_pct'] : 15,
-                    'padding_shape' => $customization['logo_padding_shape'] ?? 'circle',
-                    'output_format' => $format,
+                    'size_pct'      => $patchLogoSizePct,
+                    'padding'       => $patchLogoPadding,
+                    'padding_pct'   => $patchLogoPaddingPct,
+                    'padding_shape' => $patchLogoPaddingShape,
+                    'output_format' => $drawFormat,
                 ];
 
-                if ($format === 'svg' && function_exists('overlayLogoOnSVG')) {
+                if ($drawFormat === 'svg' && function_exists('overlayLogoOnSVG')) {
                     $qrOutput = overlayLogoOnSVG($qrOutput, $logoPath, $logoConfig);
-                } elseif ($format !== 'pdf' && function_exists('overlayLogoOnRaster')) {
+                } elseif ($drawFormat !== 'pdf' && function_exists('overlayLogoOnRaster')) {
                     $qrOutput = overlayLogoOnRaster($qrOutput, $logoPath, $logoConfig);
                 }
             }
         } catch (\Throwable $e) {
             if (function_exists('logError')) {
                 logError('warning', 'Logo overlay failed during PATCH regeneration', $e->getMessage());
+            }
+        } finally {
+            // 🧹 Codex C5 finding 3: delete the base64 logo's temp file.
+            if (function_exists('cleanUpLogoPath')) {
+                cleanUpLogoPath($customization['logo'], $logoPath);
             }
         }
     }
@@ -741,16 +865,26 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
             }
 
             if (!empty($frameConfig) && $frameConfigStyle !== 'none') {
-                if ($format === 'svg' && function_exists('addFrameToSVG')) {
+                if ($drawFormat === 'svg' && function_exists('addFrameToSVG')) {
                     $qrOutput = addFrameToSVG($qrOutput, $frameConfig);
-                } elseif ($format !== 'pdf' && function_exists('addFrameToRaster')) {
-                    $qrOutput = addFrameToRaster($qrOutput, $frameConfig, $format);
+                } elseif ($drawFormat !== 'pdf' && function_exists('addFrameToRaster')) {
+                    $qrOutput = addFrameToRaster($qrOutput, $frameConfig, $drawFormat);
                 }
             }
         } catch (\Throwable $e) {
             if (function_exists('logError')) {
                 logError('warning', 'Frame rendering failed during PATCH regeneration', $e->getMessage());
             }
+        }
+    }
+
+    // 📄 #195 M3: the picture drawn for a PDF goes on a PDF page (or fails).
+    if ($drawFormat !== $format) {
+        try {
+            $qrOutput = qrPdfFromPicture($qrOutput, $pdfPageScale);
+        } catch (\Throwable $e) {
+            $result['error'] = 'The PDF could not be made: ' . $e->getMessage();
+            return $result;
         }
     }
 
@@ -835,6 +969,29 @@ function handleSaveQRCode(array $requestBody, array $auth): void
     if ($existingOwnerId !== null && $existingOwnerId !== $currentUserId) {
         errorResponse('QR code not found.', 404, 'NOT_FOUND');
         return;
+    }
+
+    // 🔗 WP4c (#166): a DYNAMIC code's picture is never claimed into saved
+    // codes. A claimed picture could then be shown, re-drawn or made public
+    // through the saved-codes routes whatever the code's state, which would
+    // get round the rule that only an "active" code's picture is given out
+    // (dynamicQrImageGate()). Not the code's owner: the same 404 as unknown.
+    // Round-seven review, Info 5 (#182): by its type OR a linked code.
+    if (dynamicQrPictureNeedsGate($row)) {
+        $dynamicOwnerId = null;
+        if (function_exists('dynamicQrImageGate')) {
+            $dynamicOwnerId = dynamicQrImageGate((int) $row['qrID'], $currentUserId)['ownerUserID'];
+        }
+        if ($dynamicOwnerId === null || $dynamicOwnerId !== $currentUserId) {
+            errorResponse('QR code not found.', 404, 'NOT_FOUND');
+            return;
+        }
+        errorResponse(
+            'Dynamic codes are kept with your dynamic codes, so they cannot be added to saved codes.',
+            409,
+            'DYNAMIC_CODE_NOT_SAVEABLE'
+        );
+        return; // @codeCoverageIgnore - errorResponse exits
     }
 
     $isNewClaim = ($existingOwnerId === null);
@@ -1325,6 +1482,10 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         return;
     }
 
+    // 🔗 Round-nine review, Info 5 (decision 0047): relabelling a dynamic
+    //    code's picture needs the "dynamic" scope too.
+    qrCodeRequireDynamicScopeFor($row, $auth);
+
     $labelProvided         = array_key_exists('label', $requestBody);
     $isPublicProvided      = array_key_exists('is_public', $requestBody);
     $customizationProvided = isset($requestBody['customization']) && is_array($requestBody['customization']);
@@ -1352,6 +1513,8 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
     $newFormat        = null;
     $newFilePath      = null;
     $newFileSize      = null;
+    // 🗣️ #197: plain-English notes for the caller (empty when there is nothing to say).
+    $patchNotes       = [];
 
     if ($customizationProvided) {
         if (function_exists('loadQRGenerationFunctions')) {
@@ -1372,6 +1535,20 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         // object inherit the STORED value; only explicitly-supplied fields
         // change. Raw patch values take precedence over the stored ones.
         $mergedRaw     = array_merge($storedOptions, $requestBody['customization']);
+
+        // 🖼️ #195 M1: an uploaded logo's picture is not kept (the record says
+        //    only "upload"), so a new style for a code that had one needs the
+        //    logo sent again, or another logo, or none. Refused rather than
+        //    silently drawn without it.
+        if (qrPatchNeedsLogoAgain($mergedRaw)) {
+            errorResponse(
+                'This code was made with a logo you uploaded, and we do not keep uploaded logos. To change its style, send the logo again (logo "upload" with logo_data), choose another logo, or send logo as an empty value to draw it without one.',
+                400,
+                'LOGO_NOT_KEPT'
+            );
+            return;
+        }
+
         $customization = buildCustomizationFromRequest($mergedRaw);
 
         if (function_exists('applyAccessiblePreset')) {
@@ -1404,13 +1581,13 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         // generic 400 or a silently logo-less regeneration.
         // @see fn_qr_logo.php - rejectUnsafeBase64SvgLogo()
         // --------------------------------------------------------------
-        if (function_exists('rejectUnsafeBase64SvgLogo')) {
-            $logoSvgRejection = rejectUnsafeBase64SvgLogo($customization);
-
-            if ($logoSvgRejection !== null) {
-                errorResponse($logoSvgRejection, 422, 'LOGO_SVG_REJECTED');
-                return;
-            }
+        // 🛂 #208 M2: the same logo checks as making a code
+        //    (qrUploadedLogoRefusal(), fn_qr_logo.php): LOGO_SVG_REJECTED,
+        //    LOGO_TOO_LARGE (decision 0068) or LOGO_NOT_USABLE.
+        $logoRefusal = qrUploadedLogoRefusal($customization);
+        if ($logoRefusal !== null) {
+            errorResponse($logoRefusal['message'], 422, $logoRefusal['errorCode']);
+            return;
         }
 
         $validationError = validateCustomization($customization);
@@ -1418,6 +1595,22 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         if ($validationError !== null) {
             errorResponse($validationError, 400, 'INVALID_CUSTOMIZATION');
             return;
+        }
+
+        // 📄 #197: record only the PDF layout this PATCH really draws.
+        $patchLayout   = qrPatchDrawnLayout($customization);
+        $customization = $patchLayout['customization'];
+        if ($patchLayout['note'] !== null) {
+            $patchNotes[] = $patchLayout['note'];
+        }
+
+        // 📐 Decision 0070 (#207): a picture format is redrawn at most
+        //    qrPictureMaxSize() pixels, as generateQRCode() does; the record
+        //    keeps the size drawn and the answer says so.
+        $pictureCap    = qrCapPictureSize($customization);
+        $customization = $pictureCap['customization'];
+        if ($pictureCap['note'] !== null) {
+            $patchNotes[] = $pictureCap['note'];
         }
 
         $renderResult = regenerateQrOutputForPatch((string) $row['qrPayload'], $customization);
@@ -1439,15 +1632,25 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         }
 
         // 🧹 Best-effort cleanup of a stale file at the OLD path when the
-        // output format (and therefore file extension) changed.
-        $oldPath = $row['qrFilePath'];
-        if (is_string($oldPath) && $oldPath !== '' && $oldPath !== $savedPath && is_file($oldPath)) {
-            @unlink($oldPath);
+        // output format (and therefore file extension) changed. #210: the
+        // old path is found only inside the uploads folder (uploadsResolve()),
+        // so a stored value can never point the removal anywhere else.
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+        $oldStored = null;
+        if (is_string($row['qrFilePath'])) {
+            $oldStored = $row['qrFilePath'];
+        }
+        $oldReal = uploadsResolve($oldStored, 'qrcodes');
+        $newReal = realpath($savedPath);
+        if ($oldReal !== null && $oldReal !== $newReal) {
+            @unlink($oldReal);
         }
 
-        $newQrOptionsJson = json_encode($customization, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        // 🖼️ #195 M1: kept without an uploaded logo's picture.
+        $newQrOptionsJson = json_encode(qrOptionsForStorage($customization), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
         $newFormat        = $renderResult['fileExtension'];
-        $newFilePath      = $savedPath;
+        // 🖼️ #210 (decision 0080): kept relative to the uploads folder.
+        $newFilePath      = uploadsRelativeFromAbsolute($savedPath);
         $newFileSize      = strlen($renderResult['output']);
     }
 
@@ -1534,6 +1737,8 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             'is_public'  => (bool) ($refreshed['isPublic'] ?? 0),
             'format'     => $refreshed['qrOutputFormat'] ?? null,
             'updated_at' => $refreshed['updatedAt'] ?? null,
+            // 🗣️ #197: what the change could not do as asked (an empty list when nothing).
+            'notes'      => $patchNotes,
         ],
         'QR code updated successfully.'
     );
@@ -1589,6 +1794,10 @@ function handleDeleteQRCode(string $uuid, array $auth): void
         return;
     }
 
+    // 🔗 Round-nine review, Info 5 (decision 0047): a dynamic code's picture
+    //    cannot be drawn again, so deleting it needs the "dynamic" scope too.
+    qrCodeRequireDynamicScopeFor($row, $auth);
+
     try {
         $deleteStmt = dbQuery(
             'UPDATE `tblQRCodes` SET `deletedAt` = NOW() WHERE `qrID` = ? AND `userID` = ? AND `deletedAt` IS NULL',
@@ -1614,6 +1823,46 @@ function handleDeleteQRCode(string $uuid, array $auth): void
 // ==============================================================================
 // 🔀 handleQrCodeItem() - Router-facing dispatcher for GET/PATCH/DELETE /qrcodes/{uuid}
 // ==============================================================================
+
+/**
+ * 🔗 Round-nine review, Info 5 (decision 0047): an API key may delete or
+ *    relabel the picture of a DYNAMIC code (dynamicQrPictureNeedsGate():
+ *    its type, or a code linked to it) only with the separate "dynamic"
+ *    scope - nothing can draw that picture again, so a key without it could
+ *    leave the member with a counted code and no picture. A website session
+ *    is not scope-limited. Answers 403 INSUFFICIENT_SCOPE and stops, or
+ *    returns.
+ *
+ * @param array<string, mixed> $row  From fetchQrCodeRowByUuid()
+ * @param array<string, mixed> $auth
+ * @return void
+ */
+function qrCodeRequireDynamicScopeFor(array $row, array $auth): void
+{
+    if (!function_exists('dynamicQrPictureNeedsGate')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_redirects.php';
+    }
+    if (!dynamicQrPictureNeedsGate($row)) {
+        return;
+    }
+
+    $allowed = false;
+    if (function_exists('apiKeyAllowsDynamicCodes')) {
+        $allowed = apiKeyAllowsDynamicCodes($auth);
+    } elseif (!isset($auth['method']) || $auth['method'] !== 'api_key') {
+        $allowed = true;
+    }
+    if ($allowed) {
+        return;
+    }
+
+    errorResponse(
+        'This API key does not have the required scope: "dynamic". Deleting or relabelling a dynamic code\'s picture is part of that separate permission: create a key with it in your account dashboard.',
+        403,
+        'INSUFFICIENT_SCOPE',
+        ['required_scope' => 'dynamic']
+    );
+}
 
 /**
  * 🔀 Dispatch a "/qrcodes/{uuid}" request to the method-specific handler.

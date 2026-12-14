@@ -16,6 +16,17 @@
  *
  * Depends on cuercode-common.js (CueRCode.ajax/notify/escapeHtml/isValidEmail).
  *
+ * 🤖 Human check (#163): register, sign in and forgot password send the
+ * widget's token as "human_check_token" (cuercode-human-check.js, loaded
+ * first on those pages) and reset the widget after every answer, because a
+ * token works only once. While the check is off there is no widget and the
+ * token is simply empty.
+ *
+ * ✉️ The email-confirmed route's button (name "human_check_email_route",
+ * decision 0038) always sends its form the normal way, never as JSON: it is
+ * drawn for everyone while the saved human-check keys cannot be read
+ * (merged review L4), and only the page's own PHP handles that route.
+ *
  * @package     CueRCode
  * @subpackage  Frontend
  * @copyright   2025–2026 MWBM Partners Ltd
@@ -115,6 +126,83 @@
     }
 
     // ==========================================================================
+    // 🤖 Human check helpers (#163)
+    // ==========================================================================
+
+    /**
+     * ✉️ Remember which button sent a form, so a press of the email-route
+     * button can go to the server as a normal form post (review L4).
+     */
+    $(document).on('click', 'button[name="human_check_email_route"]', function () {
+        $(this.form).data('cuercodeEmailRoute', true);
+    });
+
+    /**
+     * ✉️ Was this form sent by the email-route button? (The flag is cleared,
+     * so a later normal send is intercepted again.)
+     *
+     * @param {jQuery} $form
+     * @returns {boolean}
+     */
+    function emailRouteChosen($form) {
+        if ($form.data('cuercodeEmailRoute') === true) {
+            $form.removeData('cuercodeEmailRoute');
+            return true;
+        }
+        return false;
+    }
+
+    /**
+     * 🎫 The human-check token for a form ('' when the check is off).
+     *
+     * @param {jQuery} $form
+     * @returns {string}
+     */
+    function humanCheckToken($form) {
+        if (window.CueRCodeHumanCheck && typeof window.CueRCodeHumanCheck.token === 'function') {
+            return window.CueRCodeHumanCheck.token($form);
+        }
+        return '';
+    }
+
+    /**
+     * 🏷️ Which configured provider made the token ('' when the check is off).
+     *
+     * @param {jQuery} $form
+     * @returns {string}
+     */
+    function humanCheckProvider($form) {
+        if (window.CueRCodeHumanCheck && typeof window.CueRCodeHumanCheck.tokenProvider === 'function') {
+            return window.CueRCodeHumanCheck.tokenProvider($form);
+        }
+        return '';
+    }
+
+    /**
+     * 🔁 Reset a form's human-check widget after an answer (a token works
+     *    once). Decision 0037: when the server says the check "could not be
+     *    completed", the next configured provider is drawn instead.
+     *
+     * @param {jQuery} $form
+     * @param {Object} [xhr] The finished request, if any
+     */
+    function humanCheckReset($form, xhr) {
+        if (!window.CueRCodeHumanCheck) {
+            return;
+        }
+        var code = '';
+        if (xhr && xhr.responseJSON && typeof xhr.responseJSON.error_code === 'string') {
+            code = xhr.responseJSON.error_code;
+        }
+        if (code === 'HUMAN_CHECK_UNAVAILABLE' && typeof window.CueRCodeHumanCheck.next === 'function' && window.CueRCodeHumanCheck.next()) {
+            return;
+        }
+        if (typeof window.CueRCodeHumanCheck.reset === 'function') {
+            window.CueRCodeHumanCheck.reset($form);
+        }
+    }
+
+    // ==========================================================================
     // 📊 Password strength hint (client-side UX ONLY - the server remains the
     //    single source of truth via validatePasswordPolicy()).
     // ==========================================================================
@@ -180,6 +268,10 @@
         wirePasswordStrengthHint('reg-password', 'reg-password-strength');
 
         $form.on('submit', function (event) {
+            // ✉️ The email-route button: the page's own PHP handles it.
+            if (emailRouteChosen($form)) {
+                return;
+            }
             event.preventDefault();
 
             var email       = $('#reg-email').val();
@@ -206,7 +298,9 @@
                 data: JSON.stringify({
                     email: email,
                     password: password,
-                    display_name: displayName || undefined
+                    display_name: displayName || undefined,
+                    human_check_token: humanCheckToken($form),
+                    human_check_provider: humanCheckProvider($form)
                 }),
                 success: function (response) {
                     $form.find('input, button').prop('disabled', true);
@@ -218,8 +312,9 @@
                     }
                     showAjaxAlert('register-ajax-alert', extractErrorMessage(xhr, 'Registration failed. Please try again.'), 'danger');
                 },
-                complete: function () {
+                complete: function (xhr) {
                     setButtonBusy($btn, false, '');
+                    humanCheckReset($form, xhr);
                 }
             });
         });
@@ -238,6 +333,10 @@
         var nextUrl = $form.data('next-url') || '/account/';
 
         $form.on('submit', function (event) {
+            // ✉️ The email-route button: the page's own PHP handles it.
+            if (emailRouteChosen($form)) {
+                return;
+            }
             event.preventDefault();
 
             var email    = $('#login-email').val();
@@ -255,7 +354,7 @@
                 url: CUERCODE_API_BASE + '/auth/login',
                 method: 'POST',
                 contentType: 'application/json',
-                data: JSON.stringify({ email: email, password: password }),
+                data: JSON.stringify({ email: email, password: password, human_check_token: humanCheckToken($form), human_check_provider: humanCheckProvider($form) }),
                 success: function () {
                     /* ✅ Full navigation (not a fetch) - the server has
                        already rotated the session; a real page load ensures
@@ -268,8 +367,9 @@
                     }
                     showAjaxAlert('login-ajax-alert', extractErrorMessage(xhr, 'Sign in failed. Please try again.'), 'danger');
                 },
-                complete: function () {
+                complete: function (xhr) {
                     setButtonBusy($btn, false, '');
+                    humanCheckReset($form, xhr);
                 }
             });
         });
@@ -288,15 +388,30 @@
         $form.on('submit', function (event) {
             event.preventDefault();
 
-            var token = $('#verify-token').val();
-            var $btn  = $('#verify-submit-btn');
+            var token     = $('#verify-token').val();
+            var $password = $('#verify-password');
+            var $btn      = $('#verify-submit-btn');
+            var payload   = { token: token };
+
+            /* 🔑 Decision 0013: the page shows a password box unless the
+               account has no password (Microsoft/Google only). An empty box
+               is caught here so the server is not asked for nothing. */
+            if ($password.length > 0) {
+                if ($password.val() === '') {
+                    showAjaxAlert('verify-ajax-alert', 'Please type the password you chose when you signed up.', 'danger');
+                    $password.trigger('focus');
+                    return;
+                }
+                payload.password = $password.val();
+            }
+
             setButtonBusy($btn, true, 'Verifying...');
 
             CueRCode.ajax({
                 url: CUERCODE_API_BASE + '/auth/verify-email',
                 method: 'POST',
                 contentType: 'application/json',
-                data: JSON.stringify({ token: token }),
+                data: JSON.stringify(payload),
                 success: function (response) {
                     $form.hide();
                     showAjaxAlert('verify-ajax-alert', response.message, 'success');
@@ -309,7 +424,9 @@
                     if (status === 'abort') {
                         return;
                     }
-                    showAjaxAlert('verify-ajax-alert', extractErrorMessage(xhr, 'This verification link is invalid or has expired.'), 'danger');
+                    /* 🧹 Never leave a rejected password sitting in the box. */
+                    $password.val('');
+                    showAjaxAlert('verify-ajax-alert', extractErrorMessage(xhr, 'This verification link is invalid or has expired, or the password is not right.'), 'danger');
                 },
                 complete: function () {
                     setButtonBusy($btn, false, '');
@@ -329,6 +446,10 @@
         }
 
         $form.on('submit', function (event) {
+            // ✉️ The email-route button: the page's own PHP handles it.
+            if (emailRouteChosen($form)) {
+                return;
+            }
             event.preventDefault();
 
             var email = $('#forgot-email').val();
@@ -345,7 +466,7 @@
                 url: CUERCODE_API_BASE + '/auth/request-password-reset',
                 method: 'POST',
                 contentType: 'application/json',
-                data: JSON.stringify({ email: email }),
+                data: JSON.stringify({ email: email, human_check_token: humanCheckToken($form), human_check_provider: humanCheckProvider($form) }),
                 success: function (response) {
                     $form.hide();
                     /* 🔐 Always the identical anti-enumeration message from
@@ -358,8 +479,9 @@
                     }
                     showAjaxAlert('forgot-ajax-alert', extractErrorMessage(xhr, 'Please enter a valid email address.'), 'danger');
                 },
-                complete: function () {
+                complete: function (xhr) {
                     setButtonBusy($btn, false, '');
+                    humanCheckReset($form, xhr);
                 }
             });
         });

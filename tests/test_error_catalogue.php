@@ -77,7 +77,7 @@
  *            idioms 2-4 use). Regex over ALL 13 files.
  *
  * ------------------------------------------------------------------------------
- * 📂 Scanned-file allowlist (14) and rationale for the 2 exclusions
+ * 📂 Scanned-file allowlist (15, with fn_human_check.php since #163) and rationale for the 2 exclusions
  * ------------------------------------------------------------------------------
  * public_html/api/v1/index.php (the router) + the 13 fn_*.php files an API
  * request can actually reach: fn_api_generate.php, fn_api_bulk.php,
@@ -364,12 +364,34 @@ $scannedFiles = [
     'fn_features.php'      => [CUERCODE_FUNCTIONS_DIR . 'fn_features.php', false],
     'fn_response.php'      => [CUERCODE_FUNCTIONS_DIR . 'fn_response.php', false],
     'fn_api_redirects.php' => [CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php', false],
+    // 🚪 #210 round 29 L3: the test-site gate answers every API route on a
+    //    test site (TEST_SITE_TESTERS_ONLY, TEST_SITE_CLOSED).
+    'fn_site_copy_accounts.php' => [CUERCODE_FUNCTIONS_DIR . 'fn_site_copy_accounts.php', false],
+    // 🤖 #163: the human check's refusal codes (HUMAN_CHECK_REQUIRED, _FAILED,
+    //    _UNAVAILABLE) are built in humanCheckResult() and passed on by
+    //    requireHumanCheckForApi() in fn_api_accounts.php.
+    'fn_human_check.php'   => [CUERCODE_FUNCTIONS_DIR . 'fn_human_check.php', false],
+    // 🛂 #208 M2: every uploaded-logo refusal (LOGO_SVG_REJECTED,
+    //    LOGO_TOO_LARGE, LOGO_NOT_USABLE) is built in qrUploadedLogoRefusal()
+    //    and passed on by /generate, /preview, PATCH /qrcodes/{uuid}, a
+    //    dynamic code's style and each bulk item.
+    'fn_qr_logo.php'       => [CUERCODE_FUNCTIONS_DIR . 'fn_qr_logo.php', false],
+    // 🔗 WP4c (#166): the change planner (dynamicQrPlanChange()) and the
+    //    Go2My.Link failure answers (dynamicQrServiceErrorFacts()) build
+    //    codes that fn_api_redirects.php passes on to the response.
+    'fn_redirects.php'     => [CUERCODE_FUNCTIONS_DIR . 'fn_redirects.php', false],
+    // 🎨 Decision 0054 (#167): a dynamic code's style refusals
+    //    (dynamicQrStyleCheck()), passed on by handleGenerateDynamic().
+    'fn_dynamic_qr_style.php' => [CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_style.php', false],
+    // ↩️ Decision 0059 (#193): the undo limit and the cooling-off
+    //    (dynamicQrChangeLimitCheck()), passed on by dynamicQrApplyChange().
+    'fn_dynamic_qr_changes.php' => [CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php', false],
 ];
 
 assertEquals(
-    14,
+    20,
     count($scannedFiles),
-    'the scanned-file allowlist has exactly the 14 files the plan specifies'
+    'the scanned-file allowlist has exactly the 20 files the plan specifies (14, plus fn_site_copy_accounts.php for the #210 test-site gate, fn_human_check.php for #163, fn_redirects.php for WP4c, #166, fn_dynamic_qr_style.php for decision 0054, fn_dynamic_qr_changes.php for decision 0059 and fn_qr_logo.php for #208 M2)'
 );
 
 foreach ($scannedFiles as $fileLabel => $fileInfo) {
@@ -494,9 +516,28 @@ assertEquals(
 );
 
 assertEquals(
-    93,
+    134,
     count($xErrorCodes),
-    'ErrorResponse.x-error-codes has exactly 93 entries (the 91 pre-existing codes '
+    'ErrorResponse.x-error-codes has exactly 134 entries (BAD_REQUEST, TEST_SITE_TESTERS_ONLY and TEST_SITE_CLOSED - #210 round 29: the route from the path only, the test-site gate in the usual reply shape - plus TEST_SITE_REAL_ACCOUNT - #210 P8, fn_api_account.php eraseUserAccount(): on a test site only a test account can be deleted, decision 0076 - plus the 130 earlier codes: MADE_ON_OTHER_SITE - #210 P4, fn_api_redirects.php dynamicQrForeignCopyFacts(): a code made on another copy of the site is changed only there - plus the 129 earlier codes: LOGO_TOO_LARGE - decision 0068, #205, fn_qr_logo.php rejectOversizedBase64Logo(): a picture logo over the size limit - plus the 128 earlier codes: EXPORT_FAILED - #206 L1, fn_api_account.php handleAccountDataExport(): the data export could not be completed, so nothing was sent - plus the 127 earlier codes: LOGO_NOT_KEPT - #195 M1, fn_api_qrcodes.php handlePatchQRCode(): a new style for a saved code made with an uploaded logo, without the logo, since uploaded logos are not kept - plus the 126 earlier codes: DAILY_CHANGES_LIMIT_REACHED - round-twelve review Medium 2 and decision 0059, #193, fn_api_redirects.php dynamicQrApplyChange(): a code\'s daily limit of changes - and UNDO_LIMIT_REACHED and CODE_COOLING_OFF - decision 0059, fn_dynamic_qr_changes.php dynamicQrChangeLimitCheck(): one undo a day, and the cooling-off - plus the 123 earlier codes: LOGO_NOT_ALLOWED, LOGO_NOT_USABLE, STYLE_CONTRAST_TOO_LOW and STYLE_NOT_SCANNABLE - decision 0054, #167, fn_dynamic_qr_style.php dynamicQrStyleCheck(): a dynamic code\'s kept style - plus the 119 earlier codes: LINK_CHECK_QUEUED - #185, fn_redirects.php dynamicQrCheckDestinationSafety(): a destination that waits for its link-safety check, answered as 202 - plus the 118 earlier codes: INVALID_DYNAMIC_CODES_CHOICE and UPGRADE_WAITING - decision 0050, #184, fn_api_account.php eraseUserAccount()/handleAccountErase(): a dynamic_codes value that is not one of the five, and an account with dynamic codes while upgrade 0011 is waiting - plus the 116 earlier codes: DESTINATION_ON_SUSPENDED_CODE - eighth-round review Low 1, #183, fn_api_redirects.php dynamicQrSuspendedWebsiteRefusal(): the owner has a suspended code on the same website - '
+    . 'plus DESTINATION_NOT_CHECKABLE and LINK_SAFETY_UNAVAILABLE - eighth-round review Mediums 3 and 4, #183, '
+    . 'fn_redirects.php dynamicQrCheckDestinationSafety(): an address the link-safety service refuses, and no working check at all - '
+    . 'plus the 113 earlier codes: CHANGE_NOT_SAVED - round-seven review Low 4, #182, '
+    . 'fn_api_redirects.php dynamicQrMarkOutOfStep(): the link service took a change this database could not save - '
+    . 'plus the 112 earlier codes: the 13 dynamic-code codes of WP4c, #166: '
+    . 'EMAIL_NOT_CONFIRMED, DYNAMIC_QR_UNAVAILABLE, DYNAMIC_CODES_LIMIT_REACHED, DYNAMIC_LOCK_BUSY, '
+    . 'DESTINATION_UNSAFE, LINK_SERVICE_UNAVAILABLE, LINK_SERVICE_BUSY, LINK_SERVICE_REJECTED, '
+    . 'LINK_NOT_CONFIRMED, REDIRECT_NOT_READY, INVALID_ACTIVE, DYNAMIC_CODE_NOT_ACTIVE, '
+    . 'DYNAMIC_CODE_NOT_SAVEABLE - plus the 99 earlier codes: HUMAN_CHECK_REQUIRED, HUMAN_CHECK_FAILED, '
+    . 'HUMAN_CHECK_UNAVAILABLE - #163, fn_human_check.php humanCheckResult(): the human check on '
+    . 'register, login and request-password-reset - plus the 96 earlier codes: DATABASE_UPGRADE_NEEDED - '
+    . 'independent review, Codex C3 finding 4, fn_auth.php authUpgradeNeededResult(): a '
+    . 'password reset or change is refused until database upgrade 0003 is applied - plus '
+    . 'the 95 earlier codes: PASSWORD_CHANGED_MEANWHILE - '
+    . 'final review I-1, fn_api_account.php changeUserPassword()/eraseUserAccount(): the '
+    . 'password was changed or reset while the request was being handled - plus the 94 '
+    . 'earlier codes: GLOBAL_ADMIN_CANNOT_ERASE - '
+    . 'task 7n Phase 1B, fn_api_account.php eraseUserAccount(): a Global Admin cannot '
+    . 'erase their own account - plus the 93 earlier codes: the 91 pre-existing codes '
     . '(83 = 76 original + HANDLER_NOT_FOUND, UNKNOWN_HANDLER, FEATURE_NOT_AVAILABLE, '
     . 'BULK_AVERY_ALL_FAILED, BULK_PARSE_ERROR, BULK_VALIDATION_ERROR, JSON_ENCODE_ERROR, '
     . 'plus the 8 #70 PAYG credit codes: CREDIT_INSUFFICIENT_BALANCE, '
@@ -550,6 +591,18 @@ assertTrue(
 );
 
 assertTrue(
+    isset($codesByFile['fn_api_account.php']['GLOBAL_ADMIN_CANNOT_ERASE']),
+    'GLOBAL_ADMIN_CANNOT_ERASE is found in fn_api_account.php (a Global Admin cannot '
+    . 'erase their own account - task 7n Phase 1B, plan §6.5)'
+);
+
+assertTrue(
+    isset($codesByFile['fn_api_account.php']['PASSWORD_CHANGED_MEANWHILE']),
+    'PASSWORD_CHANGED_MEANWHILE is found in fn_api_account.php (a password change or '
+    . 'erase whose checked password was replaced meanwhile changes nothing - final review I-1)'
+);
+
+assertTrue(
     isset($codesByFile['index.php']['HANDLER_NOT_FOUND']),
     'HANDLER_NOT_FOUND is found in the router (public_html/api/v1/index.php)'
 );
@@ -586,6 +639,14 @@ assertTrue(
     'REDIRECT_SUSPENDED is found in fn_api_redirects.php (abuse-suspended PATCH block, '
     . 'Epic E1a Stage S1, #27)'
 );
+
+foreach (['HUMAN_CHECK_REQUIRED', 'HUMAN_CHECK_FAILED', 'HUMAN_CHECK_UNAVAILABLE'] as $humanCheckCode) {
+    assertTrue(
+        isset($codesByFile['fn_human_check.php'][$humanCheckCode]),
+        $humanCheckCode . ' is found in fn_human_check.php (the human check on register, login and '
+        . 'request-password-reset, #163)'
+    );
+}
 
 // ==============================================================================
 // 📝 Step 8: Prose sync - every x-error-codes entry must also be named in the

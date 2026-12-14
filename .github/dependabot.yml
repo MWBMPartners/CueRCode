@@ -21,6 +21,10 @@
 #     package.json vs. a custom scheduled version-check Action). Until then
 #     those libraries are NOT covered here.
 #
+# 📌 STANDING RULE (owner, 2026-12-14): all updates aimed at one branch go in ONE
+# grouped pull request (see `.claude/CLAUDE.md`, CI/CD). Merge tier branches first,
+# `main` last.
+#
 # @see https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
 # @copyright 2025-2026 MWBM Partners Ltd. All rights reserved.
 # =============================================================================
@@ -49,6 +53,15 @@ updates:
       include: "scope"
     groups:
       github-actions-all:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      # 🔐 Security fixes get their own single group too (owner rule 2026-12-14:
+      #    ONE PR per target branch for all updates, never one per dependency/alert).
+      #    GitHub keeps version and security updates in separate PRs, so this is
+      #    at most one of each kind per branch.
+      github-actions-security:
+        applies-to: security-updates
         patterns:
           - "*"
 
@@ -73,6 +86,15 @@ updates:
       include: "scope"
     groups:
       github-actions-all:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      # 🔐 Security fixes get their own single group too (owner rule 2026-12-14:
+      #    ONE PR per target branch for all updates, never one per dependency/alert).
+      #    GitHub keeps version and security updates in separate PRs, so this is
+      #    at most one of each kind per branch.
+      github-actions-security:
+        applies-to: security-updates
         patterns:
           - "*"
 
@@ -97,6 +119,15 @@ updates:
       include: "scope"
     groups:
       github-actions-all:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      # 🔐 Security fixes get their own single group too (owner rule 2026-12-14:
+      #    ONE PR per target branch for all updates, never one per dependency/alert).
+      #    GitHub keeps version and security updates in separate PRs, so this is
+      #    at most one of each kind per branch.
+      github-actions-security:
+        applies-to: security-updates
         patterns:
           - "*"
 
@@ -121,5 +152,14 @@ updates:
       include: "scope"
     groups:
       github-actions-all:
+        applies-to: version-updates
+        patterns:
+          - "*"
+      # 🔐 Security fixes get their own single group too (owner rule 2026-12-14:
+      #    ONE PR per target branch for all updates, never one per dependency/alert).
+      #    GitHub keeps version and security updates in separate PRs, so this is
+      #    at most one of each kind per branch.
+      github-actions-security:
+        applies-to: security-updates
         patterns:
           - "*"

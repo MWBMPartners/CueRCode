@@ -33,6 +33,17 @@
 
 require_once __DIR__ . '/../_includes/bootstrap.php';
 
+// 📣 #169: the reporting and takedown facts in section 4.1 come from the
+//    Global Admin settings (decision 0034), so the page never disagrees with them.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_takedown.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_abuse_reports.php';
+$termsAbuseSettings = abuseReportSettings();
+$termsAbuseMailbox  = dynamicQrAbuseMailbox();
+$termsAbusePromise  = dynamicQrTakedownPromise();
+// 🔗 WP4i (#171, decisions 0022 and 0028): dynamic codes are described as
+//    available only while they are switched on (dynamic_qr_enabled).
+$termsDynamicOn     = dynamicQrMasterSwitchOn();
+
 // ==============================================================================
 // ⚙️ Page Variables
 // ==============================================================================
@@ -104,31 +115,32 @@ $pageJS          = [];
 require_once CUERCODE_INCLUDES_DIR . 'header.php';
 ?>
 
-    <!-- ====================================================================
+    <?php /* ====================================================================
          📜 Terms of Use Content
          ⚠️ TEMPLATE — review by qualified legal counsel before production launch.
-         ==================================================================== -->
+         ==================================================================== */ ?>
     <section class="py-5">
         <div class="container">
             <div class="row justify-content-center">
                 <div class="col-lg-8">
                     <h1 class="h2 fw-bold mb-4">Terms of Use</h1>
                     <p class="text-body-secondary mb-4">
-                        <strong>Last updated:</strong> <?php echo date('F j, Y'); ?>
+                        <?php // 📅 Fixed on purpose: change this date ONLY when the wording of this page changes (it used to print today's date) ?>
+                        <strong>Last updated:</strong> 4 August 2026
                     </p>
 
                     <div class="legal-content">
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              📑 Contents / on-page navigation
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <nav aria-label="Terms of use contents" class="mb-4">
                             <h2 class="h5 mt-4 mb-3">Contents</h2>
                             <ul>
                                 <li><a href="#acceptance">1. Acceptance of terms</a></li>
                                 <li><a href="#description">2. Description of the Service</a></li>
                                 <li><a href="#eligibility">3. Eligibility &amp; accounts</a></li>
-                                <li><a href="#acceptable-use">4. Acceptable use</a></li>
+                                <li><a href="#acceptable-use">4. Acceptable use</a> (including <a href="#reporting">4.1 dynamic QR codes: reports and takedowns</a> and <a href="#dynamic-codes">4.2 how dynamic QR codes work</a>)</li>
                                 <li><a href="#user-content">5. Your content &amp; responsibilities</a></li>
                                 <li><a href="#ip">6. Intellectual property &amp; copyright</a></li>
                                 <li><a href="#api">7. API usage terms</a></li>
@@ -143,9 +155,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </ul>
                         </nav>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              1. Acceptance
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="acceptance" class="h5 mt-4 mb-3">1. Acceptance of Terms</h2>
                         <p>
                             By accessing or using
@@ -159,9 +171,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             Service.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              2. Description of the Service
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="description" class="h5 mt-4 mb-3">2. Description of the Service</h2>
                         <p>
                             <?php echo htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8'); ?> provides an
@@ -171,9 +183,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             and a RESTful API.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              3. Eligibility & accounts
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="eligibility" class="h5 mt-4 mb-3">3. Eligibility &amp; Accounts</h2>
                         <p>
                             You must be of the age of majority in your jurisdiction (or have parental/guardian
@@ -183,9 +195,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             account. Notify us promptly of any unauthorised use.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              4. Acceptable use
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="acceptable-use" class="h5 mt-4 mb-3">4. Acceptable Use</h2>
                         <p>You agree not to use the Service to:</p>
                         <ul>
@@ -203,9 +215,106 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             terminating access, for any suspected violation.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* 📣 4.1 Dynamic QR codes: reports and takedowns (#169).
+                             Factual description of how it works; the legal review (#38) adds the rest. */ ?>
+                        <h3 id="reporting" class="h6 mt-3 mb-2">4.1 Dynamic QR Codes: Reports and Takedowns</h3>
+                        <p>
+                            A dynamic QR code sends the people who scan it on to a web address its owner chose and can
+                            change. You must not make a dynamic code lead to any page described above, and you must not
+                            change it to lead to one later. This is how we keep dynamic codes safe:
+                        </p>
+                        <ul>
+                            <li>
+                                Every address a dynamic code leads to is checked with a link-safety service (Google Web
+                                Risk) when the code is made, whenever the address changes or the code is switched back on,
+                                and once a day while it is in use. An address listed as harmful is refused, or the code is
+                                suspended. We make a limited number of checks each day, and each account may use only
+                                part of them: when a check cannot be made at once, a new address waits for it (usually
+                                within a day, but it can take longer when many addresses are waiting) and, until it has
+                                passed, your code keeps its earlier address or, if it is new, cannot be scanned yet. If we
+                                have chosen to trust your account, a new address is checked at once when it can be, and
+                                when it cannot (the day's checks, or your account's own share of them, are used up, or
+                                the checking service is not working) it is used at once and checked as soon as possible
+                                - up to a limited number of your addresses at a time; past that they wait like
+                                everyone's. Each address used before its check counts as one of your account's checks
+                                for the day; once those are used up, only a limited number more a day are used before
+                                their check, and after that they wait like everyone's until the next day. We may stop
+                                trusting an account whose
+                                addresses fail the check, and an address that fails after you have already replaced it
+                                leads to a review of your account by our team (your code keeps its newer address).
+                            </li>
+                            <li>
+                                A code may be changed only a limited number of times a day. Changing it back to an
+                                address it used in the last day, or switching it off and on again, is allowed once a day;
+                                if a code is changed back too often, it keeps working as it is but cannot be changed or
+                                switched on for a while (a "cooling-off"). Switching a code off always works.
+                            </li>
+                            <li>
+                                Anyone can report a dynamic code on our <?php if (abuseReportPageAvailable()) { ?><a href="/report/">report page</a><?php } else { ?>report page (open once dynamic codes are available)<?php } ?><?php if ($termsAbuseMailbox !== '') { ?>
+                                or by emailing <a href="mailto:<?php echo htmlspecialchars($termsAbuseMailbox, ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($termsAbuseMailbox, ENT_QUOTES, 'UTF-8'); ?></a><?php } ?>.
+                                <?php echo htmlspecialchars($termsAbusePromise, ENT_QUOTES, 'UTF-8'); ?>
+                            </li>
+                            <li>
+                                A code is suspended automatically when <?php echo (int) $termsAbuseSettings['autoSuspendReports']; ?> different
+                                people report it within <?php echo (int) $termsAbuseSettings['windowHours']; ?>&nbsp;hours. While it is
+                                suspended, people who scan it see a neutral page instead of its destination, and its owner
+                                cannot change it or switch it back on. We tell the owner when a code is reported or
+                                suspended, but not who reported it.
+                            </li>
+                            <li>
+                                Only our team can lift a suspension, after looking at the reports. If you think your code
+                                was suspended by mistake, contact us<?php if ($termsAbuseMailbox !== '') { ?> at <?php echo htmlspecialchars($termsAbuseMailbox, ENT_QUOTES, 'UTF-8'); ?><?php } ?>.
+                            </li>
+                        </ul>
+
+                        <?php /* 🔗 4.2 How dynamic QR codes work (WP4i, #171). Factual description of
+                             what the service does today; the legal review (#38) adds the rest.
+                             Described as available only while dynamic codes are switched on. */ ?>
+                        <h3 id="dynamic-codes" class="h6 mt-3 mb-2">4.2 How Dynamic QR Codes Work</h3>
+                        <?php if (!$termsDynamicOn) { ?>
+                        <p id="dynamic-codes-coming-soon">
+                            <strong>Dynamic QR codes are coming soon and cannot be made yet.</strong> This section describes
+                            how they will work once they are available.
+                        </p>
+                        <?php } ?>
+                        <ul>
+                            <li>
+                                A dynamic code prints a short web address on QRmy.Link. That address is answered by
+                                Go2My.Link, our link service, which sends each person who scans it on to the code&rsquo;s
+                                destination. You can change the destination, or switch the code off and on, from
+                                <?php if ($termsDynamicOn) { ?><a href="/account/dynamic-codes/">My dynamic codes</a><?php } else { ?>your account<?php } ?>
+                                or through our API, without printing the code again.
+                            </li>
+                            <li>
+                                You need an account with a confirmed email address. Each account may hold a limited number of
+                                dynamic codes, set by its plan; switched-off codes still count. We may raise the number for
+                                one account.
+                            </li>
+                            <li>
+                                A destination must be a full web address (normally starting with https://). We refuse
+                                addresses on private networks, on this service&rsquo;s own addresses, and on other
+                                short-link or redirect services, because those would hide where the code really leads.
+                            </li>
+                            <li>
+                                We show you the total number of times each of your codes has been scanned, as counted by
+                                Go2My.Link. We do not show you who scanned it.
+                            </li>
+                            <li>
+                                A switched-off code shows people a page saying it is not in use. While the link service cannot
+                                be reached, codes cannot be made or changed; codes already printed keep working as long as the
+                                link service is running.
+                            </li>
+                            <li>
+                                When you delete your account, you choose what happens to all your dynamic codes: switched
+                                off at once, or kept working for 30 days, 90 days, 1 year or for ever. Nobody can change a
+                                kept code afterwards. A suspended code stays suspended. See
+                                <a href="/privacy#dynamic-codes-deleted">section 7.2 of our Privacy Policy</a>.
+                            </li>
+                        </ul>
+
+                        <?php /* ============================================================
                              5. Your content & responsibilities
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="user-content" class="h5 mt-4 mb-3">5. Your Content &amp; Responsibilities</h2>
                         <p>
                             You retain ownership of the content you submit (such as the data you encode and
@@ -215,9 +324,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             necessary to submit it and to encode any third-party or personal data it contains.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              6. Intellectual property & copyright
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="ip" class="h5 mt-4 mb-3">6. Intellectual Property &amp; Copyright</h2>
                         <p>
                             QR codes you generate using the Service are yours to use freely, subject to these
@@ -237,9 +346,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             derivative works from the Service without our prior written consent.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              7. API usage
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="api" class="h5 mt-4 mb-3">7. API Usage Terms</h2>
                         <p>
                             Use of the API is subject to the following, in addition to the rest of these
@@ -254,9 +363,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <li>Where paid API tiers are offered, the applicable fees, billing and refund terms will be set out at the point of purchase and form part of these terms.</li>
                         </ul>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              8. Availability, changes & termination
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="availability" class="h5 mt-4 mb-3">8. Availability, Changes &amp; Termination</h2>
                         <p>
                             We may modify, suspend or discontinue all or part of the Service at any time, and
@@ -267,9 +376,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             and governing law) will survive.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              9. Disclaimer of warranties
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="warranties" class="h5 mt-4 mb-3">9. Disclaimer of Warranties</h2>
                         <p>
                             The Service is provided &ldquo;as is&rdquo; and &ldquo;as available&rdquo; without
@@ -283,9 +392,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             that cannot be limited under applicable consumer-protection law.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              10. Limitation of liability
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="liability" class="h5 mt-4 mb-3">10. Limitation of Liability</h2>
                         <p>
                             To the fullest extent permitted by law,
@@ -303,9 +412,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             for death or personal injury caused by negligence, or fraud).
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              11. Indemnification
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="indemnity" class="h5 mt-4 mb-3">11. Indemnification</h2>
                         <p>
                             You agree to indemnify and hold harmless
@@ -316,9 +425,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             of any law or third-party right.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              12. Governing law & disputes
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="governing-law" class="h5 mt-4 mb-3">12. Governing Law &amp; Disputes</h2>
                         <p>
                             These terms are governed by, and construed in accordance with, the laws of
@@ -330,9 +439,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             by this clause.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              13. General provisions
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="general" class="h5 mt-4 mb-3">13. General Provisions</h2>
                         <p>
                             These terms, together with the Privacy Policy and any terms presented at the point
@@ -343,9 +452,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             acquisition or sale of assets. Headings are for convenience only.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              14. Changes to terms
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="changes" class="h5 mt-4 mb-3">14. Changes to These Terms</h2>
                         <p>
                             We may modify these terms at any time. Changes will be posted on this page with an
@@ -354,9 +463,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             the revised terms.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              15. Contact
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="contact" class="h5 mt-4 mb-3">15. Contact</h2>
                         <p>
                             For questions about these terms, contact us at

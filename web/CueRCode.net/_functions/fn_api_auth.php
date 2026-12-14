@@ -58,6 +58,12 @@ if (basename($scriptFilename) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 🌍 Decision 0014: getClientIP() (used below for rate limiting) lives in
+//    fn_client_ip.php. bootstrap.php loads it too; require_once does nothing
+//    the second time. Loaded here so this file still works on its own (the
+//    tests load single files).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_client_ip.php';
+
 // ==============================================================================
 // 📌 API Authentication Constants
 // ==============================================================================
@@ -216,20 +222,9 @@ function authenticateAPIRequest(): array
         if (validateCSRFToken($csrfToken)) {
             $result['authenticated'] = true;
             $result['method']        = 'csrf';
-            if (function_exists('getConfig')) {
-                $csrfPerMin = (int) getConfig('api_rate_limit_csrf_per_min', 30);
-            } else {
-                $csrfPerMin = 30;
-            }
-            if (function_exists('getConfig')) {
-                $csrfPerDay = (int) getConfig('api_rate_limit_csrf_per_day', 1000);
-            } else {
-                $csrfPerDay = 1000;
-            }
-            $result['rateLimits']    = [
-                'perMin' => $csrfPerMin,
-                'perDay' => $csrfPerDay,
-            ];
+            // 📏 #206 M3: the same limits as the website's no-JavaScript
+            //    generator form, read in ONE place.
+            $result['rateLimits']    = apiCsrfRateLimits();
 
             return $result;
         }
@@ -419,8 +414,10 @@ function validateAPIKey(string $apiKey): array
 
     try {
         $stmt = dbQuery(
-            "SELECT `apiKeyID`, `apiKeyHash`, `rateLimitPerMin`, `rateLimitPerDay`, `isActive`, "
-            . "`permissions`, `expiresAt` "
+            "SELECT `apiKeyID`, `apiKeyHash`, `userID`, `rateLimitPerMin`, `rateLimitPerDay`, `isActive`, "
+            . "`permissions`, `expiresAt`, "
+            // ⏱️ #158: the database (UTC) says whether the key has ended.
+            . "(`expiresAt` IS NOT NULL AND `expiresAt` <= NOW()) AS `isExpired` "
             . "FROM `tblAPIKeys` "
             . "WHERE `apiKeyHash` = ? "
             . "LIMIT 1",
@@ -468,19 +465,17 @@ function validateAPIKey(string $apiKey): array
     // but this closes the latent gap for any key an admin or future feature
     // sets expiresAt on (defence in depth - see SECURITY.md).
     // ==================================================================
-    if ($row['expiresAt'] !== null) {
-        $expiresAtTimestamp = strtotime((string) $row['expiresAt']);
-
-        if ($expiresAtTimestamp !== false && $expiresAtTimestamp < time()) {
-            if (function_exists('logError')) {
-                logError(
-                    'warning',
-                    'Expired API key used',
-                    'API Key ID: ' . $row['apiKeyID'] . ' expired at ' . $row['expiresAt'] . '.'
-                );
-            }
-            return $result;
+    // #158: never compare the stored UTC text with PHP's clock, which follows
+    // the site's time zone. A missing answer counts as expired.
+    if ($row['expiresAt'] !== null && (!isset($row['isExpired']) || (int) $row['isExpired'] !== 0)) {
+        if (function_exists('logError')) {
+            logError(
+                'warning',
+                'Expired API key used',
+                'API Key ID: ' . $row['apiKeyID'] . ' expired at ' . $row['expiresAt'] . ' UTC.'
+            );
         }
+        return $result;
     }
 
     // ==================================================================
@@ -518,6 +513,11 @@ function validateAPIKey(string $apiKey): array
     $result['apiKeyId']        = (int) $row['apiKeyID'];
     $result['rateLimitPerMin'] = (int) $row['rateLimitPerMin'];
     $result['rateLimitPerDay'] = (int) $row['rateLimitPerDay'];
+    // 🔑 Round 27 L2: on a test copy the stricter of the key's stored
+    //    numbers (live's) and the test copy's own; live: unchanged.
+    if (function_exists('apiKeyCopyRateLimits') && isset($row['userID'])) {
+        [$result['rateLimitPerMin'], $result['rateLimitPerDay']] = apiKeyCopyRateLimits((int) $row['userID'], $result['rateLimitPerMin'], $result['rateLimitPerDay']);
+    }
     $result['scopes']          = $normalizedScopes;
 
     // 📌 Update the lastUsedAt timestamp
@@ -541,6 +541,77 @@ function validateAPIKey(string $apiKey): array
     }
 
     return $result;
+}
+
+// ==============================================================================
+// 📏 apiCsrfRateLimits() - the website's own limits (#206 M3)
+// ==============================================================================
+
+/**
+ * 📏 The limits for requests the website's own pages make for a visitor:
+ *    the generator's script calls to the programming interface (signed with
+ *    the page's CSRF token) AND the no-JavaScript generator form (#206 M3),
+ *    so a visitor gets the same allowance with or without JavaScript.
+ *
+ * Settings api_rate_limit_csrf_per_min (30) and api_rate_limit_csrf_per_day
+ * (1000). Like the anonymous limits they are stored settings with these
+ * defaults, not yet on the /admin/settings/ screen.
+ *
+ * @return array{perMin: int, perDay: int}
+ */
+function apiCsrfRateLimits(): array
+{
+    if (function_exists('getConfig')) {
+        $perMin = (int) getConfig('api_rate_limit_csrf_per_min', 30);
+        $perDay = (int) getConfig('api_rate_limit_csrf_per_day', 1000);
+    } else {
+        $perMin = 30;
+        $perDay = 1000;
+    }
+
+    return [
+        'perMin' => $perMin,
+        'perDay' => $perDay,
+    ];
+}
+
+// ==============================================================================
+// 🚦 generatorFormRateCheck() - the no-JavaScript generator's limit (#206 M3)
+// ==============================================================================
+
+/**
+ * 🚦 May this visitor make another code with the no-JavaScript generator
+ *    form? (#206 M3: before this the form had no limit at all - the check
+ *    made 60 large PDFs in 24 seconds.)
+ *
+ * The SAME count and the SAME limits as the generator's script calls
+ * (checkRateLimit() on the visitor's address, apiCsrfRateLimits()), so
+ * switching JavaScript off gives no extra allowance. An allowed request is
+ * written to the same log (route 'generate-form'), so it counts against the
+ * script calls too. Fails open when the database cannot be asked, exactly
+ * like the programming interface.
+ *
+ * @param string $clientIP The visitor's address (getClientIP())
+ * @return array{allowed: bool, retryAfter: int} retryAfter in seconds (0 when allowed)
+ * @see checkRateLimit(), recordAPIRequest()
+ */
+function generatorFormRateCheck(string $clientIP): array
+{
+    $check = checkRateLimit(null, $clientIP, apiCsrfRateLimits());
+
+    if (!$check['allowed']) {
+        return [
+            'allowed'    => false,
+            'retryAfter' => (int) $check['retryAfter'],
+        ];
+    }
+
+    recordAPIRequest(null, $clientIP, 'generate-form');
+
+    return [
+        'allowed'    => true,
+        'retryAfter' => 0,
+    ];
 }
 
 // ==============================================================================
@@ -625,7 +696,8 @@ function checkRateLimit(?int $apiKeyId, string $ipAddress, array $limits): array
                 [$apiKeyId]
             );
         } else {
-            // 📌 Anonymous/CSRF request: count by IP address
+            // 📌 Anonymous/CSRF request: count by visitor address (an
+            //    IPv6 address as its /64 network, #177).
             $minuteStmt = dbQuery(
                 "SELECT COUNT(*) AS `requestCount` "
                 . "FROM `tblAPIRateLog` "
@@ -633,7 +705,7 @@ function checkRateLimit(?int $apiKeyId, string $ipAddress, array $limits): array
                 . "AND `requestIP` = ? "
                 . "AND `requestedAt` >= DATE_SUB(NOW(), INTERVAL 1 MINUTE)",
                 's',
-                [$ipAddress]
+                [clientAddressCountingKey($ipAddress)]
             );
         }
 
@@ -686,7 +758,7 @@ function checkRateLimit(?int $apiKeyId, string $ipAddress, array $limits): array
                 . "AND `requestIP` = ? "
                 . "AND `requestedAt` >= DATE_SUB(NOW(), INTERVAL 24 HOUR)",
                 's',
-                [$ipAddress]
+                [clientAddressCountingKey($ipAddress)]
             );
         }
 
@@ -728,6 +800,11 @@ function checkRateLimit(?int $apiKeyId, string $ipAddress, array $limits): array
  * called after successful authentication and rate limit checks, before
  * processing the actual request.
  *
+ * 🌍 #177: the address is written as its COUNTING key
+ * (clientAddressCountingKey(): an IPv6 address as its /64 network), because
+ * this log exists only for the per-address limits. Records that say where
+ * something came from keep the real address.
+ *
  * Also triggers periodic cleanup of old rate log entries (approximately
  * once every 100 requests, based on random chance).
  *
@@ -757,7 +834,7 @@ function recordAPIRequest(?int $apiKeyId, string $ipAddress, string $requestPath
             'iss',
             [
                 $apiKeyId,
-                mb_substr($ipAddress, 0, 45),
+                clientAddressCountingKey($ipAddress),
                 mb_substr($requestPath, 0, 255),
             ]
         );
@@ -829,75 +906,11 @@ function cleanupRateLog(): void
 }
 
 // ==============================================================================
-// 🌍 getClientIP() - Get the client IP address
+// 🌍 getClientIP() - moved to fn_client_ip.php (decision 0014)
 // ==============================================================================
-
-/**
- * 🌍 Get the client IP address from the current request
- *
- * Checks multiple sources for the client IP in priority order:
- *   1. X-Forwarded-For header (first IP if comma-separated)
- *   2. X-Real-IP header
- *   3. REMOTE_ADDR server variable
- *
- * The first IP in X-Forwarded-For is used because it represents the
- * original client; subsequent IPs are intermediate proxies.
- *
- * @return string The client IP address, or 'unknown' if not available
- *
- * @see https://www.php.net/manual/en/reserved.variables.server.php
- * @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Forwarded-For
- *
- * @example
- *   $clientIP = getClientIP();
- *   // Returns: '192.168.1.1' or '2001:db8::1' or 'unknown'
- */
-function getClientIP(): string
-{
-    // 📌 Get the direct connection IP (cannot be spoofed)
-    // @see https://www.php.net/manual/en/reserved.variables.server.php
-    if (isset($_SERVER['REMOTE_ADDR'])) {
-        $remoteAddr = $_SERVER['REMOTE_ADDR'];
-    } else {
-        $remoteAddr = 'unknown';
-    }
-
-    // 📌 Only trust proxy headers if REMOTE_ADDR is from a configured trusted proxy.
-    // Without a trusted proxy list, proxy headers (X-Forwarded-For, X-Real-IP) can be
-    // spoofed by any client to bypass rate limiting.
-    // @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Forwarded-For
-    $trustedProxies = [];
-    if (function_exists('getConfig')) {
-        $configProxies = getConfig('trusted_proxy_ips', '');
-        if ($configProxies !== '' && $configProxies !== null) {
-            $trustedProxies = array_map('trim', explode(',', $configProxies));
-        }
-    }
-
-    if (in_array($remoteAddr, $trustedProxies, true)) {
-        // 📌 Request is from a trusted proxy - safe to use forwarded headers
-        if (isset($_SERVER['HTTP_X_FORWARDED_FOR'])) {
-            $ip = $_SERVER['HTTP_X_FORWARDED_FOR'];
-        } elseif (isset($_SERVER['HTTP_X_REAL_IP'])) {
-            $ip = $_SERVER['HTTP_X_REAL_IP'];
-        } else {
-            $ip = $remoteAddr;
-        }
-
-        // 📌 X-Forwarded-For may contain multiple IPs: "client, proxy1, proxy2"
-        // Take the first (original client) IP.
-        if (strpos($ip, ',') !== false) {
-            $ip = trim(explode(',', $ip)[0]);
-        }
-
-        // 📌 Validate the IP format before using
-        if (filter_var($ip, FILTER_VALIDATE_IP) === false) {
-            $ip = $remoteAddr;
-        }
-
-        return $ip;
-    }
-
-    // 📌 Not from a trusted proxy - use REMOTE_ADDR directly
-    return $remoteAddr;
-}
+// getClientIP() now lives in fn_client_ip.php, which bootstrap.php loads on
+// EVERY page and which is required at the top of this file, so the API and
+// the ordinary pages (sign-in, forgot password, sign-up, new link) all work
+// out the visitor's address the same way. The old version here trusted the
+// FIRST X-Forwarded-For entry, which a visitor writes themselves.
+// @see fn_client_ip.php - getClientIP(), resolveClientAddress()

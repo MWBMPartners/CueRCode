@@ -52,6 +52,71 @@ error_reporting(E_ALL);
 ini_set('display_errors', '1');
 
 // ==============================================================================
+// 🚨 Step 1b: Deprecation Catcher (#151, PHP 8.6 readiness)
+// ==============================================================================
+// Showing a deprecation on screen is not enough: it scrolls past and the run
+// still ends green. This handler turns every E_DEPRECATED / E_USER_DEPRECATED
+// raised while the suite runs into a recorded FAILURE, so a PHP upgrade that
+// deprecates something we use breaks the build instead of passing silently.
+//
+//   - Anything silenced with the @ operator is ignored (error_reporting() has
+//     the bit cleared for the duration of an @-silenced statement).
+//   - Once the assertion library is loaded, the deprecation becomes a failed
+//     assertion naming the message, file and line.
+//   - Before that (this file runs first), it sets a global flag that run.php
+//     checks, and writes a line starting "CUERCODE-DEPRECATION:" to STDERR.
+//   - A CHILD process (a test that spawns `php` and loads this file but never
+//     loads the assertion library) has nobody to read the flag, so a shutdown
+//     function makes that child exit with code 255. The parent test helpers
+//     also look for the STDERR marker and record a failed assertion. Without
+//     this, a deprecation inside a child process was silently thrown away.
+//   - Every other error type is passed back to PHP's normal handling (return
+//     false), so existing behaviour is unchanged.
+// @see https://www.php.net/manual/en/function.set-error-handler.php
+// ==============================================================================
+
+set_error_handler(
+    static function (int $errno, string $errstr, string $errfile, int $errline): bool {
+        // 🔕 Only deprecations are ours to catch.
+        if ($errno !== E_DEPRECATED && $errno !== E_USER_DEPRECATED) {
+            return false;
+        }
+
+        // 🔕 Respect the @ operator: the bit for this error type is cleared.
+        if ((error_reporting() & $errno) === 0) {
+            return false;
+        }
+
+        $where = $errstr . ' @ ' . basename($errfile) . ':' . $errline;
+
+        // 📝 Remember it for run.php, whatever else happens.
+        $GLOBALS['__CUERCODE_DEPRECATIONS'] = true;
+
+        if (function_exists('test_record')) {
+            // ✅ The assertion library is loaded: record a visible failure.
+            test_record(false, 'deprecation', 'PHP deprecation raised: ' . $where);
+        } elseif (defined('STDERR')) {
+            // ⚠️ Too early for the collector: say so on STDERR.
+            fwrite(STDERR, 'CUERCODE-DEPRECATION: ' . $where . PHP_EOL);
+        }
+
+        // ✅ Handled; do not print a second copy.
+        return true;
+    }
+);
+
+// 🚪 Child-process guard: if a deprecation was caught and the assertion library
+//    never loaded (so nothing could record it), exit non-zero at shutdown.
+//    run.php loads the library, so this never changes the runner's own exit code.
+register_shutdown_function(
+    static function (): void {
+        if (!empty($GLOBALS['__CUERCODE_DEPRECATIONS']) && !function_exists('test_record')) {
+            exit(255);
+        }
+    }
+);
+
+// ==============================================================================
 // 📂 Step 2: Path Constants
 // ==============================================================================
 // Mirror the directory layout the production bootstrap establishes, but anchored
@@ -125,6 +190,21 @@ if (!defined('ENCRYPTION_KEY')) {
 // 🧂 Exactly 32 bytes of fixed salt material for deterministic HKDF derivation.
 if (!defined('ENCRYPTION_SALT')) {
     define('ENCRYPTION_SALT', 'TEST_SALT_fedcba9876543210_FEDCBA');
+}
+
+// ==============================================================================
+// 🏷️ Step 3b (#210 P1): this checkout acts as the LIVE copy for the tests
+// ==============================================================================
+// A developer's checkout has no copy folder name (it is "web") and no marker
+// file, so fn_site_copy.php would answer "unknown" and refuse to save or run
+// jobs. CUERCODE_DEV_SITE_COPY is honoured only on the command line and PHP's
+// own development server, and only when the folder and marker say nothing,
+// so it can never change a copy on the server. Set here (unless the person
+// running the tests chose another copy) so the tests behave as they did
+// before; tests of the rules themselves pass their own copy instead.
+// ==============================================================================
+if (getenv('CUERCODE_DEV_SITE_COPY') === false) {
+    putenv('CUERCODE_DEV_SITE_COPY=live');
 }
 
 // ==============================================================================
@@ -236,3 +316,50 @@ function requireLibraryAutoloader(): bool
 
     return false;
 }
+
+// ==============================================================================
+// 🧹 Temporary files and the session: tests clean up after themselves (#206)
+// ==============================================================================
+
+/**
+ * 🧹 A new, unused temporary file path ending in $suffix (for example a
+ *    child script that must end in ".php"), with NOTHING left behind.
+ *
+ * tempnam() creates an empty file; the tests used to add ".php" to its name
+ * and delete only that, so every run left about twenty empty files in the
+ * temporary folder (thousands over time, #206). Here the empty file is
+ * RENAMED to the suffixed name, so deleting the returned path removes all
+ * of it.
+ *
+ * @param string $prefix File name prefix, for example 'cuercode_test_'
+ * @param string $suffix Ending, for example '.php' ('' for none)
+ * @return string Absolute path of an existing empty file
+ * @see https://www.php.net/manual/en/function.tempnam.php
+ */
+function testTempPath(string $prefix, string $suffix): string
+{
+    $base = tempnam(sys_get_temp_dir(), $prefix);
+    if ($base === false) {
+        throw new \RuntimeException('tests: no temporary file could be made');
+    }
+    if ($suffix === '') {
+        return $base;
+    }
+    if (!rename($base, $base . $suffix)) {
+        @unlink($base);
+        throw new \RuntimeException('tests: the temporary file could not be renamed');
+    }
+
+    return $base . $suffix;
+}
+
+// 🧹 A test that starts a PHP session (test_core.php, test_oauth.php) would
+//    leave a "sess_..." file in the temporary folder when the run ends. It is
+//    deleted at shutdown instead (shutdown functions run before PHP writes
+//    the session).
+register_shutdown_function(static function (): void {
+    if (session_status() === PHP_SESSION_ACTIVE) {
+        $_SESSION = [];
+        session_destroy();
+    }
+});

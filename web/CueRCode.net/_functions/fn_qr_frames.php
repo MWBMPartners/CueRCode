@@ -48,6 +48,11 @@ if (basename($scriptFilenameValue) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 🔀 #151: cuercodeClampInt() (PHP 8.6 clamp() where it exists, max(min()) otherwise).
+//    Loaded here as well as by bootstrap.php so this file works when loaded on its
+//    own (the tests and the cron runner do that). require_once does nothing twice.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
+
 // ==============================================================================
 // 🖼️ addFrameToRaster() - Add frame to raster QR code image
 // ==============================================================================
@@ -124,7 +129,7 @@ function addFrameToRaster(string $qrImageData, array $frameConfig, string $outpu
     } else {
         $fontSizeRaw = 16;
     }
-    $fontSize = max(8, min(72, $fontSizeRaw));
+    $fontSize = cuercodeClampInt($fontSizeRaw, 8, 72);
 
     if (isset($frameConfig['color'])) {
         $colorHex = $frameConfig['color'];
@@ -149,14 +154,14 @@ function addFrameToRaster(string $qrImageData, array $frameConfig, string $outpu
     } else {
         $borderWidthRaw = 4;
     }
-    $borderWidth = max(1, min(20, $borderWidthRaw));
+    $borderWidth = cuercodeClampInt($borderWidthRaw, 1, 20);
 
     if (isset($frameConfig['padding'])) {
         $paddingRaw = (int) $frameConfig['padding'];
     } else {
         $paddingRaw = 20;
     }
-    $padding = max(0, min(100, $paddingRaw));
+    $padding = cuercodeClampInt($paddingRaw, 0, 100);
 
     // 📌 If no frame is requested, return the image unchanged
     if ($style === 'none') {
@@ -206,7 +211,10 @@ function addFrameToRaster(string $qrImageData, array $frameConfig, string $outpu
     $canvas = imagecreatetruecolor($canvasWidth, $canvasHeight);
 
     if ($canvas === false) {
-        imagedestroy($qrImage);
+        // 🧹 No imagedestroy($qrImage) here - PHP releases it automatically
+        // once this function throws and nothing refers to it any more.
+        // imagedestroy() has been a no-op since PHP 8.0 and PHP 8.5 warns
+        // when it is called (#117) - do not add it back.
         throw new \RuntimeException('Failed to create canvas for frame rendering.');
     }
 
@@ -345,6 +353,14 @@ function addFrameToRaster(string $qrImageData, array $frameConfig, string $outpu
         $qrHeight
     );
 
+    // 🧠 #207 (decision 0070): the code's own picture is no longer needed
+    //    once it is on the canvas. Released NOW, not when the function ends:
+    //    GD's PNG writer holds a full extra copy of the canvas while it
+    //    writes it (measured on PHP 8.4.27 with GD built in: 36 MB for a
+    //    3,000-pixel code), and with the code's picture still held a framed
+    //    3,000-pixel PNG with a logo came within a few MB of 128 MB.
+    unset($qrImage);
+
     // ==================================================================
     // ✏️ Render the label text (if applicable)
     // Uses imagettftext() for TrueType fonts, or imagestring() as fallback.
@@ -381,11 +397,11 @@ function addFrameToRaster(string $qrImageData, array $frameConfig, string $outpu
         }
     }
 
-    // 🧹 Free memory
-    // @see https://www.php.net/manual/en/function.imagedestroy.php
-    imagedestroy($canvas);
-    imagedestroy($qrImage);
-
+    // 🧹 $canvas and $qrImage are released automatically once this function
+    // returns and nothing refers to them any more - imagedestroy() was
+    // removed deliberately (#117): it has done NOTHING since PHP 8.0 (GD
+    // images are objects, freed like any other object) and PHP 8.5 prints a
+    // "deprecated" warning every time it is called. Do not add it back.
     return $result;
 }
 
@@ -546,7 +562,7 @@ function addFrameToSVG(string $svgContent, array $frameConfig): string
     } else {
         $svgFontSizeRaw = 16;
     }
-    $fontSize = max(8, min(72, $svgFontSizeRaw));
+    $fontSize = cuercodeClampInt($svgFontSizeRaw, 8, 72);
 
     if (isset($frameConfig['color'])) {
         $colorHex = $frameConfig['color'];
@@ -571,14 +587,14 @@ function addFrameToSVG(string $svgContent, array $frameConfig): string
     } else {
         $svgBorderWidthRaw = 4;
     }
-    $borderWidth = max(1, min(20, $svgBorderWidthRaw));
+    $borderWidth = cuercodeClampInt($svgBorderWidthRaw, 1, 20);
 
     if (isset($frameConfig['padding'])) {
         $svgPaddingRaw = (int) $frameConfig['padding'];
     } else {
         $svgPaddingRaw = 20;
     }
-    $padding = max(0, min(100, $svgPaddingRaw));
+    $padding = cuercodeClampInt($svgPaddingRaw, 0, 100);
 
     // 📌 If no frame is requested, return the SVG unchanged
     if ($style === 'none') {
@@ -615,6 +631,21 @@ function addFrameToSVG(string $svgContent, array $frameConfig): string
         } else {
             $svgHeight = 200;
         }
+    }
+
+    // ==================================================================
+    // 📏 #194: the code's own SVG measures in MODULES (about 25 to 60 units
+    //    wide), while the frame's border, padding and lettering are in
+    //    pixels (4, 20, 16...). Drawn as they were, the code shrank to about
+    //    two fifths of the framed picture (a top banner made it look worse
+    //    still). The code is now drawn at the size the picture was asked for
+    //    ('qrSize', the same pixels a PNG would have; its own viewBox in
+    //    modules still applies inside), so the frame has the PNG's
+    //    proportions.
+    // ==================================================================
+    if (isset($frameConfig['qrSize']) && is_int($frameConfig['qrSize']) && $frameConfig['qrSize'] > $svgWidth && $svgWidth > 0) {
+        $svgHeight = $svgHeight * ($frameConfig['qrSize'] / $svgWidth);
+        $svgWidth  = (float) $frameConfig['qrSize'];
     }
 
     // ==================================================================
@@ -784,6 +815,8 @@ function addFrameToSVG(string $svgContent, array $frameConfig): string
  *   - 'labelColor'  (string) Label text colour as hex (default: '#ffffff')
  *   - 'borderWidth' (int)    Border width in pixels (default: 4)
  *   - 'padding'     (int)    Padding around QR code in pixels (default: 20)
+ *   (generateQRCode() adds 'qrSize' (int): the code's size in pixels, so an
+ *   SVG frame draws the code at that size, #194)
  *
  * @example
  *   $frameConfig = getFrameConfig([
@@ -852,7 +885,7 @@ function getFrameConfig(array $customization): array
         $fontSizeRawValue = 16;
     }
     $fontSize = (int) $fontSizeRawValue;
-    $fontSize = max(8, min(72, $fontSize));
+    $fontSize = cuercodeClampInt($fontSize, 8, 72);
 
     // 📌 Extract colours
     if (isset($customization['frame_color'])) {
@@ -891,7 +924,7 @@ function getFrameConfig(array $customization): array
         $borderWidthRawValue = 4;
     }
     $borderWidth = (int) $borderWidthRawValue;
-    $borderWidth = max(1, min(20, $borderWidth));
+    $borderWidth = cuercodeClampInt($borderWidth, 1, 20);
 
     if (isset($customization['frame_padding'])) {
         $paddingRawValue = $customization['frame_padding'];
@@ -901,7 +934,7 @@ function getFrameConfig(array $customization): array
         $paddingRawValue = 20;
     }
     $padding = (int) $paddingRawValue;
-    $padding = max(0, min(100, $padding));
+    $padding = cuercodeClampInt($padding, 0, 100);
 
     return [
         'style'       => $style,

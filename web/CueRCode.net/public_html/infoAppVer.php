@@ -11,8 +11,9 @@
  * repository build provenance, vendor details, copyright, and licensing.
  *
  * This file is intentionally a plain data-definition include (it produces no
- * output and registers no functions). Its values are read by the bootstrap and
- * surfaced in the UI/footer.
+ * output and defines no functions of its own; since #210 P1 it loads
+ * _functions/fn_site_copy.php to label the copy). Its values are read by the
+ * bootstrap and surfaced in the UI/footer.
  *
  * ⚙️ CI coupling (do NOT reflow these lines without updating the workflows):
  *   - .github/workflows/version-bump.yml rewrites the semantic Version Number
@@ -58,15 +59,26 @@ $app["Application"]["Description"]["Keywords"] = "Free QR code generator tool. C
 $app["Application"]["Version"]["Number"] = "0.1.1";
 $app["Application"]["Version"]["Name"]   = null;
 
-// 🌱 Environment-based development-channel override (failsafe)
-// If running from a non-beta directory, clear the dev status accordingly.
-if ((strpos(__DIR__, 'public_html_dev_alpha') !== false) || (strpos(__DIR__, 'public_html_alpha') !== false)) {
+// 🌱 Development-channel label, from which copy of the site this is (#210 P1).
+// Each copy (live, alpha, beta, rc) is a whole separate copy of the program on
+// the server, so the label comes from fn_site_copy.php (the copy's own folder
+// name or marker file), no longer from a guess at the web folder's name.
+$appVerSiteCopy     = 'unknown';
+$appVerSiteCopyFile = dirname(__DIR__) . DIRECTORY_SEPARATOR . '_functions' . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
+if (is_file($appVerSiteCopyFile)) {
+    require_once $appVerSiteCopyFile;
+    $appVerSiteCopy = siteCopyCurrent();
+}
+if ($appVerSiteCopy === 'alpha') {
     $app["Application"]["Version"]["Development"]["Status"] = "Alpha";
-} elseif ((strpos(__DIR__, 'public_html_dev_beta') !== false) || (strpos(__DIR__, 'public_html_beta') !== false)) {
+} elseif ($appVerSiteCopy === 'beta') {
     $app["Application"]["Version"]["Development"]["Status"] = "Beta";
+} elseif ($appVerSiteCopy === 'rc') {
+    $app["Application"]["Version"]["Development"]["Status"] = "Release Candidate";
 } else {
     $app["Application"]["Version"]["Development"]["Status"] = null;
 }
+unset($appVerSiteCopy, $appVerSiteCopyFile);
 
 // 🏗️ Repo build provenance (populated by the GitHub Actions deploy workflow).
 // ⚙️ deploy.yml matches the `// @build-info: ...` anchor comments below (NOT

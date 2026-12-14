@@ -140,6 +140,7 @@ if ($providerIsValid) {
 
 $pageTitle       = ($errorMessage !== null) ? 'Sign-In Error' : 'Link ' . $providerDisplayName;
 $pageDescription = 'CueRCode single sign-on.';
+$pageNoIndex     = true; // 🚫 Keep out of search results (#137)
 $bodyClass       = 'page-account page-auth';
 $pageCSS         = [];
 $pageJS          = [];
@@ -147,9 +148,9 @@ $pageJS          = [];
 require_once CUERCODE_INCLUDES_DIR . 'header.php';
 ?>
 
-    <!-- ====================================================================
+    <?php /* ====================================================================
          🔐 SSO Initiation - Error / Link-Confirmation
-         ==================================================================== -->
+         ==================================================================== */ ?>
     <section class="py-5">
         <div class="container">
             <div class="row justify-content-center">

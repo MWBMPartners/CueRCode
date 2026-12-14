@@ -49,6 +49,9 @@ if (basename($scriptFilenameValue) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 📐 Decision 0070 (#207): the largest picture-format code (qrCapPictureSize()).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_limits.php';
+
 // ==============================================================================
 // 📦 Import QR code library class
 // ==============================================================================
@@ -93,7 +96,8 @@ use chillerlan\QRCode\QRCode;
  * @return array Result array:
  *   - 'success'  (bool)        Whether generation was successful
  *   - 'uuid'     (string)      UUID v4 identifier for this QR code
- *   - 'data'     (string)      Base64 data URI or raw SVG/PDF content
+ *   - 'data'     (string)      Base64 data URI (PNG, JPG, GIF, WebP, PDF) or raw SVG markup
+ *   - 'notes'    (array)       Plain-words notes about choices the picture could not hold (#195 M3)
  *   - 'mimeType' (string)      MIME type of the output
  *   - 'filePath' (string|null) Absolute file path if saved to disk
  *   - 'payload'  (string)      The encoded payload data
@@ -127,6 +131,13 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         'filePath' => null,
         'payload'  => '',
         'error'    => null,
+        // 🗣️ #206 L2: when it failed, what a VISITOR may be shown (plain
+        //    words, never a library's own message). 'error' keeps the full
+        //    detail for the programming interface and the logs.
+        'visitorError' => null,
+        // 🗣️ #195 M3: plain-words notes about what the picture could not
+        //    hold (for example a print layout leaves the logo out).
+        'notes'    => [],
     ];
 
     // ==================================================================
@@ -156,7 +167,8 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             }
         }
     } catch (\InvalidArgumentException $e) {
-        $result['error'] = $e->getMessage();
+        $result['error']        = $e->getMessage();
+        $result['visitorError'] = qrGenerationVisitorError($e, 'input');
         if (function_exists('logError')) {
             logError('warning', 'QR generation input validation failed', $e->getMessage());
         }
@@ -177,7 +189,8 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         $payload = buildQRPayload($typeName, $inputData);
         $result['payload'] = $payload;
     } catch (\Throwable $e) {
-        $result['error'] = 'Failed to build QR code payload: ' . $e->getMessage();
+        $result['error']        = 'Failed to build QR code payload: ' . $e->getMessage();
+        $result['visitorError'] = qrGenerationVisitorError($e, 'input');
         if (function_exists('logError')) {
             logError('error', 'QR payload build failed', $e->getMessage(), [
                 'typeName' => $typeName,
@@ -196,6 +209,69 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         $genFormatValue = 'png';
     }
     $format = strtolower(trim($genFormatValue));
+
+    // 📐 Decision 0070 (#207): a picture format (PNG, JPEG, GIF, WebP) is
+    //    drawn at most qrPictureMaxSize() pixels (3,000 by default, a Global
+    //    Admin setting): a 4,000-pixel PNG does not fit in the memory a
+    //    shared host gives one request. Done HERE, where every picture is
+    //    drawn, so it holds on every way in (website, no-JavaScript form,
+    //    API, bulk, dynamic codes and their kept styles). A larger size is
+    //    drawn at the cap - never refused - and the answer says so, pointing
+    //    to SVG or PDF (both up to 4,000). The kept record says the size drawn.
+    $pictureCap    = qrCapPictureSize($customization);
+    $customization = $pictureCap['customization'];
+    if ($pictureCap['note'] !== null) {
+        $result['notes'][] = $pictureCap['note'];
+    }
+
+    // 📄 #195 M3: a PDF in a print layout (accessible caption, tactile,
+    //    label sheet) draws the code in plain squares, dark on white: the
+    //    choices it cannot hold are left out of the drawing and the record,
+    //    and the answer says so in plain words.
+    $pdfLayout = 'standard';
+    if ($format === 'pdf' && function_exists('normalisePdfLayout')) {
+        if (isset($customization['pdf_layout'])) {
+            $pdfLayout = normalisePdfLayout($customization['pdf_layout']);
+        }
+        if ($pdfLayout !== 'standard') {
+            $printLayout = qrPrintLayoutCustomization($customization);
+            $customization = $printLayout['customization'];
+            if ($printLayout['leftOut']) {
+                $result['notes'][] = CUERCODE_QR_PRINT_LAYOUT_NOTE;
+            }
+        }
+    }
+
+    // 🖼️ #195 M3: a standard PDF with a logo, a frame or a see-through
+    //    background is drawn as the same picture as the preview (PNG) and
+    //    put on a PDF page; any other PDF is drawn as shapes (vector).
+    $drawFormat = $format;
+    if ($format === 'pdf' && $pdfLayout === 'standard' && qrPdfNeedsPicture($customization)) {
+        $drawFormat = 'png';
+    }
+
+    // 🖼️ #212 L4: an SVG logo this server cannot draw into a picture is left
+    //    out (no empty square in the middle), and the answer says so. Before
+    //    the options are built, so no space is kept for it, and the kept
+    //    record says what was drawn.
+    if ($drawFormat !== 'svg' && function_exists('qrLeaveOutUndrawableLogo')) {
+        $leftOut       = qrLeaveOutUndrawableLogo($customization, $drawFormat);
+        $customization = $leftOut['customization'];
+        if ($leftOut['note'] !== null) {
+            $result['notes'][] = $leftOut['note'];
+        }
+    }
+
+    // 🧠 #197 M1: that picture is drawn at most CUERCODE_QR_PDF_PICTURE_MAX_PX
+    //    wide and enlarged on the PDF page; $drawOverrides changes only the
+    //    DRAWING, never the customisation that is answered or kept.
+    $drawOverrides = ['format' => $drawFormat];
+    $pdfPageScale  = 1.0;
+    if ($drawFormat !== $format) {
+        $pdfPicturePlan          = qrPdfPicturePlan($customization);
+        $drawOverrides['size']   = $pdfPicturePlan['size'];
+        $pdfPageScale            = $pdfPicturePlan['pageScale'];
+    }
 
     try {
         if (!function_exists('buildQROptions')) {
@@ -221,9 +297,10 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             }
         }
 
-        $qrOptions = buildQROptions($customization);
+        $qrOptions = buildQROptions(array_merge($customization, $drawOverrides));
     } catch (\Throwable $e) {
-        $result['error'] = 'Failed to build QR code options: ' . $e->getMessage();
+        $result['error']        = 'Failed to build QR code options: ' . $e->getMessage();
+        $result['visitorError'] = qrGenerationVisitorError($e, 'options');
         if (function_exists('logError')) {
             logError('error', 'QR options build failed', $e->getMessage());
         }
@@ -237,13 +314,16 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     try {
         // 📌 Create the QRCode instance with our configured options
         // @see https://github.com/chillerlan/php-qrcode
-        $qrcode = new QRCode($qrOptions);
+        // 🔳 #194: qrCodeRendererFor() uses CueRCode's writers for solid
+        //    corner markers when buildQROptions() chose them.
+        $qrcode = qrCodeRendererFor($qrOptions);
 
         // 📌 Render the QR code from the payload string
         // The render() method returns a string (binary image data or SVG markup).
         $qrOutput = $qrcode->render($payload);
     } catch (\Throwable $e) {
-        $result['error'] = 'QR code generation failed: ' . $e->getMessage();
+        $result['error']        = 'QR code generation failed: ' . $e->getMessage();
+        $result['visitorError'] = qrGenerationVisitorError($e, 'drawing');
         if (function_exists('logError')) {
             logError('error', 'QR code render failed', $e->getMessage(), [
                 'typeName'      => $typeName,
@@ -258,25 +338,14 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     // ♿ Step 4a: Accessible/tactile/Avery PDF layout composition (E5 / #49)
     // Only applies when format === 'pdf' AND a non-'standard' pdf_layout was
     // requested. 'standard' (the default/absent case) is a COMPLETE NO-OP -
-    // $qrOutput stays EXACTLY the chillerlan QRFpdf bytes from Step 4 above,
-    // preserving byte-for-byte compatibility with pre-#49 PDF output. A
-    // composition failure falls back to the standard PDF already in
-    // $qrOutput rather than failing the whole generation.
+    // $qrOutput stays the PDF (or, for a logo, frame or see-through
+    // background, the picture put on a PDF page in Step 6b, #195 M3) from
+    // Step 4 above. A composition failure falls back to the standard PDF
+    // already in $qrOutput rather than failing the whole generation.
     // @see fn_qr_accessible_pdf.php - normalisePdfLayout(), renderAccessiblePdfLayout()
     // ==================================================================
     if ($format === 'pdf') {
-        if (isset($customization['pdf_layout'])) {
-            $pdfLayoutRawValue = $customization['pdf_layout'];
-        } else {
-            $pdfLayoutRawValue = 'standard';
-        }
-
-        if (function_exists('normalisePdfLayout')) {
-            $pdfLayout = normalisePdfLayout($pdfLayoutRawValue);
-        } else {
-            $pdfLayout = 'standard';
-        }
-
+        // 📌 $pdfLayout was read in Step 3 (#195 M3).
         if ($pdfLayout !== 'standard' && function_exists('renderAccessiblePdfLayout')) {
             try {
                 if (function_exists('deriveAccessiblePdfCaptionText')) {
@@ -327,9 +396,10 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     // @see fn_qr_logo.php - overlayLogoOnRaster(), overlayLogoOnSVG()
     // ==================================================================
     if (!empty($customization['logo'])) {
+        // 📌 Declared before the try so the finally block below can always see it.
+        $logoPath = null;
         try {
             // 📌 Resolve the logo path
-            $logoPath = null;
             if (function_exists('getLogoPath')) {
                 $logoPath = getLogoPath($customization['logo']);
             }
@@ -364,26 +434,44 @@ function generateQRCode(string $typeName, array $inputData, array $customization
                     'padding'       => $logoPaddingVal,
                     'padding_pct'   => $logoPaddingPctVal,
                     'padding_shape' => $logoPaddingShapeVal,
-                    'output_format' => $format,
+                    'output_format' => $drawFormat,
                 ];
 
-                if ($format === 'svg') {
+                // 📌 $drawFormat: a PDF with a logo is drawn as PNG first (#195 M3).
+                if ($drawFormat === 'svg') {
                     // 📌 SVG logo overlay
                     if (function_exists('overlayLogoOnSVG')) {
                         $qrOutput = overlayLogoOnSVG($qrOutput, $logoPath, $logoConfig);
                     }
-                } elseif ($format !== 'pdf') {
+                } elseif ($drawFormat !== 'pdf') {
                     // 📌 Raster logo overlay (PNG, JPG, GIF, WEBP)
                     if (function_exists('overlayLogoOnRaster')) {
-                        $qrOutput = overlayLogoOnRaster($qrOutput, $logoPath, $logoConfig);
+                        $beforeLogo = $qrOutput;
+                        $qrOutput   = overlayLogoOnRaster($qrOutput, $logoPath, $logoConfig);
+                        // 🗣️ #212 L4: never a silent empty square - the logo
+                        //    could not be drawn after all (it was loaded as
+                        //    nothing), so say so.
+                        if ($qrOutput === $beforeLogo) {
+                            $result['notes'][] = CUERCODE_QR_LOGO_NOT_DRAWN_NOTE;
+                        }
+                        unset($beforeLogo);
                     }
                 }
+            } else {
+                // 🗣️ #212 L4: the logo could not even be found or saved.
+                $result['notes'][] = CUERCODE_QR_LOGO_NOT_DRAWN_NOTE;
             }
         } catch (\Throwable $e) {
             // ⚠️ Logo overlay failed - continue without logo
             // The QR code itself is still valid; the logo is a nice-to-have.
             if (function_exists('logError')) {
                 logError('warning', 'Logo overlay failed', $e->getMessage());
+            }
+        } finally {
+            // 🧹 Codex C5 finding 3: delete the temp file a base64 logo was
+            //    written to, now that it has been drawn (whatever happened).
+            if (function_exists('cleanUpLogoPath')) {
+                cleanUpLogoPath($customization['logo'], $logoPath);
             }
         }
     }
@@ -408,6 +496,15 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             if (function_exists('getFrameConfig')) {
                 $frameConfig = getFrameConfig($customization);
             }
+            // 📏 #194: an SVG frame draws the code at the size asked for
+            //    (#197 M1: a PDF's picture at the size it is drawn at).
+            if (isset($drawOverrides['size'])) {
+                $frameConfig['qrSize'] = cuercodeClampInt((int) $drawOverrides['size'], 100, 8000);
+            } elseif (isset($customization['size'])) {
+                $frameConfig['qrSize'] = cuercodeClampInt((int) $customization['size'], 100, 8000);
+            } else {
+                $frameConfig['qrSize'] = 800;
+            }
 
             if (isset($frameConfig['style'])) {
                 $frameConfigStyleVal = $frameConfig['style'];
@@ -415,15 +512,15 @@ function generateQRCode(string $typeName, array $inputData, array $customization
                 $frameConfigStyleVal = 'none';
             }
             if (!empty($frameConfig) && $frameConfigStyleVal !== 'none') {
-                if ($format === 'svg') {
+                if ($drawFormat === 'svg') {
                     // 📌 SVG frame rendering
                     if (function_exists('addFrameToSVG')) {
                         $qrOutput = addFrameToSVG($qrOutput, $frameConfig);
                     }
-                } elseif ($format !== 'pdf') {
-                    // 📌 Raster frame rendering
+                } elseif ($drawFormat !== 'pdf') {
+                    // 📌 Raster frame rendering (a PDF with a frame is drawn as PNG first, #195 M3)
                     if (function_exists('addFrameToRaster')) {
-                        $qrOutput = addFrameToRaster($qrOutput, $frameConfig, $format);
+                        $qrOutput = addFrameToRaster($qrOutput, $frameConfig, $drawFormat);
                     }
                 }
             }
@@ -436,6 +533,23 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     }
 
     // ==================================================================
+    // 📄 Step 6b (#195 M3): the picture drawn for a PDF goes on a PDF page.
+    //    Failing here fails the request: a PNG is never handed out as a PDF.
+    // ==================================================================
+    if ($drawFormat !== $format) {
+        try {
+            $qrOutput = qrPdfFromPicture($qrOutput, $pdfPageScale);
+        } catch (\Throwable $e) {
+            $result['error']        = 'The PDF could not be made: ' . $e->getMessage();
+            $result['visitorError'] = qrGenerationVisitorError($e, 'pdf');
+            if (function_exists('logError')) {
+                logError('error', 'QR picture could not be put on a PDF page', $e->getMessage());
+            }
+            return $result;
+        }
+    }
+
+    // ==================================================================
     // 📌 Step 7: Generate UUID v4
     // @see https://datatracker.ietf.org/doc/html/rfc4122
     // ==================================================================
@@ -444,14 +558,17 @@ function generateQRCode(string $typeName, array $inputData, array $customization
 
     // ==================================================================
     // 📌 Step 8: Format the output data
-    // For raster formats, encode as base64 data URI.
-    // For SVG and PDF, return the raw content.
+    // For raster formats and PDF, encode as base64 data URI.
+    // For SVG, return the raw content.
+    // 🐛 #195 M3: a real PDF is binary, which cannot travel in a JSON
+    //    answer as it is (the "PDF" used to be SVG text), so it is a
+    //    data address like the raster formats.
     // ==================================================================
-    if ($format === 'svg' || $format === 'pdf') {
-        // 📌 SVG and PDF: return raw content
+    if ($format === 'svg') {
+        // 📌 SVG: return raw content
         $result['data'] = $qrOutput;
     } else {
-        // 📌 Raster formats: encode as base64 data URI for HTML embedding
+        // 📌 Raster formats and PDF: encode as base64 data URI for HTML embedding
         // @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Basics_of_HTTP/Data_URIs
         // @see https://www.php.net/manual/en/function.base64-encode.php
         $result['data'] = 'data:' . $mimeType . ';base64,' . base64_encode($qrOutput);
@@ -559,6 +676,8 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
         'filePath' => null,
         'payload'  => '',
         'error'    => null,
+        // 🗣️ #212 L4: what the preview could not hold, in plain words.
+        'notes'    => [],
     ];
 
     // ==================================================================
@@ -567,6 +686,16 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
     $customization['format']    = 'png';
     $customization['size']      = 300;
     $customization['save_file'] = false;
+
+    // 🖼️ #212 L4: an SVG logo this server cannot draw into a picture is left
+    //    out of the (PNG) preview, with no empty square, and the preview says so.
+    if (function_exists('qrLeaveOutUndrawableLogo')) {
+        $leftOut       = qrLeaveOutUndrawableLogo($customization, 'png');
+        $customization = $leftOut['customization'];
+        if ($leftOut['note'] !== null) {
+            $result['notes'][] = $leftOut['note'];
+        }
+    }
 
     // ==================================================================
     // 📌 Build the payload
@@ -608,7 +737,7 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
     // 📌 Generate the QR code
     // ==================================================================
     try {
-        $qrcode   = new QRCode($qrOptions);
+        $qrcode   = qrCodeRendererFor($qrOptions);
         $qrOutput = $qrcode->render($payload);
     } catch (\Throwable $e) {
         $result['error'] = 'Preview QR generation failed: ' . $e->getMessage();
@@ -619,8 +748,9 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
     // 📌 Post-process: Logo overlay
     // ==================================================================
     if (!empty($customization['logo'])) {
+        // 📌 Declared before the try so the finally block below can always see it.
+        $logoPath = null;
         try {
-            $logoPath = null;
             if (function_exists('getLogoPath')) {
                 $logoPath = getLogoPath($customization['logo']);
             }
@@ -645,10 +775,21 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
                     'padding_shape' => $prevLogoPadShapeVal,
                     'output_format' => 'png',
                 ];
-                $qrOutput = overlayLogoOnRaster($qrOutput, $logoPath, $logoConfig);
+                $beforeLogo = $qrOutput;
+                $qrOutput   = overlayLogoOnRaster($qrOutput, $logoPath, $logoConfig);
+                // 🗣️ #212 L4: never a silent empty square.
+                if ($qrOutput === $beforeLogo) {
+                    $result['notes'][] = CUERCODE_QR_LOGO_NOT_DRAWN_NOTE;
+                }
+                unset($beforeLogo);
             }
         } catch (\Throwable $e) {
             // ⚠️ Logo overlay failed in preview - continue without logo
+        } finally {
+            // 🧹 Codex C5 finding 3: delete the base64 logo's temp file.
+            if (function_exists('cleanUpLogoPath')) {
+                cleanUpLogoPath($customization['logo'], $logoPath);
+            }
         }
     }
 
@@ -707,6 +848,8 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
  * @param string $format    The file extension (png, jpg, gif, webp, svg, pdf)
  *
  * @return string|null The absolute file path on success, or null on failure
+ *                     (kept in the database RELATIVE to the uploads folder,
+ *                     updateQRCodeFilePath(), #210)
  *
  * @see https://www.php.net/manual/en/function.file-put-contents.php
  * @see https://www.php.net/manual/en/function.is-dir.php
@@ -718,18 +861,10 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
  */
 function saveQRToFile(string $imageData, string $uuid, string $format): ?string
 {
-    // 📌 Determine the uploads directory path
-    // @see bootstrap.php - CUERCODE_UPLOADS_DIR constant
-    $uploadsDir = '';
-
-    if (defined('CUERCODE_UPLOADS_DIR')) {
-        $uploadsDir = CUERCODE_UPLOADS_DIR . 'qrcodes' . DIRECTORY_SEPARATOR;
-    } else {
-        // 📌 Fallback: determine path relative to this file
-        $uploadsDir = dirname(__DIR__) . DIRECTORY_SEPARATOR
-            . '_uploads' . DIRECTORY_SEPARATOR
-            . 'qrcodes' . DIRECTORY_SEPARATOR;
-    }
+    // 📌 The stored-pictures folder (decision 0080, #210): on the server the
+    //    ONE folder every copy shares (fn_uploads.php, uploadsFolder()).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+    $uploadsDir = uploadsFolder('qrcodes');
 
     // 📌 Ensure the directory exists
     // @see https://www.php.net/manual/en/function.is-dir.php
@@ -829,6 +964,236 @@ function generateUUIDv4(): string
     );
 }
 
+
+// ==============================================================================
+// 🗣️ qrGenerationVisitorError() - what a visitor is told when a code fails (#206 L2)
+// ==============================================================================
+
+/**
+ * 🗣️ The plain-words reason a visitor is shown when generateQRCode() fails
+ *    (#206 L2). PURE.
+ *
+ * Our own checks of the content (InvalidArgumentException, for example
+ * "URL is required for URL-type QR codes.") are already plain words and are
+ * shown as they are. Anything else - a message from the QR library such as
+ * "code length overflow. (4012 > 152 bit)" - is never shown; the visitor
+ * gets a plain sentence instead (too much content gets its own advice).
+ * The full message still goes to the log and the programming interface.
+ *
+ * @param \Throwable $error What was thrown
+ * @param string     $stage 'input', 'options', 'drawing' or 'pdf'
+ * @return string
+ */
+function qrGenerationVisitorError(\Throwable $error, string $stage): string
+{
+    if ($error instanceof \InvalidArgumentException && $stage === 'input') {
+        return $error->getMessage();
+    }
+
+    // 📏 The library's "too much data" messages ("code length overflow",
+    //    "estimated data exceeds ... bits").
+    $libraryText = strtolower($error->getMessage());
+    if (str_contains($libraryText, 'overflow') || str_contains($libraryText, 'data exceeds')) {
+        return 'There is too much content for one QR code. Use shorter content, a lower error-correction level, or leave the QR version on automatic.';
+    }
+
+    if ($stage === 'pdf') {
+        return 'The PDF could not be made. Please try again, or choose PNG or SVG.';
+    }
+    if ($stage === 'input') {
+        return 'The content could not be turned into a QR code. Please check it and try again.';
+    }
+
+    return 'The QR code could not be made with these settings. Please try different settings.';
+}
+
+// ==============================================================================
+// 📄 PDF pictures (#195 M3)
+// ==============================================================================
+
+/** @var string What a print-layout PDF says when it leaves choices out (#195 M3). */
+if (!defined('CUERCODE_QR_PRINT_LAYOUT_NOTE')) {
+    define('CUERCODE_QR_PRINT_LAYOUT_NOTE', 'The accessible, tactile and label-sheet PDF layouts print the code in plain squares, in its dark colour on white, so a logo, a frame, round or dotted modules, shaped corner markers, a background colour and a see-through background are left out. Choose the Standard layout to keep them.');
+}
+
+/**
+ * 🖼️ Does a STANDARD PDF need the code drawn as a picture (the same PNG
+ *    as the preview) and put on the page, because PDF shapes alone cannot
+ *    draw it (#195 M3)? A logo or a frame is drawn by the picture tools,
+ *    and a see-through background needs a picture with see-through parts.
+ *    Everything else (colours, round or dotted modules, corner-marker
+ *    shapes) is drawn as shapes, which stay sharp at any print size. PURE.
+ *
+ * @param array<string, mixed> $customization
+ * @return bool
+ */
+function qrPdfNeedsPicture(array $customization): bool
+{
+    if (!empty($customization['logo'])) {
+        return true;
+    }
+    foreach (['frame_style', 'frame'] as $frameKey) {
+        if (isset($customization[$frameKey]) && is_string($customization[$frameKey])) {
+            $frame = strtolower(trim($customization[$frameKey]));
+            if ($frame !== '' && $frame !== 'none') {
+                return true;
+            }
+            // 📌 frame_style wins over the older "frame" name.
+            break;
+        }
+    }
+
+    return isset($customization['transparent']) && (bool) $customization['transparent'] === true;
+}
+
+/**
+ * @var int The widest picture (in pixels) drawn for a PDF that needs one
+ *          (#197 M1). Larger PDFs show the same picture enlarged to the size
+ *          asked for, so a 4,000-pixel PDF with a logo, a frame and a
+ *          see-through background stays inside a 128 MB PHP memory limit.
+ *          2,000 pixels across the code is still well over 300 dots per
+ *          inch when the code is printed 15 cm wide.
+ */
+if (!defined('CUERCODE_QR_PDF_PICTURE_MAX_PX')) {
+    define('CUERCODE_QR_PDF_PICTURE_MAX_PX', 2000);
+}
+
+/**
+ * 📐 The size to draw a PDF's picture at, and how much the PDF page
+ *    enlarges it (#197 M1). Up to CUERCODE_QR_PDF_PICTURE_MAX_PX the picture
+ *    is drawn at the size asked for (page scale 1); above it, at that
+ *    limit, and the page is made larger by the same factor, so the PDF
+ *    still has the size asked for. PURE.
+ *
+ * @param array<string, mixed> $customization Uses 'size' (default 800, as the generator)
+ * @return array{size: int, pageScale: float}
+ */
+function qrPdfPicturePlan(array $customization): array
+{
+    $requested = 800;
+    if (isset($customization['size']) && is_numeric($customization['size'])) {
+        $requested = max(1, (int) $customization['size']);
+    }
+    if ($requested <= CUERCODE_QR_PDF_PICTURE_MAX_PX) {
+        return ['size' => $requested, 'pageScale' => 1.0];
+    }
+
+    return ['size' => CUERCODE_QR_PDF_PICTURE_MAX_PX, 'pageScale' => (float) $requested / (float) CUERCODE_QR_PDF_PICTURE_MAX_PX];
+}
+
+/**
+ * 📄 Put a PNG picture on a PDF page (#195 M3): one pixel is $pageScale
+ *    points, so with the default of 1 the page is exactly the picture's
+ *    size, like a shape-drawn PDF. Its see-through parts are kept.
+ *
+ * #197 M1: the picture is handed to FPDF from memory (CueRCodeFpdf), so no
+ * temporary file exists that could be left behind if PHP stops part-way.
+ *
+ * @param string $png       The PNG bytes
+ * @param float  $pageScale Points per picture pixel (qrPdfPicturePlan())
+ * @return string The PDF bytes
+ * @throws \RuntimeException When it is not a PNG, or FPDF is missing
+ */
+function qrPdfFromPicture(string $png, float $pageScale = 1.0): string
+{
+    if (!function_exists('qrFinderShapeClassesLoad')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_finder_shapes.php';
+    }
+    if (!class_exists('FPDF') || !qrFinderShapeClassesLoad() || !class_exists('CueRCodeFpdf', false)) {
+        throw new \RuntimeException('the PDF library (FPDF) is not available');
+    }
+    $size = @getimagesizefromstring($png);
+    if (!is_array($size) || $size[2] !== IMAGETYPE_PNG || $size[0] < 1 || $size[1] < 1) {
+        throw new \RuntimeException('the picture is not a PNG');
+    }
+    if ($pageScale <= 0) {
+        $pageScale = 1.0;
+    }
+    $width  = (float) $size[0] * $pageScale;
+    $height = (float) $size[1] * $pageScale;
+
+    // 📐 FPDF turns a page size the "portrait" way round; a wider
+    //    picture needs a landscape page to keep its shape.
+    $orientation = 'P';
+    if ($width > $height) {
+        $orientation = 'L';
+    }
+    $pdf = new \CueRCodeFpdf($orientation, 'pt', [$width, $height]);
+    $pdf->SetMargins(0, 0, 0);
+    $pdf->SetAutoPageBreak(false);
+    $pdf->SetTitle('CueRCode QR code');
+    $pdf->AddPage();
+    $pdf->cuercodeImagePng($png, 0, 0, $width, $height);
+
+    return $pdf->Output('S');
+}
+
+/**
+ * ♿ The customisation a print-layout PDF (accessible caption, tactile,
+ *    label sheet) is drawn from: plain squares, dark on white (#195 M3).
+ *    The choices those layouts cannot hold are removed, so the code has no
+ *    empty space kept for a logo that is not drawn, and the record says what
+ *    was really drawn. leftOut says whether anything chosen was removed.
+ *    PURE.
+ *
+ * @param array<string, mixed> $customization
+ * @return array{customization: array<string, mixed>, leftOut: bool}
+ */
+function qrPrintLayoutCustomization(array $customization): array
+{
+    $leftOut = qrPdfNeedsPicture($customization);
+    foreach (['pattern', 'marker_border', 'marker_center'] as $shapeKey) {
+        if (isset($customization[$shapeKey]) && is_string($customization[$shapeKey]) && !in_array(strtolower(trim($customization[$shapeKey])), ['', 'square'], true)) {
+            $leftOut = true;
+        }
+    }
+    if (isset($customization['bg_color']) && is_string($customization['bg_color']) && !in_array(strtolower(trim($customization['bg_color'])), ['', '#fff', '#ffffff', '#ffffffff'], true)) {
+        $leftOut = true;
+    }
+
+    foreach (['logo', 'logo_data', 'logo_mime', 'logo_size_pct', 'logo_padding', 'logo_padding_pct', 'logo_padding_shape', 'frame_style', 'frame', 'frame_label', 'frame_color', 'pattern', 'marker_border', 'marker_center', 'transparent', 'bg_color', 'gradient'] as $key) {
+        unset($customization[$key]);
+    }
+
+    return ['customization' => $customization, 'leftOut' => $leftOut];
+}
+
+// ==============================================================================
+// 🖼️ qrOptionsForStorage() - the customisation as it may be kept (#195 M1)
+// ==============================================================================
+
+/** @var string What a kept record says in place of an uploaded logo's picture (#195 M1). */
+if (!defined('CUERCODE_QR_UPLOADED_LOGO_MARKER')) {
+    define('CUERCODE_QR_UPLOADED_LOGO_MARKER', 'upload');
+}
+
+/**
+ * 🖼️ The customisation as it may be kept in a record (tblQRCodes.qrOptions,
+ *    or a log), WITHOUT the picture of an uploaded logo (#195 M1). An upload
+ *    arrives as a data address (data:image/...;base64,...) twice - as the
+ *    logo itself and as logo_data - and each copy can be about 2.7 MB. The
+ *    privacy notice (sections 2.3 and 7.2) promises an uploaded logo is not
+ *    kept beyond making the picture, so a kept record says only that an
+ *    uploaded logo was used ('logo' => 'upload'); its type (logo_mime) and
+ *    size stay. A logo of the site's own (a number) or an emoji is kept as it
+ *    is. PURE.
+ *
+ * @param array<string, mixed> $customization
+ * @return array<string, mixed>
+ */
+function qrOptionsForStorage(array $customization): array
+{
+    // 🧹 The second copy always goes.
+    unset($customization['logo_data']);
+
+    // 🏷️ The logo itself, when it is the picture, becomes the marker.
+    if (isset($customization['logo']) && is_string($customization['logo']) && str_starts_with(ltrim($customization['logo']), 'data:')) {
+        $customization['logo'] = CUERCODE_QR_UPLOADED_LOGO_MARKER;
+    }
+
+    return $customization;
+}
+
 // ==============================================================================
 // 🗄️ saveQRCodeRecord() - Save QR code record to database
 // ==============================================================================
@@ -864,9 +1229,11 @@ function saveQRCodeRecord(
 
     try {
         // 📌 Encode customization as JSON for storage
+        // 🖼️ #195 M1: never with an uploaded logo's picture in it
+        //    (qrOptionsForStorage(), privacy notice 2.3 and 7.2).
         // @see https://www.php.net/manual/en/function.json-encode.php
         $customizationJson = json_encode(
-            $customization,
+            qrOptionsForStorage($customization),
             JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
         );
 
@@ -958,7 +1325,7 @@ function saveQRCodeRecord(
  * the file path in the database for later retrieval and download.
  *
  * @param int    $qrCodeId The tblQRCodes record ID
- * @param string $filePath The absolute file path
+ * @param string $filePath The absolute file path (stored relative to the uploads folder)
  *
  * @return void
  *
@@ -970,11 +1337,23 @@ function updateQRCodeFilePath(int $qrCodeId, string $filePath): void
         return;
     }
 
+    // 🖼️ #210 (decision 0080): kept relative to the uploads folder
+    //    ("qrcodes/<uuid>.png"), so the same row works on every copy of the
+    //    site. A path outside that folder is never stored.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+    $storedPath = uploadsRelativeFromAbsolute($filePath);
+    if ($storedPath === null) {
+        if (function_exists('logError')) {
+            logError('warning', 'QR code file path not stored: outside the uploads folder', 'ID: ' . $qrCodeId);
+        }
+        return;
+    }
+
     try {
         $stmt = dbQuery(
             "UPDATE `tblQRCodes` SET `qrFilePath` = ? WHERE `qrID` = ?",
             'si',
-            [$filePath, $qrCodeId]
+            [$storedPath, $qrCodeId]
         );
         $stmt->close();
     } catch (\Throwable $e) {

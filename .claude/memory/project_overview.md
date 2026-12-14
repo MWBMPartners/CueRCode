@@ -33,8 +33,14 @@ earlier `working`; a stray `working`@a4042c6 duplicate is stale). The four tier
 branches are permanent; up-chain promotions are owner-gated. Scanning
 (ci/codeql/semgrep), Dependabot version updates, and the
 `security-propagate.yml` security-fix cherry-pick all cover ALL FOUR branches.
-Note: `git push --delete` is policy-blocked at the CI git proxy — stale branches
+Note (2026-09-23): stale-branch cleanup is complete; repo auto-deletes PR head branches on merge, so recreate `work-in-progress` from `alpha` after each promotion. `git push --delete` is policy-blocked at the CI git proxy — stale branches
 must be deleted via the GitHub UI. Full detail + current branch tips live in
 `.claude/HANDOFF.md` §0.
+
+**Current state (2026-09-23 night):** see `.claude/HANDOFF.md` §0 and `.claude/ISSUE_AUDIT_2026-09-23.md` (code-verified status of all 67 issues). Done today: #108 rules, #109 (main), #110 (RC), #111 Swagger/CSP, issue audit and docs refresh. Top open bug #112 (email queue never sent → sign-ups can't verify). Follow-ups #113/#114/#115. BLOCKER: GitHub Actions not starting jobs since ~20:20 UTC 2026-09-23 (owner to check billing/minutes).
+
+**2026-09-25 afternoon:** owner answered 12 decisions (HANDOFF §0). #121 fix is on `main` (`e45b490`). **Dynamic QR + dual-function QR APPROVED for the alpha test group** — next big task (HANDOFF task 7j): must reuse Go2My.Link's short-code system on the QRmy.Link address; Web Risk → Safe Browsing → pluggable link checkers. Remaining launch decisions to be asked as questions at the start of the next session.
+
+**Pricing page allow-list (#125, 2026-09-25):** `/pricing` only shows plan features/limits listed in `pricingAllowedDisplayKeys()` (`_functions/fn_pricing.php`), each with a label and a status (available / coming soon). A new plan key stays hidden until it's added there on purpose. When dynamic QR ships (HANDOFF 7j), switch `dynamic_qr`, `dual_function_qr`, `dynamic_codes` (and any other newly built ones) to available.
 
 **How to apply:** Always audit issues against codebase before closing. Check PROJECT_STATUS.md for current status. Never assume prior completion claims are accurate. Cut new work from `work-in-progress`; promote via `work-in-progress → alpha`.

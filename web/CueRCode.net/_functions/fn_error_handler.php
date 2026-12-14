@@ -17,11 +17,16 @@
  * Request headers are sanitised before logging: the Authorization header
  * value is redacted and Cookie values are replaced with "[REDACTED]".
  *
+ * maskSensitiveForLog() also hides email addresses (#126), so every plain-text
+ * error_log() fallback line written by logError() has them replaced with
+ * "[address]" (see fn_log_mask.php).
+ *
  * @package     CueRCode
  * @subpackage  Error Handling
  * @copyright   2025–2026 MWBM Partners Ltd
- * @version     1.0.0
+ * @version     1.1.0
  * @since       Phase 1
+ * @see         fn_log_mask.php - maskEmailAddresses(), used by maskSensitiveForLog() (#126)
  * @see         https://www.php.net/manual/en/function.set-error-handler.php
  * @see         https://www.php.net/manual/en/function.set-exception-handler.php
  * @see         https://www.php.net/manual/en/function.register-shutdown-function.php
@@ -40,6 +45,17 @@ if (basename($scriptFilename) === basename(__FILE__)) {
     header('HTTP/1.1 403 Forbidden');
     exit('Access denied.');
 }
+
+// 🙈 #126: maskSensitiveForLog() below hides email addresses with
+//    maskEmailAddresses(). Loaded here as well as by bootstrap.php, because
+//    this file must work even when loaded on its own (the tests' child
+//    processes load single files). require_once works from the real file path,
+//    so when bootstrap.php has already loaded it this does nothing.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_log_mask.php';
+
+// 🏷️ #210 P4: siteCopyRowTag() - every error line says which copy of the site
+//    wrote it (upgrade 0042). Loaded here for the same reason.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
 
 // ==============================================================================
 // 📋 PHP Error Code to Severity Mapping
@@ -190,10 +206,34 @@ set_exception_handler(function (\Throwable $exception): void {
 
         // 📌 Only output if no content has been sent yet
         if (ob_get_level() === 0 || ob_get_length() === 0) {
-            echo '<!DOCTYPE html><html><head><title>Server Error</title></head>'
-                . '<body><h1>An unexpected error occurred</h1>'
-                . '<p>The application encountered an internal error. '
-                . 'Please try again later or contact the administrator.</p></body></html>';
+            // 🛟 Show the small self-contained fallback page (inline CSS only,
+            // no database or config needed - this code runs because something
+            // is already broken). It never prints error details; those are in
+            // the log written above. The 500 status header was sent above.
+            $fallbackHelper = dirname(__DIR__) . DIRECTORY_SEPARATOR . '_includes'
+                . DIRECTORY_SEPARATOR . 'fallback_page.php';
+
+            if (is_file($fallbackHelper)) {
+                require_once $fallbackHelper;
+            }
+
+            if (function_exists('cuercodeFallbackPageHtml')) {
+                echo cuercodeFallbackPageHtml(
+                    'Technical problem',
+                    'We\'re having a technical problem',
+                    'Please try again in a few minutes.'
+                );
+            } else {
+                // 🧯 The helper itself could not load - last-resort minimal page
+                echo '<!DOCTYPE html><html lang="en-GB"><head><meta charset="UTF-8">'
+                    . '<meta name="viewport" content="width=device-width, initial-scale=1">'
+                    . '<title>Technical problem | CueRCode</title></head>'
+                    . '<body><h1>We\'re having a technical problem</h1>'
+                    . '<p>Please try again in a few minutes.</p>'
+                    . '<p><a href="/">Go to the CueRCode home page</a></p>'
+                    . '<p>If this keeps happening, email <a href="mailto:hello@cuercode.net">hello@cuercode.net</a>.</p>'
+                    . '</body></html>';
+            }
         }
     }
 });
@@ -348,7 +388,7 @@ function logError(
 
     // 🌍 Client IP address - use getClientIP() if available (trusted proxy aware),
     // otherwise fall back to REMOTE_ADDR only (prevents IP spoofing via headers).
-    // @see fn_api_auth.php - getClientIP()
+    // @see fn_client_ip.php - getClientIP() (decision 0014; loaded on every page)
     // @see https://www.php.net/manual/en/reserved.variables.server.php
     if (function_exists('getClientIP')) {
         $requestIP = getClientIP();
@@ -448,6 +488,37 @@ function logError(
     }
 
     // ==================================================================
+    // 🙈 #179: no email address is stored in clear in the error log
+    // ==================================================================
+    // A database error can quote the value it refused ("Duplicate entry
+    // 'name@example.com' ..."), a page address can carry ?email=..., and a
+    // Referer header can too. Every free-text field is passed through
+    // maskEmailAddresses() (fn_log_mask.php), which writes "[address]"
+    // instead and fails closed (an empty string, never the raw text). The
+    // SQL text and file paths stay readable here (this table is
+    // access-controlled); the error_log() fallback below masks those too.
+    //
+    // 🎫 Fourth-round review, Low 3: maskLogSecrets() also hides an address
+    // written as alice%40example.test, and the value of token, code, state
+    // and email in a page address (a one-time link that may still work).
+    $title              = maskLogSecrets($title);
+    $detail             = maskLogSecrets($detail);
+    $requestURL         = maskLogSecrets($requestURL);
+    $sanitisedHeaders   = maskLogSecrets($sanitisedHeaders);
+    $userAgent          = maskLogSecrets($userAgent);
+    if ($backtrace !== null) {
+        $backtrace = maskLogSecrets((string) $backtrace);
+    }
+    if ($additionalDataJSON !== null && $additionalDataJSON !== false) {
+        $additionalDataJSON = maskLogSecrets($additionalDataJSON);
+        if ($additionalDataJSON === '') {
+            $additionalDataJSON = null;
+        }
+    } else {
+        $additionalDataJSON = null;
+    }
+
+    // ==================================================================
     // 🗄️ Insert into tblErrorLog
     // @see https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
     // ==================================================================
@@ -462,15 +533,21 @@ function logError(
         } else {
             $serverName = 'unknown';
         }
+        // 🏷️ #210 P4: which copy wrote the line (upgrade 0042; before it,
+        //    every copy writes as before - a log line is never acted on).
+        $copyTag = siteCopyRowTag('tblErrorLog');
+
         $stmt = dbQuery(
             "INSERT INTO `tblErrorLog` ("
+            . $copyTag['column']
             . "`errorSeverity`, `errorCode`, `errorTitle`, `errorDetail`, `errorBacktrace`, "
             . "`requestURL`, `requestMethod`, `requestHeaders`, `requestIP`, `userAgent`, "
             . "`userID`, `sessionID`, `fileName`, `lineNumber`, `phpVersion`, "
             . "`serverName`, `additionalData`"
-            . ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            'ssssssssssisssiss',
+            . ") VALUES (" . $copyTag['mark'] . "?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            $copyTag['types'] . 'ssssssssssisssiss',
             [
+                ...$copyTag['params'],           // siteCopy (upgrade 0042), or nothing
                 $severity,                       // errorSeverity (ENUM)
                 $errorCode,                      // errorCode
                 mb_substr($title, 0, 500),       // errorTitle (VARCHAR 500)
@@ -526,7 +603,7 @@ function logError(
  * tblErrorLog DB write is impossible — e.g. DB down, pre-bootstrap, or a
  * re-entrant logging loop) typically lands in a shared / less-protected
  * server log. To avoid leaking sensitive technical detail there (F-008),
- * this helper performs two reductions on the plaintext message:
+ * this helper performs three reductions on the plaintext message:
  *
  *   1. SQL statement bodies — db_connect.php throws RuntimeException messages
  *      shaped as "... | SQL: <query text>". The query text can embed schema
@@ -542,6 +619,13 @@ function logError(
  *      The web root is derived from this file's own location (this file lives
  *      at <webroot>/_functions/fn_error_handler.php).
  *
+ *   3. Email addresses (#126) — a database driver message can quote a value
+ *      that is an email address (for example "Duplicate entry '<address>' for
+ *      key ..."), and callers sometimes put an address into a title or
+ *      detail. Every address-shaped piece of text becomes "[address]"
+ *      (maskEmailAddresses(), fn_log_mask.php - the one shared copy of the
+ *      rule). ASCII addresses only; see that file for why.
+ *
  * NOTE: Full, UNMASKED detail is still recorded in tblErrorLog on the normal
  * path — this masking applies ONLY to the plaintext error_log() fallback, so
  * no diagnostic capability is lost for anyone with DB access. This is a
@@ -549,11 +633,14 @@ function logError(
  *
  * @param string $message The raw log message (title, detail, or exception text)
  *
- * @return string The message with SQL bodies redacted and absolute paths
- *                abbreviated to web-root-relative form
+ * @return string The message with SQL bodies redacted, absolute paths
+ *                abbreviated to web-root-relative form and email addresses
+ *                replaced by "[address]" ('' if a regular expression failed -
+ *                never the raw text)
  *
  * @see https://www.php.net/manual/en/function.error-log.php
  * @see https://www.php.net/manual/en/function.preg-replace.php
+ * @see maskEmailAddresses()
  */
 function maskSensitiveForLog(string $message): string
 {
@@ -611,6 +698,20 @@ function maskSensitiveForLog(string $message): string
             $masked = str_replace($needle, '.', $masked);
         }
     }
+
+    // ----------------------------------------------------------------------
+    // 3️⃣ Hide email addresses (#126)
+    // ----------------------------------------------------------------------
+    // A database driver message can quote a value that is an email address
+    // (for example "Duplicate entry '<address>' for key ..."), and this is the
+    // plain-text channel - on the command line it is the cron email.
+    // The steps above can hand back null if a regular expression fails; never
+    // pass that on (this function must return a string) and never return raw text.
+    if (!is_string($masked)) {
+        return '';
+    }
+    // 🎫 Fourth-round review, Low 3: also %40 addresses and one-time links.
+    $masked = maskLogSecrets($masked);
 
     return $masked;
 }

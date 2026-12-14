@@ -113,7 +113,11 @@ function isDebugMode(): bool
 
     // ⚠️ Fallback: getConfig() not available (fn_config.php not loaded)
     // Attempt a direct database query if dbQuery() is available.
-    if (function_exists('dbQuery')) {
+    // 🧪 #210 P3: only on the live copy. debug_mode is each test copy's own
+    //    (decision 0083, never borrowed), and without fn_config.php the
+    //    per-copy layer is not there to read it, so a test copy (or one that
+    //    cannot tell which copy it is) stays at "off".
+    if (function_exists('dbQuery') && function_exists('siteCopyCurrent') && siteCopyCurrent() === 'live') {
         try {
             $stmt = dbQuery(
                 "SELECT `settingValue` "

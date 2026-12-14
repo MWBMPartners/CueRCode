@@ -84,6 +84,14 @@ if (function_exists('getConfig')) {
     $siteEmail = 'hello@cuercode.net';
 }
 
+// 🧹 #129 / #179: how long email records, the error log and visitor details
+//    in the activity log are kept - the periods actually in force (a Global
+//    Admin can change them), read by the same rule the clean-up uses.
+$privacyEmailPeriods = ['retentionDays' => 30, 'givenUpRetentionDays' => 90, 'errorLogRetentionDays' => 90, 'visitorDetailsRetentionDays' => 90, 'abuseReportRetentionDays' => 365, 'unknownCodeReportRetentionDays' => 90];
+if (function_exists('emailQueueHousekeepingOptions') && function_exists('getConfig')) {
+    $privacyEmailPeriods = emailQueueHousekeepingOptions('getConfig');
+}
+
 // 📧 Dedicated privacy / data-protection contact address (falls back to the
 //    general site email if a privacy-specific mailbox has not been configured).
 if (function_exists('getConfig')) {
@@ -100,6 +108,31 @@ if (function_exists('getConfig')) {
 // 📅 Dynamic copyright year for the footer notice on this page.
 $currentYear = date('Y');
 
+// 🤖 #163: the human-check providers in use right now, in order (empty while
+//    the check is off), so sections 4.4, 5.1 and 6 always name the right
+//    companies. Never a key.
+$privacyHumanChecks = [];
+if (function_exists('humanCheckProvidersInUse')) {
+    $privacyHumanChecks = humanCheckProvidersInUse();
+}
+
+// 🛡️ #168: how long a "this destination is harmful" answer is kept (the
+//    admin setting the daily dynamic-code job uses).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_url_reputation.php';
+// 👁️ #183: the report page link only once that page is shown.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_abuse_reports.php';
+$privacyLinkSafetyDays = urlReputationHitsRetentionDays();
+// 🧹 #193 L4 and decision 0059: how long a checked waiting-list entry and a
+//    code's change history are kept (the admin settings the daily job uses).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php';
+$privacyQueueKeepDays     = (int) linkCheckSettings()['queueKeepDays'];
+$privacyChangeHistoryDays = dynamicQrChangeHistoryKeepDays();
+// 🔗 WP4i (#171, decisions 0022 and 0028): dynamic codes are described as
+//    available only while they are switched on (dynamic_qr_enabled).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
+$privacyDynamicOn = dynamicQrMasterSwitchOn();
+
 $pageTitle       = 'Privacy & Data Protection Policy';
 $pageDescription = 'Privacy, Data Protection & Cookies Policy for ' . $siteName
     . ' - how we collect, use, protect and share data, and your rights under '
@@ -115,17 +148,18 @@ $pageJS          = [];
 require_once CUERCODE_INCLUDES_DIR . 'header.php';
 ?>
 
-    <!-- ====================================================================
+    <?php /* ====================================================================
          🔒 Privacy / Data Protection & Cookies Policy Content
          ⚠️ TEMPLATE — review by qualified legal counsel before production launch.
-         ==================================================================== -->
+         ==================================================================== */ ?>
     <section class="py-5">
         <div class="container">
             <div class="row justify-content-center">
                 <div class="col-lg-8">
                     <h1 class="h2 fw-bold mb-4">Privacy &amp; Data Protection Policy</h1>
                     <p class="text-body-secondary mb-2">
-                        <strong>Last updated:</strong> <?php echo date('F j, Y'); ?>
+                        <?php // 📅 Fixed on purpose: change this date ONLY when the wording of this page changes (it used to print today's date) ?>
+                        <strong>Last updated:</strong> 28 November 2026
                     </p>
                     <p class="text-body-secondary mb-4">
                         <strong>Applies to:</strong> the
@@ -135,9 +169,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
 
                     <div class="legal-content">
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              📑 Contents / on-page navigation
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <nav aria-label="Privacy policy contents" class="mb-4">
                             <h2 class="h5 mt-4 mb-3">Contents</h2>
                             <ul>
@@ -145,9 +179,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <li><a href="#data-collected">2. Information we collect</a></li>
                                 <li><a href="#purposes">3. Purposes &amp; lawful bases</a></li>
                                 <li><a href="#cookies">4. Cookies, localStorage &amp; similar technologies</a></li>
-                                <li><a href="#sharing">5. How we share information</a></li>
+                                <li><a href="#sharing">5. How we share information</a> (including <a href="#human-check">5.1 the human check</a>, <a href="#link-safety">5.2 checking where dynamic QR codes lead</a> , <a href="#abuse-reports">5.3 reports about dynamic QR codes</a> and <a href="#dynamic-scans">5.4 when a dynamic QR code is scanned</a>)</li>
                                 <li><a href="#transfers">6. International data transfers</a></li>
-                                <li><a href="#retention">7. Data retention</a></li>
+                                <li><a href="#retention">7. Data retention</a> (including <a href="#dynamic-codes-deleted">7.2 dynamic QR codes when you erase your account</a>)</li>
                                 <li><a href="#security">8. Data security</a></li>
                                 <li><a href="#breach">9. Breach notification</a></li>
                                 <li><a href="#children">10. Children&rsquo;s data</a></li>
@@ -158,9 +192,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </ul>
                         </nav>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              1. Introduction & scope
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="intro" class="h5 mt-4 mb-3">1. Who We Are &amp; Scope</h2>
                         <p>
                             <?php echo htmlspecialchars($copyrightHolder, ENT_QUOTES, 'UTF-8'); ?>
@@ -188,9 +222,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             region.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              2. Information we collect
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="data-collected" class="h5 mt-4 mb-3">2. Information We Collect</h2>
 
                         <h3 class="h6 mt-3 mb-2">2.1 QR Code Content You Provide</h3>
@@ -244,9 +278,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             agreement with us (see Section&nbsp;12.3).
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              3. Purposes & lawful bases
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="purposes" class="h5 mt-4 mb-3">3. Purposes &amp; Lawful Bases</h2>
                         <p>We process personal data for the following purposes and, under the GDPR/UK&nbsp;GDPR and similar laws, on the following lawful bases:</p>
                         <ul>
@@ -280,9 +314,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </li>
                         </ul>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              4. Cookies & localStorage
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="cookies" class="h5 mt-4 mb-3">4. Cookies, localStorage &amp; Similar Technologies</h2>
 
                         <h3 class="h6 mt-3 mb-2">4.1 Strictly-Necessary Session Cookie</h3>
@@ -317,9 +351,21 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             Global Privacy Control (GPC) where required by law.
                         </p>
 
-                        <!-- ============================================================
+                        <?php if ($privacyHumanChecks !== []) { ?>
+                        <?php /* 🤖 4.4 Cookies set by the human-check provider (#163) */ ?>
+                        <h3 class="h6 mt-3 mb-2">4.4 Cookies Set by the Human Check</h3>
+                        <p>
+                            When you open one of our account forms, the human-check provider described in
+                            <a href="#human-check">section 5.1</a> may set its own cookies or similar storage
+                            in your browser, which it says are needed for the check to work (for example,
+                            Google reCAPTCHA sets a cookie named <code>_GRECAPTCHA</code>). Those are set and
+                            controlled by that company, under its own privacy policy, not by us.
+                        </p>
+                        <?php } ?>
+
+                        <?php /* ============================================================
                              5. How we share information
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="sharing" class="h5 mt-4 mb-3">5. How We Share Information</h2>
                         <p>
                             We do not sell your personal data, and we do not &ldquo;share&rdquo; it for
@@ -345,9 +391,139 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </li>
                         </ul>
 
-                        <!-- ============================================================
+                        <?php /* 🤖 5.1 Human check (#163) - names the providers in use, from the settings */ ?>
+                        <h3 id="human-check" class="h6 mt-3 mb-2">5.1 The Human Check on Our Account Forms</h3>
+                        <?php if ($privacyHumanChecks !== []) { ?>
+                        <p>
+                            To stop automated programs creating accounts, guessing passwords or sending
+                            unwanted emails, the forms to create an account, sign in, reset a password and
+                            ask for a new verification link include a short &ldquo;human check&rdquo;
+                            provided by <strong><?php echo htmlspecialchars($privacyHumanChecks[0]['name'], ENT_QUOTES, 'UTF-8'); ?></strong><?php if (count($privacyHumanChecks) > 1) { ?>
+                            (or, if it cannot be reached, by <?php
+                                $privacyFallbackNames = [];
+                                foreach (array_slice($privacyHumanChecks, 1) as $privacyFallback) {
+                                    $privacyFallbackNames[] = htmlspecialchars($privacyFallback['name'], ENT_QUOTES, 'UTF-8');
+                                }
+                                echo implode(' or ', $privacyFallbackNames);
+                            ?>)<?php } ?>.
+                            When you open one of these forms, your browser loads the check from that
+                            company, which receives the technical information a browser normally sends (such
+                            as your IP address, browser type and the page address) and may set cookies or
+                            similar storage that are strictly necessary for the check. When you send the
+                            form, our server sends that company only the one-time answer from the check, so
+                            it can confirm it; we do not send it your email address or anything you typed.
+                            We use the check on the basis of our legitimate interest in keeping the Service
+                            secure. If your browser does not run JavaScript, the forms offer a way to confirm
+                            by email instead, which involves no human-check provider. How each company handles
+                            the information is described in its privacy policy:
+                            <?php foreach ($privacyHumanChecks as $privacyIndex => $privacyProvider) { ?><?php if ($privacyIndex > 0) { ?>, <?php } ?><a href="<?php echo htmlspecialchars($privacyProvider['privacyUrl'], ENT_QUOTES, 'UTF-8'); ?>" rel="noopener"><?php echo htmlspecialchars($privacyProvider['name'], ENT_QUOTES, 'UTF-8'); ?></a><?php } ?>.
+                        </p>
+                        <?php } else { ?>
+                        <p>
+                            Our account forms can use a short &ldquo;human check&rdquo; from an outside
+                            provider to stop automated programs abusing them. No such check is switched on
+                            at the moment, so no information is sent to a human-check provider. If we switch
+                            one on, this section will name the provider and link to its privacy policy.
+                        </p>
+                        <?php } ?>
+
+                        <?php /* 🛡️ 5.2 The link-safety check for dynamic QR codes (#168).
+                             Factual wording; the legal review (#38) adds the rest. */ ?>
+                        <h3 id="link-safety" class="h6 mt-3 mb-2">5.2 Dynamic QR Codes: Checking Where They Lead</h3>
+                        <p>
+                            A dynamic QR code sends the people who scan it on to a web address chosen by the
+                            code&rsquo;s owner, and the owner can change that address later. To protect the
+                            people who scan our codes, we ask <strong>Google Web Risk</strong>, a service run by
+                            Google, whether the address is on Google&rsquo;s lists of known harmful pages
+                            (phishing, malware and unwanted software). We ask when a code is made, whenever its
+                            address changes or it is switched back on, and once a day while it is in use. We
+                            send Google only that web address &mdash; never your email address, your name or
+                            anything about the people who scan the code.
+                        </p>
+                        <p>
+                            We make a limited number of these checks each day, and each account may use only part of
+                            them. When a check cannot be made at once (that day&rsquo;s checks are used up, or Google
+                            is not answering), the new address waits and is checked as soon as possible &mdash; usually
+                            within a day, but it can take longer when many addresses are waiting; until then the code
+                            keeps its earlier address, or a new code waits before it can be scanned. For members we
+                            have chosen to trust, an address is checked at once when it can be; when it cannot (also
+                            when only their own share of the day&rsquo;s checks is used up), it is used at once and
+                            checked as soon as possible, for a limited number of their addresses at a time and a
+                            limited number a day beyond their own share; after that their addresses wait too.
+                            While an address waits, we keep it with the code, the account and the time it started
+                            waiting. Once it has been checked, we delete it from the waiting list after
+                            <?php echo (int) $privacyQueueKeepDays; ?>&nbsp;days, and straight away if the account has
+                            been deleted. To limit how often a code is changed back and forth, we keep the times its
+                            address was changed for up to <?php echo (int) $privacyChangeHistoryDays; ?>&nbsp;days, with a
+                            one-way fingerprint of the address it left, never the address itself.
+                        </p>
+                        <p>
+                            If Google lists the address, we refuse it, or we suspend the code (people who scan
+                            it then see a neutral page) and tell its owner. If an address of a trusted member that went
+                            live before its check is listed after they had already changed the code, the code keeps its
+                            newer address; we flag the account for a review by our team (kept with the address, the code
+                            and the time until the review, and then no longer than the record below) and tell the member.
+                            When a trusted member&rsquo;s addresses are
+                            listed several times in a short period, we stop trusting them until our team has looked. We keep a record of each such
+                            answer &mdash; the address, the account it belongs to and the time &mdash; for
+                            <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days. How Google handles the
+                            information is described in <a href="https://policies.google.com/privacy" rel="noopener">Google&rsquo;s privacy policy</a>.
+                        </p>
+
+                        <?php /* 📣 5.3 Reports about dynamic QR codes (#169). Factual
+                             wording; the legal review (#38) adds the rest. */ ?>
+                        <h3 id="abuse-reports" class="h6 mt-3 mb-2">5.3 Reports About Dynamic QR Codes</h3>
+                        <p>
+                            Anyone can tell us on our <?php if (abuseReportPageAvailable()) { ?><a href="/report/">report page</a><?php } else { ?>report page (open once dynamic codes are available)<?php } ?> about a dynamic QR code that leads
+                            somewhere harmful. A report holds the code, the kind of harm chosen, what the reporter wrote,
+                            and, only if they choose to give it, their email address (stored encrypted). We do not store the
+                            reporter&rsquo;s internet address with the report: we keep only two scrambled fingerprints of it
+                            (one for the address, one for its wider network), which cannot be turned back into the address
+                            without a secret key held only on our server, and are used only to count how many different
+                            people reported the same code. As on our other
+                            forms, the internet address is also used for a short time to limit how many reports one
+                            connection can send.
+                        </p>
+                        <p>
+                            Reports are read by our team, through our abuse mailbox and our administration screen. The owner
+                            of the reported code is told that it was reported and what kind of harm was chosen, but never who
+                            reported it, their email address or what they wrote. We send nothing to the reporter. The
+                            reporter&rsquo;s email address, what they wrote and the fingerprints are removed
+                            <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has
+                            been dealt with; a bare record that a report was made is kept. For a report about a code that does
+                            not exist on our service, they are removed
+                            <?php echo (int) $privacyEmailPeriods['unknownCodeReportRetentionDays']; ?>&nbsp;days after the report
+                            arrived, whether or not it has been dealt with.
+                        </p>
+
+                        <?php /* 🔗 5.4 When a dynamic QR code is scanned (WP4i, #171). Factual wording
+                             only; the legal review (#38) checks it, including Go2My.Link's own
+                             privacy wording (not read from here). */ ?>
+                        <h3 id="dynamic-scans" class="h6 mt-3 mb-2">5.4 When a Dynamic QR Code Is Scanned</h3>
+                        <?php if (!$privacyDynamicOn) { ?>
+                        <p id="dynamic-scans-coming-soon">
+                            <strong>Dynamic QR codes are coming soon and cannot be made yet.</strong> This section describes
+                            what will happen once they are available.
+                        </p>
+                        <?php } ?>
+                        <p>
+                            A dynamic QR code holds a short web address on QRmy.Link. When someone scans it, their device
+                            visits that address, which is answered by <strong>Go2My.Link</strong>, our link service; it
+                            sends them on to the code&rsquo;s destination and counts the scan. What Go2My.Link records
+                            about the visit, and for how long, is set out in Go2My.Link&rsquo;s own privacy policy.
+                            CueRCode does not receive any information about the people who scan a code: Go2My.Link tells
+                            us only the total number of scans of each code, which we show to the code&rsquo;s owner and
+                            keep with the code.
+                        </p>
+                        <p>
+                            To make and manage the link, we send Go2My.Link the code&rsquo;s destination, its short
+                            address and two internal reference numbers of the code &mdash; never the owner&rsquo;s name
+                            or email address.
+                        </p>
+
+                        <?php /* ============================================================
                              6. International transfers
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="transfers" class="h5 mt-4 mb-3">6. International Data Transfers</h2>
                         <p>
                             We may process and store data in countries other than your own. Where we
@@ -358,10 +534,28 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             standard contracts and security assessments required under China&rsquo;s PIPL).
                             You may contact us for details of the safeguards in place.
                         </p>
+                        <?php if ($privacyHumanChecks !== []) { ?>
+                        <p>
+                            The human-check providers named in <a href="#human-check">section 5.1</a> are run by
+                            companies based in the United States
+                            (<?php
+                                $privacyCompanies = [];
+                                foreach ($privacyHumanChecks as $privacyProvider) {
+                                    $privacyCompanies[] = htmlspecialchars($privacyProvider['company'], ENT_QUOTES, 'UTF-8');
+                                }
+                                echo implode(', ', $privacyCompanies);
+                            ?>), so the technical information your browser sends them may be processed there.
+                        </p>
+                        <?php } ?>
+                        <p>
+                            Google Web Risk (<a href="#link-safety">section 5.2</a>) is run by Google LLC in
+                            the United States, so the web addresses of dynamic QR codes that we send it may be
+                            processed there.
+                        </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              7. Retention
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="retention" class="h5 mt-4 mb-3">7. Data Retention</h2>
                         <p>
                             We keep personal data only for as long as necessary for the purposes set out in
@@ -370,7 +564,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <ul>
                             <li>QR code content submitted by anonymous users is retained only as long as needed to generate and deliver the requested output;</li>
                             <li>Saved QR codes and account data are retained for the life of your account and for a limited period afterwards;</li>
-                            <li>Technical and error logs are retained for a limited diagnostic period and then purged;</li>
+                            <li id="retention-logs">Our error log, which can include your internet address, the name of your browser and the address of the page you were on (never your email address, and never the code from a one-time link), is deleted after <?php echo (int) $privacyEmailPeriods['errorLogRetentionDays']; ?>&nbsp;days; the internet address and browser name stored with other entries in our activity log are removed after <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days (the entry itself, saying what happened and when, is kept), by a scheduled clean-up. Our record of changes made by administrators keeps the administrator's internet address;</li>
+                            <li id="retention-abuse-reports">The reporter&rsquo;s email address, description and address fingerprints in a report about a dynamic QR code (<a href="#abuse-reports">section 5.3</a>) are removed <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has been dealt with (for a report about a code that does not exist on our service, <?php echo (int) $privacyEmailPeriods['unknownCodeReportRetentionDays']; ?>&nbsp;days after it arrived), by a scheduled clean-up;</li>
+                            <li id="retention-link-safety">The record of a dynamic QR code&rsquo;s web address that Google Web Risk listed as harmful (the address, the account and the time, <a href="#link-safety">section 5.2</a>) is deleted after <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days by a scheduled clean-up;</li>
+                            <li id="retention-email">Records of the emails we send you, and the matching entries in our activity log (both include your email address), are deleted after <?php echo (int) $privacyEmailPeriods['retentionDays']; ?>&nbsp;days for emails that were sent or deliberately not sent, and after <?php echo (int) $privacyEmailPeriods['givenUpRetentionDays']; ?>&nbsp;days for emails that could not be delivered, by a scheduled clean-up;</li>
                             <li>Records we must keep for legal, tax or accounting reasons are retained for the period required by law.</li>
                         </ul>
                         <p>
@@ -383,7 +580,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             identifiers immediately &mdash; your email address and display name are replaced
                             with a non-reversible placeholder, your password is cleared so the account can
                             never be signed back into, and your saved QR codes, active sessions, API keys and
-                            linked sign-in providers are all revoked or removed. We do <strong>not</strong>,
+                            linked sign-in providers are all revoked or removed, and your email address is
+                            also removed from our email records and activity log entries. We do <strong>not</strong>,
                             however, delete the underlying account record outright at that moment. Instead it
                             is <strong>anonymized in place</strong>, so that:
                         </p>
@@ -407,9 +605,42 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             per counsel and applicable financial-record-keeping law.]</em>
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* 🔗 7.2 Dynamic QR codes when an account is erased (decision 0050, #184).
+                             Factual wording only; the legal review (#38) checks it. */ ?>
+                        <h3 id="dynamic-codes-deleted" class="h6 mt-3 mb-2">7.2 Dynamic QR Codes When You Erase Your Account</h3>
+                        <p>
+                            If you have dynamic QR codes, you choose when you erase your account what happens to all of
+                            them: switched off straight away (chosen for you unless you pick another option), or kept
+                            working for 30&nbsp;days, 90&nbsp;days, 1&nbsp;year or for ever.
+                        </p>
+                        <ul>
+                            <li>
+                                A code that is switched off sends the people who scan it to a page saying the code is not
+                                in use, and we then remove its destination. If the link service cannot be reached at that
+                                moment, we keep trying every minute until the code is switched off.
+                            </li>
+                            <li>
+                                For a code kept working, we keep only what is needed to send people on: its short address
+                                and its destination. Its earlier destination, its pictures and the picture style chosen
+                                for it (including any logo you uploaded) are removed straight away,
+                                and it stays linked only to the anonymized record described in Section&nbsp;7.1. When its
+                                time is up it is switched off as above.
+                            </li>
+                            <li>
+                                A kept code can still be reported (<a href="#abuse-reports">section 5.3</a>), we keep
+                                checking where it leads (<a href="#link-safety">section 5.2</a>), and we may suspend it.
+                                Nobody is emailed about it, because your email address is gone. Nobody can change where it
+                                leads.
+                            </li>
+                            <li>
+                                A code we have suspended stays suspended whatever you choose. We keep its destination
+                                with the record of the reports or the safety check that led to the suspension.
+                            </li>
+                        </ul>
+
+                        <?php /* ============================================================
                              8. Security
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="security" class="h5 mt-4 mb-3">8. Data Security</h2>
                         <p>We implement appropriate technical and organisational measures, including:</p>
                         <ul>
@@ -425,9 +656,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             protect your data, we cannot guarantee absolute security.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              9. Breach notification
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="breach" class="h5 mt-4 mb-3">9. Breach Notification</h2>
                         <p>
                             In the event of a personal data breach that is likely to result in a risk to
@@ -441,9 +672,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             notification to state attorneys-general).
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              10. Children's data
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="children" class="h5 mt-4 mb-3">10. Children&rsquo;s Data</h2>
                         <p>
                             The Service is intended for general audiences and is not directed at children. We
@@ -456,9 +687,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             take steps to delete it.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              11. Your rights
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="rights" class="h5 mt-4 mb-3">11. Your Rights &amp; How to Exercise Them</h2>
                         <p>
                             Depending on where you live, you may have some or all of the following rights in
@@ -498,8 +729,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <li>
                                 <strong>Download my data</strong> (access &amp; portability) &mdash; produces
                                 an immediate, complete, machine-readable (JSON) copy of your profile, saved QR
-                                codes (including their content), active sessions, subscription and payment
-                                history, linked sign-in providers, and API keys. Secrets such as your password
+                                codes (including their content), dynamic QR codes (their short addresses,
+                                destinations, state, total scans, the picture style chosen for each, including
+                                any logo you uploaded, any change still waiting for its safety
+                                check, and any cooling-off), any review of your account after an earlier
+                                address was found harmful, active sessions, subscription and payment history, linked sign-in
+                                providers, and API keys. Secrets such as your password
                                 hash, session tokens, SSO access/refresh tokens, and API key secrets are never
                                 included. Available to API/developer callers as
                                 <code>GET /api/v1/account/export</code> (see our
@@ -512,9 +747,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 display name, permanently clear your password, sign you out of every device,
                                 deactivate every API key, unlink every SSO sign-in provider, and remove every
                                 saved QR code from your library &mdash; see Section&nbsp;7.1 above for what is
-                                retained (anonymized) afterwards and why. Available to API/developer callers
+                                retained (anonymized) afterwards and why. If you have dynamic QR codes, you also
+                                choose what happens to them (Section&nbsp;7.2). Available to API/developer callers
                                 as <code>POST /api/v1/account/erase</code> (requires your current password and
-                                an explicit confirmation flag in the request).
+                                an explicit confirmation flag in the request; the dynamic-code choice is the
+                                optional <code>dynamic_codes</code> field).
                             </li>
                         </ul>
                         <p>
@@ -523,9 +760,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             details in Section&nbsp;14 instead.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              12. Region-specific disclosures
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="regional" class="h5 mt-4 mb-3">12. Region-Specific Disclosures</h2>
 
                         <h3 class="h6 mt-3 mb-2">12.1 European Union &mdash; GDPR</h3>
@@ -654,9 +891,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             complain to the Information Regulator.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              13. Changes
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="changes" class="h5 mt-4 mb-3">13. Changes to This Policy</h2>
                         <p>
                             We may update this policy from time to time. Material changes will be highlighted
@@ -664,9 +901,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             your consent or provide advance notice.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              14. Contact & DPO
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="contact" class="h5 mt-4 mb-3">14. Contact &amp; Data Protection Officer</h2>
                         <p>
                             For privacy enquiries or to exercise your rights, contact our Data Protection

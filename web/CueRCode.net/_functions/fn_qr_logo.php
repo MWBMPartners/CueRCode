@@ -43,6 +43,11 @@ if (basename($scriptFilenameValue) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 🔀 #151: cuercodeClampInt() (PHP 8.6 clamp() where it exists, max(min()) otherwise).
+//    Loaded here as well as by bootstrap.php so this file works when loaded on its
+//    own (the tests and the cron runner do that). require_once does nothing twice.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
+
 // ==============================================================================
 // 🛡️ Resource limits for logo decode/processing (F-005)
 // ==============================================================================
@@ -67,6 +72,791 @@ if (!defined('CUERCODE_LOGO_MAX_WIDTH')) {
 if (!defined('CUERCODE_LOGO_MAX_HEIGHT')) {
     // 📐 Max image height in pixels.
     define('CUERCODE_LOGO_MAX_HEIGHT', 4096);
+}
+
+// 📏 Decision 0068 (#205): the most pixels an uploaded PICTURE logo (PNG,
+//    JPEG, GIF, WebP) may have on its longer side. A Global Admin sets it on
+//    /admin/settings/ ("QR code generator"); the default is 2000. The
+//    website's generator makes a larger picture smaller in the visitor's
+//    browser before sending it; without JavaScript, and through the
+//    programming interface, a larger picture is refused in plain words
+//    (LOGO_TOO_LARGE). Vector (SVG) logos are not limited by it. The
+//    4096 limits above stay as the outer bound (and for SVG canvases).
+if (!defined('CUERCODE_SETTING_LOGO_MAX_SIDE')) {
+    define('CUERCODE_SETTING_LOGO_MAX_SIDE', 'logo_max_side_px');
+}
+if (!defined('CUERCODE_LOGO_MAX_SIDE_DEFAULT')) {
+    define('CUERCODE_LOGO_MAX_SIDE_DEFAULT', 2000);
+}
+if (!defined('CUERCODE_LOGO_MAX_SIDE_MIN')) {
+    define('CUERCODE_LOGO_MAX_SIDE_MIN', 100);
+}
+if (!defined('CUERCODE_LOGO_MAX_SIDE_MAX')) {
+    define('CUERCODE_LOGO_MAX_SIDE_MAX', 4096);
+}
+
+// ==============================================================================
+// 📦 #208 M1: room in a request for the largest logo
+// ==============================================================================
+// WHY (plain English). The programming interface used to refuse any request
+// over 256 KB, but the logo limit is 2 MB, and the website sends its logo
+// through the same programming interface. A photo logo made smaller in the
+// browser (often 0.5 to 2 MB) was therefore refused with a technical message
+// on both the preview and the download (round-nineteen check, M1).
+//
+// Now the request limit for the few routes that carry ONE picture (making a
+// code, the preview, bulk generation, changing a saved code, a profile
+// picture) is WORKED OUT FROM the logo limit, so the two can never disagree
+// again: a request may be as large as the largest logo written out as text
+// (base64 is 4 characters for every 3 bytes), plus an eighth for characters
+// some JSON writers escape ("/" becomes "\/"), plus 64 KB for everything
+// else - about 3.1 MB for the 2 MB logo limit. Every other route keeps the
+// ordinary limit (256 KB, setting api_max_request_body_bytes).
+//
+// Memory, measured on PHP 8.4.27 with GD built in (where picture memory
+// counts towards the 128 MB limit), 2026-11-30: the request's text is let go
+// as soon as it is decoded (api/v1/index.php), so it adds nothing while the
+// code is drawn; a 2000 x 2000 logo of almost 2 MB adds about 18 MB to a
+// 3,000-pixel PNG with a frame (77 MB without a logo, 95 MB with it). A body
+// of that size made only of tiny JSON pieces (1.6 million zeros) would cost
+// 32 MB just to decode, so a body over the ordinary limit may hold at most
+// CUERCODE_API_LARGE_BODY_MAX_PARTS pieces (brackets and commas): decoding
+// the worst such body costs 6.3 MB, and a real request has a few dozen.
+if (!defined('CUERCODE_API_ORDINARY_BODY_BYTES')) {
+    // 📏 The ordinary request limit when no setting is saved (256 KB).
+    define('CUERCODE_API_ORDINARY_BODY_BYTES', 262144);
+}
+if (!defined('CUERCODE_API_BODY_OTHER_FIELDS_BYTES')) {
+    // 📏 Room for everything in a picture-carrying request except the picture.
+    define('CUERCODE_API_BODY_OTHER_FIELDS_BYTES', 65536);
+}
+if (!defined('CUERCODE_API_LARGE_BODY_MAX_PARTS')) {
+    // 🧱 Most brackets and commas in a body over the ordinary limit.
+    define('CUERCODE_API_LARGE_BODY_MAX_PARTS', 16384);
+}
+
+/**
+ * 📦 The largest request that can carry one logo of the largest allowed size
+ *    (CUERCODE_LOGO_MAX_DECODED_BYTES), in bytes (#208 M1). PURE.
+ *
+ * @return int About 3.1 MB for the 2 MB logo limit
+ */
+function apiPictureRequestBodyBytes(): int
+{
+    // 🔢 A data address writes 3 bytes as 4 characters (base64).
+    $base64Length = (int) (ceil(CUERCODE_LOGO_MAX_DECODED_BYTES / 3) * 4);
+
+    // ➕ An eighth more for escaped characters, and the rest of the request.
+    return $base64Length + intdiv($base64Length, 8) + CUERCODE_API_BODY_OTHER_FIELDS_BYTES;
+}
+
+/**
+ * 📏 The request limit for one route (#208 M1). PURE.
+ *
+ * @param int  $configured     The api_max_request_body_bytes setting (0 or less = the default)
+ * @param bool $carriesPicture The route takes an uploaded logo or profile picture
+ * @return int Bytes
+ */
+function apiRequestBodyLimit(int $configured, bool $carriesPicture): int
+{
+    $limit = $configured;
+    if ($limit <= 0) {
+        $limit = CUERCODE_API_ORDINARY_BODY_BYTES;
+    }
+
+    // 🖼️ A route that takes a picture always has room for the largest one.
+    if ($carriesPicture) {
+        $limit = max($limit, apiPictureRequestBodyBytes());
+    }
+
+    return $limit;
+}
+
+/**
+ * 🧱 Does a request body over the ordinary limit hold too many JSON pieces
+ *    (#208 M1)? Counts brackets and commas, which a logo's base64 text never
+ *    contains. A body within the ordinary limit is never refused here. PURE.
+ *
+ * @param string $rawBody        The request body as received
+ * @param int    $ordinaryLimit  apiRequestBodyLimit($configured, false)
+ * @return bool True when it must be refused
+ */
+function apiRequestBodyHasTooManyParts(string $rawBody, int $ordinaryLimit): bool
+{
+    if (strlen($rawBody) <= $ordinaryLimit) {
+        return false;
+    }
+
+    $parts = substr_count($rawBody, '{') + substr_count($rawBody, '[') + substr_count($rawBody, ',');
+
+    return $parts > CUERCODE_API_LARGE_BODY_MAX_PARTS;
+}
+
+/**
+ * 🗣️ A number of bytes in plain words ("256 KB", "3.1 MB", "2 MB"). PURE.
+ *
+ * @param int $bytes
+ * @return string
+ */
+function qrPlainBytes(int $bytes): string
+{
+    if ($bytes < 1048576) {
+        return (string) max(1, (int) round($bytes / 1024)) . ' KB';
+    }
+
+    // 📌 One decimal place, without a trailing ".0" ("2 MB", "3.1 MB").
+    $megabytes = round($bytes / 1048576, 1);
+    if ($megabytes === floor($megabytes)) {
+        return (string) (int) $megabytes . ' MB';
+    }
+
+    return number_format($megabytes, 1) . ' MB';
+}
+
+/**
+ * 🗣️ The plain refusal for a request that is too large (#208 M1). PURE.
+ *
+ * @param int  $limit          The route's limit in bytes
+ * @param bool $carriesPicture The route takes a picture
+ * @return string
+ */
+function apiRequestTooLargeMessage(int $limit, bool $carriesPicture): string
+{
+    if ($carriesPicture) {
+        return 'What you sent is too large: the most this accepts is ' . qrPlainBytes($limit)
+            . ', which is room for one logo or picture of up to ' . qrPlainBytes(CUERCODE_LOGO_MAX_DECODED_BYTES)
+            . '. Send a smaller picture (the website makes large pictures smaller for you), or one picture shared by every code.';
+    }
+
+    return 'What you sent is too large: the most this accepts is ' . qrPlainBytes($limit) . '.';
+}
+
+/**
+ * 📏 The most pixels an uploaded picture logo may have on its longer side
+ *    (decision 0068, setting logo_max_side_px). A missing, non-numeric or
+ *    out-of-range value means the default (2000).
+ *
+ * @param callable|null $configGetter fn(string $key, mixed $default): mixed; null uses getConfig()
+ * @return int
+ */
+function qrLogoMaxSide(?callable $configGetter = null): int
+{
+    $raw = '';
+    if ($configGetter !== null) {
+        $raw = $configGetter(CUERCODE_SETTING_LOGO_MAX_SIDE, '');
+    } elseif (function_exists('getConfig')) {
+        $raw = getConfig(CUERCODE_SETTING_LOGO_MAX_SIDE, '');
+    }
+    $raw = trim((string) $raw);
+    if ($raw === '' || !ctype_digit($raw)) {
+        return CUERCODE_LOGO_MAX_SIDE_DEFAULT;
+    }
+    $value = (int) $raw;
+    if ($value < CUERCODE_LOGO_MAX_SIDE_MIN || $value > CUERCODE_LOGO_MAX_SIDE_MAX) {
+        return CUERCODE_LOGO_MAX_SIDE_DEFAULT;
+    }
+
+    return $value;
+}
+
+/**
+ * 🗣️ The plain refusal for a picture logo over the limit (decision 0068).
+ *
+ * @param int $width  The picture's width in pixels
+ * @param int $height Its height
+ * @param int $limit  qrLogoMaxSide()
+ * @return string
+ */
+function qrLogoTooLargeMessage(int $width, int $height, int $limit): string
+{
+    return 'The logo picture is ' . $width . ' x ' . $height . ' pixels. The largest allowed is '
+        . $limit . ' pixels wide or high. Make it smaller and try again (the website does this for you when JavaScript is on), or use an SVG logo.';
+}
+
+/**
+ * 🗣️ The plain refusal for a logo file over the byte limit (#208 M1). PURE.
+ *
+ * @param int $bytes The file's size once decoded
+ * @return string
+ */
+function qrLogoTooManyBytesMessage(int $bytes): string
+{
+    // 📌 Rounded UP to two decimal places, so a file just over the limit
+    //    never reads as the same number as the limit ("2.05 MB", not "2 MB").
+    $megabytes = ceil($bytes / 1048576 * 100) / 100;
+
+    return 'The logo file is ' . number_format($megabytes, 2) . ' MB. The largest allowed is ' . qrPlainBytes(CUERCODE_LOGO_MAX_DECODED_BYTES)
+        . '. Make it smaller and try again (the website does this for you when JavaScript is on), or use an SVG logo.';
+}
+
+/**
+ * 📏 Is an uploaded picture logo (a base64 data address in logo_data or
+ *    logo) wider or taller than the limit? The plain refusal, or null
+ *    (decision 0068). Reads only the picture's header, in memory. SVG logos,
+ *    site logos, emoji and anything that is not a readable picture are left
+ *    to the other checks (null here).
+ *
+ * @param array<string, mixed> $customization
+ * @return string|null
+ */
+function rejectOversizedBase64Logo(array $customization): ?string
+{
+    $candidates = [];
+    foreach (['logo_data', 'logo'] as $field) {
+        if (isset($customization[$field]) && is_string($customization[$field])) {
+            $candidates[] = $customization[$field];
+        }
+    }
+
+    $limit = qrLogoMaxSide();
+    foreach ($candidates as $candidate) {
+        if (preg_match('/^data:image\/[a-zA-Z0-9+.-]+;base64,(.+)$/s', $candidate, $match) !== 1) {
+            continue;
+        }
+        // 📦 #208 M1: a picture over the byte limit is refused in plain words.
+        //    (Through the old 256 KB request limit it could never arrive; now a
+        //    request has room for slightly more than the limit, and such a
+        //    logo used to be left out of the code without a word.)
+        //    Checked on the text's length first, so nothing is decoded.
+        //    Round twenty, Info: base64 wrapped onto lines (spaces and line
+        //    breaks, which the decoder skips) is counted WITHOUT them, so a
+        //    picture just under the limit is no longer refused early.
+        $base64Text    = rtrim($match[1]);
+        $spacing       = strlen($base64Text) - strlen((string) preg_replace('/[\s]+/', '', $base64Text));
+        $decodedLength = intdiv((strlen($base64Text) - $spacing) * 3, 4) - substr_count(substr($base64Text, -2), '=');
+        if ($decodedLength > CUERCODE_LOGO_MAX_DECODED_BYTES) {
+            return qrLogoTooManyBytesMessage($decodedLength);
+        }
+        $bytes = base64_decode($match[1], true);
+        if ($bytes === false) {
+            continue;
+        }
+        $info = @getimagesizefromstring($bytes);
+        if (qrLogoRasterMime($info) === null) {
+            continue;
+        }
+        $width  = (int) $info[0];
+        $height = (int) $info[1];
+        if ($width > $limit || $height > $limit) {
+            return qrLogoTooLargeMessage($width, $height, $limit);
+        }
+    }
+
+    return null;
+}
+
+/**
+ * 🧠 Is there room for this many more bytes under PHP's memory limit, as it
+ *    stands for this request? An unlimited limit (-1) always has room.
+ *
+ * @param int $bytes
+ * @return bool
+ * @see https://www.php.net/manual/en/ini.core.php#ini.memory-limit
+ */
+function qrMemoryRoomFor(int $bytes): bool
+{
+    $setting = trim((string) ini_get('memory_limit'));
+    if ($setting === '' || $setting === '-1') {
+        return true;
+    }
+
+    // 📏 "128M", "1G", "512K" or a plain number of bytes.
+    $limit  = (int) $setting;
+    $suffix = strtoupper(substr($setting, -1));
+    if ($suffix === 'G') {
+        $limit = $limit * 1073741824;
+    } elseif ($suffix === 'M') {
+        $limit = $limit * 1048576;
+    } elseif ($suffix === 'K') {
+        $limit = $limit * 1024;
+    }
+    if ($limit <= 0) {
+        return true;
+    }
+
+    return memory_get_usage() + $bytes <= $limit;
+}
+
+/**
+ * ✂️ Make an uploaded picture logo smaller on the server, keeping its shape
+ *    and see-through parts (#208 L2). ONLY for a logo the site already
+ *    keeps: a dynamic code's style saved before decision 0068 may hold a
+ *    picture of 2,001 to 4,096 pixels, which the code's owner cannot send
+ *    again. New logos are never shrunk here (decision 0068: the visitor's
+ *    browser does it; the API refuses).
+ *
+ * A JPEG stays a JPEG (quality 90); anything else becomes a PNG with its
+ * see-through parts, or a WebP (also see-through) when the PNG would be over
+ * the byte limit and this PHP can write WebP.
+ *
+ * Memory: the original picture is held in full (4 bytes a pixel; a PNG
+ * twice while it is read) and released before the code is drawn. It is only
+ * tried when that fits (qrMemoryRoomFor()); measured on PHP 8.4.27 with GD
+ * built in at 128 MB, see the #208 notes in CHANGELOG.md.
+ *
+ * @param string $dataUri 'data:image/...;base64,...'
+ * @param int    $maxSide The longest side wanted (qrLogoMaxSide())
+ * @return string|null The smaller picture's data address, or null when it
+ *                     cannot be made (not a picture, too large to open, or
+ *                     still over the byte limit)
+ * @see https://www.php.net/manual/en/function.imagecopyresampled.php
+ */
+function qrLogoShrinkDataUri(string $dataUri, int $maxSide): ?string
+{
+    if (!extension_loaded('gd') || preg_match('/^data:image\/[a-zA-Z0-9+.-]+;base64,(.+)$/s', $dataUri, $match) !== 1) {
+        return null;
+    }
+    $bytes = base64_decode($match[1], true);
+    if (!is_string($bytes) || strlen($bytes) > CUERCODE_LOGO_MAX_DECODED_BYTES) {
+        return null;
+    }
+
+    // 🔎 The header first: only a raster picture within the older outer limit.
+    $info = @getimagesizefromstring($bytes);
+    $mime = qrLogoRasterMime($info);
+    if ($mime === null) {
+        return null;
+    }
+    $width  = (int) $info[0];
+    $height = (int) $info[1];
+    if ($width > CUERCODE_LOGO_MAX_WIDTH || $height > CUERCODE_LOGO_MAX_HEIGHT || $width < 1 || $height < 1) {
+        return null;
+    }
+    if ($width <= $maxSide && $height <= $maxSide) {
+        return $dataUri;
+    }
+
+    // 🧠 Opening it must fit in this request's memory. Measured on PHP 8.4.27
+    //    with GD built in: a picture costs 4 bytes a pixel once open, and
+    //    GD's PNG reader holds a second full copy while it reads (a 4096 x
+    //    4096 PNG needs 128 MB just to open, which never fits in 128 MB).
+    //    When it does not fit, nothing is tried (a fatal "out of memory"
+    //    would give the member a blank error) and the code is drawn in the
+    //    plain style with the plain reason, as before.
+    $openCost = $width * $height * 4;
+    if ($mime === 'image/png') {
+        $openCost = $openCost * 2;
+    }
+    $newCost = (int) ceil($maxSide * $maxSide * 4);
+    if (!qrMemoryRoomFor($openCost + $newCost + 8 * 1048576)) {
+        return null;
+    }
+
+    $source = @imagecreatefromstring($bytes);
+    unset($bytes);
+    if ($source === false) {
+        return null;
+    }
+
+    // 📐 The longer side becomes $maxSide; the other keeps the shape.
+    $scale     = $maxSide / max($width, $height);
+    $newWidth  = max(1, (int) round($width * $scale));
+    $newHeight = max(1, (int) round($height * $scale));
+
+    $target = imagecreatetruecolor($newWidth, $newHeight);
+    // 🫥 Start fully see-through, and copy see-through parts as they are.
+    imagealphablending($target, false);
+    imagesavealpha($target, true);
+    imagefill($target, 0, 0, imagecolorallocatealpha($target, 0, 0, 0, 127));
+    imagecopyresampled($target, $source, 0, 0, 0, 0, $newWidth, $newHeight, $width, $height);
+    unset($source);
+
+    $tries = [['image/png', 'imagepng', 9]];
+    if ($mime === 'image/jpeg') {
+        $tries = [['image/jpeg', 'imagejpeg', 90]];
+    } elseif (function_exists('imagewebp')) {
+        $tries[] = ['image/webp', 'imagewebp', 90];
+    }
+    foreach ($tries as $try) {
+        ob_start();
+        $written = $try[1]($target, null, $try[2]);
+        $encoded = (string) ob_get_clean();
+        if ($written === true && $encoded !== '' && strlen($encoded) <= CUERCODE_LOGO_MAX_DECODED_BYTES) {
+            return 'data:' . $try[0] . ';base64,' . base64_encode($encoded);
+        }
+    }
+
+    return null;
+}
+
+/**
+ * 🧐 Is an uploaded logo (a base64 data address in logo_data or logo)
+ *    something the drawing can use: a PNG, JPEG, GIF, WebP or SVG, as it says
+ *    it is? The plain refusal, or null (#208, round nineteen: a damaged
+ *    picture used to give a code without its logo and no word). Reads only
+ *    the picture's header, in memory. Anything that is not a data address
+ *    (a site logo, an emoji) is left to the other checks.
+ *
+ * @param array<string, mixed> $customization
+ * @return string|null
+ */
+function rejectUnreadableBase64Logo(array $customization): ?string
+{
+    foreach (['logo_data', 'logo'] as $field) {
+        if (!isset($customization[$field]) || !is_string($customization[$field])) {
+            continue;
+        }
+        if (preg_match('/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/s', $customization[$field], $match) !== 1) {
+            // 🗣️ Round twenty, L1 (#208): any OTHER data address (another
+            //    kind of file, extra parts such as ";charset=", or not in
+            //    base64) used to be dropped without a word, giving a code
+            //    with no logo. Only "data:image/...;base64,..." can be drawn.
+            if (stripos(ltrim($customization[$field]), 'data:') === 0) {
+                return 'The logo was not sent as a picture file the site can use. Send it as "data:image/<kind>;base64,<the picture>", with nothing else in between (the website does this for you).';
+            }
+            continue;
+        }
+        $bytes = base64_decode($match[2], true);
+        $kind  = null;
+        if (is_string($bytes)) {
+            $kind = detectEmbeddableLogoMime($bytes);
+        }
+        // 📌 A picture sent as a PNG (or JPEG...) must really be one: the
+        //    drawing refuses an SVG sent under a picture's name, as on PHP 8.4.
+        if ($kind === 'image/svg+xml' && strtolower($match[1]) !== 'svg+xml') {
+            $kind = null;
+        }
+        // 🖼️ Round twenty, M3 (#208): a good header is not enough - a
+        //    damaged picture behind it drew a code with an empty square and
+        //    no word. A picture is now really opened, as the drawing will
+        //    open it, when that fits in memory (the pixel limit keeps it
+        //    within about 16 MB; a larger kept logo is left to the drawing's
+        //    own memory-aware path, #208 L2).
+        if ($kind !== null && $kind !== 'image/svg+xml' && is_string($bytes) && !qrLogoOpensAsPicture($bytes)) {
+            $kind = null;
+        }
+        if ($kind === null) {
+            return 'The logo could not be read as a PNG, JPEG, GIF, WebP or SVG picture. It may be damaged, or another kind of file with a picture\'s name. Open it in a picture program, save it again, and try again.';
+        }
+    }
+
+    return null;
+}
+
+/**
+ * 🖼️ Does this picture (PNG, JPEG, GIF or WebP) really open, as the drawing
+ *    will open it (round twenty, M3, #208)? True also when it is too large
+ *    to try within the memory left (then the drawing's own checks decide).
+ *    The opened copy is released at once.
+ *
+ * @param string $bytes The picture file's bytes
+ * @return bool
+ */
+function qrLogoOpensAsPicture(string $bytes): bool
+{
+    // ♻️ Round twenty, L4: bulk generation sends one shared logo with every
+    //    item; it is opened once a request, not once an item.
+    static $answers = [];
+    $fingerprint = hash('sha256', $bytes);
+    if (isset($answers[$fingerprint])) {
+        return $answers[$fingerprint];
+    }
+    $answers[$fingerprint] = qrLogoOpensAsPictureNow($bytes);
+
+    return $answers[$fingerprint];
+}
+
+/**
+ * 🛡️ #212 round 23 M1: may a picture with this header be opened here? GD
+ *    makes room for the WHOLE picture its header names before it reads a
+ *    single dot, so a file of a few bytes can ask for gigabytes. This reads
+ *    only the header (getimagesizefromstring()), and says yes only for a
+ *    picture within the logo limits (CUERCODE_LOGO_MAX_WIDTH and _HEIGHT)
+ *    whose opening fits in the memory left, and, when $width and $height are
+ *    given, whose header names exactly that size.
+ *
+ * @param string   $bytes  A picture file's bytes
+ * @param int|null $width  The size the picture must have (null = any within the limits)
+ * @param int|null $height
+ * @return bool
+ * @see https://www.php.net/manual/en/function.getimagesizefromstring.php
+ */
+function qrPictureHeaderFits(string $bytes, ?int $width = null, ?int $height = null): bool
+{
+    $info = @getimagesizefromstring($bytes);
+    if (!is_array($info)) {
+        return false;
+    }
+    $realWidth  = (int) $info[0];
+    $realHeight = (int) $info[1];
+    if ($realWidth < 1 || $realHeight < 1 || $realWidth > CUERCODE_LOGO_MAX_WIDTH || $realHeight > CUERCODE_LOGO_MAX_HEIGHT) {
+        return false;
+    }
+    if (($width !== null && $realWidth !== $width) || ($height !== null && $realHeight !== $height)) {
+        return false;
+    }
+
+    // 🧠 4 bytes a dot once open, and a second copy while some readers work.
+    return qrMemoryRoomFor($realWidth * $realHeight * 8 + 8388608);
+}
+
+/**
+ * 🎞️ An animated WebP's FIRST FRAME as a still PNG, at the picture's full
+ *    size (#212 L2). GD cannot open an animated WebP at all, so a logo the
+ *    documents promise is "drawn from its first frame" was refused as
+ *    damaged. Any other picture gives null (it is used as it is).
+ *
+ *    How: the WebP file is a list of "chunks" (Google's WebP container
+ *    format). The first animation frame (ANMF) holds an ordinary still
+ *    picture (VP8 or VP8L, with an ALPH chunk for see-through parts), which
+ *    is copied into a still WebP of its own, opened with GD, and placed
+ *    where the frame sits on the animation's canvas (the rest stays
+ *    see-through). Every length is checked against the file, so a damaged
+ *    or crafted file gives null, never a read past the end.
+ *
+ * @param string $bytes A picture file's bytes
+ * @return string|null PNG bytes, or null when not an animated WebP (or its frame cannot be read)
+ * @see https://developers.google.com/speed/webp/docs/riff_container
+ */
+function qrLogoWebpFirstFrame(string $bytes): ?string
+{
+    // 🔎 RIFF....WEBPVP8X, with the "animation" flag (bit 2 of byte 20).
+    if (strlen($bytes) < 30 || substr($bytes, 0, 4) !== 'RIFF' || substr($bytes, 8, 8) !== 'WEBPVP8X' || (ord($bytes[20]) & 0x02) === 0) {
+        return null;
+    }
+    $u24 = static function (string $data, int $at): int {
+        return ord($data[$at]) | (ord($data[$at + 1]) << 8) | (ord($data[$at + 2]) << 16);
+    };
+    $canvasWidth  = 1 + $u24($bytes, 24);
+    $canvasHeight = 1 + $u24($bytes, 27);
+    if ($canvasWidth > CUERCODE_LOGO_MAX_WIDTH || $canvasHeight > CUERCODE_LOGO_MAX_HEIGHT || !qrMemoryRoomFor($canvasWidth * $canvasHeight * 10 + 8388608)) {
+        return null;
+    }
+
+    // 🧱 The chunks: four letters, a 4-byte length, the data, padded to even.
+    $chunks = static function (string $data, int $from, int $to): array {
+        $found = [];
+        $at    = $from;
+        while ($at + 8 <= $to) {
+            $length = unpack('V', substr($data, $at + 4, 4))[1];
+            if ($length < 0 || $at + 8 + $length > $to) {
+                return [];
+            }
+            $found[] = ['name' => substr($data, $at, 4), 'at' => $at, 'length' => $length];
+            $at += 8 + $length + ($length % 2);
+        }
+        return $found;
+    };
+
+    $frame = null;
+    foreach ($chunks($bytes, 12, strlen($bytes)) as $chunk) {
+        if ($chunk['name'] === 'ANMF' && $chunk['length'] >= 24) {
+            $frame = $chunk;
+            break;
+        }
+    }
+    if ($frame === null) {
+        return null;
+    }
+
+    // 🎞️ The frame: where it sits, its size, then its own chunks.
+    $start  = $frame['at'] + 8;
+    $left   = 2 * $u24($bytes, $start);
+    $top    = 2 * $u24($bytes, $start + 3);
+    $width  = 1 + $u24($bytes, $start + 6);
+    $height = 1 + $u24($bytes, $start + 9);
+    $alpha  = '';
+    $image  = '';
+    $kind   = '';
+    foreach ($chunks($bytes, $start + 16, $start + $frame['length']) as $part) {
+        $whole = substr($bytes, $part['at'], 8 + $part['length'] + ($part['length'] % 2));
+        if ($part['name'] === 'ALPH' && $alpha === '') {
+            $alpha = $whole;
+        } elseif (($part['name'] === 'VP8 ' || $part['name'] === 'VP8L') && $image === '') {
+            $image = $whole;
+            $kind  = $part['name'];
+        }
+    }
+    if ($image === '' || $left + $width > $canvasWidth || $top + $height > $canvasHeight) {
+        return null;
+    }
+
+    // 🖼️ A still WebP of the frame: a lossy one with see-through parts needs
+    //    the extended header (VP8X, "has alpha") before its ALPH chunk.
+    $body = $image;
+    if ($kind === 'VP8 ' && $alpha !== '') {
+        $header = chr(0x10) . "\x00\x00\x00" . substr(pack('V', $width - 1), 0, 3) . substr(pack('V', $height - 1), 0, 3);
+        $body   = 'VP8X' . pack('V', 10) . $header . $alpha . $image;
+    }
+    $still = 'RIFF' . pack('V', 4 + strlen($body)) . 'WEBP' . $body;
+
+    // 🛡️ Round 23 M1: the still picture inside the frame carries its OWN size.
+    //    A frame that says 10 x 10 can hold a picture that says 16383 x 16383,
+    //    and opening that made GD ask for about 2 GB (a 142-byte file, from the
+    //    public preview). Its header must name exactly the frame's size.
+    if (!qrPictureHeaderFits($still, $width, $height)) {
+        return null;
+    }
+
+    try {
+        $opened = @imagecreatefromstring($still);
+    } catch (\Throwable $e) {
+        return null;
+    }
+    if (!($opened instanceof \GdImage) || imagesx($opened) !== $width || imagesy($opened) !== $height) {
+        return null;
+    }
+
+    // 🧩 On the full canvas, see-through around the frame.
+    $canvas = imagecreatetruecolor($canvasWidth, $canvasHeight);
+    imagealphablending($canvas, false);
+    imagefill($canvas, 0, 0, imagecolorallocatealpha($canvas, 0, 0, 0, 127));
+    imagecopy($canvas, $opened, $left, $top, 0, 0, $width, $height);
+    unset($opened);
+    imagesavealpha($canvas, true);
+    ob_start();
+    imagepng($canvas);
+    $png = (string) ob_get_clean();
+    unset($canvas);
+
+    if ($png === '') {
+        return null;
+    }
+
+    return $png;
+}
+
+/** @var string #212 L4: said when an SVG logo cannot be drawn into a picture on this server. */
+if (!defined('CUERCODE_QR_SVG_LOGO_PICTURE_NOTE')) {
+    define('CUERCODE_QR_SVG_LOGO_PICTURE_NOTE', 'Your logo is an SVG drawing, and this server cannot draw SVG logos into PNG, JPEG, GIF, WebP or PDF files, so this code was made without it (with no empty space in the middle). Choose SVG as the format to include your logo, or upload the logo as a PNG, JPEG, GIF or WebP picture.');
+}
+
+/** @var string #212 L4: said when any logo could not be drawn after all (its space stays empty). */
+if (!defined('CUERCODE_QR_LOGO_NOT_DRAWN_NOTE')) {
+    define('CUERCODE_QR_LOGO_NOT_DRAWN_NOTE', 'Your logo could not be drawn on this picture, so the space kept for it in the middle is empty. The code still reads. Try SVG as the format, or upload the logo again as a PNG or JPEG picture.');
+}
+
+/**
+ * 🖼️ #212 L4: is this logo an SVG drawing that this server cannot draw into
+ *    a picture (PNG, JPEG, GIF, WebP, or the picture inside a PDF)? GD has no
+ *    SVG reader; loadLogoImage() uses a PNG twin (every site logo and emoji
+ *    has one) or the Imagick extension. Without either, the code used to be
+ *    drawn with the logo's space kept and nothing in it, and no word.
+ *    Reads only the logo's first bytes or its file name; writes nothing.
+ *
+ * @param mixed $logoInput The customisation's logo (a site logo's number, emoji:..., a data address or a path)
+ * @return bool
+ */
+function qrLogoSvgCannotBePictured(mixed $logoInput): bool
+{
+    // 🧰 Imagick can draw SVG (loadLogoImage() step 2); if that still fails,
+    //    the drawing says so (CUERCODE_QR_LOGO_NOT_DRAWN_NOTE).
+    if (extension_loaded('imagick')) {
+        return false;
+    }
+    if (!is_string($logoInput) && !is_int($logoInput)) {
+        return false;
+    }
+
+    // 📦 An uploaded logo (a data address): is it an SVG?
+    if (is_string($logoInput) && stripos(ltrim($logoInput), 'data:') === 0) {
+        if (preg_match('/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/s', trim($logoInput), $match) !== 1) {
+            return false;
+        }
+        $bytes = base64_decode($match[2], true);
+        if (!is_string($bytes)) {
+            return false;
+        }
+        return detectEmbeddableLogoMime($bytes) === 'image/svg+xml';
+    }
+
+    // 📁 A site logo, an emoji or a kept file: an .svg with no PNG twin.
+    $path = getLogoPath($logoInput);
+    if ($path === null || strtolower((string) pathinfo($path, PATHINFO_EXTENSION)) !== 'svg') {
+        return false;
+    }
+    $twin = pathinfo($path, PATHINFO_DIRNAME) . DIRECTORY_SEPARATOR . pathinfo($path, PATHINFO_FILENAME) . '.png';
+
+    return !is_file($twin);
+}
+
+/**
+ * 🖼️ #212 L4: leave a logo out of a PICTURE when this server cannot draw it
+ *    (qrLogoSvgCannotBePictured()), so the code has no empty square, and say
+ *    so. SVG output always keeps it (the logo is put in as it is).
+ *
+ * @param array<string, mixed> $customization
+ * @param string               $drawFormat    The format actually drawn (a PDF with a logo is drawn as PNG)
+ * @return array{customization: array<string, mixed>, note: string|null}
+ */
+function qrLeaveOutUndrawableLogo(array $customization, string $drawFormat): array
+{
+    if ($drawFormat === 'svg' || empty($customization['logo']) || !qrLogoSvgCannotBePictured($customization['logo'])) {
+        return ['customization' => $customization, 'note' => null];
+    }
+    unset($customization['logo'], $customization['logo_data'], $customization['logo_mime']);
+
+    return ['customization' => $customization, 'note' => CUERCODE_QR_SVG_LOGO_PICTURE_NOTE];
+}
+
+/**
+ * 🖼️ qrLogoOpensAsPicture()'s work, without the memory of earlier answers.
+ *
+ * @param string $bytes
+ * @return bool
+ */
+function qrLogoOpensAsPictureNow(string $bytes): bool
+{
+    // 🎞️ #212 L2: an animated WebP is drawn from its first frame.
+    $firstFrame = qrLogoWebpFirstFrame($bytes);
+    if ($firstFrame !== null) {
+        $bytes = $firstFrame;
+    }
+
+    $info = @getimagesizefromstring($bytes);
+    if (!is_array($info) || (int) $info[0] <= 0 || (int) $info[1] <= 0) {
+        return false;
+    }
+    $side = qrLogoMaxSide();
+    if ((int) $info[0] > $side || (int) $info[1] > $side || !qrMemoryRoomFor((int) $info[0] * (int) $info[1] * 5 + 8388608)) {
+        return true;
+    }
+
+    try {
+        $opened = @imagecreatefromstring($bytes);
+    } catch (\Throwable $e) {
+        return false;
+    }
+    if (!($opened instanceof \GdImage)) {
+        return false;
+    }
+    unset($opened);
+
+    return true;
+}
+
+/**
+ * 🛂 Every check on an uploaded logo, in one place (#208 M2), with the error
+ *    code each refusal is answered with (422):
+ *      1. an SVG with active content                  - LOGO_SVG_REJECTED (F-024)
+ *      2. a file over the byte limit, or a picture
+ *         wider or taller than the pixel limit        - LOGO_TOO_LARGE (decision 0068)
+ *      3. not a readable PNG, JPEG, GIF, WebP or SVG  - LOGO_NOT_USABLE
+ *    Used by making a code, the preview, changing a saved code, a dynamic
+ *    code's style, the no-JavaScript form and each item of bulk generation
+ *    (which used to leave a refused logo out of its codes without a word).
+ *
+ * @param array<string, mixed> $customization After buildCustomizationFromRequest()
+ * @return array{errorCode: string, message: string}|null Null when there is nothing to refuse
+ */
+function qrUploadedLogoRefusal(array $customization): ?array
+{
+    $svgProblem = rejectUnsafeBase64SvgLogo($customization);
+    if ($svgProblem !== null) {
+        return ['errorCode' => 'LOGO_SVG_REJECTED', 'message' => $svgProblem];
+    }
+
+    $sizeProblem = rejectOversizedBase64Logo($customization);
+    if ($sizeProblem !== null) {
+        return ['errorCode' => 'LOGO_TOO_LARGE', 'message' => $sizeProblem];
+    }
+
+    $readProblem = rejectUnreadableBase64Logo($customization);
+    if ($readProblem !== null) {
+        return ['errorCode' => 'LOGO_NOT_USABLE', 'message' => $readProblem];
+    }
+
+    return null;
 }
 
 // ==============================================================================
@@ -127,7 +917,7 @@ function overlayLogoOnRaster(string $qrImageData, string $logoPath, array $confi
     } else {
         $sizePctRaw = 20;
     }
-    $sizePct = max(5, min(40, $sizePctRaw));
+    $sizePct = cuercodeClampInt($sizePctRaw, 5, 40);
 
     if (isset($config['padding'])) {
         $addPadding = (bool) $config['padding'];
@@ -140,7 +930,21 @@ function overlayLogoOnRaster(string $qrImageData, string $logoPath, array $confi
     } else {
         $paddingPctRaw = 15;
     }
-    $paddingPct = max(0, min(50, $paddingPctRaw));
+    $paddingPct = cuercodeClampInt($paddingPctRaw, 0, 50);
+
+    // 🖼️ #194: the size and white space actually drawn, so the code stays
+    //    readable (qrLogoDrawnSize(), fn_qr_options.php).
+    if (function_exists('qrLogoDrawnSize')) {
+        $drawnPadding = 0;
+        if ($addPadding) {
+            $drawnPadding = $paddingPct;
+        }
+        $drawnLogo = qrLogoDrawnSize($sizePct, $drawnPadding);
+        $sizePct   = $drawnLogo['size'];
+        if ($addPadding) {
+            $paddingPct = $drawnLogo['padding'];
+        }
+    }
 
     if (isset($config['padding_shape'])) {
         $paddingShapeValue = $config['padding_shape'];
@@ -311,16 +1115,22 @@ function overlayLogoOnRaster(string $qrImageData, string $logoPath, array $confi
         $logoOrigHeight      // Source height (original)
     );
 
+    // 🧠 #207 (decision 0070): the full-size logo (up to 2000 x 2000, 16 MB)
+    //    is released before the picture is written out, which (for PNG)
+    //    needs a full extra copy of the code's picture.
+    unset($logoImage);
+
     // ==================================================================
     // 📦 Render the final image to a binary string
     // ==================================================================
     $result = renderGdImageToString($qrImage, $outputFormat);
 
-    // 🧹 Free memory
-    // @see https://www.php.net/manual/en/function.imagedestroy.php
-    imagedestroy($qrImage);
-    imagedestroy($logoImage);
-
+    // 🧹 $qrImage and $logoImage are released automatically once this
+    // function returns and nothing refers to them any more - imagedestroy()
+    // was removed deliberately (#117): it has done NOTHING since PHP 8.0
+    // (GD images are objects, freed like any other object) and PHP 8.5
+    // prints a "deprecated" warning every time it is called. Do not add it
+    // back.
     return $result;
 }
 
@@ -360,7 +1170,11 @@ function overlayLogoOnSVG(string $svgContent, string $logoPath, array $config = 
     } else {
         $svgSizePctRaw = 20;
     }
-    $sizePct = max(5, min(40, $svgSizePctRaw));
+    $sizePct = cuercodeClampInt($svgSizePctRaw, 5, 40);
+    // 🖼️ #194: at most 35% wide, so the code stays readable (no white space in SVG).
+    if (function_exists('qrLogoDrawnSize')) {
+        $sizePct = qrLogoDrawnSize($sizePct, 0)['size'];
+    }
 
     // ==================================================================
     // 📐 Parse SVG viewBox to get dimensions
@@ -417,14 +1231,18 @@ function overlayLogoOnSVG(string $svgContent, string $logoPath, array $config = 
         return $svgContent;
     }
 
-    // 📌 Detect the logo MIME type for the data URI
-    // @see https://www.php.net/manual/en/function.mime-content-type.php
-    $logoMime = 'image/png';
-    if (function_exists('mime_content_type')) {
-        $detectedMime = @mime_content_type($logoPath);
-        if ($detectedMime !== false) {
-            $logoMime = $detectedMime;
+    // 🔒 Independent review (Codex C5 finding 1, 2026-11-25): only embed the
+    //    file if its CONTENT is really an image, and label it by what the
+    //    content is. Before this, any readable file was embedded with
+    //    whatever type mime_content_type() guessed (text/plain included), so
+    //    a non-image could be read back through the QR code.
+    $logoMime = detectEmbeddableLogoMime($logoData);
+
+    if ($logoMime === null) {
+        if (function_exists('logError')) {
+            logError('warning', 'Logo file is not a PNG, JPEG, GIF, WebP or SVG image - not embedded in the SVG QR code', 'Path: ' . $logoPath);
         }
+        return $svgContent;
     }
 
     // 📌 Base64-encode the logo data for embedding in SVG
@@ -460,6 +1278,172 @@ function overlayLogoOnSVG(string $svgContent, string $logoPath, array $config = 
     $modifiedSvg = str_replace('</svg>', $imageElement . '</svg>', $svgContent);
 
     return $modifiedSvg;
+}
+
+// ==============================================================================
+// 🔎 detectEmbeddableLogoMime() - what kind of image is this, by its content?
+// ==============================================================================
+
+/**
+ * 🔎 Decide, from the file's CONTENT (never its name), whether a logo may be
+ *    embedded in an SVG QR code, and with which image type
+ *    (independent review, Codex C5 finding 1, 2026-11-25).
+ *
+ * Raster images are recognised by their header (getimagesizefromstring(),
+ * which reads only the first bytes). An SVG is recognised by its first real
+ * element being <svg> once any byte-order mark, XML declaration, comments and
+ * white space are skipped. Anything else - text, PHP, HTML, a session file -
+ * returns null and must not be embedded.
+ *
+ * 🐘 #206 M2: from PHP 8.5, getimagesizefromstring() ALSO recognises an SVG
+ *    that states its width and height (IMAGETYPE_SVG). Before this fix that
+ *    answer was treated as "an image of a kind we do not take", so on PHP
+ *    8.5 and 8.6 such SVG logos were refused (API, no-JavaScript form) or
+ *    silently left out (SVG codes). Now only the four raster kinds count as
+ *    raster; any other answer goes on to the same SVG test as on PHP 8.4,
+ *    so every PHP version gives the same answer for the same bytes.
+ *
+ * @param string $bytes The file's contents
+ *
+ * @return string|null 'image/png', 'image/jpeg', 'image/gif', 'image/webp',
+ *                     'image/svg+xml', or null when it is none of these
+ *
+ * @see https://www.php.net/manual/en/function.getimagesizefromstring.php
+ */
+function detectEmbeddableLogoMime(string $bytes): ?string
+{
+    if ($bytes === '') {
+        return null;
+    }
+
+    // 🖼️ Raster: the header decides (one of the four raster kinds only).
+    $rasterMime = qrLogoRasterMime(@getimagesizefromstring($bytes));
+    if ($rasterMime !== null) {
+        return $rasterMime;
+    }
+
+    // ✏️ SVG: skip a byte-order mark, the XML declaration, comments and
+    //    white space, then the first element must be <svg.
+    $start = $bytes;
+
+    if (str_starts_with($start, "\xEF\xBB\xBF")) {
+        $start = substr($start, 3);
+    }
+
+    $start = (string) preg_replace('/^(\s+|<\?xml\b[^>]*\?>|<!--.*?-->)*/s', '', $start);
+
+    if (preg_match('/^<svg[\s>\/]/i', $start) === 1) {
+        return 'image/svg+xml';
+    }
+
+    return null;
+}
+
+/**
+ * 🖼️ The raster kind a getimagesize()/getimagesizefromstring() answer names,
+ *    or null when it is not one of the four raster kinds a logo may be
+ *    (#206 M2). PHP 8.5 and later also answer for SVG (IMAGETYPE_SVG); that
+ *    is NOT a raster kind, so it gives null here like any other answer.
+ *
+ * @param array<int|string, mixed>|false $imageInfo What getimagesize() returned
+ * @return string|null 'image/png', 'image/jpeg', 'image/gif', 'image/webp' or null
+ * @see https://www.php.net/manual/en/function.getimagesize.php
+ */
+function qrLogoRasterMime(array|false $imageInfo): ?string
+{
+    if (!is_array($imageInfo) || !isset($imageInfo[2])) {
+        return null;
+    }
+
+    $rasterTypes = [
+        IMAGETYPE_PNG  => 'image/png',
+        IMAGETYPE_JPEG => 'image/jpeg',
+        IMAGETYPE_GIF  => 'image/gif',
+        IMAGETYPE_WEBP => 'image/webp',
+    ];
+    if (isset($rasterTypes[$imageInfo[2]])) {
+        return $rasterTypes[$imageInfo[2]];
+    }
+
+    return null;
+}
+
+// ==============================================================================
+// 🧹 cleanUpLogoPath() - delete a logo temp file once it has been used
+// ==============================================================================
+
+/**
+ * 🧹 Make sure a temporary file is gone when this request ends, however it
+ *    ends (#197 M1).
+ *
+ * The usual clean-up runs in a `finally` block, but a fatal error (for
+ * example running out of memory while a large picture is drawn) skips every
+ * `finally` block. PHP still runs shutdown functions after a fatal error, so
+ * each path given here is deleted then if it still exists. One shutdown
+ * function serves every path; a path already deleted is simply skipped.
+ *
+ * @param string $path Absolute path of a temporary file this request made
+ * @return void
+ * @see https://www.php.net/manual/en/function.register-shutdown-function.php
+ */
+function qrDeleteTempFileAtShutdown(string $path): void
+{
+    static $paths = null;
+    if ($paths === null) {
+        $paths = new \ArrayObject();
+        register_shutdown_function(static function () use ($paths): void {
+            foreach ($paths as $pendingPath) {
+                if (is_string($pendingPath) && is_file($pendingPath)) {
+                    @unlink($pendingPath);
+                }
+            }
+        });
+    }
+    $paths[$path] = $path;
+}
+
+/**
+ * 🧹 Delete the temporary file getLogoPath() made from a base64 logo, once the
+ *    QR code has been drawn (independent review, Codex C5 finding 3,
+ *    2026-11-25 - before this, every base64 logo left a file behind in the
+ *    temp folder for ever, so repeated requests could fill it up).
+ *
+ * Deliberately narrow - it deletes ONLY when ALL of these hold:
+ *   - the logo input was a data URI (so getLogoPath() wrote a temp file for
+ *     THIS request - predefined, emoji and uploaded logos are never touched);
+ *   - the path is directly inside the system temp folder;
+ *   - the file name starts with saveBase64LogoToTemp()'s own prefix.
+ * Call it in a `finally` block straight after the last use of the path.
+ *
+ * @param mixed       $logoInput The logo value from the request
+ * @param string|null $logoPath  What getLogoPath() returned for it
+ *
+ * @return void
+ */
+function cleanUpLogoPath(mixed $logoInput, ?string $logoPath): void
+{
+    if ($logoPath === null || $logoPath === '') {
+        return;
+    }
+
+    if (!is_string($logoInput) || !str_starts_with($logoInput, 'data:')) {
+        return;
+    }
+
+    $tempFolder = realpath(sys_get_temp_dir());
+    $fileFolder = realpath(dirname($logoPath));
+
+    if ($tempFolder === false || $fileFolder === false || $tempFolder !== $fileFolder) {
+        return;
+    }
+
+    if (!str_starts_with(basename($logoPath), 'cuercode_logo_')) {
+        return;
+    }
+
+    if (is_file($logoPath)) {
+        @unlink($logoPath);
+    }
 }
 
 // ==============================================================================
@@ -557,9 +1541,16 @@ function getLogoPath(mixed $logoInput): ?string
     //    uploads/logos directory. We mirror the traversal guard used by the
     //    download handler (fn_api_download.php): realpath() the candidate,
     //    realpath() the base, and reject anything that does not begin with
-    //    "<base>/". The system temp dir is ALSO allowed so that base64 logo
-    //    temp files (written by saveBase64LogoToTemp() under sys_get_temp_dir())
-    //    remain usable if their path is ever round-tripped through Case 3.
+    //    "<base>/".
+    //
+    // 🔒 Independent review (Codex C5 finding 1, 2026-11-25): the system temp
+    //    folder USED to be a second allowed base "in case a base64 temp file's
+    //    path was round-tripped". Nothing does that - Case 3 above returns the
+    //    temp path straight to its caller - but allowing it let a request
+    //    name ANY readable file in the temp folder (other sites' uploads,
+    //    session files...) and, for an SVG QR code, get its bytes back inside
+    //    the image. A request-supplied path may now only point into
+    //    uploads/logos.
     // @see https://www.php.net/manual/en/function.realpath.php
     // @see https://www.php.net/manual/en/function.file-exists.php
     // @see fn_api_download.php - identical realpath-under-base containment guard
@@ -576,15 +1567,6 @@ function getLogoPath(mixed $logoInput): ?string
             if ($logosBase !== false) {
                 $allowedBases[] = $logosBase;
             }
-        }
-
-        // 🌡️ Secondary allowed base: the system temp dir (base64 temp logos).
-        //    saveBase64LogoToTemp() writes decoded uploads here; allowing it
-        //    keeps that legitimate path working without widening exposure to
-        //    arbitrary server locations.
-        $tempBase = realpath(sys_get_temp_dir());
-        if ($tempBase !== false) {
-            $allowedBases[] = $tempBase;
         }
 
         // 📌 Candidate 1: the raw input, resolved as-is. (An absolute path or a
@@ -1091,7 +2073,9 @@ function resolveEmojiLogoPath(string $codepointSeq): ?string
  * Parses the data URI format, decodes the base64 content, and writes
  * it to a temporary file that can be used as a logo source.
  *
- * @param string $dataUri The base64 data URI (e.g., 'data:image/png;base64,...')
+ * @param string   $dataUri The base64 data URI (e.g., 'data:image/png;base64,...')
+ * @param int|null $maxSide Most pixels on a picture's longer side; null means
+ *                          qrLogoMaxSide() (decision 0068). SVG is not limited by it.
  *
  * @return string|null Path to the temporary file, or null on failure
  *
@@ -1099,8 +2083,15 @@ function resolveEmojiLogoPath(string $codepointSeq): ?string
  * @see https://www.php.net/manual/en/function.tempnam.php
  * @see https://www.php.net/manual/en/function.file-put-contents.php
  */
-function saveBase64LogoToTemp(string $dataUri): ?string
+function saveBase64LogoToTemp(string $dataUri, ?int $maxSide = null): ?string
 {
+    // 📏 Decision 0068: a picture logo's longest side (the admin setting,
+    //    2000 by default). The profile-picture upload passes the older
+    //    4096 limit, which decision 0068 does not change.
+    if ($maxSide === null) {
+        $maxSide = qrLogoMaxSide();
+    }
+
     // 📌 Parse the data URI format: data:{mime};base64,{data}
     // @see https://www.php.net/manual/en/function.preg-match.php
     if (preg_match('/^data:image\/([a-zA-Z0-9+.-]+);base64,(.+)$/s', $dataUri, $matches) !== 1) {
@@ -1154,6 +2145,15 @@ function saveBase64LogoToTemp(string $dataUri): ?string
             );
         }
         return null;
+    }
+
+    // 🎞️ #212 L2: an animated WebP is drawn (and embedded in an SVG code)
+    //    from its first frame, as the documents say: GD cannot open the
+    //    animation itself. The frame is kept as a still PNG.
+    $firstFrame = qrLogoWebpFirstFrame($imageData);
+    if ($firstFrame !== null) {
+        $imageData = $firstFrame;
+        $extension = 'png';
     }
 
     // 🛡️ F-024 (#52): screen SVG content for active/script vectors using the
@@ -1226,6 +2226,10 @@ function saveBase64LogoToTemp(string $dataUri): ?string
     $tempFileWithExt = $tempFile . '.' . $extension;
     rename($tempFile, $tempFileWithExt);
 
+    // 🧹 #197 M1: gone at the end of the request even if PHP stops part-way
+    //    (a fatal error skips cleanUpLogoPath()'s finally block).
+    qrDeleteTempFileAtShutdown($tempFileWithExt);
+
     // 📌 Write the decoded image data to the temp file
     // @see https://www.php.net/manual/en/function.file-put-contents.php
     $bytesWritten = file_put_contents($tempFileWithExt, $imageData);
@@ -1252,6 +2256,14 @@ function saveBase64LogoToTemp(string $dataUri): ?string
     if ($extension !== 'svg') {
         $dimensions = @getimagesize($tempFileWithExt);
 
+        // 🐘 #206 M2: on PHP 8.5 and later getimagesize() also measures an
+        //    SVG. A file sent as a raster type must really BE one of the four
+        //    raster kinds (as on PHP 8.4), or GD would later fail on it and
+        //    the logo would be dropped without a word.
+        if (qrLogoRasterMime($dimensions) === null) {
+            $dimensions = false;
+        }
+
         if ($dimensions === false) {
             // ⚠️ Not a parseable raster image (corrupt or spoofed). Reject and
             //    clean up rather than let GD attempt to load garbage.
@@ -1270,7 +2282,9 @@ function saveBase64LogoToTemp(string $dataUri): ?string
         $logoWidth  = (int) $dimensions[0];
         $logoHeight = (int) $dimensions[1];
 
-        if ($logoWidth > CUERCODE_LOGO_MAX_WIDTH
+        if ($logoWidth > $maxSide
+            || $logoHeight > $maxSide
+            || $logoWidth > CUERCODE_LOGO_MAX_WIDTH
             || $logoHeight > CUERCODE_LOGO_MAX_HEIGHT
         ) {
             // 🧹 Over-size pixel dimensions — discard the temp file and reject.
@@ -1281,7 +2295,7 @@ function saveBase64LogoToTemp(string $dataUri): ?string
                     'warning',
                     'Base64 logo rejected: pixel dimensions exceed limit (F-005)',
                     'Dimensions: ' . $logoWidth . 'x' . $logoHeight
-                    . ' | Limit: ' . CUERCODE_LOGO_MAX_WIDTH . 'x' . CUERCODE_LOGO_MAX_HEIGHT
+                    . ' | Limit: ' . $maxSide . ' on the longer side (decision 0068)'
                 );
             }
             return null;
@@ -1548,6 +2562,34 @@ function loadLogoImage(string $logoPath): ?\GdImage
                 // @see https://www.php.net/manual/en/imagick.readimageblob.php
                 $svgBytes = @file_get_contents($logoPath);
 
+                // 📐 Independent review (Codex C5 finding 2, 2026-11-25):
+                //    measure the canvas the SVG asks for BEFORE Imagick draws
+                //    it. A tiny file can declare an enormous canvas, and
+                //    Imagick would try to allocate all of it. The intake
+                //    screener already refuses such uploads; this also covers
+                //    any SVG file on disk. Too big, or unreadable: skip.
+                if ($svgBytes !== false && function_exists('measureSvgLogoCanvas')) {
+                    $svgCanvas = measureSvgLogoCanvas($svgBytes);
+
+                    if ($svgCanvas['ok'] !== true
+                        || $svgCanvas['width'] > CUERCODE_LOGO_MAX_WIDTH
+                        || $svgCanvas['height'] > CUERCODE_LOGO_MAX_HEIGHT
+                    ) {
+                        if (function_exists('logError')) {
+                            logError(
+                                'warning',
+                                'SVG logo not rasterised: its canvas is too large or cannot be measured (Codex C5-2)',
+                                'Path: ' . $logoPath
+                            );
+                        }
+                        return null;
+                    }
+                } elseif ($svgBytes !== false) {
+                    // 🔒 Fail closed: without the measuring function
+                    //    (fn_validation.php not loaded) the size is unknown.
+                    $svgBytes = false;
+                }
+
                 if ($svgBytes !== false) {
                     $imagickInstance = new \Imagick();
 
@@ -1563,6 +2605,14 @@ function loadLogoImage(string $logoPath): ?\GdImage
                     //     before handing the bytes to GD.
                     // @see https://www.php.net/manual/en/imagick.setimageformat.php
                     $imagickInstance->setImageFormat('png32');
+                    // 🐞 Found 2026-11-25 while checking Codex C5-2 on a real
+                    //    ImageMagick 7.1.1: the setFormat('svg') above also
+                    //    fixes the OUTPUT format there, so without this line
+                    //    getImageBlob() hands back the SVG text, GD cannot
+                    //    read it, and every raster QR code with an SVG logo
+                    //    silently lost its logo. Harmless on ImageMagick 6.
+                    // @see https://www.php.net/manual/en/imagick.setformat.php
+                    $imagickInstance->setFormat('png32');
                     $rasterisedPngBytes = $imagickInstance->getImageBlob();
 
                     // 🧹 Free the Imagick object's native resources.
@@ -1620,6 +2670,18 @@ function loadLogoImage(string $logoPath): ?\GdImage
         return null;
     }
 
+    // 🛡️ Round 23 M1: never open a picture whose header names more than the
+    //    logo limits or the memory left (GD makes room for the whole picture
+    //    first). This covers every file that reaches here - site logos,
+    //    emoji, kept uploads - not only fresh uploads, which were checked.
+    //    An animated WebP's header names its canvas, also checked here; its
+    //    frame is checked again by qrLogoWebpFirstFrame().
+    $headerBytes = @file_get_contents($logoPath);
+    if (!is_string($headerBytes) || !qrPictureHeaderFits($headerBytes)) {
+        return null;
+    }
+    unset($headerBytes);
+
     // 📌 Detect the image type using exif_imagetype() or mime_content_type()
     // @see https://www.php.net/manual/en/function.exif-imagetype.php
     $imageType = null;
@@ -1666,6 +2728,13 @@ function loadLogoImage(string $logoPath): ?\GdImage
         } elseif ($imageType === IMAGETYPE_WEBP) {
             // @see https://www.php.net/manual/en/function.imagecreatefromwebp.php
             $logoImage = @imagecreatefromwebp($logoPath);
+            // 🎞️ #212 L2: an animated WebP (GD cannot open it) is drawn from its first frame.
+            if (!($logoImage instanceof \GdImage)) {
+                $firstFrame = qrLogoWebpFirstFrame((string) @file_get_contents($logoPath));
+                if ($firstFrame !== null) {
+                    $logoImage = @imagecreatefromstring($firstFrame);
+                }
+            }
         } else {
             // 📌 Fallback: try imagecreatefromstring() for unknown types
             // @see https://www.php.net/manual/en/function.imagecreatefromstring.php

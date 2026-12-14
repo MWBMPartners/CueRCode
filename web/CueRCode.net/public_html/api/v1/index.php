@@ -35,8 +35,8 @@
  *   GET    /api/v1/qrcodes/{uuid}    Fetch one saved QR code (owner or public only)
  *   PATCH  /api/v1/qrcodes/{uuid}    Update a saved QR code the caller OWNS
  *   DELETE /api/v1/qrcodes/{uuid}    Soft-delete a saved QR code the caller OWNS
- *   GET    /api/v1/qrcodes/{uuid}/destination    Fetch a dynamic redirect's destination the caller OWNS (Epic E1a Stage S1, #27 - "still dark", no public /r/ endpoint exists yet)
- *   PATCH  /api/v1/qrcodes/{uuid}/destination    Update a dynamic redirect's destination the caller OWNS (Epic E1a Stage S1, #27)
+ *   GET    /api/v1/qrcodes/{uuid}/destination    Fetch a dynamic code the caller OWNS (#27, WP4c #166; works while switched off too)
+ *   PATCH  /api/v1/qrcodes/{uuid}/destination    Change, switch off or on a dynamic code the caller OWNS (#27, WP4c #166; scope "dynamic", decision 0047)
  *   PATCH  /api/v1/account/profile           Update the caller's OWN display name/avatar (Epic E3 stage 2b) [SESSION-ONLY, F-026]
  *   GET    /api/v1/account/sessions          List ONLY the caller's OWN active sessions [SESSION-ONLY, F-026]
  *   DELETE /api/v1/account/sessions/{id}     Revoke ONE of the caller's OWN sessions [SESSION-ONLY, F-026]
@@ -117,8 +117,9 @@ $apiFunctionFiles = [
     'fn_api_qrcodes.php',    // 📚 Saved-codes API: /save, /qrcodes CRUD, ownership predicates (Epic E3 stage 2a, #52/#24)
     'fn_api_account.php',    // 👤 Own-account dashboard API: profile/avatar, sessions, change-password (Epic E3 stage 2b, #52/#12/#14/#23/#24)
     'fn_api_keys.php',       // 🔑 Self-service API keys: /keys CRUD, scope taxonomy, ownership predicates (Epic E7 stage 1, #54)
-    'fn_redirects.php',      // 🔗 Dynamic-redirect pure core: validateRedirectDestination(), redirectIsWritableBy() (Epic E1a Stage S0, #27/#71/#33 - dark/inert, no public /r/ endpoint exists yet)
-    'fn_api_redirects.php',  // 🔗 Dynamic-redirect owner API: GET/PATCH qrcodes/{uuid}/destination, createDynamicRedirectForOwner() (Epic E1a Stage S1, #27 - dark/inert)
+    'fn_redirects.php',      // 🔗 Dynamic-redirect pure core: validateRedirectDestination(), redirectIsWritableBy() (Epic E1a Stage S0, #27/#71/#33; scans are answered by Go2My.Link, decision 0027 - there is no /r/ route here)
+    'fn_api_redirects.php',  // 🔗 Dynamic codes (WP4c, #166): create (from /generate), GET/PATCH qrcodes/{uuid}/destination, the download gate
+    'fn_qr_logo.php',        // 📦 #208 M1: the request limits are worked out from the logo limit (apiRequestBodyLimit())
 ];
 
 foreach ($apiFunctionFiles as $apiFile) {
@@ -185,19 +186,25 @@ if ($httpMethod === 'OPTIONS') {
 // ==============================================================================
 // 🔀 Parse the Route
 // ==============================================================================
-// The .htaccess RewriteRule passes the request path as ?route=...
-// For example:
-//   /api/v1/generate       -> route=generate
-//   /api/v1/download/abc   -> route=download/abc
-//   /api/v1/types          -> route=types
-//   /api/v1/               -> route= (empty)
-// @see https://www.php.net/manual/en/function.trim.php
+// The route comes from the request's PATH, never from its query text
+// (round 29 H1, #210): the .htaccess rule still adds ?route=..., but Apache
+// appends the visitor's own query after it and PHP keeps the last one, so a
+// visitor could name any route while the test-site gate judged the path.
+// apiRouteFromRequestUri() (fn_site_copy_accounts.php) is the one reading
+// that the gate uses too. For example:
+//   /api/v1/generate       -> generate
+//   /api/v1/download/abc   -> download/abc
+//   /api/v1/               -> '' (empty)
+// A path that cannot be trusted (a "." or ".." part, a NUL) is refused.
 // ==============================================================================
 
-if (isset($_GET['route'])) {
-    $route = $_GET['route'];
-} else {
-    $route = '';
+$route = null;
+if (isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI']) && function_exists('apiRouteFromRequestUri')) {
+    $route = apiRouteFromRequestUri($_SERVER['REQUEST_URI']);
+}
+if ($route === null) {
+    errorResponse('The request address could not be understood.', 400, 'BAD_REQUEST');
+    exit;
 }
 $route = trim($route, '/');
 $route = strtolower($route);
@@ -248,6 +255,9 @@ $routes = [
         'rateLimit' => true,
         'requiredFeature' => null,
         'requiredScope'   => 'generate',
+        // 🖼️ #208 M1: takes an uploaded logo or picture, so its request
+        //    limit has room for the largest one (apiRequestBodyLimit()).
+        'carriesPicture'  => true,
     ],
 
     // 📌 POST /api/v1/preview - Generate a preview QR code
@@ -259,6 +269,9 @@ $routes = [
         'rateLimit' => true,
         'requiredFeature' => null,
         'requiredScope'   => 'preview',
+        // 🖼️ #208 M1: takes an uploaded logo or picture, so its request
+        //    limit has room for the largest one (apiRequestBodyLimit()).
+        'carriesPicture'  => true,
     ],
 
     // ==========================================================================
@@ -317,6 +330,9 @@ $routes = [
         'rateLimit' => true,
         'requiredFeature' => null,
         'requiredScope'   => 'bulk',
+        // 🖼️ #208 M1: takes an uploaded logo or picture, so its request
+        //    limit has room for the largest one (apiRequestBodyLimit()).
+        'carriesPicture'  => true,
     ],
 
     // 📌 GET /api/v1/download/{uuid} - Download a generated QR code
@@ -497,20 +513,25 @@ $routes = [
             'PATCH'  => 'qrcodes:write',
             'DELETE' => 'qrcodes:write',
         ],
+        // 🖼️ #208 M1: takes an uploaded logo or picture, so its request
+        //    limit has room for the largest one (apiRequestBodyLimit()).
+        //    Round twenty, M1: this used to sit INSIDE requiredScope above,
+        //    where the router never read it, so a PATCH with a large logo
+        //    still answered 413.
+        'carriesPicture'  => true,
     ],
 
     // ==========================================================================
-    // 🔗 Dynamic-redirect destination routes (Epic E1a Stage S1, #27) - "still
-    // dark": these two routes ARE real/reachable over HTTP (own-scoped,
-    // 404-not-403 IDOR, exactly like qrcodes/{uuid} above), but there is
-    // deliberately NO public `/r/{uuid}` redirect endpoint anywhere in this
-    // codebase yet for a managed destination to ever be resolved against -
-    // that is Stage S2, gated on owner sign-off G-007 (see
-    // .dev-team/dynamic_dualfn_design.md + LAUNCH_DECISIONS.md). {uuid} here
+    // 🔗 Dynamic-code routes (#27, WP4c #166): own-scoped, 404-not-403 IDOR,
+    // exactly like qrcodes/{uuid} above. The printed short address is
+    // answered by Go2My.Link (decision 0027), so there is no `/r/{uuid}`
+    // route in this codebase. While dynamic codes are switched off
+    // (dynamic_qr_enabled) a change answers 503 DYNAMIC_QR_UNAVAILABLE. {uuid} here
     // is a tblQRRedirects.redirectUUID, NOT a tblQRCodes.qrUUID - a distinct
-    // identifier namespace (fn_redirects.php's docblock explains why). Rides
-    // the SAME qrcodes:read/qrcodes:write scopes as qrcodes/{uuid} above (no
-    // new scope needed - fn_api_keys.php's 7-scope allowlist is unchanged).
+    // identifier namespace (fn_redirects.php's docblock explains why). GET
+    // needs qrcodes:read; PATCH (change, switch off, switch on) needs the
+    // separate "dynamic" scope (decision 0047), which qrcodes:write never
+    // included and keys made before it do not have.
     // ==========================================================================
 
     // 📌 GET/PATCH /api/v1/qrcodes/{uuid}/destination - a dynamic redirect's destination
@@ -523,7 +544,9 @@ $routes = [
         'requiredFeature' => null,
         'requiredScope'   => [
             'GET'   => 'qrcodes:read',
-            'PATCH' => 'qrcodes:write',
+            // 🔗 Decision 0047: changing or switching off a dynamic code is
+            //    its own permission, never part of qrcodes:write.
+            'PATCH' => 'dynamic',
         ],
     ],
 
@@ -562,6 +585,9 @@ $routes = [
         'rateLimit' => true,
         'requiredFeature' => null,
         'requiredScope'   => null,
+        // 🖼️ #208 M1: takes an uploaded logo or picture, so its request
+        //    limit has room for the largest one (apiRequestBodyLimit()).
+        'carriesPicture'  => true,
     ],
 
     // 📌 GET /api/v1/account/sessions - List ONLY the caller's own active sessions
@@ -901,7 +927,7 @@ if (isset($matchedRoute['requiredFeature']) && $matchedRoute['requiredFeature'] 
 // ==============================================================================
 // Check and enforce rate limits if the route requires it. The health
 // endpoint is exempt from rate limiting.
-// @see fn_api_auth.php - checkRateLimit(), recordAPIRequest(), getClientIP()
+// @see fn_api_auth.php - checkRateLimit(), recordAPIRequest(); fn_client_ip.php - getClientIP()
 // ==============================================================================
 
 if ($matchedRoute['rateLimit'] === true) {
@@ -999,45 +1025,55 @@ if (!function_exists($handlerFunction)) {
 $requestBody = [];
 
 // 🔐 F-007: maximum accepted request body size (bytes). Bodies larger than
-// this are rejected with 413 BEFORE we read/decode them, so a hostile client
+// this are rejected with 413 BEFORE we decode them, so a hostile client
 // cannot exhaust memory by streaming a huge JSON document into json_decode().
 // Configurable via the 'api_max_request_body_bytes' setting; default 256 KiB.
+// 📦 #208 M1: a route that takes an uploaded logo or picture ('carriesPicture')
+//    always has room for the largest one, worked out from the logo limit
+//    (apiRequestBodyLimit(), fn_qr_logo.php) - the two used to disagree, so
+//    the website's own shrunk photo logos were refused.
+$configuredBodyBytes = 0;
 if (function_exists('getConfig')) {
-    $maxBodyBytes = (int) getConfig('api_max_request_body_bytes', 262144);
-} else {
-    $maxBodyBytes = 262144;
+    $configuredBodyBytes = (int) getConfig('api_max_request_body_bytes', CUERCODE_API_ORDINARY_BODY_BYTES);
 }
-// 📌 Guard against a misconfigured non-positive limit (fall back to default).
-if ($maxBodyBytes <= 0) {
-    $maxBodyBytes = 262144;
-}
+$routeCarriesPicture = (isset($matchedRoute['carriesPicture']) && $matchedRoute['carriesPicture'] === true);
+$ordinaryBodyBytes   = apiRequestBodyLimit($configuredBodyBytes, false);
+$maxBodyBytes        = apiRequestBodyLimit($configuredBodyBytes, $routeCarriesPicture);
 
 // 📌 Methods that may legitimately carry a request body in this API.
 $bodyMethods = ['POST', 'PUT', 'PATCH'];
 
 if (in_array($httpMethod, $bodyMethods, true)) {
-    $rawInput = file_get_contents('php://input');
+    // 🔐 F-007 / #208 M1: a body the sender SAYS is too large is refused
+    //    before it is read into memory at all.
+    if (isset($_SERVER['CONTENT_LENGTH']) && (int) $_SERVER['CONTENT_LENGTH'] > $maxBodyBytes) {
+        errorResponse(apiRequestTooLargeMessage($maxBodyBytes, $routeCarriesPicture), 413, 'PAYLOAD_TOO_LARGE');
+    }
+
+    // 🔐 Round twenty, L5 (#208): with no size declared (or a wrong one)
+    //    the body used to be read in full before its length was checked. At
+    //    most one byte more than the limit is read now: enough to know it is
+    //    too large, never the whole of a huge body.
+    $rawInput = file_get_contents('php://input', false, null, 0, $maxBodyBytes + 1);
 
     if ($rawInput === false) {
         $rawInput = '';
     }
 
     if ($rawInput !== '') {
-        // 🔐 F-007: enforce the body-size cap before any further processing.
-        // Prefer the advertised Content-Length when present, but always fall
-        // back to the actual byte length so a missing/lying header cannot
-        // bypass the cap.
-        if (isset($_SERVER['CONTENT_LENGTH']) && (int) $_SERVER['CONTENT_LENGTH'] > $maxBodyBytes) {
-            errorResponse(
-                'Request body too large. Maximum allowed size is ' . $maxBodyBytes . ' bytes.',
-                413,
-                'PAYLOAD_TOO_LARGE'
-            );
+        // 🔐 F-007: the actual length is checked too, so a missing or lying
+        //    Content-Length header cannot get round the limit.
+        if (strlen($rawInput) > $maxBodyBytes) {
+            errorResponse(apiRequestTooLargeMessage($maxBodyBytes, $routeCarriesPicture), 413, 'PAYLOAD_TOO_LARGE');
         }
 
-        if (strlen($rawInput) > $maxBodyBytes) {
+        // 🧱 #208 M1: a body over the ordinary limit must be one picture and
+        //    a small request, not millions of tiny JSON pieces (those would
+        //    cost far more memory to decode than the picture).
+        if (apiRequestBodyHasTooManyParts($rawInput, $ordinaryBodyBytes)) {
             errorResponse(
-                'Request body too large. Maximum allowed size is ' . $maxBodyBytes . ' bytes.',
+                'What you sent is larger than ' . qrPlainBytes($ordinaryBodyBytes) . ' and is not one picture with a short request. '
+                . 'Send the picture with only the fields this needs.',
                 413,
                 'PAYLOAD_TOO_LARGE'
             );
@@ -1070,6 +1106,12 @@ if (in_array($httpMethod, $bodyMethods, true)) {
         }
 
         $requestBody = json_decode($rawInput, true);
+
+        // 🧹 #208 M1: the text is not needed once decoded (up to about
+        //    3.1 MB that would otherwise be held while the picture is drawn).
+        //    unset() is not a JSON call, so json_last_error() below still
+        //    describes the json_decode() above.
+        unset($rawInput);
 
         // ❌ Invalid JSON body
         if ($requestBody === null && json_last_error() !== JSON_ERROR_NONE) {
@@ -1110,7 +1152,8 @@ if (function_exists('logActivity')) {
 // 📌 Dispatch based on handler type
 switch ($handlerFunction) {
     case 'handleGenerate':
-        handleGenerate($requestBody);
+        // 🔗 WP4c (#166): the sign-in details, for type "dynamic_url".
+        handleGenerate($requestBody, $auth);
         break;
 
     case 'handlePreview':
@@ -1126,9 +1169,14 @@ switch ($handlerFunction) {
         break;
 
     case 'handleBulkGenerate':
-        // 📦 Bulk handler reads php://input itself (it may be a CSV-bearing
-        //    JSON body) and needs the auth context for activity logging.
-        handleBulkGenerate($auth);
+        // 📦 #208 M1: the body decoded above is handed over, so a large bulk
+        //    request is not read and decoded a second time (twice the memory).
+        //    An empty body is left for the handler's own "no input" answer.
+        if ($requestBody === []) {
+            handleBulkGenerate($auth);
+        } else {
+            handleBulkGenerate($auth, $requestBody);
+        }
         break;
 
     case 'handleDownload':

@@ -14,11 +14,26 @@
  * Each log entry captures the activity type, detail, related entity,
  * user context, session, IP address, user agent, and optional JSON data.
  *
+ * 🙈 ERROR-LOG FALLBACKS HIDE EMAIL ADDRESSES (#126): when the database is not
+ * available, or the insert fails, logActivity() writes a one-line summary to
+ * PHP's error log instead. That log is less protected than the database (on a
+ * web request it is a server file; on the command line - the email queue
+ * runner, run by cron - it is the terminal, which cron emails to the owner),
+ * and for email events the detail is "To: <address> | Subject: ...". Since
+ * #126 both fallbacks pass everything through cleanLogText()
+ * (fn_log_mask.php), which replaces every address-shaped piece of text with
+ * "[address]" and removes control characters. The DATABASE row keeps the
+ * full detail, but not for ever (#129): email entries are deleted by the
+ * email queue runner after the email-record periods
+ * (purgeOldEmailActivityRows(), fn_email.php), and erasing an account takes
+ * its address out of them (activityLogEraseEmailAddress(), below).
+ *
  * @package     CueRCode
  * @subpackage  Logging
  * @copyright   2025–2026 MWBM Partners Ltd
- * @version     1.0.0
+ * @version     1.2.0 (Codex round 2 R2-1: logActivityChecked())
  * @since       Phase 1
+ * @see         fn_log_mask.php - cleanLogText(), used by the error-log fallbacks (#126)
  * @see         https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
  * @see         https://dev.mysql.com/doc/refman/8.0/en/json.html
  */
@@ -35,6 +50,22 @@ if (basename($scriptFilename) === basename(__FILE__)) {
     header('HTTP/1.1 403 Forbidden');
     exit('Access denied.');
 }
+
+// 🙈 #126: the error-log fallbacks below mask email addresses with
+//    cleanLogText(). Loaded here as well as by bootstrap.php, because this
+//    file must work even when loaded on its own (the tests and child
+//    processes load single files). require_once works from the real file
+//    path, so when bootstrap.php has already loaded it this does nothing.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_log_mask.php';
+
+// 🔀 #151: cuercodeClampInt() (PHP 8.6 clamp() where it exists, max(min()) otherwise).
+//    Loaded here as well as by bootstrap.php so this file works when loaded on its
+//    own (the tests and the cron runner do that). require_once does nothing twice.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
+
+// 🏷️ #210 P4: siteCopyRowTag() - every activity line says which copy of the
+//    site wrote it (upgrade 0042). Loaded here for the same reason.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
 
 // ==============================================================================
 // 📝 logActivity() - Log an activity event
@@ -99,6 +130,41 @@ function logActivity(
     ?int    $entityID = null,
     array   $extra = []
 ): void {
+    // 📝 The work is done by logActivityChecked() below; ordinary callers do
+    //    not need to know whether the row was written, so the answer is
+    //    simply not used here (behaviour unchanged since before Codex round 2).
+    logActivityChecked($type, $detail, $entityType, $entityID, $extra);
+}
+
+/**
+ * ✅ Log an activity event exactly like logActivity(), and SAY whether the
+ *    database row was really written (independent review, Codex round 2
+ *    finding R2-1, 2026-11-25).
+ *
+ * logActivity() never reports failure: when the database is missing or the
+ * insert fails it writes a line to PHP's error log and carries on. That is
+ * right for ordinary events, but not when the activity row stands in for an
+ * admin change-log row (adminAuditOrFallback(), fn_admin.php, used before
+ * the change-log table exists): there, a lost row must stop the admin action.
+ * So this returns true ONLY when the insert ran and wrote exactly one row;
+ * every other outcome (no database, an error, zero rows) returns false. The
+ * error-log fallback lines are written exactly as before.
+ *
+ * @param string      $type       Activity type identifier (e.g. 'reauth.success')
+ * @param string      $detail     Human-readable description
+ * @param string|null $entityType Related entity type
+ * @param int|null    $entityID   ID of the related entity
+ * @param array       $extra      Extra context, stored as JSON
+ *
+ * @return bool True only when one tblActivityLog row was written
+ */
+function logActivityChecked(
+    string  $type,
+    string  $detail = '',
+    ?string $entityType = null,
+    ?int    $entityID = null,
+    array   $extra = []
+): bool {
     // ==================================================================
     // 📋 Gather request context
     // @see https://www.php.net/manual/en/reserved.variables.server.php
@@ -124,7 +190,7 @@ function logActivity(
 
     // 🌍 Client IP address - use getClientIP() if available (trusted proxy aware),
     // otherwise fall back to REMOTE_ADDR only (prevents IP spoofing via headers).
-    // @see fn_api_auth.php - getClientIP()
+    // @see fn_client_ip.php - getClientIP() (decision 0014; loaded on every page)
     // @see https://www.php.net/manual/en/reserved.variables.server.php
     if (function_exists('getClientIP')) {
         $requestIP = getClientIP();
@@ -194,19 +260,32 @@ function logActivity(
             } else {
                 $entityIDStr = 'none';
             }
+            // 🙈 #126: this is the plain-text channel (on the command line, the
+            //    cron email). For email events $detail is "To: <address> |
+            //    Subject: ...", so the type and detail go through cleanLogText(),
+            //    which hides email addresses and control characters. The entity
+            //    type and ID are code-supplied labels and a number, never personal.
+            //    Rejected: leaving $detail out altogether - it would lose what
+            //    happened, when only the address in it is personal.
             error_log(
-                'CueRCode Activity [' . $type . ']: ' . $detail
+                'CueRCode Activity [' . cleanLogText($type, 100) . ']: ' . cleanLogText($detail, 1000)
                 . ' | Entity: ' . $entityTypeStr . ':' . $entityIDStr
             );
-            return;
+            // ❌ Only the error log has it - not a database row.
+            return false;
         }
+
+        // 🏷️ #210 P4: which copy wrote the line (upgrade 0042; before it,
+        //    every copy writes as before - a log line is never acted on).
+        $copyTag = siteCopyRowTag('tblActivityLog');
 
         $stmt = dbQuery(
             "INSERT INTO `tblActivityLog` ("
+            . $copyTag['column']
             . "`activityType`, `activityDetail`, `entityType`, `entityID`, "
             . "`userID`, `sessionID`, `requestIP`, `userAgent`, `requestURL`, "
             . "`additionalData`"
-            . ") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            . ") VALUES (" . $copyTag['mark'] . "?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             // 🔗 bind_param type string - one letter per bound parameter, in order.
             // VERIFIED bind mapping (2026-06-28, B-020 fix):
             //   pos  type  param           PHP type   column type
@@ -225,8 +304,10 @@ function logActivity(
             //    (e.g. from session_id()); the previous 'sssiiissss' bound it as an
             //    integer, coercing it to 0 and corrupting the stored value. The
             //    correct type string is 'sssiisssss'.
-            'sssiisssss',
+            //   (#210 P4: the copy's tag, when there is one, goes first.)
+            $copyTag['types'] . 'sssiisssss',
             [
+                ...$copyTag['params'],                // siteCopy (upgrade 0042), or nothing
                 mb_substr($type, 0, 100),            // activityType (VARCHAR 100)
                 $detail,                              // activityDetail (TEXT)
                 $entityType,                          // entityType (VARCHAR 50, nullable)
@@ -239,16 +320,41 @@ function logActivity(
                 $additionalDataJSON,                  // additionalData (JSON, nullable)
             ]
         );
+        // ✅ R2-1: written only when the insert reports exactly one new row.
+        $written = ($stmt->affected_rows === 1);
         $stmt->close();
+
+        if (!$written) {
+            error_log('CueRCode Activity Log FAILED [' . cleanLogText($type, 100) . ']: the insert wrote no row');
+        }
+
+        return $written;
     } catch (\Throwable $e) {
         // ❌ Database insert failed - fall back to error_log
         // We use error_log() directly instead of logError() to avoid potential
         // circular dependency issues (logError may also call logActivity in some setups).
         // @see https://www.php.net/manual/en/function.error-log.php
+        //
+        // 🔒 F-008 + #126: this is the plain-text channel (on the command line, the
+        //    cron email). The database error can carry SQL text, so it goes through
+        //    maskSensitiveForLog() when the error handler is loaded; everything goes
+        //    through cleanLogText(), which hides email addresses and control characters.
+        //    Before #126 this line printed the raw detail - for email events the
+        //    recipient's address - and the raw driver message.
+        //    Rejected: leaving $detail out (it loses what happened; only the address
+        //    in it is personal), and reusing emailQueueSafeDetail() from fn_email.php
+        //    (this file loads BEFORE fn_email.php, so a function_exists() check would
+        //    silently skip the masking whenever fn_email.php was not loaded).
+        $safeError = $e->getMessage();
+        if (function_exists('maskSensitiveForLog')) {
+            $safeError = maskSensitiveForLog($safeError);
+        }
         error_log(
-            'CueRCode Activity Log FAILED [' . $type . ']: ' . $detail
-            . ' | DB Error: ' . $e->getMessage()
+            'CueRCode Activity Log FAILED [' . cleanLogText($type, 100) . ']: ' . cleanLogText($detail, 1000)
+            . ' | DB Error: ' . cleanLogText($safeError, 1000)
         );
+
+        return false;
     }
 }
 
@@ -288,7 +394,7 @@ function getRecentActivity(int $limit = 50): array
     // 📌 Clamp the limit to a reasonable maximum to prevent excessive memory usage
     // @see https://www.php.net/manual/en/function.min.php
     // @see https://www.php.net/manual/en/function.max.php
-    $limit = max(1, min($limit, 1000));
+    $limit = cuercodeClampInt($limit, 1, 1000);
 
     try {
         // ✅ Verify dbQuery() is available
@@ -341,4 +447,71 @@ function getRecentActivity(int $limit = 50): array
         }
         return [];
     }
+}
+
+// ==============================================================================
+// 🙈 #129: taking an erased account's address out of the email entries
+// ==============================================================================
+
+/**
+ * 🗑️ Take one email address out of every email entry in the activity log
+ *    (#129). The entries stay (what was sent, and when), the address goes.
+ *
+ * Called by eraseUserAccount() INSIDE its transaction, so the address is gone
+ * exactly when the account is. It reads the matching rows first and then
+ * changes them one by one by their number, so no range of the log is locked
+ * and other pages can keep writing to it.
+ *
+ * ⚠️ What it does NOT do: an email still being sent at that very moment can
+ * write one more entry afterwards; the retention clean-up removes it later.
+ *
+ * @param string $address The address being erased
+ *
+ * @return int How many entries were changed
+ *
+ * @throws \Throwable On a database error (the caller rolls back)
+ */
+function activityLogEraseEmailAddress(string $address): int
+{
+    if ($address === '') {
+        return 0;
+    }
+
+    // 🛡️ "%", "_" and "\" are ordinary characters in an address but special in LIKE.
+    $likePattern = 'To: ' . addcslashes($address, '\\%_') . ' |%';
+
+    $stmt = dbQuery(
+        'SELECT `activityID`, `activityDetail`, `additionalData` FROM `tblActivityLog` '
+        . "WHERE `entityType` = 'email' AND `activityDetail` LIKE ?",
+        's',
+        [$likePattern]
+    );
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    $changed = 0;
+
+    foreach ($rows as $row) {
+        $storedData = null;
+
+        if ($row['additionalData'] !== null) {
+            $storedData = (string) $row['additionalData'];
+        }
+
+        $replacement = activityLogEntryWithoutAddress((string) $row['activityDetail'], $storedData, $address);
+
+        if ($replacement === null) {
+            continue;
+        }
+
+        $updateStmt = dbQuery(
+            'UPDATE `tblActivityLog` SET `activityDetail` = ?, `additionalData` = ? WHERE `activityID` = ?',
+            'ssi',
+            [$replacement['detail'], $replacement['additionalData'], (int) $row['activityID']]
+        );
+        $updateStmt->close();
+        $changed++;
+    }
+
+    return $changed;
 }

@@ -63,15 +63,14 @@ $pageJS          = [];
 require_once CUERCODE_INCLUDES_DIR . 'header.php';
 ?>
 
-    <!-- ====================================================================
+    <?php /* ====================================================================
          🙏 Third-Party Attributions Content
-         ==================================================================== -->
+         ==================================================================== */ ?>
     <section class="py-5">
         <div class="container">
             <div class="row justify-content-center">
                 <div class="col-lg-8">
                     <h1 class="h2 fw-bold mb-4">
-                        <i class="fa-solid fa-hands-holding-heart me-2" aria-hidden="true"></i>
                         Third-Party Attributions
                     </h1>
                     <p class="text-body-secondary mb-4">
@@ -82,9 +81,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
 
                     <div class="legal-content">
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
                              😀 Twemoji (required attribution - CC-BY-4.0)
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="twemoji" class="h5 mt-4 mb-3">Emoji Graphics: Twemoji</h2>
                         <p>
                             The emoji centre-icon picker (Logo tab) uses graphics from
@@ -103,9 +102,21 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             form.
                         </p>
 
-                        <!-- ============================================================
+                        <?php /* ============================================================
+                             ™ Brand logos (trademark statement - #65)
+                             ============================================================ */ ?>
+                        <h2 id="brand-logos" class="h5 mt-4 mb-3">Brand Logos</h2>
+                        <p>
+                            The brand logos offered in the centre-icon picker (for example social
+                            networks, messaging and payment services) are trademarks of their
+                            respective owners. They are shown only to identify the service a QR code
+                            links to. <?php echo htmlspecialchars($siteName, ENT_QUOTES, 'UTF-8'); ?>
+                            is not affiliated with, endorsed by or sponsored by any of those owners.
+                        </p>
+
+                        <?php /* ============================================================
                              📚 Other vendored open-source libraries
-                             ============================================================ -->
+                             ============================================================ */ ?>
                         <h2 id="libraries" class="h5 mt-4 mb-3">Open-Source Libraries</h2>
                         <p class="text-body-secondary">
                             Listed for completeness and goodwill - the permissive licences below (MIT,
@@ -129,6 +140,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <strong><a href="https://github.com/tecnickcom/tc-lib-barcode" target="_blank" rel="noopener noreferrer">tecnickcom/tc-lib-barcode</a></strong>
                                 (with <a href="https://github.com/tecnickcom/tc-lib-color" target="_blank" rel="noopener noreferrer">tc-lib-color</a>)
                                 - the non-QR (1D/2D) barcode generation engine. LGPL-3.0-or-later.
+                                The unmodified source and the full licence text ship with this
+                                site and are also available from the
+                                <a href="https://github.com/tecnickcom/tc-lib-barcode/tree/2.12.0" target="_blank" rel="noopener noreferrer">project's repository</a>
+                                (<a href="https://github.com/tecnickcom/tc-lib-color/tree/2.13.1" target="_blank" rel="noopener noreferrer">tc-lib-color</a>).
                             </li>
                             <li>
                                 <strong><a href="https://getbootstrap.com/" target="_blank" rel="noopener noreferrer">Bootstrap</a></strong>
@@ -141,6 +156,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <li>
                                 <strong><a href="https://jquery.com/" target="_blank" rel="noopener noreferrer">jQuery</a></strong>
                                 - JavaScript utility library. MIT licence.
+                            </li>
+                            <li>
+                                <strong><a href="https://swagger.io/tools/swagger-ui/" target="_blank" rel="noopener noreferrer">Swagger UI</a></strong>
+                                (<code>swagger-ui-dist</code>) - powers the interactive API documentation
+                                at <a href="/api/docs/">/api/docs/</a>. Copyright &copy; 2020-2021 SmartBear
+                                Software Inc. Apache License 2.0.
                             </li>
                         </ul>
 

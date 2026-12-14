@@ -17,6 +17,28 @@
  * wrong, the account is locked, or it is not yet verified - this page never
  * adds any additional detail on top of that message.
  *
+ * 🤖 HUMAN CHECK (#163): humanCheckVerifyRequest() (fn_human_check.php) must
+ * pass before loginUser() tries the password - the same call the JSON route
+ * makes, rate limited per visitor address before the provider is asked. Off
+ * until a Global Admin enters a provider's keys. Decision 0037: if EVERY
+ * configured provider is down (by the server's own test), sign-in is let
+ * through without the check and recorded in the activity log; the password,
+ * the wrong-password lock-out and the limits still apply. If the check ever
+ * locks out the only Global Admin it can be switched off on the server:
+ * php _includes/cli/human_check.php off
+ *
+ * ✉️ NO JAVASCRIPT (decision 0038): the widget's <noscript> part has a
+ * "Sign in by email confirmation instead" button. It goes through
+ * noScriptSignInStart() (fn_no_script_route.php): the per-address limit,
+ * then the password, then (for a right one, within the email limits) an
+ * emailed single-use link. This page then shows "if the email address and
+ * password are right, we have emailed you a link" with Continue and Start
+ * again - the SAME answer and the same later pages whatever the password,
+ * so a script learns nothing (merged review M1). After the link is approved
+ * in ANOTHER browser, Continue (within 3 minutes) signs THIS browser in
+ * (opening the link in THIS browser signs it in directly, after a button
+ * press).
+ *
  * OPEN-REDIRECT PROTECTION: an optional `?next=` query parameter controls the
  * post-login destination. Only a same-site, root-relative path (starting with
  * exactly one '/', never '//' or a scheme) is honoured - anything else falls
@@ -29,6 +51,9 @@
  * @version     1.0.0
  * @since       Phase 2 (Epic E3 stage 2b, #52/#14)
  * @see         _functions/fn_auth.php - loginUser()
+ * @see         _functions/fn_human_check.php - humanCheckVerifyRequest(), humanCheckWidgetHtml()
+ * @see         _functions/fn_no_script_route.php - noScriptSignInStart(), noScriptSignInContinue()
+ * @see         public_html/login/confirm/index.php - the page the email links to
  * @see         public_html/assets/js/cuercode-account.js
  */
 
@@ -57,6 +82,15 @@ require_once __DIR__ . '/../../_includes/bootstrap.php';
 function resolveSafeNextUrl(mixed $rawNext, string $default): string
 {
     if (!is_string($rawNext) || $rawNext === '') {
+        return $default;
+    }
+
+    // 🛡️ Refuse any control character (tab, CR, LF, NUL, DEL ...) and any
+    // backslash ANYWHERE in the value (#153). Browsers silently strip tabs and
+    // line breaks from a Location address, so '/<TAB>/evil.example' would
+    // become '//evil.example' (another website). Same rules as
+    // adminSafeNextPath() in _functions/fn_admin.php.
+    if (preg_match('/[\x00-\x1F\x7F]/', $rawNext) === 1 || str_contains($rawNext, '\\')) {
         return $default;
     }
 
@@ -94,8 +128,10 @@ if (function_exists('currentUser') && currentUser() !== null) {
 // 📤 Handle Non-JS Form POST (Graceful Degradation)
 // ==============================================================================
 
-$loginError  = null;
-$postedEmail = '';
+$loginError          = null;
+$postedEmail         = '';
+$emailSignInNotice   = '';
+$emailSignInStarted  = false;
 
 // 📌 GDPR/CCPA erasure landing flag (#37/#52) - public_html/account/index.php's
 // no-JS "Delete my account" flow redirects here with `?erased=1` after a
@@ -123,27 +159,96 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['login_submit'])) {
 
     $password = isset($_POST['password']) ? (string) $_POST['password'] : '';
 
+    $humanCheck = ['ok' => false, 'reason' => ''];
+
     if (!$csrfValid) {
         $loginError = 'Your session has expired. Please reload the page and try again.';
     } elseif ($postedEmail === '' || $password === '') {
         $loginError = 'Email and password are both required.';
-    } elseif (function_exists('loginUser')) {
-        if (function_exists('getClientIP')) {
-            $clientIp = getClientIP();
+    } elseif (humanCheckEmailRouteChosen($_POST) && humanCheckIsOn()) {
+        // ✉️ Decision 0038: no JavaScript - the per-address limit, then the
+        //    password, then an emailed single-use link. Nobody is signed in
+        //    on this request; "sent" is the answer whatever the password.
+        $emailSignInStarted = true;
+        if (isset($_SERVER['HTTP_USER_AGENT']) && is_string($_SERVER['HTTP_USER_AGENT'])) {
+            $emailUserAgent = $_SERVER['HTTP_USER_AGENT'];
         } else {
-            $clientIp = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
+            $emailUserAgent = '';
         }
+        $emailSignIn = noScriptSignInStart($postedEmail, $password, getClientIP(), $emailUserAgent, $nextUrl);
+        if ($emailSignIn['outcome'] === 'sent') {
+            $emailSignInNotice = $emailSignIn['message'];
+        } else {
+            $loginError = $emailSignIn['message'];
+        }
+    } else {
+        // 🤖 #163: the human check, before any password is tried.
+        $humanCheck = humanCheckVerifyRequest($_POST, ['purpose' => 'login', 'formRateLimit' => true]);
+        if (!$humanCheck['ok']) {
+            $loginError = $humanCheck['message'];
+        } elseif (humanCheckAdminOnlyRefusal($humanCheck, $postedEmail) !== '') {
+            // 🧪 Round 29 L1: a test site without its own keys: Global Admins only.
+            $loginError = humanCheckAdminOnlyRefusal($humanCheck, $postedEmail);
+        }
+    }
+
+    if ($loginError === null && !$emailSignInStarted && function_exists('loginUser')) {
+        // 🌍 Decision 0014: getClientIP() (fn_client_ip.php) is loaded on
+        //    every page by bootstrap.php.
+        $clientIp = getClientIP();
         $userAgent = $_SERVER['HTTP_USER_AGENT'] ?? '';
 
         $result = loginUser($postedEmail, $password, $clientIp, $userAgent);
 
         if ($result['success']) {
+            // 📝 Decision 0037: a sign-in let through during an outage is noted.
+            humanCheckNoteOutageSignIn($humanCheck, $result);
             header('Location: ' . $nextUrl);
             exit;
         }
 
         $loginError = $result['message'];
     }
+} elseif ($_SERVER['REQUEST_METHOD'] === 'POST' && (isset($_POST['login_email_continue']) || isset($_POST['login_email_cancel']))) {
+    // ✉️ Decision 0038: "Continue" (after the emailed link was approved in
+    //    another browser) or "Start again".
+    $emailCsrf = '';
+    if (isset($_POST['csrf_token']) && is_string($_POST['csrf_token'])) {
+        $emailCsrf = $_POST['csrf_token'];
+    }
+
+    if (!validateCSRFToken($emailCsrf)) {
+        $loginError = 'Your session has expired. Please reload the page and try again.';
+    } elseif (isset($_POST['login_email_cancel'])) {
+        // ✖️ Review I1: the waiting request is marked cancelled, then forgotten.
+        noScriptSignInCancel();
+    } else {
+        if (isset($_SERVER['HTTP_USER_AGENT']) && is_string($_SERVER['HTTP_USER_AGENT'])) {
+            $emailUserAgent = $_SERVER['HTTP_USER_AGENT'];
+        } else {
+            $emailUserAgent = '';
+        }
+        $emailContinue = noScriptSignInContinue(getClientIP(), $emailUserAgent);
+        if ($emailContinue['outcome'] === 'signed_in') {
+            header('Location: ' . $emailContinue['next']);
+            exit;
+        }
+        if ($emailContinue['outcome'] === 'not_yet') {
+            // 📌 Review M1: one answer for "not approved yet", "the approval
+            //    ran out" and a wrong password's stand-in request.
+            $emailSignInNotice = CUERCODE_NO_SCRIPT_NOT_YET_MESSAGE;
+        } else {
+            $loginError = 'That email sign-in has expired or is no longer valid. Please sign in again.';
+        }
+    }
+}
+
+// ✉️ Decision 0038: this browser is waiting for its emailed sign-in link.
+$emailSignInPending = (noScriptSignInPending() !== null);
+if ($nextUrl !== '/account/') {
+    $emailFormAction = '/login/?next=' . rawurlencode($nextUrl);
+} else {
+    $emailFormAction = '/login/';
 }
 
 // ==============================================================================
@@ -173,7 +278,7 @@ $pageTitle       = 'Sign In';
 $pageDescription = 'Sign in to your CueRCode account to access your saved QR codes and account settings.';
 $bodyClass       = 'page-account page-login';
 $pageCSS         = [];
-$pageJS          = ['/assets/js/cuercode-account.js'];
+$pageJS          = ['/assets/js/cuercode-human-check.js', '/assets/js/cuercode-account.js'];
 
 // ==============================================================================
 // 📄 Render Page
@@ -182,9 +287,9 @@ $pageJS          = ['/assets/js/cuercode-account.js'];
 require_once CUERCODE_INCLUDES_DIR . 'header.php';
 ?>
 
-    <!-- ====================================================================
+    <?php /* ====================================================================
          🚪 Sign In Form
-         ==================================================================== -->
+         ==================================================================== */ ?>
     <section class="py-5">
         <div class="container">
             <div class="row justify-content-center">
@@ -192,7 +297,6 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <div class="card shadow-sm">
                         <div class="card-body p-4">
                             <h1 class="h3 fw-bold mb-3 text-center">
-                                <i class="fa-solid fa-right-to-bracket me-2" aria-hidden="true"></i>
                                 Sign in
                             </h1>
 
@@ -203,6 +307,18 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </div>
                             <?php } ?>
 
+                            <?php
+                            // 🪧 Round 30 L4 (#210): a test site without its own
+                            //    human-check keys lets only Global Admins sign in;
+                            //    say so plainly, to everyone, whatever is typed.
+                            $loginTestSiteNotice = humanCheckTestSiteSignInNotice();
+                            if ($loginTestSiteNotice !== '') { ?>
+                            <div class="alert alert-warning" role="status" id="login-test-site-notice">
+                                <i class="fa-solid fa-circle-info me-1" aria-hidden="true"></i>
+                                <?php echo htmlspecialchars($loginTestSiteNotice, ENT_QUOTES, 'UTF-8'); ?>
+                            </div>
+                            <?php } ?>
+
                             <?php if ($loginError !== null) { ?>
                             <div class="alert alert-danger" role="alert" id="login-form-errors">
                                 <i class="fa-solid fa-triangle-exclamation me-1" aria-hidden="true"></i>
@@ -210,15 +326,30 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </div>
                             <?php } ?>
 
-                            <!-- 🔔 Live region for JS-driven (AJAX) error/status messages -->
+                            <?php /* 🔔 Live region for JS-driven (AJAX) error/status messages */ ?>
                             <div id="login-ajax-alert" class="alert d-none" role="alert" aria-live="assertive"></div>
 
-                            <noscript>
-                                <div class="alert alert-info" role="note">
-                                    <i class="fa-solid fa-circle-info me-1" aria-hidden="true"></i>
-                                    JavaScript is disabled - this form will submit normally and reload the page.
-                                </div>
-                            </noscript>
+                            <?php if ($emailSignInPending) { ?>
+                            <?php /* ✉️ Decision 0038: waiting for the emailed sign-in link. */ ?>
+                            <div class="alert alert-info" role="status" id="login-email-pending">
+                                <p class="mb-2">
+                                    <i class="fa-solid fa-envelope-open-text me-1" aria-hidden="true"></i>
+                                    <?php if ($emailSignInNotice !== '') { ?>
+                                    <?php echo htmlspecialchars($emailSignInNotice, ENT_QUOTES, 'UTF-8'); ?>
+                                    <?php } else { ?>
+                                    If the email address and password were right, we have emailed you a sign-in link. Open it and press the button on that page.
+                                    <?php } ?>
+                                </p>
+                                <p class="mb-2">If you open the link on another device, come back and press Continue here within 3 minutes to finish signing in on this browser.</p>
+                                <form method="POST" action="<?php echo htmlspecialchars($emailFormAction, ENT_QUOTES, 'UTF-8'); ?>" class="d-flex flex-wrap gap-2 mb-0">
+                                    <?php echo csrfField(); ?>
+                                    <button type="submit" class="btn btn-primary" name="login_email_continue" value="1">
+                                        <i class="fa-solid fa-right-to-bracket me-1" aria-hidden="true"></i> Continue
+                                    </button>
+                                    <button type="submit" class="btn btn-outline-secondary" name="login_email_cancel" value="1">Start again</button>
+                                </form>
+                            </div>
+                            <?php } ?>
 
                             <form method="POST" action="/login/<?php echo $nextUrl !== '/account/' ? '?next=' . rawurlencode($nextUrl) : ''; ?>" id="login-form" novalidate
                                   data-next-url="<?php echo htmlspecialchars($nextUrl, ENT_QUOTES, 'UTF-8'); ?>">
@@ -238,8 +369,16 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                            autocomplete="current-password" required maxlength="256">
                                 </div>
 
+                                <?php /* 🤖 Human check (#163) - empty while it is off; its
+                                     <noscript> part offers the email route (0038) */ ?>
+                                <?php echo humanCheckWidgetHtml(null, 'login'); ?>
+
                                 <div class="mb-4 text-end">
                                     <a href="/forgot-password/" class="small">Forgot password?</a>
+                                    <?php /* 📨 #128: the sign-in message is the same for an unverified account
+                                         (no enumeration), so the way to a new link is always offered. */ ?>
+                                    <br>
+                                    <a href="/resend-verification/" class="small">Didn't get your verification email? Send a new link</a>
                                 </div>
 
                                 <div class="d-grid">
@@ -250,9 +389,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </form>
 
                             <?php if (!empty($ssoLoginProviders)) { ?>
-                            <!-- ================================================
+                            <?php /* ================================================
                                  🔐 SSO sign-in buttons (Epic E2, #55/#19/#20/#28)
-                                 ================================================ -->
+                                 ================================================ */ ?>
                             <div class="d-flex align-items-center my-3" role="separator" aria-label="or">
                                 <hr class="flex-grow-1">
                                 <span class="px-2 text-body-secondary small">or</span>

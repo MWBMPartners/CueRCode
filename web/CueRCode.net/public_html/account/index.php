@@ -76,6 +76,7 @@ $accountFunctionFiles = [
     'fn_api_qrcodes.php',
     'fn_api_account.php',
     'fn_api_keys.php',
+    'fn_dynamic_qr_member.php', // 🔗 WP4d (#167): the "Dynamic codes" link below
 ];
 
 foreach ($accountFunctionFiles as $accountFile) {
@@ -275,14 +276,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     // ------------------------------------------------------------------
     if (isset($_POST['sign_out_everywhere_submit'])) {
         if (accountPagePostCsrfValid()) {
-            $allSessions = listUserSessions($currentUserId, $currentSessionToken);
-            foreach ($allSessions as $sessionRow) {
-                revokeUserSession($currentUserId, $sessionRow['id']);
-            }
+            // 🕐 Final review I-1: one locked transaction that also moves the
+            //    "sessions valid from" mark, so a sign-in still being checked
+            //    elsewhere cannot survive (accountSignOutEverywhere()).
+            $signedOutEverywhere = accountSignOutEverywhere($currentUserId);
             if (function_exists('logoutCurrentUser')) {
                 logoutCurrentUser();
             }
-            if (function_exists('logActivity')) {
+            if ($signedOutEverywhere && function_exists('logActivity')) {
                 logActivity('sign_out_everywhere', 'User signed out of every session', 'user', $currentUserId, []);
             }
         }
@@ -433,6 +434,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $eraseTypedPhrase  = isset($_POST['erase_confirm_phrase']) ? trim((string) $_POST['erase_confirm_phrase']) : '';
             $erasePassword     = isset($_POST['erase_current_password']) ? (string) $_POST['erase_current_password'] : '';
 
+            // 🔗 Decision 0050: what happens to the member's dynamic codes. The
+            //    choice is offered only to a member who has codes; without the
+            //    field the default (switched off) applies. eraseUserAccount()
+            //    refuses anything that is not one of its five words.
+            //    Round-eleven review, Info 1 (#190): a list posted instead of
+            //    one word (erase_dynamic_codes[]=...) is passed on as an
+            //    empty word, which is refused like any other made-up choice,
+            //    instead of being turned into "Array" with a PHP warning.
+            $eraseDynamicChoice = 'switch_off';
+            if (isset($_POST['erase_dynamic_codes'])) {
+                $eraseDynamicChoice = '';
+                if (is_string($_POST['erase_dynamic_codes'])) {
+                    $eraseDynamicChoice = $_POST['erase_dynamic_codes'];
+                }
+            }
+
             if (!$eraseAcknowledged || $eraseTypedPhrase !== 'DELETE') {
                 $eraseMessage = [
                     'success' => false,
@@ -441,7 +458,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             } elseif ($erasePassword === '') {
                 $eraseMessage = ['success' => false, 'text' => 'Your current password is required to erase your account.'];
             } else {
-                $eraseResult = eraseUserAccount($currentUserId, $erasePassword, true);
+                $eraseResult = eraseUserAccount($currentUserId, $erasePassword, true, $eraseDynamicChoice);
 
                 if ($eraseResult['success']) {
                     if (function_exists('logoutCurrentUser')) {
@@ -502,6 +519,18 @@ $apiKeysLimit       = function_exists('limitFor') ? limitFor('api_keys', $curren
 $apiKeysActiveCount = function_exists('countActiveApiKeysForUser') ? countActiveApiKeysForUser($currentUserId) : 0;
 $atApiKeysCap       = ($apiKeysLimit !== -1 && $apiKeysActiveCount >= $apiKeysLimit);
 $userApiKeys        = function_exists('listApiKeysForUser') ? listApiKeysForUser($currentUserId) : [];
+
+// 🔗 WP4d (#167): dynamic codes. The "Dynamic codes" link is shown only while
+//    the feature is switched on, or when this member already has codes (so
+//    they can always reach them); otherwise it is hidden.
+$dynamicCodesHeld = null;
+$showDynamicCodesLink = false;
+if (function_exists('dynamicQrCountHeldCodes')) {
+    $dynamicCodesHeld = dynamicQrCountHeldCodes($currentUserId);
+    if (dynamicQrMasterSwitchOn() || ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0)) {
+        $showDynamicCodesLink = true;
+    }
+}
 
 // ==============================================================================
 // 📚 Saved codes library (server-rendered page 1 / ?page=N - no-JS friendly)
@@ -592,6 +621,7 @@ $accountHasPasswordSet = userHasPasswordSet($currentUserId);
 
 $pageTitle       = 'My Account';
 $pageDescription = 'Manage your CueRCode profile, saved QR codes, and account security.';
+$pageNoIndex     = true; // 🚫 Keep out of search results (#137)
 $bodyClass       = 'page-account page-account-dashboard';
 $pageCSS         = [];
 $pageJS          = ['/assets/js/cuercode-account-dashboard.js'];
@@ -603,21 +633,23 @@ $pageJS          = ['/assets/js/cuercode-account-dashboard.js'];
 require_once CUERCODE_INCLUDES_DIR . 'header.php';
 ?>
 
-    <!-- ====================================================================
+    <?php /* ====================================================================
          👤 Account Dashboard
-         ==================================================================== -->
+         ==================================================================== */ ?>
     <section class="py-4">
         <div class="container">
             <h1 class="h3 fw-bold mb-4">
-                <i class="fa-solid fa-user me-2" aria-hidden="true"></i>
                 My account
             </h1>
 
-            <!-- 📑 On-page section navigation (mirrors the accessibility guide's convention) -->
+            <?php /* 📑 On-page section navigation (mirrors the accessibility guide's convention) */ ?>
             <nav aria-label="Account sections" class="mb-4">
                 <ul class="nav nav-pills">
                     <li class="nav-item"><a class="nav-link" href="#profile-section">Profile</a></li>
                     <li class="nav-item"><a class="nav-link" href="#library-section">Saved codes</a></li>
+                    <?php if ($showDynamicCodesLink) { ?>
+                    <li class="nav-item"><a class="nav-link" href="/account/dynamic-codes/" id="dynamic-codes-link">Dynamic codes</a></li>
+                    <?php } ?>
                     <li class="nav-item"><a class="nav-link" href="#security-section">Security</a></li>
                     <li class="nav-item"><a class="nav-link" href="#sso-section">Linked accounts</a></li>
                     <li class="nav-item"><a class="nav-link" href="#api-keys-section">API keys</a></li>
@@ -625,9 +657,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                 </ul>
             </nav>
 
-            <!-- ================================================================
+            <?php /* ================================================================
                  📝 Profile Section
-                 ================================================================ -->
+                 ================================================================ */ ?>
             <div class="card shadow-sm mb-4" id="profile-section">
                 <div class="card-header bg-transparent">
                     <h2 class="h5 mb-0"><i class="fa-solid fa-id-card me-2" aria-hidden="true"></i>Profile</h2>
@@ -647,7 +679,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <img src="<?php echo htmlspecialchars($avatarUrl, ENT_QUOTES, 'UTF-8'); ?>"
                                  alt="Your avatar" class="rounded-circle mb-2" width="128" height="128"
                                  id="account-avatar-preview"
-                                 onerror="this.onerror=null;this.src='/assets/img/branding/avatar-default.svg';">
+                                 data-cuercode-fallback="avatar">
                             <?php if ($avatarPath !== null && trim((string) $avatarPath) !== '') { ?>
                             <form method="POST" action="/account/#profile-section">
                                 <?php echo csrfField(); ?>
@@ -694,15 +726,16 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                 </div>
             </div>
 
-            <!-- ================================================================
+            <?php /* ================================================================
                  📚 Saved Codes Library Section
-                 ================================================================ -->
+                 ================================================================ */ ?>
             <div class="card shadow-sm mb-4" id="library-section">
                 <div class="card-header bg-transparent d-flex justify-content-between align-items-center flex-wrap gap-2">
                     <h2 class="h5 mb-0"><i class="fa-solid fa-layer-group me-2" aria-hidden="true"></i>Saved codes</h2>
                     <span class="badge <?php echo $atSavedCodesCap ? 'text-bg-warning' : 'text-bg-secondary'; ?>" id="saved-codes-usage-badge">
+                        <?php // 🔢 The number sits in its own span so the dashboard script can lower it after a delete ?>
+                        <span id="saved-codes-count"><?php echo htmlspecialchars((string) $savedCodesCount, ENT_QUOTES, 'UTF-8'); ?></span>
                         <?php
-                        echo htmlspecialchars((string) $savedCodesCount, ENT_QUOTES, 'UTF-8');
                         echo ' / ';
                         echo $savedCodesLimit === -1
                             ? 'Unlimited'
@@ -721,24 +754,43 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <div id="library-ajax-alert" class="alert d-none" role="alert" aria-live="assertive"></div>
 
                     <?php if ($atSavedCodesCap) { ?>
-                    <!-- ♿ Upgrade prompt: visible/announced, never silently hidden -->
+                    <?php /* ♿ Upgrade prompt: visible/announced, never silently hidden */ ?>
                     <div class="alert alert-warning d-flex justify-content-between align-items-center flex-wrap gap-2" role="alert">
                         <span>
                             <i class="fa-solid fa-triangle-exclamation me-1" aria-hidden="true"></i>
                             You have reached your plan's saved-codes limit.
                         </span>
-                        <a href="<?php echo htmlspecialchars($upgradeUrl, ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-sm btn-warning">
-                            Upgrade plan
+                        <a href="<?php echo htmlspecialchars($upgradeUrl, ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-sm btn-outline-primary">
+                            See plans
                         </a>
                     </div>
                     <?php } ?>
 
-                    <?php if (empty($savedCodes)) { ?>
-                    <p class="text-body-secondary mb-0">
-                        You haven't saved any QR codes yet. Generate one on the
-                        <a href="/">main page</a> and use the "Save to my account" button.
-                    </p>
-                    <?php } else { ?>
+                    <?php
+                    // 📭 Empty state for the library. It is ALWAYS in the page: visible
+                    // when there are no saved codes, hidden (d-none) otherwise. That way
+                    // cuercode-account-dashboard.js can reveal this very same block the
+                    // moment the LAST code is deleted, with no reload and no second copy
+                    // of the wording to keep in step.
+                    $savedCodesEmptyClass = 'text-center py-4';
+                    if (!empty($savedCodes)) {
+                        $savedCodesEmptyClass = $savedCodesEmptyClass . ' d-none';
+                    }
+                    ?>
+                    <div class="<?php echo $savedCodesEmptyClass; ?>" id="saved-codes-empty" tabindex="-1">
+                        <p class="mb-3">
+                            <i class="fa-solid fa-qrcode fa-3x text-cuercode-primary opacity-75" aria-hidden="true"></i>
+                        </p>
+                        <p class="fw-semibold mb-1">You haven't saved any QR codes yet.</p>
+                        <p class="text-body-secondary mb-3">
+                            Make one on the generator and choose "Save to my account" to keep it here.
+                        </p>
+                        <a href="/" class="btn btn-primary">
+                            <i class="fa-solid fa-qrcode me-1" aria-hidden="true"></i> Create a QR code
+                        </a>
+                    </div>
+
+                    <?php if (!empty($savedCodes)) { ?>
                     <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-3" id="saved-codes-list">
                         <?php foreach ($savedCodes as $savedCode) { ?>
                         <div class="col">
@@ -757,7 +809,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 </p>
                                 <p class="small text-body-secondary mb-2">
                                     <?php echo htmlspecialchars(strtoupper((string) $savedCode['qrOutputFormat']), ENT_QUOTES, 'UTF-8'); ?>
-                                    &middot; Saved <?php echo htmlspecialchars(date('j M Y', strtotime((string) $savedCode['createdAt'])), ENT_QUOTES, 'UTF-8'); ?>
+                                    &middot; Saved <?php echo htmlspecialchars(siteFormatDatabaseTime((string) $savedCode['createdAt'], 'j M Y'), ENT_QUOTES, 'UTF-8'); ?>
                                     &middot; <?php echo (int) $savedCode['downloadCount']; ?> download<?php echo ((int) $savedCode['downloadCount'] === 1) ? '' : 's'; ?>
                                 </p>
                                 <div class="mt-auto d-flex gap-2 flex-wrap">
@@ -797,9 +849,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                 </div>
             </div>
 
-            <!-- ================================================================
+            <?php /* ================================================================
                  🔐 Security / Sessions Section
-                 ================================================================ -->
+                 ================================================================ */ ?>
             <div class="card shadow-sm mb-4" id="security-section">
                 <div class="card-header bg-transparent">
                     <h2 class="h5 mb-0"><i class="fa-solid fa-shield-halved me-2" aria-hidden="true"></i>Security</h2>
@@ -893,9 +945,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                 </div>
             </div>
 
-            <!-- ================================================================
+            <?php /* ================================================================
                  🔗 Linked Accounts / SSO Section (Epic E2, #55/#19/#20/#28)
-                 ================================================================ -->
+                 ================================================================ */ ?>
             <div class="card shadow-sm mb-4" id="sso-section">
                 <div class="card-header bg-transparent">
                     <h2 class="h5 mb-0"><i class="fa-solid fa-link me-2" aria-hidden="true"></i>Linked accounts</h2>
@@ -903,7 +955,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                 <div class="card-body">
                     <p class="text-body-secondary">
                         Sign in faster by linking a Microsoft 365 or Google account. Every SSO identity is linked to
-                        THIS CueRCode account only - it is never used to auto-link a different account, even if the
+                        <strong>this</strong> CueRCode account only - it is never used to auto-link a different account, even if the
                         email addresses match.
                     </p>
 
@@ -936,7 +988,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <strong><?php echo htmlspecialchars($linkedProvider['display_name'], ENT_QUOTES, 'UTF-8'); ?></strong>
                                 <div class="small text-body-secondary">
                                     <code><?php echo htmlspecialchars($linkedProvider['masked_subject'], ENT_QUOTES, 'UTF-8'); ?></code>
-                                    &middot; Linked <?php echo htmlspecialchars(date('j M Y', strtotime($linkedProvider['linked_at'])), ENT_QUOTES, 'UTF-8'); ?>
+                                    &middot; Linked <?php echo htmlspecialchars(siteFormatDatabaseTime((string) $linkedProvider['linked_at'], 'j M Y'), ENT_QUOTES, 'UTF-8'); ?>
                                 </div>
                             </div>
                             <?php if ($isOnlyCredential) { ?>
@@ -976,9 +1028,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                 </div>
             </div>
 
-            <!-- ================================================================
+            <?php /* ================================================================
                  🔑 API Keys Section (Epic E7 stage 1, #54)
-                 ================================================================ -->
+                 ================================================================ */ ?>
             <div class="card shadow-sm mb-4" id="api-keys-section">
                 <div class="card-header bg-transparent d-flex justify-content-between align-items-center flex-wrap gap-2">
                     <h2 class="h5 mb-0"><i class="fa-solid fa-key me-2" aria-hidden="true"></i>API keys</h2>
@@ -999,17 +1051,36 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         actually needs.
                     </p>
 
+                    <?php
+                    // ⚠️ A "no scopes" warning rides on the end of the success message. Split it
+                    //    off so it shows in its OWN warning-style box, not inside the green one.
+                    $apiKeyWarningText = '';
+                    $apiKeyMainText    = $apiKeyMessage !== null ? (string) $apiKeyMessage['text'] : '';
+                    if ($apiKeyMessage !== null && $apiKeyMessage['success']) {
+                        $apiKeyWarningPos = strpos($apiKeyMainText, ' Warning: ');
+                        if ($apiKeyWarningPos !== false) {
+                            $apiKeyWarningText = trim(substr($apiKeyMainText, $apiKeyWarningPos + 1));
+                            $apiKeyMainText    = substr($apiKeyMainText, 0, $apiKeyWarningPos);
+                        }
+                    }
+                    ?>
                     <?php if ($apiKeyMessage !== null) { ?>
                     <div class="alert <?php echo $apiKeyMessage['success'] ? 'alert-success' : 'alert-danger'; ?>"
                          role="<?php echo $apiKeyMessage['success'] ? 'status' : 'alert'; ?>" id="api-key-message">
                         <i class="fa-solid <?php echo $apiKeyMessage['success'] ? 'fa-circle-check' : 'fa-triangle-exclamation'; ?> me-1" aria-hidden="true"></i>
-                        <?php echo htmlspecialchars($apiKeyMessage['text'], ENT_QUOTES, 'UTF-8'); ?>
+                        <?php echo htmlspecialchars($apiKeyMainText, ENT_QUOTES, 'UTF-8'); ?>
+                    </div>
+                    <?php } ?>
+                    <?php if ($apiKeyWarningText !== '') { ?>
+                    <div class="alert alert-warning" role="alert" id="api-key-warning">
+                        <i class="fa-solid fa-triangle-exclamation me-1" aria-hidden="true"></i>
+                        <?php echo htmlspecialchars($apiKeyWarningText, ENT_QUOTES, 'UTF-8'); ?>
                     </div>
                     <?php } ?>
                     <div id="api-key-ajax-alert" class="alert d-none" role="alert" aria-live="assertive"></div>
 
                     <?php if ($oneTimeApiKeySecret !== null) { ?>
-                    <!-- ♿ role="alert": a one-time secret must be impossible to miss and is NEVER retrievable again. -->
+                    <?php /* ♿ role="alert": a one-time secret must be impossible to miss and is NEVER retrievable again. */ ?>
                     <div class="alert alert-warning" role="alert" id="api-key-one-time-secret">
                         <p class="fw-bold mb-1">
                             <i class="fa-solid fa-triangle-exclamation me-1" aria-hidden="true"></i>
@@ -1033,14 +1104,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <?php } ?>
 
                     <?php if ($atApiKeysCap) { ?>
-                    <!-- ♿ Upgrade prompt: visible/announced, never silently hidden -->
+                    <?php /* ♿ Upgrade prompt: visible/announced, never silently hidden */ ?>
                     <div class="alert alert-warning d-flex justify-content-between align-items-center flex-wrap gap-2" role="alert">
                         <span>
                             <i class="fa-solid fa-triangle-exclamation me-1" aria-hidden="true"></i>
                             You have reached your plan's API key limit.
                         </span>
-                        <a href="<?php echo htmlspecialchars($upgradeUrl, ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-sm btn-warning">
-                            Upgrade plan
+                        <a href="<?php echo htmlspecialchars($upgradeUrl, ENT_QUOTES, 'UTF-8'); ?>" class="btn btn-sm btn-outline-primary">
+                            See plans
                         </a>
                     </div>
                     <?php } else { ?>
@@ -1056,6 +1127,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <fieldset>
                                 <legend class="form-label h6">Scopes</legend>
                                 <?php foreach (CUERCODE_API_KEY_SCOPE_ALLOWLIST as $scopeOption) { ?>
+                                <?php
+                                // 🔗 Decision 0047: the dynamic-code permission is drawn on its own below,
+                                //    with what it allows, so it is only ever chosen deliberately.
+                                if ($scopeOption === CUERCODE_API_KEY_DYNAMIC_SCOPE) {
+                                    continue;
+                                }
+                                ?>
                                 <?php $scopeCheckboxId = 'api-key-scope-' . str_replace(':', '-', $scopeOption); ?>
                                 <div class="form-check form-check-inline">
                                     <input class="form-check-input" type="checkbox" name="api_key_scopes[]"
@@ -1066,7 +1144,18 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     </label>
                                 </div>
                                 <?php } ?>
-                                <div class="form-text">A key with no scopes selected can authenticate but cannot access any scoped endpoint.</div>
+                                <div class="form-text">Tick at least one. A key with no scopes ticked cannot call any scoped endpoint (403 INSUFFICIENT_SCOPE); open endpoints such as /types, /formats, /health and /auth/* still work. For a simple integration that makes QR codes, tick Generate (and Download to fetch the image). Scopes cannot be changed later; to change them, revoke the key and create a new one.</div>
+                                <?php $dynamicScopeId = 'api-key-scope-' . CUERCODE_API_KEY_DYNAMIC_SCOPE; ?>
+                                <div class="form-check mt-3">
+                                    <input class="form-check-input" type="checkbox" name="api_key_scopes[]"
+                                           id="<?php echo htmlspecialchars($dynamicScopeId, ENT_QUOTES, 'UTF-8'); ?>"
+                                           value="<?php echo htmlspecialchars(CUERCODE_API_KEY_DYNAMIC_SCOPE, ENT_QUOTES, 'UTF-8'); ?>"
+                                           aria-describedby="<?php echo htmlspecialchars($dynamicScopeId . '-help', ENT_QUOTES, 'UTF-8'); ?>">
+                                    <label class="form-check-label fw-semibold" for="<?php echo htmlspecialchars($dynamicScopeId, ENT_QUOTES, 'UTF-8'); ?>">
+                                        <?php echo htmlspecialchars(apiKeyScopeLabel(CUERCODE_API_KEY_DYNAMIC_SCOPE), ENT_QUOTES, 'UTF-8'); ?>
+                                    </label>
+                                    <div class="form-text" id="<?php echo htmlspecialchars($dynamicScopeId . '-help', ENT_QUOTES, 'UTF-8'); ?>">Only tick this if the program using the key should manage your dynamic codes. With it, the key can make dynamic codes (each one uses up a place in your limit for good), send any of your printed dynamic codes to a different website, and switch them off. Without it, the key cannot touch your dynamic codes at all. Keys you made before this option existed do not have it.</div>
+                                </div>
                             </fieldset>
                         </div>
                         <div class="col-12">
@@ -1079,7 +1168,22 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
 
                     <h3 class="h6 fw-bold">Your keys</h3>
                     <?php if (empty($userApiKeys)) { ?>
-                    <p class="text-body-secondary mb-0" id="api-keys-list-empty">You have not created any API keys yet.</p>
+                    <?php /* 📭 Empty state. cuercode-account-dashboard.js renders the same markup
+                             (renderApiKeysList) if the list ever becomes empty again. */ ?>
+                    <div class="text-center py-4" id="api-keys-list-empty">
+                        <p class="mb-3">
+                            <i class="fa-solid fa-key fa-2x text-cuercode-primary opacity-75" aria-hidden="true"></i>
+                        </p>
+                        <p class="fw-semibold mb-1">You have not created any API keys yet.</p>
+                        <p class="text-body-secondary mb-3">
+                            An API key lets your own software create QR codes through the CueRCode API.
+                        </p>
+                        <?php if (!$atApiKeysCap) { ?>
+                        <a href="#api-key-name" class="btn btn-primary">
+                            <i class="fa-solid fa-plus me-1" aria-hidden="true"></i> Name your first key
+                        </a>
+                        <?php } ?>
+                    </div>
                     <?php } else { ?>
                     <div class="d-flex flex-column gap-2" id="api-keys-list">
                         <?php foreach ($userApiKeys as $apiKeyItem) { ?>
@@ -1096,11 +1200,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     </div>
                                     <div class="small text-body-secondary">
                                         <code><?php echo htmlspecialchars((string) $apiKeyItem['prefix'], ENT_QUOTES, 'UTF-8'); ?>&hellip;</code>
-                                        &middot; Created <?php echo htmlspecialchars(date('j M Y', strtotime((string) $apiKeyItem['created_at'])), ENT_QUOTES, 'UTF-8'); ?>
+                                        &middot; Created <?php echo htmlspecialchars(siteFormatDatabaseTime((string) $apiKeyItem['created_at'], 'j M Y'), ENT_QUOTES, 'UTF-8'); ?>
                                         &middot; Last used
                                         <?php
                                         if ($apiKeyItem['last_used_at'] !== null) {
-                                            echo htmlspecialchars(date('j M Y H:i', strtotime((string) $apiKeyItem['last_used_at'])), ENT_QUOTES, 'UTF-8');
+                                            echo htmlspecialchars(siteFormatDatabaseTime((string) $apiKeyItem['last_used_at'], 'j M Y H:i'), ENT_QUOTES, 'UTF-8');
                                         } else {
                                             echo 'never';
                                         }
@@ -1112,7 +1216,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <span class="badge text-bg-light border text-body-secondary">No scopes granted</span>
                                         <?php } else { ?>
                                         <?php foreach ($apiKeyItem['scopes'] as $grantedScope) { ?>
-                                        <span class="badge text-bg-info-subtle border me-1"><?php echo htmlspecialchars($grantedScope, ENT_QUOTES, 'UTF-8'); ?></span>
+                                        <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle me-1"><?php echo htmlspecialchars($grantedScope, ENT_QUOTES, 'UTF-8'); ?></span>
                                         <?php } ?>
                                         <?php } ?>
                                     </div>
@@ -1145,9 +1249,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                 </div>
             </div>
 
-            <!-- ================================================================
+            <?php /* ================================================================
                  📦 Your Data Section (GDPR/CCPA data-subject rights, #37/#52)
-                 ================================================================ -->
+                 ================================================================ */ ?>
             <div class="card shadow-sm mb-4" id="data-section">
                 <div class="card-header bg-transparent">
                     <h2 class="h5 mb-0"><i class="fa-solid fa-database me-2" aria-hidden="true"></i>Your data</h2>
@@ -1156,27 +1260,27 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <p class="text-body-secondary">
                         Under GDPR, CCPA, and similar privacy laws you have the right to access a copy of your
                         data and to have your account erased. See our
-                        <a href="/privacy.php#rights">Privacy Policy</a> for the full details, including the
+                        <a href="/privacy#rights">Privacy Policy</a> for the full details, including the
                         limited retention exceptions for financial/audit records described below.
                     </p>
 
-                    <!-- ============================================================
+                    <?php /* ============================================================
                          📤 Download my data (access / export / portability)
-                         ============================================================ -->
+                         ============================================================ */ ?>
                     <h3 class="h6 fw-bold">Download my data</h3>
                     <p class="text-body-secondary">
                         Get a complete, machine-readable (JSON) copy of your profile, saved QR codes,
-                        active sessions, subscriptions and payment history, linked sign-in providers, and
-                        API keys. Secrets, password hashes, session tokens, and SSO access/refresh tokens are
+                        dynamic QR codes, active sessions, subscriptions and payment history, linked sign-in
+                        providers, and API keys. Secrets, password hashes, session tokens, and SSO access/refresh tokens are
                         never included.
                     </p>
                     <a href="/account/export/" class="btn btn-outline-primary mb-4" id="download-data-btn">
                         <i class="fa-solid fa-download me-1" aria-hidden="true"></i> Download my data
                     </a>
 
-                    <!-- ============================================================
+                    <?php /* ============================================================
                          🗑️ Delete my account (erasure)
-                         ============================================================ -->
+                         ============================================================ */ ?>
                     <h3 class="h6 fw-bold text-danger">Delete my account</h3>
 
                     <?php if ($eraseMessage !== null) { ?>
@@ -1198,8 +1302,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             API key; unlinks every SSO provider (Microsoft&nbsp;365, Google); and removes every
                             saved QR code from your library. Subscription and payment records are kept
                             (detached from your identity) for the legally-required financial/audit retention
-                            period - see <a href="/privacy.php#retention">Section&nbsp;7 of our Privacy Policy</a>.
+                            period - see <a href="/privacy#retention" class="alert-link">Section&nbsp;7 of our Privacy Policy</a>.
                         </p>
+                        <?php if ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0) { ?>
+                        <p class="mb-0 mt-2">
+                            Your dynamic codes are dealt with as you choose below.
+                        </p>
+                        <?php } ?>
                     </div>
 
                     <form method="POST" action="/account/#data-section" id="erase-account-form">
@@ -1212,11 +1321,44 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                    name="erase_current_password" autocomplete="current-password" required maxlength="256">
                         </div>
 
+                        <?php if ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0) { ?>
+                        <?php /* 🔗 Decision 0050: one choice for ALL the member's dynamic codes,
+                                 "switch off" ticked by default. */ ?>
+                        <fieldset class="mb-3" id="erase-dynamic-codes" aria-describedby="erase-dynamic-codes-help">
+                            <legend class="form-label h6">
+                                What should happen to your <?php echo (int) $dynamicCodesHeld; ?> dynamic code<?php if ($dynamicCodesHeld !== 1) { ?>s<?php } ?>?
+                            </legend>
+                            <?php foreach (dynamicQrErasureChoiceLabels() as $eraseChoiceKey => $eraseChoiceText) { ?>
+                            <?php $eraseChoiceId = 'erase-dynamic-' . str_replace('_', '-', $eraseChoiceKey); ?>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="erase_dynamic_codes"
+                                       id="<?php echo htmlspecialchars($eraseChoiceId, ENT_QUOTES, 'UTF-8'); ?>"
+                                       value="<?php echo htmlspecialchars($eraseChoiceKey, ENT_QUOTES, 'UTF-8'); ?>"
+                                       aria-describedby="<?php echo htmlspecialchars($eraseChoiceId . '-help', ENT_QUOTES, 'UTF-8'); ?>"
+                                       <?php if ($eraseChoiceKey === CUERCODE_ERASURE_DYNAMIC_DEFAULT) { ?>checked<?php } ?>>
+                                <label class="form-check-label" for="<?php echo htmlspecialchars($eraseChoiceId, ENT_QUOTES, 'UTF-8'); ?>">
+                                    <?php echo htmlspecialchars($eraseChoiceText['label'], ENT_QUOTES, 'UTF-8'); ?>
+                                </label>
+                                <div class="form-text mt-0" id="<?php echo htmlspecialchars($eraseChoiceId . '-help', ENT_QUOTES, 'UTF-8'); ?>">
+                                    <?php echo htmlspecialchars($eraseChoiceText['help'], ENT_QUOTES, 'UTF-8'); ?>
+                                </div>
+                            </div>
+                            <?php } ?>
+                            <div class="form-text" id="erase-dynamic-codes-help">
+                                Codes we have suspended stay suspended whatever you choose. Codes kept working can still be
+                                reported, we keep checking their destinations for harmful pages, and we may suspend them.
+                                We keep only what is needed to send people on: the short address and the destination. When a
+                                code is switched off, its destination is removed. See
+                                <a href="/privacy#dynamic-codes-deleted">our Privacy Policy</a>.
+                            </div>
+                        </fieldset>
+                        <?php } ?>
+
                         <div class="form-check mb-3">
                             <input class="form-check-input" type="checkbox" id="erase-acknowledge"
                                    name="erase_acknowledge" value="1" required>
                             <label class="form-check-label" for="erase-acknowledge">
-                                I understand this action is irreversible and permanently anonymizes my account.
+                                I understand this action is irreversible and permanently anonymises my account.
                             </label>
                         </div>
 
@@ -1239,9 +1381,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                 </div>
             </div>
 
-            <!-- ================================================================
+            <?php /* ================================================================
                  🚪 Logout
-                 ================================================================ -->
+                 ================================================================ */ ?>
             <form method="POST" action="/account/">
                 <?php echo csrfField(); ?>
                 <input type="hidden" name="logout_submit" value="1">
@@ -1253,7 +1395,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
     </section>
 
     <script>
-        /* 📊 Config for cuercode-account-dashboard.js */
+        <?php /* 📊 Config for cuercode-account-dashboard.js */ ?>
         var CueRCodeAccountConfig = {
             apiBase: '/api/v1',
             savedCodesLimit: <?php echo json_encode($savedCodesLimit); ?>,

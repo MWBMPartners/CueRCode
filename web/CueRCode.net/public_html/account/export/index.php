@@ -68,14 +68,12 @@ if ($currentUserData === null) {
 
 $currentUserId = $currentUserData['userID'];
 
-if (!function_exists('collectAccountExportData')) {
+if (!function_exists('accountExportBuffered')) {
     // 📌 Defensive fail-safe - should never happen in normal operation since
     // fn_api_account.php was just required above.
     header('HTTP/1.1 503 Service Unavailable');
     exit('The data-export service is temporarily unavailable.');
 }
-
-$exportData = collectAccountExportData($currentUserId);
 
 if (function_exists('logActivity')) {
     // 📌 PII-free by design: only the userID (entityID) is logged, never the
@@ -84,28 +82,33 @@ if (function_exists('logActivity')) {
 }
 
 // ==============================================================================
-// 📥 Stream the JSON file as a download attachment
+// 📥 Send the JSON file as a download attachment
+// ==============================================================================
+// #197 M2: written a piece at a time (accountExportWrite()), so a member with
+// many dynamic codes and large uploaded logos gets their data instead of an
+// "out of memory" error.
+// #206 L1: the pieces go into a temporary buffer first
+// (accountExportBuffered()). If anything fails part-way the member gets a
+// plain error page, never a cut-off file sent as "200 OK"; when it works the
+// exact length is known and sent.
 // ==============================================================================
 
-$jsonOutput = json_encode(
-    $exportData,
-    JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT
-);
-
-if ($jsonOutput === false) {
-    header('HTTP/1.1 500 Internal Server Error');
-    exit('Your data export could not be generated. Please try again later.');
+$exportBuffer = accountExportBuffered((int) $currentUserId);
+if ($exportBuffer === null) {
+    http_response_code(500);
+    header('Content-Type: text/plain; charset=utf-8');
+    header('Cache-Control: no-store');
+    exit('Your data download could not be made just now. Please try again later. If it keeps happening, contact us.');
 }
 
 if (!headers_sent()) {
     header('Content-Type: application/json; charset=utf-8');
     header('Content-Disposition: attachment; filename="cuercode-data-export.json"');
-    header('Content-Length: ' . strlen($jsonOutput));
     // 📌 This is one specific user's own data - never cached, never shared.
     header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
     header('Pragma: no-cache');
     header('X-Content-Type-Options: nosniff');
 }
 
-echo $jsonOutput;
+accountExportSendBuffer($exportBuffer);
 exit;

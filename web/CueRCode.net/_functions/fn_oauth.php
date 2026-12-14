@@ -97,6 +97,16 @@ if (basename($scriptFilename) === basename(__FILE__)) {
     exit('Access denied.');
 }
 
+// 🧾 #208 M3: readers here note a failed database read (fn_read_failures.php),
+//    so "Download my data" can tell a complete download from a partial one.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
+
+// ❓ Decision 0085: siteCopyOutsideCallRefusal() - a copy of the site that
+//    cannot tell which copy it is calls no sign-in provider (and, through
+//    fn_human_check.php and fn_go2mylink.php, which load this file, no other
+//    outside service). Pure on loading.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+
 // ==============================================================================
 // 🔧 Constants
 // ==============================================================================
@@ -503,7 +513,12 @@ function ssoMasterEnabled(): bool
  */
 function ssoRedirectUri(string $provider): string
 {
-    $baseUrl = 'https://cuercode.net';
+    // 🔌 #210 part 2: on a test copy there is no live fallback (siteCopyLiveFallback()).
+    if (!function_exists('siteCopyLiveFallback')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+    }
+    //    (Sign-in with a provider is off there anyway: its keys are unset.)
+    $baseUrl = siteCopyLiveFallback('https://cuercode.net');
 
     if (function_exists('getConfig')) {
         $configuredUrl = getConfig('site_url', $baseUrl);
@@ -583,6 +598,13 @@ function ssoProviderIsUsable(string $provider): bool
         return false;
     }
 
+    // ❓ Decision 0085: a copy that cannot tell which copy it is offers no
+    //    sign-in provider (its client ids are 'own' settings it does not
+    //    use, and it calls no outside service): no buttons are shown.
+    if (siteCopyOutsideCallRefusal(ssoProviderDisplayName($provider)) !== '') {
+        return false;
+    }
+
     $config = ssoProviderConfig($provider);
 
     if (!$config['valid'] || !$config['enabled']) {
@@ -620,6 +642,46 @@ function ssoProviderUiMeta(string $provider): array
 // ==============================================================================
 
 /**
+ * 🔒 The safety settings every sign-in provider call uses (final review N-3).
+ *    Sets them on the handle and says whether that worked; the caller gives
+ *    up (null) when it did not, so a call is never made without them.
+ *
+ *   - certificates are checked, and must be valid for the name called;
+ *   - redirects are NEVER followed (stated, not left to cURL's default), so
+ *     an answer cannot send the site on to another address;
+ *   - only https is spoken, also for the addresses a provider's discovery
+ *     document names (the token, key and user-details addresses).
+ *
+ * These - not the list of refused names in the settings editor - are what
+ * stop the site being steered to something it should not call.
+ *
+ * @param \CurlHandle $curlHandle The handle about to be used
+ * @return bool True when every setting was accepted
+ *
+ * @see https://curl.se/libcurl/c/CURLOPT_PROTOCOLS_STR.html
+ */
+function oauthApplyCurlSafety(\CurlHandle $curlHandle): bool
+{
+    $applied = curl_setopt_array($curlHandle, [
+        CURLOPT_FOLLOWLOCATION => false,
+        CURLOPT_SSL_VERIFYPEER => true,
+        CURLOPT_SSL_VERIFYHOST => 2,
+    ]);
+
+    if ($applied !== true) {
+        return false;
+    }
+
+    // 🌐 https only. The text form needs libcurl 7.85 or later; older ones
+    //    take the number form, which every supported libcurl understands.
+    if (defined('CURLOPT_PROTOCOLS_STR') && curl_setopt($curlHandle, CURLOPT_PROTOCOLS_STR, 'https') === true) {
+        return true;
+    }
+
+    return curl_setopt($curlHandle, CURLOPT_PROTOCOLS, CURLPROTO_HTTPS) === true;
+}
+
+/**
  * 🌐 GET a URL and decode a JSON object response. Generic helper shared by
  * the discovery-document and JWKS fetchers.
  *
@@ -629,6 +691,11 @@ function ssoProviderUiMeta(string $provider): array
  */
 function oauthHttpGetJson(string $url): ?array
 {
+    // ❓ Decision 0085: nothing is fetched on a copy that cannot tell which copy it is.
+    if (siteCopyOutsideCallRefusal('the sign-in provider') !== '') {
+        return null;
+    }
+
     $curlHandle = curl_init();
 
     if ($curlHandle === false) {
@@ -646,10 +713,19 @@ function oauthHttpGetJson(string $url): ?array
         CURLOPT_SSL_VERIFYHOST => 2,
     ]);
 
+    // 🔒 No redirects, https only, certificates checked (final review N-3).
+    if (!oauthApplyCurlSafety($curlHandle)) {
+        return null;
+    }
+
     $responseBody = curl_exec($curlHandle);
     $curlErrno    = curl_errno($curlHandle);
     $httpCode     = (int) curl_getinfo($curlHandle, CURLINFO_HTTP_CODE);
-    curl_close($curlHandle);
+
+    // 🧹 No curl_close($curlHandle) here - PHP releases the handle
+    // automatically once $curlHandle goes out of scope. curl_close() has
+    // been a no-op since PHP 8.0 and PHP 8.5 warns when it is called
+    // (#117) - do not add it back.
 
     if ($curlErrno !== 0 || $responseBody === false || $httpCode !== 200) {
         return null;
@@ -801,7 +877,7 @@ function oauthFetchJwks(string $provider, string $jwksUri): ?array
 function oauthExchangeCodeForTokens(
     string $tokenEndpoint,
     string $clientId,
-    string $clientSecret,
+    #[\SensitiveParameter] string $clientSecret,
     string $code,
     string $codeVerifier,
     string $redirectUri
@@ -814,6 +890,11 @@ function oauthExchangeCodeForTokens(
         'client_secret' => $clientSecret,
         'code_verifier' => $codeVerifier,
     ]);
+
+    // ❓ Decision 0085: nothing is sent on a copy that cannot tell which copy it is.
+    if (siteCopyOutsideCallRefusal('the sign-in provider') !== '') {
+        return null;
+    }
 
     $curlHandle = curl_init();
 
@@ -837,11 +918,20 @@ function oauthExchangeCodeForTokens(
         CURLOPT_SSL_VERIFYHOST => 2,
     ]);
 
+    // 🔒 No redirects, https only, certificates checked (final review N-3).
+    if (!oauthApplyCurlSafety($curlHandle)) {
+        return null;
+    }
+
     $responseBody = curl_exec($curlHandle);
     $curlErrno    = curl_errno($curlHandle);
     $curlError    = curl_error($curlHandle);
     $httpCode     = (int) curl_getinfo($curlHandle, CURLINFO_HTTP_CODE);
-    curl_close($curlHandle);
+
+    // 🧹 No curl_close($curlHandle) here - PHP releases the handle
+    // automatically once $curlHandle goes out of scope. curl_close() has
+    // been a no-op since PHP 8.0 and PHP 8.5 warns when it is called
+    // (#117) - do not add it back.
 
     // ❌ Transport-level failure. NEVER log $postFields (contains
     // client_secret + code_verifier) - only the curl error text.
@@ -882,6 +972,11 @@ function oauthExchangeCodeForTokens(
  */
 function oauthFetchUserInfo(string $userinfoEndpoint, string $accessToken): ?array
 {
+    // ❓ Decision 0085: nothing is fetched on a copy that cannot tell which copy it is.
+    if (siteCopyOutsideCallRefusal('the sign-in provider') !== '') {
+        return null;
+    }
+
     $curlHandle = curl_init();
 
     if ($curlHandle === false) {
@@ -899,10 +994,19 @@ function oauthFetchUserInfo(string $userinfoEndpoint, string $accessToken): ?arr
         CURLOPT_SSL_VERIFYHOST => 2,
     ]);
 
+    // 🔒 No redirects, https only, certificates checked (final review N-3).
+    if (!oauthApplyCurlSafety($curlHandle)) {
+        return null;
+    }
+
     $responseBody = curl_exec($curlHandle);
     $curlErrno    = curl_errno($curlHandle);
     $httpCode     = (int) curl_getinfo($curlHandle, CURLINFO_HTTP_CODE);
-    curl_close($curlHandle);
+
+    // 🧹 No curl_close($curlHandle) here - PHP releases the handle
+    // automatically once $curlHandle goes out of scope. curl_close() has
+    // been a no-op since PHP 8.0 and PHP 8.5 warns when it is called
+    // (#117) - do not add it back.
 
     if ($curlErrno !== 0 || $responseBody === false || $httpCode !== 200) {
         return null;
@@ -1134,7 +1238,11 @@ function oauthVerifyJwtSignatureRS256(string $jwt, array $jwks): array
         ];
     }
 
-    $algorithm = $decoded['header']['alg'] ?? null;
+    if (isset($decoded['header']['alg'])) {
+        $algorithm = $decoded['header']['alg'];
+    } else {
+        $algorithm = null;
+    }
 
     if ($algorithm !== 'RS256') {
         return [
@@ -1145,8 +1253,17 @@ function oauthVerifyJwtSignatureRS256(string $jwt, array $jwks): array
         ];
     }
 
-    $keyId = $decoded['header']['kid'] ?? null;
-    $jwk   = oauthFindJwkByKid($jwks, is_string($keyId) ? $keyId : null);
+    if (isset($decoded['header']['kid'])) {
+        $keyId = $decoded['header']['kid'];
+    } else {
+        $keyId = null;
+    }
+    if (is_string($keyId)) {
+        $keyIdForLookup = $keyId;
+    } else {
+        $keyIdForLookup = null;
+    }
+    $jwk = oauthFindJwkByKid($jwks, $keyIdForLookup);
 
     if ($jwk === null) {
         return [
@@ -1255,7 +1372,11 @@ function oauthValidateIdTokenClaims(
     int $now,
     int $clockSkewSeconds
 ): array {
-    $issuer = $claims['iss'] ?? null;
+    if (isset($claims['iss'])) {
+        $issuer = $claims['iss'];
+    } else {
+        $issuer = null;
+    }
 
     if (!is_string($issuer) || !hash_equals($expectedIssuer, $issuer)) {
         return [
@@ -1265,7 +1386,11 @@ function oauthValidateIdTokenClaims(
         ];
     }
 
-    $audienceClaim = $claims['aud'] ?? null;
+    if (isset($claims['aud'])) {
+        $audienceClaim = $claims['aud'];
+    } else {
+        $audienceClaim = null;
+    }
     $audienceMatches = false;
 
     if (is_string($audienceClaim)) {
@@ -1290,7 +1415,11 @@ function oauthValidateIdTokenClaims(
         // list. (A single-string `aud` has no `azp` requirement - the
         // simple equality check above already suffices per the spec.)
         if ($audienceMatches && count($audienceClaim) > 1) {
-            $authorizedPartyClaim = $claims['azp'] ?? null;
+            if (isset($claims['azp'])) {
+        $authorizedPartyClaim = $claims['azp'];
+    } else {
+        $authorizedPartyClaim = null;
+    }
 
             if (!is_string($authorizedPartyClaim) || !hash_equals($expectedAudience, $authorizedPartyClaim)) {
                 $audienceMatches = false;
@@ -1306,7 +1435,11 @@ function oauthValidateIdTokenClaims(
         ];
     }
 
-    $expiresAtClaim = $claims['exp'] ?? null;
+    if (isset($claims['exp'])) {
+        $expiresAtClaim = $claims['exp'];
+    } else {
+        $expiresAtClaim = null;
+    }
 
     if (!is_int($expiresAtClaim) && !is_float($expiresAtClaim)) {
         return [
@@ -1324,7 +1457,11 @@ function oauthValidateIdTokenClaims(
         ];
     }
 
-    $issuedAtClaim = $claims['iat'] ?? null;
+    if (isset($claims['iat'])) {
+        $issuedAtClaim = $claims['iat'];
+    } else {
+        $issuedAtClaim = null;
+    }
 
     if (($issuedAtClaim !== null) && (is_int($issuedAtClaim) || is_float($issuedAtClaim))) {
         if (((int) $issuedAtClaim) > ($now + $clockSkewSeconds)) {
@@ -1336,7 +1473,11 @@ function oauthValidateIdTokenClaims(
         }
     }
 
-    $nonceClaim = $claims['nonce'] ?? null;
+    if (isset($claims['nonce'])) {
+        $nonceClaim = $claims['nonce'];
+    } else {
+        $nonceClaim = null;
+    }
 
     if (!is_string($nonceClaim) || !hash_equals($expectedNonce, $nonceClaim)) {
         return [
@@ -1346,7 +1487,11 @@ function oauthValidateIdTokenClaims(
         ];
     }
 
-    $subjectClaim = $claims['sub'] ?? null;
+    if (isset($claims['sub'])) {
+        $subjectClaim = $claims['sub'];
+    } else {
+        $subjectClaim = null;
+    }
 
     if (!is_string($subjectClaim) || $subjectClaim === '') {
         return [
@@ -1496,8 +1641,25 @@ function beginAuth(string $provider, ?string $rawNextUrl = null): array
     // target user now so completeAuth()/applyOAuthAccountLink() can bind the
     // new identity to THIS specific account rather than treating it as a
     // fresh sign-in.
-    $requestingUser = function_exists('currentUser') ? currentUser() : null;
-    $linkUserId     = ($requestingUser !== null) ? (int) $requestingUser['userID'] : null;
+    if (function_exists('currentUser')) {
+        $requestingUser = currentUser();
+    } else {
+        $requestingUser = null;
+    }
+    if ($requestingUser !== null) {
+        $linkUserId = (int) $requestingUser['userID'];
+    } else {
+        $linkUserId = null;
+    }
+
+    // 🕐 Review finding 2 (2026-11-25): for a "link" request, also save the
+    //    account's "sessions valid from" mark as it is NOW. If the password is
+    //    reset before the visitor comes back from Google/Microsoft, the mark
+    //    moves and the callback refuses to link (see oauthLinkRequestCheck()).
+    $linkValidFrom = null;
+    if ($requestingUser !== null && isset($requestingUser['sessionsValidFrom'])) {
+        $linkValidFrom = (string) $requestingUser['sessionsValidFrom'];
+    }
 
     if (session_status() !== PHP_SESSION_ACTIVE) {
         session_start();
@@ -1506,13 +1668,14 @@ function beginAuth(string $provider, ?string $rawNextUrl = null): array
     // 📌 Only ONE pending SSO attempt is tracked per browser session - a new
     // beginAuth() call always overwrites (invalidates) any prior one.
     $_SESSION[CUERCODE_OAUTH_SESSION_KEY] = [
-        'provider'     => $provider,
-        'state'        => $state,
-        'nonce'        => $nonce,
-        'verifier'     => $codeVerifier,
-        'next'         => $safeNextUrl,
-        'link_user_id' => $linkUserId,
-        'expires_at'   => time() + CUERCODE_OAUTH_STATE_TTL_SECONDS,
+        'provider'        => $provider,
+        'state'           => $state,
+        'nonce'           => $nonce,
+        'verifier'        => $codeVerifier,
+        'next'            => $safeNextUrl,
+        'link_user_id'    => $linkUserId,
+        'link_valid_from' => $linkValidFrom,
+        'expires_at'      => time() + CUERCODE_OAUTH_STATE_TTL_SECONDS,
     ];
 
     $authorizeParams = [
@@ -1720,14 +1883,22 @@ function completeAuth(string $provider, string $code, string $state): array
     }
 
     $claims  = $validation['claims'];
-    $subject = (string) ($claims['sub'] ?? '');
+    if (isset($claims['sub'])) {
+        $subject = (string) $claims['sub'];
+    } else {
+        $subject = '';
+    }
 
     $email = null;
     if (isset($claims['email']) && is_string($claims['email']) && $claims['email'] !== '') {
         $email = mb_strtolower(trim($claims['email']));
     }
 
-    $emailVerifiedClaim = $claims['email_verified'] ?? false;
+    if (isset($claims['email_verified'])) {
+        $emailVerifiedClaim = $claims['email_verified'];
+    } else {
+        $emailVerifiedClaim = false;
+    }
 
     // 📌 Providers encode this as a real JSON boolean (Google) or - in some
     // Entra ID token variants - as the STRING "true"/"false"; normalise both.
@@ -1765,13 +1936,44 @@ function completeAuth(string $provider, string $code, string $state): array
 
     // 🔐 Build the AES-256-GCM-encrypted-at-rest token bundle for
     // tblUserOAuth.tokensEncrypted - never stored/logged in plaintext.
+    // 📌 Full notation (project rule; Codex C3 finding 6): each part with its fallback.
+    if (isset($tokenResponse['access_token'])) {
+        $bundleAccessToken = $tokenResponse['access_token'];
+    } else {
+        $bundleAccessToken = null;
+    }
+    if (isset($tokenResponse['refresh_token'])) {
+        $bundleRefreshToken = $tokenResponse['refresh_token'];
+    } else {
+        $bundleRefreshToken = null;
+    }
+    if (isset($tokenResponse['expires_in'])) {
+        $bundleExpiresAt = time() + (int) $tokenResponse['expires_in'];
+    } else {
+        $bundleExpiresAt = null;
+    }
+    if (isset($tokenResponse['scope'])) {
+        $bundleScope = $tokenResponse['scope'];
+    } else {
+        $bundleScope = $config['scopes'];
+    }
     $tokenBundle = [
-        'access_token'  => $tokenResponse['access_token'] ?? null,
-        'refresh_token' => $tokenResponse['refresh_token'] ?? null,
+        'access_token'  => $bundleAccessToken,
+        'refresh_token' => $bundleRefreshToken,
         'id_token'      => $tokenResponse['id_token'],
-        'expires_at'    => isset($tokenResponse['expires_in']) ? (time() + (int) $tokenResponse['expires_in']) : null,
-        'scope'         => $tokenResponse['scope'] ?? $config['scopes'],
+        'expires_at'    => $bundleExpiresAt,
+        'scope'         => $bundleScope,
     ];
+
+    // 🕐 Review finding 2: the account's mark saved by beginAuth() for a
+    //    "link" request. A request saved before this change has no such
+    //    entry; it is then reported as "not saved" and refused (fail closed -
+    //    the visitor simply starts the link again).
+    $linkValidFromSaved = array_key_exists('link_valid_from', $pending);
+    $linkValidFrom      = null;
+    if ($linkValidFromSaved && $pending['link_valid_from'] !== null) {
+        $linkValidFrom = (string) $pending['link_valid_from'];
+    }
 
     $tokensEncrypted = null;
 
@@ -1797,10 +1999,99 @@ function completeAuth(string $provider, string $code, string $state): array
             'emailVerified'   => $emailVerified,
             'displayName'     => $displayName,
             'tokensEncrypted' => $tokensEncrypted,
-            'nextUrl'         => (string) $pending['next'],
-            'linkUserId'      => $pending['link_user_id'],
+            'nextUrl'            => (string) $pending['next'],
+            'linkUserId'         => $pending['link_user_id'],
+            'linkValidFromSaved' => $linkValidFromSaved,
+            'linkValidFrom'      => $linkValidFrom,
         ],
     ];
+}
+
+// ==============================================================================
+// 🔗 oauthLinkRequestCheck() - is a saved "link" request still good? (PURE)
+// ==============================================================================
+
+/**
+ * 🔗 Decide whether a Google/Microsoft "link to my account" request that has
+ *    just come back from the provider may still be completed. PURE.
+ *
+ * Review finding 2 (2026-11-25): a link request started BEFORE a password
+ * reset must never be completed AFTER it - otherwise a stranger who started
+ * one while signed in with the old password could attach their own Google or
+ * Microsoft sign-in to the account the owner has just taken back. So, at the
+ * callback, ALL of these must hold:
+ *   1. somebody is signed in NOW (currentUser(), which itself refuses a
+ *      session from before a reset);
+ *   2. it is the SAME account that started the request;
+ *   3. the account's "sessions valid from" mark is the one saved when the
+ *      request started (a reset or an admin grant moves it).
+ *
+ * @param array|null  $userNow        currentUser() now (null = nobody signed in)
+ * @param int         $linkUserId     The account that started the request
+ * @param bool        $markWasSaved   The saved request holds a mark at all
+ * @param string|null $savedMark      The mark saved at the start (NULL = never moved)
+ * @return string 'ok', 'not_signed_in', 'different_account' or 'account_secured'
+ */
+function oauthLinkRequestCheck(?array $userNow, int $linkUserId, bool $markWasSaved, ?string $savedMark): string
+{
+    if ($userNow === null || !isset($userNow['userID'])) {
+        return 'not_signed_in';
+    }
+
+    if ((int) $userNow['userID'] !== $linkUserId) {
+        return 'different_account';
+    }
+
+    if (!$markWasSaved) {
+        return 'account_secured';
+    }
+
+    $markNow = null;
+    if (isset($userNow['sessionsValidFrom']) && $userNow['sessionsValidFrom'] !== null) {
+        $markNow = (string) $userNow['sessionsValidFrom'];
+    }
+
+    if ($markNow !== $savedMark) {
+        return 'account_secured';
+    }
+
+    return 'ok';
+}
+
+/**
+ * ↩️ Roll a transaction back, ignoring any error from the rollback itself
+ *    (the original problem is the one worth reporting). fn_auth.php has the
+ *    same helper; this file keeps its own so it can be loaded on its own.
+ *
+ * @param \mysqli $db The connection
+ * @return void
+ */
+function oauthRollbackQuietly(\mysqli $db): void
+{
+    try {
+        $db->rollback();
+    } catch (\Throwable $e) {
+        // Nothing more can be done; the caller reports the original problem.
+    }
+}
+
+/**
+ * 📣 The plain-English answer for each refusal from oauthLinkRequestCheck().
+ *
+ * @param string $reason The check's answer (not 'ok')
+ * @return string
+ */
+function oauthLinkRequestRefusalMessage(string $reason): string
+{
+    if ($reason === 'not_signed_in') {
+        return 'Nothing was linked: to link a Google or Microsoft sign-in you must still be signed in to the account you started from. Sign in, then start the link again from your account page.';
+    }
+
+    if ($reason === 'different_account') {
+        return 'Nothing was linked: you are now signed in to a different account from the one that asked for this link. Start the link again from the account page of the account you want it on.';
+    }
+
+    return 'Nothing was linked: the account\'s password was reset (or the account was otherwise secured) after this link was started. Sign in, then start the link again from your account page.';
 }
 
 // ==============================================================================
@@ -1964,9 +2255,15 @@ function decideOAuthAccountLinkAction(
  * @param string|null $displayName      IdP-asserted display name, if any (only used when creating a new account).
  * @param string|null $tokensEncrypted  The AES-256-GCM-encrypted token bundle (from completeAuth()'s data).
  * @param int|null    $requestingUserID The `linkUserId` captured at beginAuth() time (from completeAuth()'s data).
+ * @param string|null $requestingUserValidFrom For a link request: the account's "sessions valid from"
+ *                                     mark saved at beginAuth() time (review finding 2). The link
+ *                                     is written only if the mark is STILL that value, checked
+ *                                     with the account row locked. NULL = never moved.
  *
  * @return array{success: bool, httpCode: int, errorCode: string|null, message: string, data: array}
- *         data['userID'] holds the account to issue a session for on success.
+ *         data['userID'] holds the account to issue a session for on success;
+ *         data['sessionsValidFromSeen'] the account's mark read together with
+ *         the linked-sign-in row, to hand to issueUserSession() (review finding 1).
  */
 function applyOAuthAccountLink(
     string $provider,
@@ -1975,7 +2272,8 @@ function applyOAuthAccountLink(
     bool $emailVerified,
     ?string $displayName,
     ?string $tokensEncrypted,
-    ?int $requestingUserID
+    ?int $requestingUserID,
+    ?string $requestingUserValidFrom = null
 ): array {
     if (!function_exists('dbQuery')) {
         return [
@@ -1991,10 +2289,24 @@ function applyOAuthAccountLink(
     $identityAlreadyLinked  = false;
     $identityLinkedToUserID = null;
     $existingOAuthID        = null;
+    $linkedUserValidFrom    = null;
+
+    // 🕐 Review finding 1: the linked account's "sessions valid from" mark is
+    //    read in the SAME statement as the link itself. A password reset
+    //    removes the link AND moves the mark in one transaction, so a sign-in
+    //    that saw the link before the reset carries the old mark, and its
+    //    session is refused (issueUserSession() / currentUser()).
+    $markReady = function_exists('authSessionsValidFromReady') && authSessionsValidFromReady();
+    $markSql   = ', NULL AS `sessionsValidFrom`';
+    if ($markReady) {
+        $markSql = ', `u`.`sessionsValidFrom`';
+    }
 
     try {
         $lookupStmt = dbQuery(
-            'SELECT `oauthID`, `userID` FROM `tblUserOAuth` WHERE `provider` = ? AND `providerSubjectID` = ? LIMIT 1',
+            'SELECT `o`.`oauthID`, `o`.`userID`' . $markSql . ' FROM `tblUserOAuth` AS `o` '
+            . 'INNER JOIN `tblUsers` AS `u` ON `u`.`userID` = `o`.`userID` '
+            . 'WHERE `o`.`provider` = ? AND `o`.`providerSubjectID` = ? LIMIT 1',
             'ss',
             [$provider, $subject]
         );
@@ -2005,6 +2317,9 @@ function applyOAuthAccountLink(
             $identityAlreadyLinked  = true;
             $identityLinkedToUserID = (int) $lookupRow['userID'];
             $existingOAuthID        = (int) $lookupRow['oauthID'];
+            if ($lookupRow['sessionsValidFrom'] !== null) {
+                $linkedUserValidFrom = (string) $lookupRow['sessionsValidFrom'];
+            }
         }
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
@@ -2025,8 +2340,17 @@ function applyOAuthAccountLink(
     $localAccountUserIDForEmail = null;
 
     if ($email !== null && $email !== '') {
+        // 📧 Fourth-round review, Medium 1: the provider's address must be
+        //    EXACTLY the account's, never an accented or full-width look-alike
+        //    (fn_email_match.php; require_once does nothing twice).
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_email_match.php';
+
         try {
-            $emailStmt = dbQuery('SELECT `userID` FROM `tblUsers` WHERE `email` = ? LIMIT 1', 's', [$email]);
+            $emailStmt = dbQuery(
+                'SELECT `userID` FROM `tblUsers` WHERE ' . emailExactMatchSql('email') . ' LIMIT 1',
+                'ss',
+                emailExactMatchParams($email)
+            );
             $emailRow  = $emailStmt->get_result()->fetch_assoc();
             $emailStmt->close();
 
@@ -2085,18 +2409,65 @@ function applyOAuthAccountLink(
                 'httpCode'  => $decision['httpCode'],
                 'errorCode' => null,
                 'message'   => $decision['message'],
-                'data'      => ['userID' => $decision['userID'], 'action' => $decision['action']],
+                'data'      => [
+                    'userID'                => $decision['userID'],
+                    'action'                => $decision['action'],
+                    'sessionsValidFromSeen' => $linkedUserValidFrom,
+                ],
             ];
 
         case 'link_to_current':
+            // 🔐 Review finding 2: re-check, with the account row LOCKED, that
+            //    it is still active and its "sessions valid from" mark is still
+            //    the one saved when the link was started - then write the link
+            //    in the same transaction. A password reset locks the same row
+            //    first, so the two can only happen one after the other: either
+            //    the link is written first (and the reset then removes it), or
+            //    the reset is first (and this refuses).
+            $linkDb      = getDB();
+            $linkStarted = false;
             try {
+                $linkDb->begin_transaction();
+                $linkStarted = true;
+
+                $guardSql = 'SELECT `status`, 1 AS `markMatches` FROM `tblUsers` WHERE `userID` = ? LIMIT 1 FOR UPDATE';
+                $guardTypes  = 'i';
+                $guardParams = [$requestingUserID];
+                if ($markReady) {
+                    $guardSql    = 'SELECT `status`, (`sessionsValidFrom` <=> ?) AS `markMatches` FROM `tblUsers` WHERE `userID` = ? LIMIT 1 FOR UPDATE';
+                    $guardTypes  = 'si';
+                    $guardParams = [$requestingUserValidFrom, $requestingUserID];
+                }
+                $guardStmt = dbQuery($guardSql, $guardTypes, $guardParams);
+                $guardRow  = $guardStmt->get_result()->fetch_assoc();
+                $guardStmt->close();
+
+                if (!is_array($guardRow) || (string) $guardRow['status'] !== 'active' || (int) $guardRow['markMatches'] !== 1) {
+                    oauthRollbackQuietly($linkDb);
+                    if (function_exists('logActivity')) {
+                        logActivity('sso_link_refused', 'Refused ' . $provider . ' link (the account was secured after the link was started)', 'user', $requestingUserID, ['provider' => $provider]);
+                    }
+                    return [
+                        'success'   => false,
+                        'httpCode'  => 409,
+                        'errorCode' => 'SSO_LINK_EXPIRED',
+                        'message'   => oauthLinkRequestRefusalMessage('account_secured'),
+                        'data'      => [],
+                    ];
+                }
+
                 $linkStmt = dbQuery(
                     'INSERT INTO `tblUserOAuth` (`userID`, `provider`, `providerSubjectID`, `tokensEncrypted`) VALUES (?, ?, ?, ?)',
                     'isss',
                     [$requestingUserID, $provider, $subject, $tokensEncrypted]
                 );
                 $linkStmt->close();
+
+                $linkDb->commit();
             } catch (\Throwable $e) {
+                if ($linkStarted) {
+                    oauthRollbackQuietly($linkDb);
+                }
                 if (function_exists('logError')) {
                     logError('error', 'OAuth link-to-current insert failed', $e->getMessage());
                 }
@@ -2148,6 +2519,30 @@ function applyOAuthAccountLink(
             // 'pending' - the IdP already proved control of the mailbox),
             // passwordHash NULL (an SSO-only account until the owner sets
             // one - see fn_auth.php's tblUsers.passwordHash column comment).
+            //
+            // 🧪 Round 29 M1 (#210): only the LIVE copy makes new accounts.
+            //    A test site shares the live database, so an account made
+            //    there would be a real live account; an unsure copy makes
+            //    none either. Signing in to an EXISTING account (the cases
+            //    above) is unchanged.
+            $oauthCopy = 'live';
+            if (function_exists('siteCopyAccountsCopy')) {
+                $oauthCopy = siteCopyAccountsCopy();
+            } elseif (function_exists('siteCopyCurrent')) {
+                $oauthCopy = siteCopyCurrent();
+            }
+            if ($oauthCopy !== 'live') {
+                if (function_exists('logActivity')) {
+                    logActivity('sso_link_refused', 'Refused ' . $provider . ' sign-up on a copy that is not live', 'user', null, ['provider' => $provider]);
+                }
+                return [
+                    'success'   => false,
+                    'httpCode'  => 403,
+                    'errorCode' => 'TEST_SITE_NO_NEW_ACCOUNTS',
+                    'message'   => 'New accounts are made on the live site only (cuercode.net). Sign up there, then sign in here if you are a tester.',
+                    'data'      => [],
+                ];
+            }
             try {
                 $createUserStmt = dbQuery(
                     'INSERT INTO `tblUsers` (`email`, `passwordHash`, `displayName`, `status`, `emailVerifiedAt`) '
@@ -2202,7 +2597,8 @@ function applyOAuthAccountLink(
                 'httpCode'  => $decision['httpCode'],
                 'errorCode' => null,
                 'message'   => $decision['message'],
-                'data'      => ['userID' => $newUserID, 'action' => 'create_new'],
+                // 🕐 A brand-new account has never had its mark moved (NULL).
+                'data'      => ['userID' => $newUserID, 'action' => 'create_new', 'sessionsValidFromSeen' => null],
             ];
 
         default:
@@ -2249,6 +2645,7 @@ function listLinkedOAuthProvidersForUser(int $userID): array
 
         $stmt->close();
     } catch (\Throwable $e) {
+        readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         if (function_exists('logError')) {
             logError('error', 'List linked OAuth providers failed', 'userID: ' . $userID . ' | ' . $e->getMessage());
         }
@@ -2325,7 +2722,11 @@ function countLinkedOAuthProvidersForUser(int $userID): int
         return 0;
     }
 
-    return $row !== null ? (int) $row['total'] : 0;
+    if ($row !== null) {
+        return (int) $row['total'];
+    }
+
+    return 0;
 }
 
 /**

@@ -95,27 +95,52 @@ if ($row === null) {
     qrPreviewNotFound();
 }
 
-$ownerUserId = $row['userID'] !== null ? (int) $row['userID'] : null;
-$isPublic    = (bool) $row['isPublic'];
+// ==============================================================================
+// 🔗 A DYNAMIC code's picture (WP4d, #167): the same gate as GET /api/v1/download
+// ==============================================================================
+// Only the code's owner, and only while the code is working ("active", switched
+// on, not suspended) - the one state whose picture any route may give out
+// (fn_api_redirects.php rule 5). A picture is a dynamic code's when its type
+// says so OR a code is linked to it (dynamicQrPictureNeedsGate()). Refused, or
+// the gate cannot be loaded: the same plain 404 as an unknown picture.
+// @see _functions/fn_api_redirects.php - dynamicQrImageGate()
+// ==============================================================================
+$redirectFunctionFile = CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
+if (file_exists($redirectFunctionFile)) {
+    require_once $redirectFunctionFile;
+}
 
-if (!function_exists('qrCodeIsReadableBy') || !qrCodeIsReadableBy($ownerUserId, $isPublic, $callerUserId)) {
+if (!function_exists('dynamicQrPictureNeedsGate')) {
     qrPreviewNotFound();
 }
 
-$filePath = (string) $row['qrFilePath'];
+if (dynamicQrPictureNeedsGate($row)) {
+    if (!function_exists('dynamicQrImageGate')) {
+        qrPreviewNotFound();
+    }
+    $dynamicGate = dynamicQrImageGate((int) $row['qrID'], $callerUserId);
+    if ($dynamicGate['allowed'] !== true) {
+        qrPreviewNotFound();
+    }
+} else {
+    $ownerUserId = $row['userID'] !== null ? (int) $row['userID'] : null;
+    $isPublic    = (bool) $row['isPublic'];
 
-if ($filePath === '' || !is_file($filePath)) {
-    qrPreviewNotFound();
+    if (!function_exists('qrCodeIsReadableBy') || !qrCodeIsReadableBy($ownerUserId, $isPublic, $callerUserId)) {
+        qrPreviewNotFound();
+    }
 }
 
-// 🛡️ Containment check (defence in depth): the stored path must resolve
-// within the qrcodes uploads base directory.
-$qrcodesBaseReal = defined('CUERCODE_UPLOADS_DIR') ? realpath(CUERCODE_UPLOADS_DIR . 'qrcodes') : false;
-$filePathReal    = realpath($filePath);
+// 🛡️ #210 (decision 0080): the stored path is found ONLY inside the uploads
+// folder's qrcodes/ (uploadsResolve(), fn_uploads.php): it is checked as
+// text first, so nothing elsewhere is ever looked at, and the answer is a
+// plain file inside that folder with symlinks resolved.
+$filePathReal = null;
+if (function_exists('uploadsResolve')) {
+    $filePathReal = uploadsResolve((string) $row['qrFilePath'], 'qrcodes');
+}
 
-if ($qrcodesBaseReal === false || $filePathReal === false
-    || !str_starts_with($filePathReal, $qrcodesBaseReal . DIRECTORY_SEPARATOR)
-) {
+if ($filePathReal === null) {
     qrPreviewNotFound();
 }
 

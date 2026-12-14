@@ -311,9 +311,9 @@ assertEquals(
     'oapiPropertyTypeLabel() renders a declared format'
 );
 assertEquals(
-    'integer OR string',
+    'integer or string',
     oapiPropertyTypeLabel(['oneOf' => [['type' => 'integer'], ['type' => 'string']]]),
-    'oapiPropertyTypeLabel() renders a oneOf as "X OR Y" (Customization.logo shape)'
+    'oapiPropertyTypeLabel() renders a oneOf as "X or Y" (Customization.logo shape)'
 );
 assertEquals(
     'array of object',
@@ -589,10 +589,10 @@ assertEquals(
 );
 
 assertEquals(
-    7,
+    8,
     count($codeScopeAllowlist),
-    'the API-key scope allowlist has exactly 7 entries (generate, preview, download, bulk, '
-    . 'qrcodes:read, qrcodes:write, save)'
+    'the API-key scope allowlist has exactly 8 entries (generate, preview, download, bulk, '
+    . 'qrcodes:read, qrcodes:write, save, and dynamic - decision 0047)'
 );
 
 foreach ($codeScopeAllowlist as $expectedScope) {
