@@ -1911,6 +1911,12 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     if ($copyRefusal !== '') {
         return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => $copyRefusal]);
     }
+    // 🔐 #225: a dynamic code's picture has to be kept; when it could not be
+    //    kept safely, no code is made.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+    if (contentStorePrepareWrite()['mode'] === 'none') {
+        return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => 'Dynamic codes cannot be made just now, because their pictures could not be stored safely. No dynamic code was made. Please try again later.']);
+    }
     $go2Options = dynamicQrGo2Options($options);
     $settings   = go2mylinkSettingsFromOptions($go2Options);
     if ($settings['problem'] !== '') {

@@ -562,6 +562,27 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     }
 
     // ==================================================================
+    // 🔐 Step 6c (#225): how what is kept must be written. Asked before the
+    //    id is made, so a code that cannot be stored safely gets none.
+    // ==================================================================
+    $write = null;
+    if ($store) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+        $write = contentStorePrepareWrite();
+        if ($write['mode'] === 'none') {
+            // 🔗 A dynamic code's picture has to be kept, so it is refused.
+            if (strtolower(trim($typeName)) === 'dynamic_url') {
+                $result['error']        = 'The picture cannot be stored safely just now, so it was not made. Please try again later.';
+                $result['visitorError'] = $result['error'];
+                return $result;
+            }
+            $store            = false;
+            $result['stored'] = false;
+            $result['notes'][] = CUERCODE_CONTENT_NOT_KEPT_NOTE;
+        }
+    }
+
+    // ==================================================================
     // 📌 Step 7: Generate UUID v4
     // @see https://datatracker.ietf.org/doc/html/rfc4122
     // ==================================================================
@@ -597,7 +618,16 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     $accountGone = false;
     $qrCodeId    = null;
     if ($store) {
-        $qrCodeId = saveQRCodeRecord($uuid, $typeName, $payload, $customization, $format, $accountGone);
+        $qrCodeId = saveQRCodeRecord($uuid, $typeName, $payload, $customization, $format, $accountGone, $write);
+        // 🔐 #225: encrypting failed part-way, so nothing was kept: say so
+        //    rather than give an id that leads nowhere.
+        if ($qrCodeId === null && !$accountGone && $write['mode'] === 'sealed') {
+            $store             = false;
+            $uuid              = '';
+            $result['uuid']    = '';
+            $result['stored']  = false;
+            $result['notes'][] = CUERCODE_CONTENT_NOT_KEPT_NOTE;
+        }
     }
 
     // ==================================================================
@@ -619,7 +649,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
 
     if ($saveFile) {
         try {
-            $filePath = saveQRToFile($qrOutput, $uuid, $fileExtension);
+            $filePath = qrStorePicture($qrOutput, $uuid, $fileExtension, $write);
             $result['filePath'] = $filePath;
 
             // 📌 Update the database record with the file path
@@ -945,6 +975,40 @@ function saveQRToFile(string $imageData, string $uuid, string $format): ?string
 }
 
 // ==============================================================================
+// 🔐 qrStorePicture() - keep a new code's picture in the right form (#225)
+// ==============================================================================
+
+/**
+ * 🔐 Keep a new code's picture: encrypted when its record was, else as before.
+ *
+ * @param string                                          $bytes     The picture
+ * @param string                                          $uuid      The code's qrUUID
+ * @param string                                          $extension File extension
+ * @param array{mode: string, name: string, key: string}  $write     contentStorePrepareWrite()'s answer
+ * @return string|null The file's full path, or null when nothing was kept
+ */
+function qrStorePicture(
+    #[\SensitiveParameter] string $bytes,
+    string $uuid,
+    string $extension,
+    #[\SensitiveParameter] array $write
+): ?string {
+    if ($write['mode'] === 'plain') {
+        return saveQRToFile($bytes, $uuid, $extension);
+    }
+    if ($write['mode'] !== 'sealed') {
+        return null;
+    }
+
+    $path = contentStoreWritePicture($bytes, $uuid, $extension, $write['name'], $write['key']);
+    if ($path === null && function_exists('logError')) {
+        logError('warning', 'An encrypted picture could not be written', 'UUID: ' . $uuid);
+    }
+
+    return $path;
+}
+
+// ==============================================================================
 // 🔑 generateUUIDv4() - Generate RFC 4122 UUID v4
 // ==============================================================================
 
@@ -1246,6 +1310,9 @@ function qrOptionsForStorage(array $customization): array
  * @param bool   $accountGone   Set to true when nothing was recorded because
  *                              the maker's account is no longer active: the
  *                              caller must not keep the picture either
+ * @param array|null $write     contentStorePrepareWrite()'s answer (asked here
+ *                              when not given, so no caller can store readable
+ *                              contents while encryption is on)
  *
  * @return int|null The inserted record ID, or null on failure
  *
@@ -1255,10 +1322,11 @@ function qrOptionsForStorage(array $customization): array
 function saveQRCodeRecord(
     string $uuid,
     string $typeName,
-    string $payload,
-    array  $customization,
+    #[\SensitiveParameter] string $payload,
+    #[\SensitiveParameter] array $customization,
     string $format,
-    bool   &$accountGone = false
+    bool   &$accountGone = false,
+    #[\SensitiveParameter] ?array $write = null
 ): ?int {
     $accountGone = false;
 
@@ -1266,6 +1334,17 @@ function saveQRCodeRecord(
     if (!function_exists('dbQuery')) {
         return null;
     }
+
+    // 🔐 #225: asked before the transaction below, never inside it.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+    if ($write === null) {
+        $write = contentStorePrepareWrite();
+    }
+    if ($write['mode'] === 'none') {
+        return null;
+    }
+    $sealed        = ($write['mode'] === 'sealed');
+    $inTransaction = false;
 
     try {
         // 📌 Encode customization as JSON for storage
@@ -1312,11 +1391,21 @@ function saveQRCodeRecord(
         $columns = '`qrUUID`, `qrTypeID`, `qrPayload`, `qrOptions`, `qrOutputFormat`, `apiKeyID`';
         $marks   = '?, ?, ?, ?, ?, ?';
         $types   = 'sisssi';
+        // 🔐 #225: an encrypted record never holds readable contents, not even
+        //    for a moment: it starts empty and gets the bundle in the same
+        //    transaction (the bundle names the record's number, which only the
+        //    INSERT gives).
+        $plainPayload = $payload;
+        $plainOptions = $customizationJson;
+        if ($sealed) {
+            $plainPayload = '';
+            $plainOptions = '{}';
+        }
         $values  = [
             $uuid,
             $typeId,
-            $payload,
-            $customizationJson,
+            $plainPayload,
+            $plainOptions,
             $format,
             $actor['apiKeyID'],
         ];
@@ -1349,11 +1438,19 @@ function saveQRCodeRecord(
             $values[] = $actor['userID'];
         }
 
+        if ($sealed) {
+            getDB()->begin_transaction();
+            $inTransaction = true;
+        }
+
         $stmt = dbQuery($sql, $types, $values);
 
         if ($actor['userID'] !== null && $stmt->affected_rows === 0) {
             $accountGone = true;
             $stmt->close();
+            if ($inTransaction) {
+                getDB()->rollback();
+            }
             return null;
         }
 
@@ -1362,12 +1459,38 @@ function saveQRCodeRecord(
         $insertId = $stmt->insert_id;
         $stmt->close();
 
+        if ($sealed && $insertId > 0) {
+            $bundle = contentStoreSealRow((int) $insertId, $payload, (string) $customizationJson, $write['key']);
+            $seal   = dbQuery(
+                'UPDATE `tblQRCodes` SET `contentSealed` = ?, `contentKeyID` = ? WHERE `qrID` = ?',
+                'ssi',
+                [$bundle, $write['name'], (int) $insertId]
+            );
+            $seal->close();
+        }
+        if ($inTransaction) {
+            if ($insertId > 0) {
+                getDB()->commit();
+            } else {
+                getDB()->rollback();
+            }
+            $inTransaction = false;
+        }
+
         if ($insertId > 0) {
             return (int) $insertId;
         } else {
             return null;
         }
     } catch (\Throwable $e) {
+        if ($inTransaction) {
+            try {
+                getDB()->rollback();
+            } catch (\Throwable $rollbackError) {
+                // 📌 The connection is gone: the server undoes it anyway.
+                unset($rollbackError);
+            }
+        }
         if (function_exists('logError')) {
             logError(
                 'error',

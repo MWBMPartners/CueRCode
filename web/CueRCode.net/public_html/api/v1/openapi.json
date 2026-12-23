@@ -4970,7 +4970,7 @@
                             },
                             "stored": {
                                 "type": "boolean",
-                                "description": "Present, and false, only when the request said `store: false`: nothing was kept."
+                                "description": "Present, and false, only when nothing was kept: the request said `store: false`, or the server could not store the code safely just then (`notes` says so). `uuid` and `download_url` are then null."
                             },
                             "notes": {
                                 "type": "array",
@@ -5203,7 +5203,14 @@
                             },
                             "stored": {
                                 "type": "boolean",
-                                "description": "Present, and false, only when the request said `store: false`: nothing was kept."
+                                "description": "Present, and false, only when nothing was kept: the request said `store: false`, or the server could not store the code safely just then (`notes` says so). `uuid` and `download_url` are then null."
+                            },
+                            "notes": {
+                                "type": "array",
+                                "items": {
+                                    "type": "string"
+                                },
+                                "description": "Present only when there is something to say: why a barcode you expected to be kept was not."
                             }
                         }
                     },

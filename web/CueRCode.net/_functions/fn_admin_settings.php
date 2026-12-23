@@ -84,6 +84,8 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
 // ⏱️ #210 P6: siteCopyJobLimitFacts() - the test sites' job time limits.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
+// 🔐 #225: the "encrypt stored codes" switch and its switch-on check.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
 
 // 📏 The sizes of the "emailed link" limits live in ONE place (fn_auth.php), so
 //    this editor and the code that enforces them cannot disagree. The site's
@@ -379,7 +381,7 @@ function adminSettingsSections(): array
             'saveLabel' => 'Save generator settings',
             'title' => 'QR code generator',
             'icon'  => 'fa-solid fa-qrcode',
-            'intro' => 'Limits on what visitors may put into a QR code and get out of it (decisions 0068 and 0070).',
+            'intro' => 'Limits on what visitors may put into a QR code and get out of it (decisions 0068 and 0070), and whether what codes contain is stored encrypted (decision 0106).',
         ],
         'admin-security' => [
             'saveLabel' => 'Save admin security settings',
@@ -463,6 +465,16 @@ function adminSettingsRegistry(): array
         'help' => 'Whole number, ' . CUERCODE_PICTURE_MAX_SIZE_MIN . ' to ' . CUERCODE_PICTURE_MAX_SIZE_MAX . '. The default is ' . number_format(CUERCODE_PICTURE_MAX_SIZE_DEFAULT) . ' (decision 0070). A code asked for larger in one of these picture formats is made at this size, with a note suggesting SVG or PDF, which can always be up to ' . number_format(CUERCODE_PICTURE_MAX_SIZE_MAX) . ' pixels. A picture is held in memory dot by dot while it is made: on shared hosting with 128 MB a 4,000-pixel PNG does not fit (#207), so raise this only if your web host gives more memory.',
         'min' => CUERCODE_PICTURE_MAX_SIZE_MIN, 'max' => CUERCODE_PICTURE_MAX_SIZE_MAX, 'rowOptional' => true, 'default' => CUERCODE_PICTURE_MAX_SIZE_DEFAULT,
         'description' => 'Largest PNG, JPEG, GIF or WebP code, in pixels (decision 0070)',
+    ]);
+
+    // 🔐 #225: off by default. See CUERCODE_SETTING_CONTENT_ENCRYPT.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_CONTENT_ENCRYPT, 'section' => 'generator', 'kind' => 'bool', 'group' => 'qr_defaults', 'type' => 'boolean',
+        'label' => 'Encrypt stored codes (every copy of the site is ready)',
+        'help' => 'Off by default. While it is on, what a new or redrawn code contains, its style and its picture are stored encrypted. Turn it on ONLY when every copy of the site that shares this database (live and every test site) runs the current program, has database upgrade 0047 and has the same content key in auth_creds.php. A copy still running an older program would send out the encrypted file instead of the picture, redraw encrypted codes as empty ones and not clear them when an account is deleted. While it is on, a copy without the right key stores nothing: the code is made and shown, but not saved, and dynamic codes cannot be made. Turning it off later does not decrypt anything, so do not go back to an older program after encrypting. Set on the live site only.',
+        'default' => '0', 'rowOptional' => true,
+        'confirmText' => 'I have checked that every copy of the site runs the current program and holds the same content key.',
+        'description' => 'Store new code contents and pictures encrypted (every copy is ready)',
     ]);
 
     // ---------------------------------------------------------------- 1. Email
@@ -3008,6 +3020,13 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
     $field = $registry[$key];
     $isSecret = adminSettingsFieldIsSecret($field);
 
+    // 🔐 2b. #225: turning encryption on is checked here, before this call
+    //        opens its transaction (it reads the key and stored records).
+    $contentSwitchProblem = '';
+    if ($key === CUERCODE_SETTING_CONTENT_ENCRYPT && filter_var($newValue, FILTER_VALIDATE_BOOLEAN)) {
+        $contentSwitchProblem = contentStoreSwitchOnProblem();
+    }
+
     // 🧾 3. No change without its audit row: the audit table must exist.
     if (!function_exists('adminTableExists') || !adminTableExists('tblAdminAuditLog')) {
         return $refuse('Database upgrades are waiting, so nothing can be saved yet.');
@@ -3099,6 +3118,11 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
         if ($switchProblem !== '') {
             return $refuse($switchProblem);
         }
+    }
+
+    // 🔐 #225: encryption is turned on only from a copy that can do it.
+    if ($contentSwitchProblem !== '' && $value === '1') {
+        return $refuse($contentSwitchProblem);
     }
 
     // 🛡️ 7c. Eighth-round review, Medium 3 (#183; decision 0029): the
@@ -4114,7 +4138,8 @@ function adminSettingsRenderFieldBox(array $field, array $view): string
     //    box "required": leaving it empty keeps the default.
     $usingDefault = ($field['rowOptional'] === true && $state['exists'] !== true);
     $helpText = (string) $field['help'];
-    if ($usingDefault && $field['default'] !== null) {
+    // 📌 A switch has no box to leave empty; its help says how it starts.
+    if ($usingDefault && $field['default'] !== null && $field['kind'] !== 'bool') {
         $helpText .= ' Nothing is saved yet, so the default (' . (string) $field['default'] . ') is in use. Leave the box empty to keep it.';
     }
     $helpHtml = '<div class="form-text" id="' . adminEscape($helpId) . '">' . adminEscape($helpText) . '</div>';

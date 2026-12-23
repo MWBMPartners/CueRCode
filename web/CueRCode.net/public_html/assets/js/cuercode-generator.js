@@ -1565,7 +1565,13 @@
             data: JSON.stringify(payload),
             success: function (generateResponse) {
                 if (!generateResponse.success || !generateResponse.data || !generateResponse.data.uuid) {
-                    CueRCode.notify('Failed to prepare the QR code for saving.', 'danger');
+                    var notKept = 'Failed to prepare the QR code for saving.';
+                    /* 🗣️ The server says why when it could not keep the code. */
+                    if (generateResponse.data && generateResponse.data.stored === false
+                        && Array.isArray(generateResponse.data.notes) && generateResponse.data.notes.length > 0) {
+                        notKept = generateResponse.data.notes.join(' ');
+                    }
+                    CueRCode.notify(notKept, 'danger');
                     return;
                 }
 

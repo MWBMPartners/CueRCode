@@ -118,3 +118,25 @@ unlink($csFile);
 unlink($csFile . '.sealed');
 
 assertTrue(uploadsRelativeIsSafe('qrcodes/' . $csUuid . '.0a1b2c3d.png.sealed', 'qrcodes'), 'the sealed file name is one the uploads folder accepts');
+
+// 🎚️ A switch that cannot be read means "keep nothing", never "keep it
+//    readable". In its own PHP process, with a database that always fails.
+$csChild = <<<'PHP'
+function dbQuery(string $sql, string $types = '', array $params = [])
+{
+    if (str_starts_with($sql, 'INSERT')) {
+        $GLOBALS['csInserted'] = true;
+    }
+    throw new \RuntimeException('database away');
+}
+requireFn('fn_qr_generate.php');
+$gone = false;
+$id   = saveQRCodeRecord('11111111-2222-4333-8444-555555555555', 'url', 'https://example.com/', [], 'png', $gone);
+echo '@@RESULT@@' . json_encode(['switch' => contentStoreEncryptNew(), 'mode' => contentStorePrepareWrite()['mode'], 'id' => $id, 'inserted' => isset($GLOBALS['csInserted'])]);
+PHP;
+$csTmp = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuer-cs-' . bin2hex(random_bytes(6));
+mkdir($csTmp, 0700);
+$csRun = testRunPhpChild($csChild, '128M', $csTmp);
+assertEquals(['switch' => null, 'mode' => 'none', 'id' => null, 'inserted' => false], $csRun['result'], 'an unreadable switch writes nothing at all');
+array_map('unlink', (array) glob($csTmp . DIRECTORY_SEPARATOR . '*'));
+rmdir($csTmp);

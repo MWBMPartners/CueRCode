@@ -1584,8 +1584,12 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
     $newFormat        = null;
     $newFilePath      = null;
     $newFileSize      = null;
-    // 🔐 #225: set only when the record redrawn is in the sealed form.
+    // 🔐 #225: $sealing = the redraw is stored encrypted; $sealedBefore = the
+    //    bundle as read, when the record already was encrypted.
+    $sealing          = false;
     $sealedBefore     = null;
+    $oldStored        = null;
+    $savedPath        = null;
     $newSealed        = null;
     $writeKey         = null;
     $oldReal          = null;
@@ -1624,6 +1628,19 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
                 }
                 errorResponse('This QR code cannot be redrawn at the moment, so it was not changed. Please try again later.', 503, 'CONTENT_KEY_UNAVAILABLE');
                 return;
+            }
+            $sealing = true;
+        } else {
+            // 🔐 A plain record redrawn while encryption is on is saved
+            //    encrypted; with no usable key it is left as it is.
+            $write = contentStorePrepareWrite();
+            if ($write['mode'] === 'none') {
+                errorResponse('This QR code cannot be redrawn at the moment, so it was not changed. Please try again later.', 503, 'CONTENT_KEY_UNAVAILABLE');
+                return;
+            }
+            if ($write['mode'] === 'sealed') {
+                $sealing  = true;
+                $writeKey = ['name' => $write['name'], 'key' => $write['key']];
             }
         }
 
@@ -1729,8 +1746,7 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             return;
         }
 
-        $savedPath = null;
-        if ($sealedBefore !== null) {
+        if ($sealing) {
             // 🔐 #225: a NEW file each time; the old one goes only after the
             //    record has been switched.
             $savedPath = contentStoreWritePicture($renderResult['output'], (string) $row['qrUUID'], (string) $renderResult['fileExtension'], $writeKey['name'], $writeKey['key']);
@@ -1748,13 +1764,12 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         // old path is found only inside the uploads folder (uploadsResolve()),
         // so a stored value can never point the removal anywhere else.
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
-        $oldStored = null;
         if (is_string($row['qrFilePath'])) {
             $oldStored = $row['qrFilePath'];
         }
         $oldReal = uploadsResolve($oldStored, 'qrcodes');
         $newReal = realpath($savedPath);
-        if ($sealedBefore === null && $oldReal !== null && $oldReal !== $newReal) {
+        if (!$sealing && $oldReal !== null && $oldReal !== $newReal) {
             @unlink($oldReal);
         }
 
@@ -1765,7 +1780,7 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         $newFilePath      = uploadsRelativeFromAbsolute($savedPath);
         $newFileSize      = strlen($renderResult['output']);
 
-        if ($sealedBefore !== null) {
+        if ($sealing) {
             try {
                 $newSealed = contentStoreSealRow((int) $row['qrID'], (string) $row['qrPayload'], (string) $newQrOptionsJson, $writeKey['key']);
             } catch (ContentStoreException $e) {
@@ -1797,7 +1812,7 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
     }
 
     if ($customizationProvided) {
-        if ($sealedBefore !== null) {
+        if ($sealing) {
             // 🔐 #225: the style goes only inside the bundle.
             $setClauses[] = '`contentSealed` = ?';
             $bindTypes   .= 's';
@@ -1806,6 +1821,16 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             $setClauses[] = '`contentKeyID` = ?';
             $bindTypes   .= 's';
             $bindValues[] = $writeKey['name'];
+
+            // 🧹 Was plain until now: the readable columns are emptied in the
+            //    same statement.
+            if ($sealedBefore === null) {
+                $setClauses[] = "`qrPayload` = ''";
+                $setClauses[] = "`qrOptions` = '{}'";
+                $setClauses[] = '`qrInputData` = NULL';
+                $setClauses[] = '`qrFrameLabel` = NULL';
+                $setClauses[] = '`qrLogoPath` = NULL';
+            }
         } else {
             $setClauses[] = '`qrOptions` = ?';
             $bindTypes   .= 's';
@@ -1838,6 +1863,12 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         $stillAsRead  = ' AND `contentSealed` = ?';
         $bindTypes   .= 's';
         $bindValues[] = $sealedBefore;
+    } elseif ($customizationProvided && $sealing) {
+        // 📌 The file name too: a redraw meanwhile may have changed the format,
+        //    and its readable picture must not be left behind unrecorded.
+        $stillAsRead  = ' AND `contentSealed` IS NULL AND `contentKeyID` IS NULL AND `qrFilePath` <=> ?';
+        $bindTypes   .= 's';
+        $bindValues[] = $oldStored;
     } elseif ($customizationProvided && contentStoreReady()) {
         $stillAsRead = ' AND `contentSealed` IS NULL AND `contentKeyID` IS NULL';
     }
@@ -1852,12 +1883,12 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         $updateStmt->close();
 
         // 🔐 #225: someone else changed the record while the picture was being
-        //    redrawn. Ours is thrown away and theirs is left alone. (A sealed
-        //    bundle is different every time, so 0 rows can only mean that. A
+        //    redrawn. Ours is thrown away and theirs is left alone. (An
+        //    encrypted bundle is different every time, so 0 rows can only mean that. A
         //    plain update can change 0 rows for harmless reasons, so it is
         //    looked at again.)
         if ($customizationProvided && $changedRows === 0) {
-            $lostRace = ($sealedBefore !== null);
+            $lostRace = $sealing;
             if (!$lostRace && $stillAsRead !== '') {
                 $now      = fetchQrCodeRowByUuid($uuid);
                 $lostRace = ($now !== null && contentStoreRowIsSealed($now));
@@ -1872,14 +1903,20 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         }
 
         // 🔐 #225: the record now points at the new file, so the old one goes.
-        if ($customizationProvided && $sealedBefore !== null && $oldReal !== null) {
-            @unlink($oldReal);
+        if ($customizationProvided && $sealing && $oldReal !== null
+            && !@unlink($oldReal) && is_file($oldReal) && function_exists('logError')
+        ) {
+            logError('warning', 'A replaced picture could not be removed', 'qrID: ' . (int) $row['qrID']);
         }
         // 🧹 Deleted (or the account erased) while the picture was redrawn.
         if ($customizationProvided) {
             qrRemoveFileIfCodeGone((int) $row['qrID'], $savedPath);
         }
     } catch (\Throwable $e) {
+        // 🧹 An encrypted picture always has its own name, so it can go.
+        if ($sealing && $savedPath !== null) {
+            @unlink($savedPath);
+        }
         if (function_exists('logError')) {
             logError('error', 'Update saved QR code failed', 'uuid: ' . $uuid . ' | ' . logErrorKind($e));
         }

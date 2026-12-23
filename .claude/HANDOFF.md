@@ -5,6 +5,8 @@
 
 ## 0. ⚡ LATEST — 2026-12-23
 
+**Stage 2 review fixes (`a9b2692`) and plan 1.2 stage 3 built** (new codes and pictures encrypted, behind the Global Admin switch `content_encryption_every_copy_ready`, shared, off by default). Committed, not pushed. **Do not turn the switch on** until every copy, `main` included, runs this program with the same content key. It can only be set on live. Owed: GitHub issue update, Opus check, Codex. Stages 4+ not built.
+
 **Plan 1.2 stage 2 built** (groundwork: upgrade `0047`, `_functions/fn_content_store.php`, plain and encrypted records both read; nothing new is encrypted yet). Contents use only `CUERCODE_CONTENT_KEYS` (decision 0111): the plan's "no list, use ENCRYPTION_KEY" fallback is not built. Committed, not pushed. Owed: GitHub issue update, Opus check, then Codex (stages 1 and 2). Next: stage 3. `0047` must be renumbered if the owner's unpushed local work also uses it.
 
 **Plan 1.2 stage 1 built** (`store: false` on `/generate` and `/barcode`; bulk items are no longer recorded; `.claude/plans/retention-and-encryption-plan.md`). Committed on `work-in-progress`, not pushed. Owed: GitHub issue update, Opus check, then Codex.

@@ -872,6 +872,19 @@ function generateBarcode(string $symbology, string $data, array $options = [], b
     // ==================================================================
     // 📌 Step 3: Generate UUID + format output data
     // ==================================================================
+    // 🔐 #225: how what is kept must be written; a code that cannot be stored
+    //    safely is still made, but not kept.
+    $write = null;
+    if ($store) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+        $write = contentStorePrepareWrite();
+        if ($write['mode'] === 'none') {
+            $store            = false;
+            $result['stored'] = false;
+            $result['notes']  = [CUERCODE_CONTENT_NOT_KEPT_NOTE];
+        }
+    }
+
     // 🗄️ An unkept code gets no id: there would be nothing to find with it.
     $uuid = '';
     if ($store) {
@@ -898,7 +911,15 @@ function generateBarcode(string $symbology, string $data, array $options = [], b
     $accountGone = false;
     $qrCodeId    = null;
     if ($store) {
-        $qrCodeId = saveQRCodeRecord($uuid, $symbologyDef['typeName'], $normalizedData, $customizationForStorage, $format, $accountGone);
+        $qrCodeId = saveQRCodeRecord($uuid, $symbologyDef['typeName'], $normalizedData, $customizationForStorage, $format, $accountGone, $write);
+        // 🔐 #225: encrypting failed part-way, so nothing was kept: say so.
+        if ($qrCodeId === null && !$accountGone && $write['mode'] === 'sealed') {
+            $store            = false;
+            $uuid             = '';
+            $result['uuid']   = '';
+            $result['stored'] = false;
+            $result['notes']  = [CUERCODE_CONTENT_NOT_KEPT_NOTE];
+        }
     }
 
     if (isset($options['save_file'])) {
@@ -916,7 +937,7 @@ function generateBarcode(string $symbology, string $data, array $options = [], b
 
     if ($saveFile) {
         try {
-            $filePath = saveQRToFile($output, $uuid, $format);
+            $filePath = qrStorePicture($output, $uuid, $format, $write);
             $result['filePath'] = $filePath;
 
             if ($filePath !== null && !updateQRCodeFilePath($qrCodeId, $filePath)) {

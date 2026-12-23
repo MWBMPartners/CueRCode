@@ -426,6 +426,12 @@ function handleGenerate(array $requestData, array $auth = []): void
         return;
     }
 
+    // 🔐 #225: the server could not keep it safely: answered like store=false,
+    //    with the note saying why.
+    if (isset($result['stored']) && $result['stored'] === false) {
+        $store = false;
+    }
+
     // ==================================================================
     // 📌 Step 7: Build and send success response
     // ==================================================================
@@ -1036,6 +1042,10 @@ function handleBarcodeGenerate(array $requestData): void
     // ==================================================================
     // 📌 Step 5: Build and send success response
     // ==================================================================
+    // 🔐 #225: the server could not keep it safely: answered like store=false.
+    if (isset($result['stored']) && $result['stored'] === false) {
+        $store = false;
+    }
     $symbologyKey = strtolower($symbology);
 
     $responseData = [
@@ -1051,6 +1061,10 @@ function handleBarcodeGenerate(array $requestData): void
         $responseData['uuid']         = null;
         $responseData['download_url'] = null;
         $responseData['stored']       = false;
+    }
+    // 🗣️ #225: why nothing was kept, when that was not asked for.
+    if (isset($result['notes']) && $result['notes'] !== []) {
+        $responseData['notes'] = $result['notes'];
     }
 
     if (function_exists('logActivity')) {

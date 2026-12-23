@@ -140,6 +140,8 @@ function siteCopySettingOwnKeys(): array
 function siteCopySettingSharedKeys(): array
 {
     return [
+        // 🔐 #225: says every copy can read encrypted records; only live says so.
+        'content_encryption_every_copy_ready',
         // 🔢 The daily link-safety checks (decisions 0052, 0057)
         'link_check_cap_per_day', 'link_check_recheck_share_percent', 'link_check_queue_reserve_percent',
         // 🧪 Decision 0088: the test sites' share (changed on live only)

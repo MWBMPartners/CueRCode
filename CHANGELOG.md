@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - New codes can be stored encrypted (#225, retention plan stage 3, 2026-12-23)
+
+- A new Global Admin setting, **"Encrypt stored codes (every copy of the site is ready)"** (Settings, QR code generator; live site only), **off by default**. While it is off nothing changes. It can only be turned on from a copy that has upgrade `0047` and a working content key. See `docs/INSTALL.md` before turning it on.
+- While it is on, a new QR code or barcode keeps its contents, style and picture encrypted, and redrawing an older code saves it encrypted under a new file name and removes the readable picture.
+- If the key is missing or wrong, nothing is ever stored readable: the code is made and returned with `stored: false`, `uuid: null` and a note; a redraw is refused (`503 CONTENT_KEY_UNAVAILABLE`); dynamic codes are refused (`503 DYNAMIC_QR_UNAVAILABLE`).
+- Codes made before the switch was turned on are not encrypted by it (that is a later stage). The destination addresses of dynamic codes and code labels are not encrypted (decision 0110 and the plan).
+
 ### Fixed - Review of the encryption groundwork (#225, 2026-12-23)
 
 - Codes made on a test site are now recorded as that site's (`tblQRCodes.siteCopy`), not as live's.

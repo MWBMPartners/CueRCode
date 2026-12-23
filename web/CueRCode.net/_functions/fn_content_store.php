@@ -64,6 +64,19 @@ const CUERCODE_SEALED_PICTURE_MARK = 'CUERCODE-PICTURE-1';
 /** 📄 The ending of a sealed picture's file name. */
 const CUERCODE_SEALED_PICTURE_SUFFIX = '.sealed';
 
+/**
+ * 🎚️ The Global Admin switch "every copy of the site is ready": while it is on,
+ *    new and redrawn codes are stored encrypted. Off (or no row) by default,
+ *    and shared by every copy (a test site cannot change it). It exists
+ *    because a copy still running an older program would send out an encrypted
+ *    file as the picture, redraw an empty code over it and not clear it when
+ *    an account is erased.
+ */
+const CUERCODE_SETTING_CONTENT_ENCRYPT = 'content_encryption_every_copy_ready';
+
+/** 🗣️ What a caller is told when a code was made but could not be kept safely. */
+const CUERCODE_CONTENT_NOT_KEPT_NOTE = 'This code was made but not saved, because the server cannot store it safely just now. Download it now: it cannot be fetched again later.';
+
 // ==============================================================================
 // 🧱 Upgrade 0047
 // ==============================================================================
@@ -128,6 +141,106 @@ function contentStoreSelectSql(string $alias): string
     }
 
     return '`' . $alias . '`.`contentSealed`, `' . $alias . '`.`contentKeyID`, ';
+}
+
+// ==============================================================================
+// 🎚️ Should what is written now be encrypted?
+// ==============================================================================
+
+/**
+ * 🎚️ The switch, read fresh from the database each time.
+ *
+ * Read directly, not through getConfig(), because getConfig() hands back its
+ * default when the read fails, and "cannot tell" must never mean "store it
+ * readable". The setting is shared by every copy, so tblSettings is the row
+ * that applies.
+ *
+ * @return bool|null True: encrypt. False: store as before. Null: it could not
+ *                   be read, so keep nothing.
+ */
+function contentStoreEncryptNew(): ?bool
+{
+    // 📌 With no database functions at all nothing can be stored either way.
+    if (!function_exists('dbQuery')) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = ? LIMIT 1',
+            's',
+            [CUERCODE_SETTING_CONTENT_ENCRYPT]
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    return isset($row['settingValue']) && filter_var($row['settingValue'], FILTER_VALIDATE_BOOLEAN);
+}
+
+/**
+ * ✍️ How a new record and its picture must be written now. Ask BEFORE opening
+ *    a transaction (contentStoreKeyReady()).
+ *
+ *    'plain'  - the switch is off: as before.
+ *    'sealed' - encrypted, with the key given.
+ *    'none'   - the switch is on (or unreadable) and encrypting is not possible:
+ *               NOTHING may be stored. The reason is logged here.
+ *
+ * @return array{mode: 'plain'|'sealed'|'none', name: string, key: string}
+ */
+function contentStorePrepareWrite(): array
+{
+    $answer = ['mode' => 'plain', 'name' => '', 'key' => ''];
+    $switch = contentStoreEncryptNew();
+    if ($switch === false) {
+        return $answer;
+    }
+
+    $problem = 'the encryption switch could not be read';
+    if ($switch === true) {
+        $current = contentStoreCurrentKey();
+        if (!contentStoreReady()) {
+            $problem = 'database upgrade 0047 is not applied';
+        } elseif ($current === null) {
+            $problem = 'no usable content key is set in auth_creds.php';
+        } elseif (!contentStoreKeyReady($current['name'], $current['key'])) {
+            $problem = 'the content key does not match the one the other records use, or could not be checked';
+        } else {
+            return ['mode' => 'sealed', 'name' => $current['name'], 'key' => $current['key']];
+        }
+    }
+
+    if (function_exists('logError')) {
+        logError('error', 'A code could not be stored safely, so it was not kept', $problem);
+    }
+    $answer['mode'] = 'none';
+
+    return $answer;
+}
+
+/**
+ * 🚦 Why the switch may not be turned on from this copy ('' when it may).
+ *    Writes nothing, so it is safe inside the settings screen's transaction.
+ *
+ * @return string Plain words for the admin
+ */
+function contentStoreSwitchOnProblem(): string
+{
+    if (!contentStoreReady(false)) {
+        return 'Database upgrade 0047 is not applied yet: apply it on the upgrades page first.';
+    }
+    $current = contentStoreCurrentKey();
+    if ($current === null) {
+        return 'This copy has no usable content key. Add CUERCODE_CONTENT_KEYS to auth_creds.php on every copy first (see the install notes).';
+    }
+    if (!contentStoreKeyReady($current['name'], $current['key'], false)) {
+        return 'The content key "' . $current['name'] . '" on this copy does not match the one already in use under that name, or could not be checked. Put the same key on every copy first.';
+    }
+
+    return '';
 }
 
 // ==============================================================================
@@ -225,11 +338,12 @@ function contentStoreCurrentKey(#[\SensitiveParameter] ?array $list = null): ?ar
  *    stored phrase must not be undone by a rollback, and it must not hold
  *    other requests up until a transaction ends.
  *
- * @param string $name The key's name
- * @param string $key  The key
+ * @param string $name  The key's name
+ * @param string $key   The key
+ * @param bool   $store False to check only, storing no phrase
  * @return bool False when it cannot be shown to be the same key (write nothing)
  */
-function contentStoreKeyReady(string $name, #[\SensitiveParameter] string $key): bool
+function contentStoreKeyReady(string $name, #[\SensitiveParameter] string $key, bool $store = true): bool
 {
     if (!function_exists('dbQuery')) {
         return false;
@@ -251,6 +365,9 @@ function contentStoreKeyReady(string $name, #[\SensitiveParameter] string $key):
             // 🚫 Records already use this name: this key must open them.
             if (!contentStoreKeyOpensStored($name, $key)) {
                 return false;
+            }
+            if (!$store) {
+                return true;
             }
             // 📌 IGNORE: another request may have stored it a moment ago; the
             //    phrase that is actually stored is read and checked below.

@@ -18,8 +18,10 @@
  *     codes are refused, and nothing is changed;
  *   - an encrypted code can be deleted without the key, the clean-up does not
  *     take it for an erased one, and erasing the account clears it.
- * Nothing yet encrypts new codes, so this test encrypts records itself, with
- * the same functions the later stages will use.
+ * Sections C to E encrypt records themselves. Section F (stage 3) turns the
+ * "every copy is ready" switch on and lets the site encrypt: a unique phrase
+ * in a code's contents and frame must then be in no table, file or log, and
+ * with a missing or wrong key nothing may be kept at all.
  *
  * ⚠️ SAFETY: it creates and DROPS a whole database and refuses to run (exit 2)
  *    unless the database name starts with "cuercode_it_".
@@ -103,6 +105,7 @@ require_once CUERCODE_FUNCTIONS_DIR . 'fn_request_actor.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_site_copy_rows.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_admin_settings.php';
 
 $csFailed = 0;
 
@@ -468,6 +471,198 @@ $csLeft = (int) $csDb->query('SELECT COUNT(*) FROM `tblQRCodes` WHERE `contentSe
 csCheck(count($csErased) === 6 && $csLeft === 0, 'erasing the account clears every code, encrypted too (' . count($csErased) . ' codes, ' . $csLeft . ' left)');
 dynamicQrRemovePictureFiles($csErased);
 csCheck((array) glob($csFolder . 'qrcodes' . DIRECTORY_SEPARATOR . '*.*') === $csFilesAtStart, 'and removes every picture, encrypted ones included');
+
+// ------------------------------------------------------------------------
+echo 'F. Encryption switched on (stage 3)' . PHP_EOL;
+
+/**
+ * 🔎 Everywhere the text is found: database tables, stored files, server logs.
+ *
+ * @param array<int, string> $csLogs
+ * @return array<int, string>
+ */
+function csFind(mysqli $csDb, string $csText, string $csFolder, array $csLogs): array
+{
+    $csFound = [];
+    foreach ($csDb->query('SHOW TABLES')->fetch_all() as $csTable) {
+        $csRows = $csDb->query('SELECT * FROM `' . $csTable[0] . '`')->fetch_all(MYSQLI_ASSOC);
+        if (str_contains((string) json_encode($csRows, JSON_INVALID_UTF8_SUBSTITUTE | JSON_UNESCAPED_SLASHES), $csText)) {
+            $csFound[] = $csTable[0];
+        }
+    }
+    $csFiles = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($csFolder, FilesystemIterator::SKIP_DOTS));
+    foreach ($csFiles as $csFile) {
+        if (str_contains((string) file_get_contents((string) $csFile), $csText)) {
+            $csFound[] = (string) $csFile;
+        }
+    }
+    foreach ($csLogs as $csLog) {
+        if (str_contains((string) file_get_contents($csLog), $csText)) {
+            $csFound[] = $csLog;
+        }
+    }
+
+    return $csFound;
+}
+
+// 👤 A fresh account and key (the first one is erased).
+$csStmt = $csDb->prepare("INSERT INTO `tblUsers` (`email`, `passwordHash`, `status`, `emailVerifiedAt`) VALUES ('sealed@example.test', ?, 'active', NOW())");
+$csStmt->bind_param('s', $csHash);
+$csStmt->execute();
+$csUserId = (int) $csStmt->insert_id;
+$csRaw    = 'cuercode_' . bin2hex(random_bytes(20));
+$csPrefix = substr($csRaw, 0, 12);
+$csHashed = hashAPIKey($csRaw);
+$csScopes = '["generate","preview","download","bulk","save","qrcodes:read","qrcodes:write","dynamic"]';
+$csStmt   = $csDb->prepare('INSERT INTO `tblAPIKeys` (`apiKeyHash`, `apiKeyPrefix`, `userID`, `permissions`, `rateLimitPerMin`, `rateLimitPerDay`) VALUES (?, ?, ?, ?, 500, 5000)');
+$csStmt->bind_param('ssis', $csHashed, $csPrefix, $csUserId, $csScopes);
+$csStmt->execute();
+$csHeaders = ['X-API-Key: ' . $csRaw, 'Content-Type: application/json'];
+$csCall    = static function (string $csMethod, string $csRoute, ?array $csBody = null, ?array $csServerUsed = null) use (&$csMain, $csHeaders): array {
+    if ($csServerUsed === null) {
+        $csServerUsed = $csMain;
+    }
+    $csText = null;
+    if ($csBody !== null) {
+        $csText = (string) json_encode($csBody);
+    }
+    return csRequest($csMethod, 'http://' . $csServerUsed['address'] . '/api/v1/' . $csRoute, $csHeaders, $csText);
+};
+$csLogs  = [$csMain['log'], $csWrong['log'], $csNone['log']];
+$csCount = static function () use ($csDb, $csFolder): array {
+    return [
+        (int) $csDb->query('SELECT COUNT(*) FROM `tblQRCodes`')->fetch_row()[0],
+        count((array) glob($csFolder . 'qrcodes' . DIRECTORY_SEPARATOR . '*.*')),
+    ];
+};
+$csBody = static function (string $csPhrase): array {
+    return ['type' => 'url', 'input' => ['url' => 'https://example.com/' . $csPhrase], 'customization' => ['frame_style' => 'banner-bottom', 'frame_label' => 'F ' . $csPhrase]];
+};
+$csAdmin = ['userID' => $csUserId, 'email' => 'sealed@example.test'];
+$csSwitch = static function (string $csValue) use ($csAdmin): array {
+    clearConfigCache();
+    return adminSaveSetting(['key' => CUERCODE_SETTING_CONTENT_ENCRYPT], $csValue, $csAdmin);
+};
+
+$csMake = static function (string $csPhrase, bool $csSave = true) use ($csCall, $csBody): string {
+    $csUuid = (string) ($csCall('POST', 'generate', $csBody($csPhrase))['json']['data']['uuid'] ?? '');
+    if ($csSave) {
+        $csCall('POST', 'save', ['uuid' => $csUuid, 'is_public' => true]);
+    }
+    return $csUuid;
+};
+$csDb->query('DELETE FROM `tblAPIRateLog`');
+$csLaterUuid  = $csMake('cslater' . bin2hex(random_bytes(6)), false);
+$csRedrawWord = 'csredraw' . bin2hex(random_bytes(6));
+$csRedraw     = $csMake($csRedrawWord);
+$csRaceWord   = 'csrace' . bin2hex(random_bytes(6));
+$csRace       = $csMake($csRaceWord);
+csCheck(contentStoreEncryptNew() === false && csRow($csDb, $csRedraw)['contentSealed'] === null, 'with the switch off (the default) new codes are stored as before');
+
+$csKept = (string) $csDb->query("SELECT `checkPhrase` FROM `tblContentKeys` WHERE `keyName` = 'main'")->fetch_row()[0];
+$csDb->query("UPDATE `tblContentKeys` SET `checkPhrase` = 'another key''s phrase' WHERE `keyName` = 'main'");
+$csAnswer = $csSwitch('1');
+csCheck($csAnswer['outcome'] === 'refused' && str_contains($csAnswer['message'], 'does not match'), 'the switch is refused on a copy whose key does not match (' . $csAnswer['outcome'] . ')');
+$csStmt = $csDb->prepare("UPDATE `tblContentKeys` SET `checkPhrase` = ? WHERE `keyName` = 'main'");
+$csStmt->bind_param('s', $csKept);
+$csStmt->execute();
+$csAnswer = $csSwitch('1');
+csCheck($csAnswer['outcome'] === 'saved' && contentStoreEncryptNew() === true, 'and saved on a copy that is ready (' . $csAnswer['outcome'] . ' ' . $csAnswer['message'] . ')');
+
+// 🔒 Made with the switch on.
+$csSecretWord = 'cssecret' . bin2hex(random_bytes(6));
+$csMade       = $csCall('POST', 'generate', $csBody($csSecretWord));
+$csUuid       = (string) ($csMade['json']['data']['uuid'] ?? '');
+$csRowNow     = csRow($csDb, $csUuid);
+csCheck($csMade['status'] === 200 && $csRowNow !== [] && $csRowNow['qrPayload'] === '' && $csRowNow['qrOptions'] === '{}' && $csRowNow['contentKeyID'] === 'main' && str_ends_with((string) $csRowNow['qrFilePath'], '.png.sealed'), 'a new code is stored encrypted');
+$csImage = base64_decode(substr((string) $csMade['json']['data']['image'], strlen('data:image/png;base64,')));
+csCheck($csCall('GET', 'download/' . $csUuid)['body'] === $csImage, 'and downloads as the picture that was made');
+csCheck(getimagesizefromstring((string) file_get_contents($csFolder . $csRowNow['qrFilePath'])) === false, 'while the stored file is not a readable picture');
+$csBarWord = 'CSBAR' . strtoupper(bin2hex(random_bytes(5)));
+$csBar     = $csCall('POST', 'barcode', ['symbology' => 'code128', 'data' => $csBarWord]);
+$csBarRow  = csRow($csDb, (string) ($csBar['json']['data']['uuid'] ?? ''));
+csCheck($csBar['status'] === 200 && ($csBarRow['contentKeyID'] ?? '') === 'main' && str_ends_with((string) $csBarRow['qrFilePath'], '.sealed'), 'a barcode is stored encrypted too');
+foreach (['the code\'s contents and frame text' => $csSecretWord, 'the barcode\'s contents' => $csBarWord] as $csName => $csPhrase) {
+    $csWhere = csFind($csDb, $csPhrase, $csFolder, $csLogs);
+    csCheck($csWhere === [], $csName . ' are in no table, file or log ' . implode(', ', $csWhere));
+}
+csCheck(str_contains(csExportText($csUserId), 'https://example.com/' . $csSecretWord), '"Download my data" still shows them to their owner');
+
+// 🚫 No key, or the wrong one: made, but nothing kept.
+foreach (['no key' => $csNone, 'a wrong key' => $csWrong] as $csName => $csOther) {
+    $csDb->query('DELETE FROM `tblAPIRateLog`');
+    $csLost   = 'cslost' . bin2hex(random_bytes(6));
+    $csBefore = $csCount();
+    $csAnswer = $csCall('POST', 'generate', $csBody($csLost), $csOther);
+    $csData   = $csAnswer['json']['data'] ?? [];
+    csCheck($csAnswer['status'] === 200 && ($csData['image'] ?? '') !== '' && array_key_exists('uuid', $csData) && $csData['uuid'] === null && $csData['download_url'] === null && $csData['stored'] === false && $csData['notes'] === [CUERCODE_CONTENT_NOT_KEPT_NOTE], $csName . ': the code is made, and the answer says it was not kept');
+    $csAnswer = $csCall('POST', 'barcode', ['symbology' => 'code128', 'data' => strtoupper($csLost)], $csOther);
+    csCheck($csAnswer['status'] === 200 && ($csAnswer['json']['data']['stored'] ?? null) === false, $csName . ': the same for a barcode');
+    csCheck($csCount() === $csBefore && csFind($csDb, $csLost, $csFolder, $csLogs) === [] && csFind($csDb, strtoupper($csLost), $csFolder, $csLogs) === [], $csName . ': no record, no file, nothing in any table or log');
+    $csSnapshot = csRow($csDb, $csRedraw);
+    $csAnswer   = $csCall('PATCH', 'qrcodes/' . $csRedraw, ['customization' => ['fg_color' => '#220000']], $csOther);
+    csCheck($csAnswer['status'] === 503 && ($csAnswer['json']['error_code'] ?? '') === 'CONTENT_KEY_UNAVAILABLE' && csRow($csDb, $csRedraw) === $csSnapshot, $csName . ': a plain code is not redrawn');
+}
+$csDb->query("INSERT INTO `tblSettings` (`settingKey`, `settingValue`, `settingType`) VALUES ('dynamic_qr_enabled', '1', 'boolean') ON DUPLICATE KEY UPDATE `settingValue` = '1'");
+$csAnswer = $csCall('POST', 'generate', ['type' => 'dynamic_url', 'input' => ['destination_url' => 'https://example.com/d']], $csNone);
+csCheck($csAnswer['status'] === 503 && str_contains((string) ($csAnswer['json']['message'] ?? ''), 'stored safely') && (int) $csDb->query('SELECT COUNT(*) FROM `tblQRRedirects`')->fetch_row()[0] === 0, 'no key: a dynamic code is refused and not made (' . $csAnswer['status'] . ')');
+
+// 🔁 A plain record is encrypted when redrawn.
+$csDb->query('DELETE FROM `tblAPIRateLog`');
+$csOldFile = (string) csRow($csDb, $csRedraw)['qrFilePath'];
+$csAnswer  = $csCall('PATCH', 'qrcodes/' . $csRedraw, ['customization' => ['fg_color' => '#003300']]);
+$csRowNow  = csRow($csDb, $csRedraw);
+csCheck($csAnswer['status'] === 200 && $csRowNow['contentSealed'] !== null && $csRowNow['qrPayload'] === '' && $csRowNow['qrOptions'] === '{}', 'redrawing a plain code stores it encrypted (' . $csAnswer['status'] . ')');
+csCheck($csRowNow['qrFilePath'] !== $csOldFile && str_ends_with((string) $csRowNow['qrFilePath'], '.sealed') && !is_file($csFolder . $csOldFile), 'under a new file name, the readable picture gone');
+csCheck(csFind($csDb, $csRedrawWord, $csFolder, $csLogs) === [], 'and its contents are nowhere readable');
+csCheck(str_starts_with($csCall('GET', 'download/' . $csRedraw)['body'], "\x89PNG"), 'and it still downloads');
+
+// 🏁 Two redraws at once, from two servers, several times over.
+$csSecondServer = csServer($csContentKeys, $csDbName, $csKeyText);
+$csStatuses     = [];
+for ($csRound = 0; $csRound < 4; $csRound++) {
+    $csDb->query('DELETE FROM `tblAPIRateLog`');
+    $csMulti   = curl_multi_init();
+    $csHandles = [];
+    foreach ([$csMain, $csSecondServer] as $csIndex => $csUsed) {
+        $csHandle = curl_init('http://' . $csUsed['address'] . '/api/v1/qrcodes/' . $csRace);
+        curl_setopt_array($csHandle, [
+            CURLOPT_CUSTOMREQUEST  => 'PATCH',
+            CURLOPT_HTTPHEADER     => $csHeaders,
+            CURLOPT_POSTFIELDS     => (string) json_encode(['customization' => ['fg_color' => '#0000' . $csRound . $csIndex]]),
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_PROXY          => '',
+        ]);
+        curl_multi_add_handle($csMulti, $csHandle);
+        $csHandles[] = $csHandle;
+    }
+    do {
+        curl_multi_exec($csMulti, $csRunning);
+        curl_multi_select($csMulti, 0.05);
+    } while ($csRunning > 0);
+    foreach ($csHandles as $csHandle) {
+        $csStatuses[] = (int) curl_getinfo($csHandle, CURLINFO_RESPONSE_CODE);
+        curl_multi_remove_handle($csMulti, $csHandle);
+    }
+    curl_multi_close($csMulti);
+    $csRowNow = csRow($csDb, $csRace);
+    $csFiles  = (array) glob($csFolder . 'qrcodes' . DIRECTORY_SEPARATOR . $csRace . '.*');
+    csCheck($csFiles === [$csFolder . $csRowNow['qrFilePath']] && str_starts_with($csCall('GET', 'download/' . $csRace)['body'], "\x89PNG"), 'two redraws at once leave one good picture (round ' . ($csRound + 1) . ')');
+}
+csCheck(array_diff($csStatuses, [200, 409]) === [] && in_array(200, $csStatuses, true), 'each answered done or changed meanwhile: ' . implode(' ', $csStatuses));
+csCheck(csFind($csDb, $csRaceWord, $csFolder, $csLogs) === [], 'with nothing left readable');
+itWebServerStop($csSecondServer['server']);
+unlink($csSecondServer['log']);
+
+// 🧹 Erasing the account clears encrypted and plain codes alike.
+getDB()->begin_transaction();
+$csErased = accountEraseCodeContent($csUserId, false);
+getDB()->commit();
+dynamicQrRemovePictureFiles($csErased);
+$csLeft = (int) $csDb->query('SELECT COUNT(*) FROM `tblQRCodes` WHERE `contentSealed` IS NOT NULL OR `contentKeyID` IS NOT NULL OR `qrPayload` <> \'\'')->fetch_row()[0];
+csCheck(count($csErased) === 5 && $csLeft === 0 && csRow($csDb, $csLaterUuid)['deletedAt'] !== null, 'erasing the account clears all of them (' . count($csErased) . ' codes, ' . $csLeft . ' left)');
+csCheck((array) glob($csFolder . 'qrcodes' . DIRECTORY_SEPARATOR . '*.*') === $csFilesAtStart, 'and removes every picture');
+csCheck($csSwitch('0')['outcome'] === 'saved' && contentStoreEncryptNew() === false, 'the switch can be turned off again');
 
 foreach ([$csMain, $csWrong, $csNone] as $csUsed) {
     itWebServerStop($csUsed['server']);
