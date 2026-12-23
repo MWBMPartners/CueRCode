@@ -17,7 +17,9 @@
 - Standing rules of 2026-12-23 in CLAUDE.md; `HANDOFF.md`, `GEMINI.md`, `QWEN.md` pointers added.
 - Integration plan: `.claude/plans/first-party-integration-plan.md`. Issues: #225 (umbrella), #226 (download headers), #227 (session ids).
 - #226 fixed `6755713`; #227 fixed `dc0a66e`, then review findings fixed `559c7d3`, `d9a450a` (**upgrade 0045 removed**: no number clash; old log rows are cleaned by the live copy's email-queue job instead). Opus re-check in flight; Codex owed. Not verified on PHP 8.4-8.6 or the CI databases. `dynamic_qr` and `round_thirteen_fixes` database scripts fail here on PHP 8.3 and did so before this work.
-- Decisions 0105-0108 (app sign-in, encryption and keeping time, key expiry, anonymous 30 days). Next build: ownership of codes (plan item 1.1).
+- Log clean-up fault (one long address stopped it) fixed `f1fa7a9`. #228 (code ownership) built `e8afa83` (**upgrade 0046**, apply straight after upload). Opus check of both in flight; Codex owed. New #229: suspended accounts' API keys still work; fix in flight.
+- To confirm with the owner (#228, cautious defaults): erasing an account also deletes codes it made but never saved; data download includes them; the new privacy 2.4 sentence.
+- Decisions 0105-0108 (app sign-in, encryption and keeping time, key expiry, anonymous 30 days). Next build: keep less data (plan item 1.2).
 - Owner to delete `dependabot/github_actions/release-candidate/github-actions-all-62ac324e47`. Self check-in set for billing (trigger `trig_01Y96zR3cWv3mMZKCc8adfiJ`).
 - Not readable from the cloud session: code-scanning and secret-scanning alert lists (ask the owner to paste any).
 
