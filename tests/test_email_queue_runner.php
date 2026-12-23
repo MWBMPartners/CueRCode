@@ -668,6 +668,16 @@ $eqrMakeGateway = static function (\stdClass $eqrStore, string $eqrRunner) use (
         // V (decision 0046): remove the personal details of abuse reports
         //    dealt with longer ago than the keeping period.
         //    Decision 0051 (#185): and reports about unknown codes, a third number.
+        // #227: clean older log rows; the stand-in only records the limit.
+        'scrubLogSecrets' => static function (int $eqrLimit) use ($eqrStore, $eqrShouldFail): ?int {
+            if ($eqrShouldFail($eqrStore, 'scrubLogSecrets')) {
+                return null;
+            }
+
+            $eqrStore->scrubs[] = $eqrLimit;
+
+            return 0;
+        },
         'clearAbuseReportDetails' => static function (int $eqrDays, int $eqrLimit, int $eqrUnknownDays = -1) use ($eqrStore, $eqrShouldFail): ?int {
             if ($eqrShouldFail($eqrStore, 'clearAbuseReportDetails')) {
                 return null;
@@ -1956,6 +1966,13 @@ foreach (['purgeErrorLog', 'clearVisitorDetails'] as $eqrFailingOp) {
     $eqrResult                       = $eqrRun($eqrStore, 'A');
     assertEquals(1, $eqrResult['housekeepingFailures'], '#179: a failing ' . $eqrFailingOp . ' is reported (exit code 3)');
 }
+
+$eqrStore = $eqrNewStore();
+$eqrRun($eqrStore, 'A');
+assertEquals([500], $eqrStore->scrubs ?? [], '#227: each run cleans older log rows, at most 500 of each log');
+$eqrStore                             = $eqrNewStore();
+$eqrStore->failOps['scrubLogSecrets'] = 'throw';
+assertEquals(1, $eqrRun($eqrStore, 'A')['housekeepingFailures'], '#227: a failing log clean-up is reported (exit code 3)');
 
 $eqrEmailCode = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_email.php');
 foreach (['purgeOldErrorLogRows', 'clearOldActivityVisitorDetails'] as $eqrCleanFn) {

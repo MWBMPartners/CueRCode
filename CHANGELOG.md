@@ -10,12 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed - The activity log no longer stores real session ids (#227, 2026-12-23)
 
 - New lines store the first 16 characters of the session id's SHA-256 hash, the same reference the error log already stores.
-- Upgrade `0045_hash_activity_log_session_ids` changes older lines the same way. It changes rows, so a test site cannot apply it: it waits for the live site (decision 0074). Deploy the new program to every copy first. Tests: `tests/test_activity_log_session_reference.php`, scenario X of `tests/integration/migrations_real_mysql.php`.
+- The sign-in token in `.../account/sessions/{token}` is stored as the same kind of 16-character hash, in the activity log and the error log. The activity log's page address also loses token, code, state and email values, as the error log's already did.
+- Older rows of both logs are cleaned by the email queue's clean-up, in batches, on the live copy, for every copy's rows (no database upgrade). This also catches rows written by a copy still running older code, about an hour or less after they are written.
+- Tests: `tests/test_activity_log_session_reference.php`, `tests/test_email_queue_runner.php`, scenario 12f of `tests/integration/email_queue_real_mysql.php`.
 
 ### Fixed - Downloads: cross-site header and caching (#226, 2026-12-23)
 
 - `GET /api/v1/download/{uuid}` no longer replaces the cross-site (CORS) header with the raw setting (blank, or a whole list that browsers refuse). An allowed website can now download; others are refused.
 - Downloads were marked "public, keep for a day". They are now `private, no-store` with an `Expires` date in the past, so neither a shared cache nor the browser keeps one (a picture can change after an edit, and who may download it can change). Test: `tests/test_api_download_headers.php`.
+- The pictures at `/account/avatar/` and `/account/qr-preview/` are now `private, no-store` (they were kept for 5 minutes).
 
 ### Changed - Owner standing rules and pointers for every AI tool (#221, 2026-12-23)
 

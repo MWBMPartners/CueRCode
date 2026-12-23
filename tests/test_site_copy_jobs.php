@@ -129,7 +129,7 @@ requireFn('fn_email.php');
 $sjGateway = $sjBody('fn_email.php', 'emailQueueDatabaseGateway');
 assertTrue(strpos($sjGateway, 'siteCopyRunsSharedJobs(siteCopyValuesCopy())') !== false && strpos($sjGateway, "'emailQueueHousekeepingLiveOnly'") !== false, 'a test copy\'s email clean-up steps do nothing (live cleans every copy\'s rows)');
 assertEquals(0, emailQueueHousekeepingLiveOnly('verification', 60, 'note', 5), '...they report "0 changed"');
-assertEquals(8, count(emailQueueHousekeepingGatewayKeys()), 'all eight clean-up steps are covered');
+assertEquals(9, count(emailQueueHousekeepingGatewayKeys()), 'all nine clean-up steps are covered');
 assertContains('siteCopyJobDatabaseRefusal() !== \'\'', $sjBody('fn_email.php', 'maybeProcessEmailQueueOnShutdown'), 'the page-end sending waits for upgrade 0042 on a test copy');
 
 $sjMinute = (string) file_get_contents($sjCron . 'process_email_queue.php');

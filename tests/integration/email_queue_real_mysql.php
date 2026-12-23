@@ -1020,6 +1020,33 @@ itCheck('12d visitor-details clean-up cost (fourth-round review Low 4)', $itLow4
 itExec('DELETE FROM `tblActivityLog` WHERE `activityType` LIKE ?', 's', ['it_low4_%']);
 
 // ==============================================================================
+// 🎫 12f. #227: older log rows lose session ids, sign-in tokens and one-time
+//    link values; other values and rows stay; a second run changes nothing
+// ==============================================================================
+$itRawSession = 'q1w2e3r4t5y6u7i8o9p0asdfgh';
+$itToken      = str_repeat('cd', 32);
+itExec('DELETE FROM `tblSettings` WHERE `settingKey` IN (?, ?)', 'ss', ['activity_log_scrubbed_to', 'error_log_scrubbed_to']);
+itExec(
+    "INSERT INTO `tblActivityLog` (`activityType`, `activityDetail`, `sessionID`, `requestURL`, `additionalData`, `createdAt`) VALUES ('it_227', ?, ?, ?, ?, DATE_SUB(NOW(), INTERVAL 2 DAY))",
+    'ssss',
+    ['DELETE /api/v1/account/sessions/' . $itToken, $itRawSession, 'https://x.test/api/v1/account/sessions/' . $itToken . '?code=abc', json_encode(['route' => 'account/sessions/' . $itToken])]
+);
+itExec("INSERT INTO `tblErrorLog` (`errorSeverity`, `errorTitle`, `requestURL`) VALUES ('error', 'it_227', ?)", 's', ['https://x.test/api/v1/account/sessions/' . $itToken]);
+$itScrubbed = scrubOldLogSecrets(500);
+for ($itPass = 0; $itPass < 80; $itPass++) {
+    $itScrubbed += (int) scrubOldLogSecrets(500);
+}
+$itRow227 = itSelect("SELECT `activityDetail`, `sessionID`, `requestURL`, `additionalData` FROM `tblActivityLog` WHERE `activityType` = 'it_227'")[0];
+$itErr227 = itSelect("SELECT `requestURL` FROM `tblErrorLog` WHERE `errorTitle` = 'it_227'")[0];
+$itShort  = substr(hash('sha256', $itToken), 0, 16);
+itCheck('12f older log rows cleaned (#227)', $itRow227['sessionID'] === substr(hash('sha256', $itRawSession), 0, 16), 'the session id becomes its reference');
+itCheck('12f older log rows cleaned (#227)', !str_contains(json_encode([$itRow227, $itErr227]), $itToken) && str_contains($itRow227['activityDetail'], $itShort) && str_contains($itErr227['requestURL'], $itShort), 'no sign-in token is left in either log');
+itCheck('12f older log rows cleaned (#227)', str_contains($itRow227['requestURL'], '?code=[removed]'), 'the one-time value leaves the address');
+itCheck('12f older log rows cleaned (#227)', scrubOldLogSecrets(500) === 0, 'a further run changes nothing');
+itExec('DELETE FROM `tblActivityLog` WHERE `activityType` = ?', 's', ['it_227']);
+itExec('DELETE FROM `tblErrorLog` WHERE `errorTitle` = ?', 's', ['it_227']);
+
+// ==============================================================================
 // 📣 12e. Decision 0046: an abuse report dealt with more than 12 months ago
 //    loses the reporter's email, the description and the address hash; the
 //    bare record stays. (Upgrade 0007's table, applied in 12c.)

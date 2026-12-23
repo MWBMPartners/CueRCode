@@ -1342,6 +1342,7 @@ if (!defined('CUERCODE_EMAIL_QUEUE_GATEWAY_KEYS')) {
         'purgeErrorLog',    // 🗑️ #179: delete old error-log rows
         'clearVisitorDetails', // 🙈 #179: clear visitor address and browser name of old activity entries
         'clearAbuseReportDetails', // 📣 decision 0046: remove personal details of abuse reports dealt with long ago
+        'scrubLogSecrets', // 🎫 #227: take session ids and sign-in tokens out of older log rows
     ]);
 }
 
@@ -2077,6 +2078,7 @@ function emptyEmailQueueRunResult(): array
         'errorLogPurged'       => 0,  // 🗑️ #179: old error-log rows deleted
         'visitorDetailsCleared' => 0, // 🙈 #179: activity entries whose visitor address and browser name were cleared
         'abuseReportDetailsCleared' => 0, // 📣 decision 0046: abuse reports whose personal details were removed
+        'logSecretsScrubbed'   => 0,  // 🎫 #227: older log rows that lost a session id or sign-in token
         'housekeepingFailures' => 0,  // ⚠️ #122/#123: clean-up steps that failed (database error)
     ];
 }
@@ -2550,6 +2552,10 @@ function formatEmailQueueTidyLines(array $result): array
         $lines[] = 'Tidied up: removed the reporter\'s email, description and visitor fingerprint from ' . $abuseCleared . ' abuse report(s) dealt with long ago (a bare record of each report is kept).';
     }
 
+    if (isset($result['logSecretsScrubbed']) && (int) $result['logSecretsScrubbed'] > 0) {
+        $lines[] = 'Tidied up: removed session ids, sign-in tokens or one-time link values from ' . (int) $result['logSecretsScrubbed'] . ' older log entries (the entries themselves are kept).';
+    }
+
     if ($failures > 0) {
         $lines[] = 'Could not finish tidying up old email records (database error - details are in the error log). Sending was not affected.';
     }
@@ -2624,7 +2630,7 @@ function validateEmailQueueGateway(array $gateway): void
  * @param int   $unknownCodeReportDays Decision 0051: days after it arrived that a report
  *                                    about an unknown code keeps its personal details.
  *
- * @return array{expired: int, detailsCleared: int, purged: int, logPurged: int, errorLogPurged: int, visitorDetailsCleared: int, abuseReportDetailsCleared: int, failures: int}
+ * @return array{expired: int, detailsCleared: int, purged: int, logPurged: int, errorLogPurged: int, visitorDetailsCleared: int, abuseReportDetailsCleared: int, logSecretsScrubbed: int, failures: int}
  */
 function runEmailQueueHousekeeping(
     array $gateway,
@@ -2645,6 +2651,7 @@ function runEmailQueueHousekeeping(
         'errorLogPurged'        => 0,
         'visitorDetailsCleared' => 0,
         'abuseReportDetailsCleared' => 0,
+        'logSecretsScrubbed'    => 0,
         'failures'              => 0,
     ];
 
@@ -2747,6 +2754,20 @@ function runEmailQueueHousekeeping(
         } else {
             $counts['failures']++;
         }
+    }
+
+    // 6️⃣ #227: session ids and sign-in tokens out of older log rows. No period:
+    //    they should never have been stored.
+    try {
+        $changed = $gateway['scrubLogSecrets']($tidyLimit);
+    } catch (\Throwable $e) {
+        $changed = null;
+    }
+
+    if (is_int($changed) && $changed >= 0) {
+        $counts['logSecretsScrubbed'] = $changed;
+    } else {
+        $counts['failures']++;
     }
 
     return $counts;
@@ -3085,6 +3106,7 @@ function runEmailQueueBatch(array $gateway, callable $sender, array $options = [
             $result['errorLogPurged']        = $housekeeping['errorLogPurged'];
             $result['visitorDetailsCleared'] = $housekeeping['visitorDetailsCleared'];
             $result['abuseReportDetailsCleared'] = $housekeeping['abuseReportDetailsCleared'];
+            $result['logSecretsScrubbed']    = $housekeeping['logSecretsScrubbed'];
             $result['housekeepingFailures']  = $housekeeping['failures'];
         }
 
@@ -4527,6 +4549,174 @@ function clearOldActivityVisitorDetails(int $olderThanDays, int $limit): ?int
 }
 
 /**
+ * @var string The tblSettings rows holding how far the #227 clean-up has got
+ * in each log: every row up to that number is done. Internal, like
+ * CUERCODE_VISITOR_DETAILS_MARK_KEY; deleting one only starts again.
+ */
+if (!defined('CUERCODE_ACTIVITY_SCRUB_MARK_KEY')) {
+    define('CUERCODE_ACTIVITY_SCRUB_MARK_KEY', 'activity_log_scrubbed_to');
+    define('CUERCODE_ERROR_SCRUB_MARK_KEY', 'error_log_scrubbed_to');
+}
+
+/**
+ * 🎫 #227: take real session ids, sign-in tokens and one-time link values out
+ *    of log rows written before the code stopped storing them - or written
+ *    since by a copy of the site still running that older code.
+ *
+ * A job rather than a database upgrade, so no copy waits for it. It runs with
+ * the other clean-ups, so on the LIVE copy only, and handles every copy's rows
+ * whatever their siteCopy tag (the copies share one database).
+ *
+ * @param int $limit Most rows of each log looked at by this call.
+ *
+ * @return int|null How many rows were changed, or null on a database error.
+ */
+function scrubOldLogSecrets(int $limit): ?int
+{
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+
+    $activity = scrubOneLogForSecrets('tblActivityLog', 'activityID', CUERCODE_ACTIVITY_SCRUB_MARK_KEY, ['sessionID', 'activityDetail', 'requestURL', 'additionalData'], $limit);
+    $errors   = scrubOneLogForSecrets('tblErrorLog', 'errorID', CUERCODE_ERROR_SCRUB_MARK_KEY, ['errorTitle', 'errorDetail', 'requestURL', 'requestHeaders', 'additionalData'], $limit);
+
+    if ($activity === null || $errors === null) {
+        return null;
+    }
+
+    return $activity + $errors;
+}
+
+/**
+ * 🧽 One value of a log row, cleaned the way new rows are written. PURE.
+ *
+ * @param string $column Column name
+ * @param string $value  Stored value
+ * @return string|null The value to store (null = nothing safe to keep)
+ */
+function scrubbedLogValue(string $column, string $value): ?string
+{
+    // 🎫 A real PHP session id is at least 22 characters; the reference stored
+    //    now is 16, so a second look changes nothing.
+    if ($column === 'sessionID') {
+        if (strlen($value) <= 16) {
+            return $value;
+        }
+        return substr(hash('sha256', $value), 0, 16);
+    }
+
+    $clean = maskSessionTokensInPaths($value);
+    if ($column === 'requestURL') {
+        $clean = maskSecretQueryValues($clean);
+    }
+
+    // 🛡️ '' from a failed replace: keep nothing (an empty JSON column is NULL).
+    if ($clean === '' && $column === 'additionalData') {
+        return null;
+    }
+
+    return $clean;
+}
+
+/**
+ * 🚶 Walk one log in row-number order from its remembered mark, so each run
+ *    reads at most $limit rows however long the log is.
+ *
+ * The mark only passes rows more than an hour old: a row number is given out
+ * before the row is saved, so a slow transaction can make a lower number
+ * appear after a higher one.
+ *
+ * Table, column and key names come only from scrubOldLogSecrets(), never from
+ * a visitor; every value is bound.
+ *
+ * @param string             $table   Log table
+ * @param string             $idName  Its number column
+ * @param string             $markKey Its tblSettings mark
+ * @param array<int, string> $columns Columns to clean
+ * @param int                $limit   Most rows looked at
+ *
+ * @return int|null Rows changed, or null on a database error.
+ */
+function scrubOneLogForSecrets(string $table, string $idName, string $markKey, array $columns, int $limit): ?int
+{
+    try {
+        $markStmt = dbQuery('SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = ? LIMIT 1', 's', [$markKey]);
+        $markRow  = $markStmt->get_result()->fetch_assoc();
+        $markStmt->close();
+
+        $mark = 0;
+        if (is_array($markRow) && is_string($markRow['settingValue']) && ctype_digit($markRow['settingValue'])) {
+            $mark = (int) $markRow['settingValue'];
+        }
+
+        $chunkStmt = dbQuery(
+            'SELECT `' . $idName . '` AS `rowNumber`, (`createdAt` < DATE_SUB(NOW(), INTERVAL 1 HOUR)) AS `isSettled`, `'
+            . implode('`, `', $columns) . '` FROM `' . $table . '` WHERE `' . $idName . '` > ? ORDER BY `' . $idName . '` LIMIT ?',
+            'ii',
+            [$mark, $limit]
+        );
+        $chunk = $chunkStmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $chunkStmt->close();
+
+        $changed   = 0;
+        $newMark   = $mark;
+        $allSettled = true;
+
+        foreach ($chunk as $row) {
+            $sets   = [];
+            $values = [];
+
+            foreach ($columns as $column) {
+                if ($row[$column] === null) {
+                    continue;
+                }
+                $clean = scrubbedLogValue($column, (string) $row[$column]);
+                if ($clean !== (string) $row[$column]) {
+                    $sets[]   = '`' . $column . '` = ?';
+                    $values[] = $clean;
+                }
+            }
+
+            if ($sets !== []) {
+                $values[]   = (int) $row['rowNumber'];
+                $updateStmt = dbQuery(
+                    'UPDATE `' . $table . '` SET ' . implode(', ', $sets) . ' WHERE `' . $idName . '` = ?',
+                    str_repeat('s', count($sets)) . 'i',
+                    $values
+                );
+                $updateStmt->close();
+                $changed++;
+            }
+
+            if ((int) $row['isSettled'] !== 1) {
+                $allSettled = false;
+            }
+            if ($allSettled) {
+                $newMark = (int) $row['rowNumber'];
+            }
+        }
+
+        if ($newMark !== $mark) {
+            $saveStmt = dbQuery(
+                "INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settingType`, `isSensitive`, `isEditable`, `description`) "
+                . "VALUES ('email', ?, ?, 'integer', 0, 0, 'Internal: the log clean-up has done every row up to this number') "
+                . 'ON DUPLICATE KEY UPDATE `settingValue` = ?',
+                'sss',
+                [$markKey, (string) $newMark, (string) $newMark]
+            );
+            $saveStmt->close();
+        }
+
+        return $changed;
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Log clean-up of session ids and tokens failed', $table . ' | ' . $e->getMessage());
+        }
+        return null;
+    }
+}
+
+/**
  * 📣 Decision 0046: remove the reporter's email, the description and the
  *    visitor fingerprints (the address hash and, since upgrade 0008, the
  *    network hash) from abuse reports dealt with
@@ -4658,6 +4848,7 @@ function emailQueueDatabaseGateway(): array
         'purgeErrorLog'       => 'purgeOldErrorLogRows',
         'clearVisitorDetails' => 'clearOldActivityVisitorDetails',
         'clearAbuseReportDetails' => 'clearOldAbuseReportDetails',
+        'scrubLogSecrets' => 'scrubOldLogSecrets',
     ];
 
     // 🤝 #210 P5: the clean-up keeps the SHARED keeping periods (decision
@@ -4681,7 +4872,7 @@ function emailQueueDatabaseGateway(): array
  */
 function emailQueueHousekeepingGatewayKeys(): array
 {
-    return ['skipExpired', 'clearGivenUp', 'purgeFinished', 'purgeGivenUp', 'purgeEmailLog', 'purgeErrorLog', 'clearVisitorDetails', 'clearAbuseReportDetails'];
+    return ['skipExpired', 'clearGivenUp', 'purgeFinished', 'purgeGivenUp', 'purgeEmailLog', 'purgeErrorLog', 'clearVisitorDetails', 'clearAbuseReportDetails', 'scrubLogSecrets'];
 }
 
 /**

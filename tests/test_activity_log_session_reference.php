@@ -8,10 +8,10 @@
  *
  *   1. In a child PHP process with a real session and a stand-in database,
  *      logActivity() binds a 16-character SHA-256 reference, never the id.
- *   2. Upgrade 0045 passes the runner's rules, changes only long values, and
- *      is NOT add-only (it changes rows, so it waits for the live site).
- * The real SQL is checked by tests/integration/migrations_real_mysql.php
- * (scenario S), which needs a database server.
+ *   2. The sign-in token in /account/sessions/{token}, and one-time link
+ *      values in the address, are not stored in either log.
+ * The clean-up of older rows is checked against a real database by
+ * tests/integration/email_queue_real_mysql.php (scenario 12f).
  *
  * @package     CueRCode
  * @subpackage  Tests
@@ -21,7 +21,7 @@
  * @see         web/CueRCode.net/_functions/fn_activity_log.php
  */
 
-requireFn('fn_migrations.php');
+requireFn('fn_log_mask.php');
 
 // 👶 A child process: this run must never define dbQuery() itself.
 $asrChild = <<<'PHP'
@@ -40,7 +40,8 @@ ini_set('session.use_cookies', '0');
 ini_set('session.cache_limiter', '');
 session_save_path($argv[2]);
 require $argv[1] . 'fn_activity_log.php';
-logActivity('asr_without_session');
+$_SERVER['REQUEST_URI'] = '/api/v1/account/sessions/' . str_repeat('ab', 32) . '?token=OneTimeSecret&page=2';
+logActivity('asr_without_session', 'DELETE /api/v1/account/sessions/' . str_repeat('ab', 32), 'api', null, ['route' => 'account/sessions/' . str_repeat('ab', 32)]);
 $without = $GLOBALS['asrParams'];
 session_start();
 $id = session_id();
@@ -75,11 +76,21 @@ if (is_array($asrResult)) {
 }
 
 // ==============================================================================
-// 🧱 Upgrade 0045
+// 🎫 Sign-in tokens and one-time links in addresses
 // ==============================================================================
-$asrKey     = '0045_hash_activity_log_session_ids';
-$asrUpgrade = include CUERCODE_SITE_ROOT . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . 'migrations' . DIRECTORY_SEPARATOR . $asrKey . '.php';
-assertEquals([], migrationValidateDefinition($asrUpgrade, $asrKey), 'upgrade 0045 passes every rule');
-assertTrue(migrationAddOnlyProblems($asrUpgrade) !== [], 'upgrade 0045 changes rows, so it waits for the live site (decision 0074)');
-assertContains('LEFT(SHA2(`sessionID`, 256), 16)', $asrUpgrade['steps'][0]['sql'], '#227: old rows get the same reference PHP makes');
-assertContains('CHAR_LENGTH(`sessionID`) > 16', $asrUpgrade['steps'][0]['sql'], '#227: a second run changes nothing');
+$asrToken = str_repeat('ab', 32);
+$asrShort = substr(hash('sha256', $asrToken), 0, 16);
+
+if (is_array($asrResult)) {
+    $asrStored = (string) json_encode($asrResult['without'], JSON_UNESCAPED_SLASHES);
+    assertFalse(str_contains($asrStored, $asrToken), '#227: the sign-in token is in no stored value (detail, address or extra data)');
+    assertEquals(3, substr_count($asrStored, 'sessions/' . $asrShort), '#227: all three keep the hashed reference instead');
+    assertFalse(str_contains($asrStored, 'OneTimeSecret'), '#227: a one-time link value is not kept in the address');
+    assertContains('page=2', $asrStored, '#227: ...while the rest of the address is');
+}
+
+foreach (['/account/sessions/', '/account/sessions%2F', '"account\\/sessions\\/'] as $asrSpelling) {
+    assertFalse(str_contains(maskLogSecrets($asrSpelling . $asrToken), $asrToken), '#227: the error log masks the token written as ' . $asrSpelling);
+}
+assertEquals(maskSessionTokensInPaths('sessions/' . $asrShort), 'sessions/' . $asrShort, '#227: masking again changes nothing');
+assertEquals('download/' . $asrToken, maskSessionTokensInPaths('download/' . $asrToken), '#227: other addresses are left alone');

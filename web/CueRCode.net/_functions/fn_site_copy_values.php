@@ -150,7 +150,7 @@ function siteCopySettingSharedKeys(): array
         'activity_visitor_details_retention_days', 'abuse_report_retention_days', 'abuse_report_unknown_code_retention_days',
         'link_safety_hits_retention_days', 'link_check_queue_keep_days',
         // 📒 Bookkeeping written by the live jobs and the installer
-        'activity_visitor_details_cleared_to', 'seed_data_loaded',
+        'activity_visitor_details_cleared_to', 'activity_log_scrubbed_to', 'error_log_scrubbed_to', 'seed_data_loaded',
         // 🚫 #210 round 25 M2: what decides that a REAL code is suspended or
         //    refused, or that a check is skipped. (Test sites cannot suspend
         //    real codes at all - decision 0078 - but these must not be

@@ -186,8 +186,8 @@ function logActivityChecked(
     //    the same session, and the same value the error log stores
     //    (fn_error_handler.php, F-022), so the two can be matched. No secret
     //    key is needed: a session id is long and random, so it cannot be
-    //    guessed back from the hash. Upgrade 0045 changed the older rows the
-    //    same way.
+    //    guessed back from the hash. The clean-up changes older rows the same
+    //    way (scrubOldLogSecrets(), fn_email.php).
     // @see https://www.php.net/manual/en/function.session-id.php
     // @see https://www.php.net/manual/en/function.session-status.php
     $sessionID = null;
@@ -248,6 +248,19 @@ function logActivityChecked(
         $additionalDataJSON = json_encode($extra, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     } else {
         $additionalDataJSON = null;
+    }
+
+    // 🙈 #227: no sign-in token in what is stored (or written to PHP's error
+    //    log below). The page address also loses token, code, state and email
+    //    values, exactly as in the error log: a one-time link may still work.
+    //    The detail keeps its email address on purpose (#129 removes it later).
+    $detail     = maskSessionTokensInPaths($detail);
+    $requestURL = maskSecretQueryValues(maskSessionTokensInPaths($requestURL));
+    if (is_string($additionalDataJSON)) {
+        $additionalDataJSON = maskSessionTokensInPaths($additionalDataJSON);
+        if ($additionalDataJSON === '') {
+            $additionalDataJSON = null;
+        }
     }
 
     // ==================================================================

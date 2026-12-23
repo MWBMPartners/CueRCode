@@ -338,12 +338,52 @@ function maskSecretQueryValues(string $text): string
 }
 
 // ==============================================================================
+// 🎫 maskSessionTokensInPaths() - no sign-in token in a logged address (#227)
+// ==============================================================================
+
+/**
+ * 🎫 Replace the sign-in token in ".../account/sessions/{token}" with the first
+ *    16 characters of its SHA-256 hash.
+ *
+ * DELETE /api/v1/account/sessions/{token} carries tblUserSessions.sessionID,
+ * the token that keeps someone signed in, in its address. The hash still tells
+ * one session's lines from another's. Also matches the address written with
+ * "%2F" or JSON's "\/" for the slash. The result is shorter than a token, so
+ * running it again changes nothing.
+ *
+ * 🛡️ Fails CLOSED, like maskEmailAddresses(): '' if the replace fails.
+ *
+ * @param string $text Text that may hold page addresses or API routes
+ * @return string
+ */
+function maskSessionTokensInPaths(string $text): string
+{
+    if ($text === '') {
+        return '';
+    }
+
+    $masked = preg_replace_callback(
+        '#(sessions(?:\\\\?/|%2F))([0-9a-f]{64})(?![0-9a-f])#i',
+        static function (array $match): string {
+            return $match[1] . substr(hash('sha256', $match[2]), 0, 16);
+        },
+        $text
+    );
+
+    if (!is_string($masked)) {
+        return '';
+    }
+
+    return $masked;
+}
+
+// ==============================================================================
 // 🙈 maskLogSecrets() - both, for the error log
 // ==============================================================================
 
 /**
- * 🙈 maskSecretQueryValues() then maskEmailAddresses(): no one-time link and
- *    no email address. Used for every free-text field of the error log
+ * 🙈 maskSessionTokensInPaths(), maskSecretQueryValues() then
+ *    maskEmailAddresses(): no sign-in token, one-time link or email address. Used for every free-text field of the error log
  *    (logError()) and its error_log() fallback (maskSensitiveForLog()).
  *
  * @param string $text
@@ -351,5 +391,5 @@ function maskSecretQueryValues(string $text): string
  */
 function maskLogSecrets(string $text): string
 {
-    return maskEmailAddresses(maskSecretQueryValues($text));
+    return maskEmailAddresses(maskSecretQueryValues(maskSessionTokensInPaths($text)));
 }
