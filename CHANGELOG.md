@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Owner standing rules and pointers for every AI tool (#221, 2026-12-23)
+
+- The standing rules of 2026-12-23 are in `.claude/CLAUDE.md`; `HANDOFF.md`, `GEMINI.md` and `QWEN.md` in the top folder point any AI tool to the one handoff file.
+- The first-party integration plan is in `.claude/plans/first-party-integration-plan.md`.
+
 ### Fixed - Round-thirty check findings (#210, 2026-12-01)
 
 - **M1 - a folder named `live` is never closed as a test site:** a live copy whose `.cuercode-copy`, cron line or (copied) credentials file named a test copy was closed to everyone and called itself a test site. It now keeps decisions 0085 and 0086 (pages show, protected forms closed, red warning for Global Admins); a test-named folder that cannot tell which copy it is stays closed to everyone.

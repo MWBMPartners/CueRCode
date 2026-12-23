@@ -3,19 +3,22 @@
 > **Read this first when resuming from a cold start.** Current state only, overwritten as the work moves (owner's rule, 2026-11-04/17). History is in `.claude/plans/history/HANDOFF_archive_2026-11-25.md`; what shipped is in `CHANGELOG.md`; decisions are in `docs/decisions/` (one file each, README index); what is and is not done is in the GitHub issues. Cite issue numbers and commit hashes, not line numbers.
 > Companion docs: `PROJECT_ROADMAP.md` (master plan), `.claude/plans/first-launch-plan.md` (the live plan to first launch, once written), `.claude/plans/new-install-readiness-queue.md` (install queue), `.claude/plans/7n-admin-commerce-plan.md` (admin and commerce plan), `docs/INSTALL.md` (fresh-install runbook), `LAUNCH_DECISIONS.md`.
 
-## 0. ⚡ LATEST — 2026-11-27
+## 0. ⚡ LATEST — 2026-12-23
 
-### Goal
-Owner (2026-11-27): work autonomously until the **first version** can be launched. First version = free service **plus dynamic QR codes**, nobody charged (decision 0023). 7n Phases 3-7 and payments come after launch.
+### Owner's current requests (2026-12-23)
+1. Use GitHub Security and fix what it flags (#221). 2. One dependency PR per target branch, then merge: the `release-candidate` one (#224), then #222, #223, and `main` (#199, brought to 4.39.7) LAST, watching every check before and after. 3. Bring over `docs/sign-in-duration-note` (done). 4. Make CueRCode usable by our own apps (#225), **interleaved** with first launch; **Go2My.Link first**.
 
-### Where the work is
-- Branch `work-in-progress`. GitHub is at `e594ec8` (already includes the unreviewed Phase 2 code, pushed 2026-11-26). Later commits are local only: `git log --oneline origin/work-in-progress..HEAD`.
-- Phase 2: Opus review (6 findings) fixed `777148e..621835a`; Opus re-check (8 minor) fixed `7eceacf..fe317f6` (suite 7667/7667; MySQL 8.0.36 and MariaDB 10.6.28). Those last fixes are not yet independently re-checked; Codex is owed.
-- Deploy test gate (#155) built `b7ce022`; Opus checked; not yet seen on GitHub.
-- Owner decisions 0023-0039 recorded 2026-11-27. First-launch plan: `.claude/plans/first-launch-plan.md`; dynamic QR issues #164-#172; later second link checker #173.
-- **Not verified anywhere:** real browser pass; DreamHost; real Microsoft mail; real human-check providers; HTTPS/HSTS; MySQL 8.4 for the newest scenarios.
+### Blocked
+- **GitHub Actions starts no jobs: billing / spending limit** (the repo is private now). That is the CodeQL "configuration error". **Owner is fixing it.** Merge nothing until checks really run; then re-run the failed runs on #222-#224 (and the CodeQL run on `main`, 50727580467).
+- **Work built locally is not on GitHub:** `e11ae57` (set-up wizard, #216), `d519dc1` (browser fixes, #219), decisions 0092-0104. Asked the owner to push it to a separate branch. Until then avoid rebuilding those.
 
-### In flight (watched, this session) — 2026-12-01 morning
+### Done today
+- `508939c` (sign-in length note) is on `work-in-progress`. #201 closed (#224 contains it); deleting its branch was refused to the session.
+- Standing rules of 2026-12-23 in CLAUDE.md; `HANDOFF.md`, `GEMINI.md`, `QWEN.md` pointers added.
+- Integration plan: `.claude/plans/first-party-integration-plan.md`. Issues: #225 (umbrella), #226 (download headers), #227 (session ids).
+- Not readable from the cloud session: code-scanning and secret-scanning alert lists (ask the owner to paste any).
+
+### Older notes (2026-12-01 to 2026-12-14, partly out of date)
 - **2026-12-14 (#221):** consolidated PR #202 merged into `alpha` (`af8f996`, 16 checks green; alpha post-merge CI, CodeQL, Semgrep, lint, version-bump all green; deploy skipped as intended). #152 closed (superseded). `work-in-progress` recreated from `alpha`. CodeQL workflow fixed (4.39.5, no more ignored failures, scans workflow files). **Still open:** the 16 code-scanning alerts + 1 vulnerability — this session cannot read them (API blocked; a workaround workflow was refused, correctly); owner to paste them. Dependabot #201 (RC, owner re-runs secret scan) then #199 (main, LAST). Owner switches for Dependabot security updates/alerts/code-scanning default setup still to flip.
 - **2026-12-14 GitHub Security trial (#221):** new standing rule = ONE grouped Dependabot/security PR per target branch (CLAUDE.md, device-wide copy, AGENTS, `.OpenAI`, memory); `dependabot.yml` has a security-updates group per branch (live only once on `main`). Dependabot alerts 0, Semgrep 0 findings. Merged beta #200 (after-merge checks watched). **Owner:** switch on Dependabot security updates/alerts, code-scanning default setup, AI secret detection (this session is blocked from those APIs), and tell us what Security → Code/Secret scanning shows. Open Dependabot PRs: #152 alpha, #201 RC (secret-scan flake, owner re-run), #199 main (merge LAST).
 **Draft pull request #202** (`work-in-progress` into `alpha`, decision 0064): `53c0cfb` sent (round thirty, end to end: safe with upload and dynamic codes off). Do not mark it ready or merge it; the owner does. Never create `SFTP_ENABLED`; `CUERCODE_DEPLOY_ENABLED` stays off until the round-thirty findings are fixed and the owner has done `docs/INSTALL.md` section 1a.

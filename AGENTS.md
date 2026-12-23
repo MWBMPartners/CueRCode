@@ -6,6 +6,10 @@ Instructions for Codex and other AI coding agents. Full detail lives in:
 - `.claude/CLAUDE.md` — code standards and **Standing Rules** (apply to every AI tool)
 - `.claude/HANDOFF.md` §0 — **current position and next steps (read first)**
 
+Standing rules of 2026-12-23 (planning, building, handoff, autonomy, questions,
+issues, commits, one work branch, status tables): see that section of
+`.claude/CLAUDE.md`.
+
 Key rules: plain-English feedback; commit and push only to `work-in-progress`;
 no stacked PRs; keep `.claude/HANDOFF.md` up to the minute; cross-review with
 the other AI tool until no issues remain; set a watchdog on anything that

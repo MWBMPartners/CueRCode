@@ -11,6 +11,21 @@ Codex/OpenAI memory and context live in `.OpenAI/` (root `AGENTS.md` points Code
 
 > 🔁 **Resuming from a fresh session?** Read `.claude/HANDOFF.md` §0 FIRST — it holds the current position, the task queue, and the cold-start steps.
 
+## Standing Rules (owner directive, 2026-12-23)
+
+These apply to every session and every AI tool. Where one differs from an older rule above or below, this one wins.
+
+- **Planning and analysis:** Opus-class model, **high** effort.
+- **Implementation:** Sonnet-class (or even Haiku-class) model.
+- **Handoff:** keep `.claude/HANDOFF.md` fully up to date. It is the ONE handoff file for every AI tool (Claude Code, Codex, Ollama, OpenCode, Qwen, Grok, Gemini, Kimi, DeepSeek and any other). `HANDOFF.md`, `AGENTS.md`, `GEMINI.md` and `QWEN.md` in the top folder only point to it.
+- **Autonomy:** run autonomously; pause only for clarifications or decisions from the owner.
+- **Questions:** put every clarification or decision to the owner as a proper question (in Claude Code, the question tool). While waiting, carry on with other tasks in the background.
+- **Ordering:** group and re-order tasks freely to work smartly and efficiently.
+- **GitHub issues:** log an issue for all work done, or update the existing one.
+- **Commits:** commit each block of work or task as soon as it is done.
+- **Branches:** keep a single work branch (currently `work-in-progress`).
+- **Status:** report ALL queued tasks regularly in an easy-to-read table, and carry on working after showing it.
+
 ## Standing Instructions
 
 These instructions MUST be followed for EVERY prompt/action:
