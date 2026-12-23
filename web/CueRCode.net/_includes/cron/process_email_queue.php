@@ -616,8 +616,9 @@ if ($parsedArguments['check'] !== true && $siteCopyRunsShared) {
 // (codeRetentionRun(), fn_code_retention.php). Only a date written on the code
 // itself can delete it. On EVERY copy: live handles every copy's codes, a
 // test copy only those made on it. Once a day the live copy also removes
-// picture files that no record knows. It calls nobody. Not on --check. A
-// picture that stays stuck is reported once an hour. A database problem can
+// leftover picture files. It calls nobody. Not on --check. A picture that
+// stays stuck, or clocks that disagree (nothing is then deleted), are
+// reported once an hour. A database problem can
 // turn a clean exit into 3; it never hides an email problem.
 // ==============================================================================
 if ($parsedArguments['check'] !== true) {
@@ -639,10 +640,10 @@ if ($parsedArguments['check'] !== true) {
         if ($siteCopyRunsShared && codeRetentionSweepIsDue()) {
             $sweepStep = codeRetentionSweepStrayFiles();
             if ($sweepStep['warning'] !== '') {
-                fwrite(STDERR, 'CueRCode stray pictures: ' . $sweepStep['warning'] . PHP_EOL);
+                fwrite(STDERR, 'CueRCode leftover pictures: ' . $sweepStep['warning'] . PHP_EOL);
             }
             if ($sweepStep['removed'] > 0 && $parsedArguments['quiet'] !== true) {
-                fwrite(STDOUT, 'CueRCode stray pictures: ' . (int) $sweepStep['removed'] . ' picture file(s) with no record removed.' . PHP_EOL);
+                fwrite(STDOUT, 'CueRCode leftover pictures: ' . (int) $sweepStep['removed'] . ' leftover picture file(s) removed.' . PHP_EOL);
             }
             if ($sweepStep['ok'] !== true) {
                 $keepingOk = false;

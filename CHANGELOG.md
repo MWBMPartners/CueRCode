@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Review of the deletion job (#232, 2026-12-23)
+
+- **Restored backups no longer cost live pictures.** The daily tidy-up of stored pictures now looks every picture up before it removes any. It removes nothing, and warns, when too many have no record: half of them or more; or over 5 that are also over 5% of all pictures, or over 50 in all. It never removes a picture newer than the newest code in the database, and looks each one up again just before removing it. A single leftover still goes, once a newer code has been made. `docs/INSTALL.md` now warns about pictures when restoring a backup.
+- The tidy-up now also removes files over 2 days old that belong to a deleted code, or that a live code no longer uses. A live code's other files go only when the picture it names is its own, is there and is not empty.
+- Replacing a dynamic code's picture now empties the earlier picture's record as it is set aside, so a file that cannot be removed at that moment is tried again every minute.
+- If the database's clock and the web server's differ by more than an hour, no code or picture is deleted by date and no date is brought forward. The admin home page, the error log and the job's output say so.
+
 ### Added - Codes nobody saved are deleted when their time has passed (#232, retention plan stage 4, 2026-12-23)
 
 - **Behaviour change:** a code made without an account, or made by an account or its API key and not saved, now gets a last day when it is made: 30 days by default for both (decisions 0108 and 0109). The every-minute job then deletes its record and every picture file of it. Saving a code in time keeps it until it is deleted; a save that comes too late answers `404`.

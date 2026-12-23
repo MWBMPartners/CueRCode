@@ -79,7 +79,7 @@ Labels: **Read** = seen in the code. **Run** = I ran it and saw the result. **In
 - The delete statement itself excludes anything linked to a dynamic code. Without that, the database would silently unlink the picture.
 - Pressing Save clears the date in the same statement. If deletion wins the race, Save answers "not found".
 - **Per copy:** live handles every copy's rows. A test copy handles **only rows made on it**, so the alpha pilot keeps its promise before live exists. An unsure copy does nothing (decision 0085). This differs from today's "clean-up runs only on live" rule; it follows the spirit of 0087 and 0090 (lead choice).
-- **Stray files:** a daily live-only sweep removes pictures over 2 days old with no row. If no file in a batch has a row, it stops and warns: that suggests the wrong database.
+- **Stray files:** a daily live-only sweep removes pictures over 2 days old with no row. If too many files have no row, it removes nothing and warns: that suggests the wrong database or a restored backup (review fix; see `codeRetentionSweepLooksWrong()`).
 - A `--dry-run` prints counts only. Admins see the last run, the number deleted and the number overdue.
 
 ## 5. Stages

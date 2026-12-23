@@ -17,7 +17,10 @@
  *   - a test copy never deletes live's codes; a second run changes nothing;
  *   - a shorter time brings waiting dates forward, a longer one does not;
  *   - a member's own delete clears contents and picture at once;
- *   - the daily sweep, the dry run and the every-minute job.
+ *   - the daily sweep: leftovers go, but nothing does when the database only
+ *     partly matches the pictures (an older backup was restored);
+ *   - clocks that disagree stop everything;
+ *   - the dry run and the every-minute job.
  *
  * ⚠️ SAFETY: it creates and DROPS a whole database, refuses to run (exit 2)
  *    unless the name starts with "cuercode_it_", and keeps its pictures in a
@@ -592,32 +595,171 @@ $rtTheirs = rtMake();
 rtCheck(codeRetentionDeleteSaved((int) rtRow($rtTheirs)['qrID'], $rtUserId) === false && rtRow($rtTheirs)['deletedAt'] === null, 'nobody else\'s code can be deleted this way');
 
 // ------------------------------------------------------------------------
-echo 'I. Pictures no record knows' . PHP_EOL;
-$rtStrayOld = generateUUIDv4();
-$rtStrayNew = generateUUIDv4();
-$rtLongAgo  = time() - 3 * 86400;
-file_put_contents($rtQr . $rtStrayOld . '.png', 'x');
-touch($rtQr . $rtStrayOld . '.png', $rtLongAgo);
-file_put_contents($rtQr . $rtStrayNew . '.png', 'x');
-touch($rtQr . $rtStrayNew . '.png', time() - 86400);
-file_put_contents($rtQr . 'logo.png', 'x');
-touch($rtQr . 'logo.png', $rtLongAgo);
-foreach ([$rtSaved, $rtTheirs] as $rtUuid) {
-    touch($rtQr . rtFiles($rtUuid)[0], $rtLongAgo);
+echo 'I. Leftover pictures' . PHP_EOL;
+$rtLongAgo = time() - 3 * 86400;
+
+/**
+ * 🖼️ Put a picture file in the folder, last changed at a given time.
+ */
+function rtPut(string $rtName, int $rtWhen, string $rtBytes = 'x'): void
+{
+    file_put_contents($GLOBALS['rtQr'] . $rtName, $rtBytes);
+    touch($GLOBALS['rtQr'] . $rtName, $rtWhen);
 }
+
+/**
+ * 🖼️ Is it still there?
+ */
+function rtThere(string $rtName): bool
+{
+    clearstatcache();
+    return is_file($GLOBALS['rtQr'] . $rtName);
+}
+
+// 🧽 A clean start: a good number of codes, all made long ago but one.
+array_map('unlink', (array) glob($rtQr . '*'));
+$rtDb->query('DELETE FROM `tblQRRedirects`');
+$rtDb->query('DELETE FROM `tblQRCodes`');
+$rtDb->query('DELETE FROM `tblAPIRateLog`');
+$rtKept = [];
+for ($rtAt = 0; $rtAt < 20; $rtAt++) {
+    $rtKept[$rtAt] = rtMake();
+    rtSet($rtKept[$rtAt], '`createdAt` = DATE_SUB(NOW(), INTERVAL ' . (10 + $rtAt) . ' DAY)');
+    touch($rtQr . $rtKept[$rtAt] . '.png', time() - (10 + $rtAt) * 86400);
+}
+$rtNewest = rtMake();
+
+// 🧹 One lone stray.
+$rtStrayOld = generateUUIDv4() . '.png';
+$rtStrayNew = generateUUIDv4() . '.png';
+rtPut($rtStrayOld, $rtLongAgo);
+rtPut($rtStrayNew, time() - 86400);
+rtPut('logo.png', $rtLongAgo);
 $rtSwept = codeRetentionSweepStrayFiles();
-rtCheck($rtSwept['removed'] === 1 && $rtSwept['warning'] === '' && rtFiles($rtStrayOld) === [], 'an old picture with no record is removed');
-rtCheck(count(rtFiles($rtStrayNew)) === 1 && is_file($rtQr . 'logo.png') && count(rtFiles($rtSaved)) === 1 && count(rtFiles($rtTheirs)) === 1, 'a recent one, one with a record and a file of another name are kept');
+rtCheck($rtSwept['ok'] && $rtSwept['removed'] === 1 && $rtSwept['warning'] === '' && !rtThere($rtStrayOld), 'an old picture with no record is removed ' . json_encode($rtSwept));
+$rtAll = true;
+foreach (array_merge($rtKept, [$rtNewest]) as $rtUuid) {
+    $rtAll = $rtAll && rtThere($rtUuid . '.png');
+}
+rtCheck(rtThere($rtStrayNew) && rtThere('logo.png') && $rtAll, 'a recent one, every one with a record and a file of another name are kept');
+unlink($rtQr . $rtStrayNew);
+
+// 🕰️ Newer than the newest code in the database: kept, until a newer code exists.
+rtSet($rtNewest, '`createdAt` = DATE_SUB(NOW(), INTERVAL 5 DAY)');
+rtPut($rtStrayOld, $rtLongAgo);
+$rtSwept = codeRetentionSweepStrayFiles();
+rtCheck($rtSwept['ok'] && $rtSwept['removed'] === 0 && $rtSwept['unknown'] === 1 && rtThere($rtStrayOld), 'a stray newer than the newest code is kept');
+$rtNewer = rtMake();
+rtSet($rtNewer, '`createdAt` = DATE_ADD(NOW(), INTERVAL 1 YEAR)');
+rtCheck(codeRetentionSweepStrayFiles()['removed'] === 0 && rtThere($rtStrayOld), 'a code dated in the future does not count as newer');
+rtSet($rtNewer, '`createdAt` = NOW()');
+rtCheck(codeRetentionSweepStrayFiles()['removed'] === 1 && !rtThere($rtStrayOld), 'once a newer code has been made it goes');
+
+// 💾 An older backup was restored: the records of the newest codes are missing,
+//    and people have made new codes since. $rtNewer is such a new one.
+$rtDb->query('CREATE TABLE `rtBackup` AS SELECT * FROM `tblQRCodes`');
+$rtLost = array_slice($rtKept, 0, 6);
+$rtDb->query("DELETE FROM `tblQRCodes` WHERE `qrUUID` IN ('" . implode("','", $rtLost) . "')");
+$rtSpareName = $rtKept[10] . '.0a1b2c3d.png';
+rtPut($rtSpareName, $rtLongAgo);
+$rtBefore = json_encode(scandir($rtQr));
+foreach ([500, 1, 7] as $rtBatch) {
+    $rtSwept = codeRetentionSweepStrayFiles(null, $rtBatch);
+    clearstatcache();
+    rtCheck($rtSwept['ok'] && $rtSwept['removed'] === 0 && $rtSwept['unknown'] === 6 && str_contains($rtSwept['warning'], '6 of 23') && json_encode(scandir($rtQr)) === $rtBefore, 'a partly matching database (6 of 23 unknown, ' . $rtBatch . ' at a time): not one file is removed, and it warns ' . json_encode($rtSwept));
+}
+$rtDb->query('DELETE FROM `tblQRCodes`');
+$rtSwept = codeRetentionSweepStrayFiles();
+rtCheck($rtSwept['removed'] === 0 && $rtSwept['warning'] !== '' && json_encode(scandir($rtQr)) === $rtBefore, 'an empty database: the same');
+$rtDb->query('INSERT INTO `tblQRCodes` SELECT * FROM `rtBackup`');
+$rtDb->query('DROP TABLE `rtBackup`');
+unlink($rtQr . $rtSpareName);
+
+// 🔀 Files of codes that are still live, or set aside.
+$rtLive = $rtKept[1];
+rtPut($rtLive . '.0a1b2c3d.png', $rtLongAgo);
+rtPut($rtLive . '.1a1b2c3d.png.tmp', $rtLongAgo);
+rtPut($rtLive . '.2a1b2c3d.png', time() - 86400);
+$rtNoPath = $rtKept[2];
+rtSet($rtNoPath, "`qrFilePath` = NULL, `qrOutputFormat` = 'PNG'");
+rtPut($rtNoPath . '.0a1b2c3d.png', $rtLongAgo);
+$rtMissing = $rtKept[3];
+rtSet($rtMissing, "`qrFilePath` = 'qrcodes/" . $rtMissing . ".9a1b2c3d.png'");
+$rtOddPath = $rtKept[4];
+rtSet($rtOddPath, "`qrFilePath` = '/somewhere/else/" . $rtOddPath . ".9a1b2c3d.png'");
+$rtOlderPath = $rtKept[5];
+rtSet($rtOlderPath, "`qrFilePath` = '/home/old/_uploads/qrcodes/" . $rtOlderPath . ".png'");
+$rtEmptyFile = $rtKept[6];
+rtSet($rtEmptyFile, "`qrFilePath` = 'qrcodes/" . $rtEmptyFile . ".9a1b2c3d.png'");
+rtPut($rtEmptyFile . '.9a1b2c3d.png', $rtLongAgo, '');
+$rtAside = $rtKept[7];
+rtSet($rtAside, '`deletedAt` = NOW()');
+rtPut($rtAside . '.0a1b2c3d.png.sealed', $rtLongAgo);
+rtPut($rtAside . '.1a1b2c3d.png', time() - 86400);
+$rtShared = $rtKept[8];
+rtSet($rtShared, '`deletedAt` = NOW()');
+rtSet($rtKept[9], "`qrFilePath` = '/home/old/_uploads/qrcodes/" . $rtShared . ".png'");
+$rtForeign = generateUUIDv4() . '.png';
+rtPut($rtForeign, $rtLongAgo);
+rtSet($rtKept[11], "`qrFilePath` = 'qrcodes/" . $rtForeign . "'");
+$rtSwept = codeRetentionSweepStrayFiles();
+rtCheck($rtSwept['ok'] && $rtSwept['warning'] === '' && $rtSwept['unknown'] === 0 && $rtSwept['removed'] === 5, 'files that codes no longer use are removed ' . json_encode($rtSwept));
+rtCheck(rtThere($rtLive . '.png') && !rtThere($rtLive . '.0a1b2c3d.png') && !rtThere($rtLive . '.1a1b2c3d.png.tmp') && rtThere($rtLive . '.2a1b2c3d.png'), 'a live code keeps the picture it names, and any other under 2 days old');
+rtCheck(rtThere($rtNoPath . '.png') && !rtThere($rtNoPath . '.0a1b2c3d.png'), 'one that names none keeps the picture downloads look for');
+rtCheck(rtThere($rtMissing . '.png'), 'the picture it names is missing: its other picture is kept');
+rtCheck(rtThere($rtOddPath . '.png') && rtThere($rtEmptyFile . '.png'), 'so is one whose path makes no sense, or whose named picture is empty');
+rtCheck(rtThere($rtOlderPath . '.png'), 'an older full path counts as naming the file');
+rtCheck(!rtThere($rtAside . '.png') && !rtThere($rtAside . '.0a1b2c3d.png.sealed') && rtThere($rtAside . '.1a1b2c3d.png'), 'a set-aside code\'s old files go');
+rtCheck(rtThere($rtShared . '.png') && rtThere($rtForeign), 'a file that another live record names is kept');
+rtCheck(rtThere($rtKept[9] . '.png') && rtThere($rtKept[11] . '.png'), 'and so is the own picture of a code that names another code\'s file');
+
+// 🧯 Records that cannot be read.
+rtPut($rtStrayOld, $rtLongAgo);
 $rtDb->query('RENAME TABLE `tblQRCodes` TO `tblQRCodesAway`');
-file_put_contents($rtQr . $rtStrayOld . '.png', 'x');
-touch($rtQr . $rtStrayOld . '.png', $rtLongAgo);
 $rtSwept = codeRetentionSweepStrayFiles();
-$rtDb->query('CREATE TABLE `tblQRCodes` LIKE `tblQRCodesAway`');
-$rtWrong = codeRetentionSweepStrayFiles();
-$rtDb->query('DROP TABLE `tblQRCodes`');
 $rtDb->query('RENAME TABLE `tblQRCodesAway` TO `tblQRCodes`');
-rtCheck($rtSwept['ok'] === false && $rtSwept['removed'] === 0, 'records that cannot be read: nothing is removed');
-rtCheck($rtWrong['removed'] === 0 && $rtWrong['warning'] !== '' && count(rtFiles($rtSaved)) === 1, 'no file has a record (the wrong database?): it stops and warns');
+rtCheck($rtSwept['ok'] === false && $rtSwept['removed'] === 0 && rtThere($rtStrayOld), 'records that cannot be read: nothing is removed');
+
+// ------------------------------------------------------------------------
+echo 'J. Clocks that disagree' . PHP_EOL;
+$rtDb->query('UPDATE `tblQRCodes` SET `keepUntil` = NULL, `keepRule` = NULL');
+$rtClock = rtMake();
+rtAge($rtClock, 31);
+$rtClockWaits = rtMake();
+rtAge($rtClockWaits, 12);
+rtSetting('code_keep_anonymous_days', '20');
+$rtLogged = static function () use ($rtDb): int {
+    return (int) $rtDb->query("SELECT COUNT(*) FROM `tblErrorLog` WHERE CONCAT_WS(' ', `errorTitle`, `errorDetail`) LIKE '%clocks disagree%'")->fetch_row()[0];
+};
+foreach (['two hours ahead' => 7200, 'a year ahead' => 31536000, 'two hours behind' => -7200] as $rtName => $rtOff) {
+    getDB()->query('SET timestamp = ' . (time() + $rtOff));
+    $rtBefore       = rtPicture();
+    $rtLoggedBefore = $rtLogged();
+    $rtDry          = codeRetentionRun(true);
+    $rtRun          = codeRetentionRun();
+    $rtSwept        = codeRetentionSweepStrayFiles();
+    $rtShown        = codeRetentionStatus();
+    getDB()->query('SET timestamp = DEFAULT');
+    rtCheck($rtDry['skipped'] === 'clock' && $rtRun['skipped'] === 'clock' && $rtRun['deleted'] === 0 && $rtRun['forward'] === 0 && $rtSwept['skipped'] === 'clock' && $rtSwept['warning'] !== '' && $rtSwept['removed'] === 0 && rtPicture() === $rtBefore,
+        'the database\'s clock is ' . $rtName . ': no code, date or picture changes');
+    rtCheck($rtShown['lastRun']['value'] === 'clock' && ($rtLoggedBefore > 0 || $rtLogged() > 0), 'an admin sees it, and it is logged');
+}
+getDB()->query("SET time_zone = '+05:00'");
+$rtBefore = rtPicture();
+$rtRun    = codeRetentionRun();
+getDB()->query("SET time_zone = '+00:00'");
+rtCheck($rtRun['skipped'] === 'clock' && rtPicture() === $rtBefore, 'nor when the connection is not on UTC');
+$rtDb->query("DELETE FROM `tblHumanCheckState` WHERE `stateKey` LIKE '%code_sweep_ran'");
+getDB()->query('SET timestamp = ' . (time() + 31536000));
+codeRetentionSweepIsDue();
+getDB()->query('SET timestamp = DEFAULT');
+rtCheck(codeRetentionSweepIsDue() === true, 'a note made while the clock was a year ahead does not put the sweep off for a year');
+getDB()->query('SET timestamp = ' . (time() + 1800));
+$rtRun = codeRetentionRun();
+getDB()->query('SET timestamp = DEFAULT');
+rtCheck($rtRun['skipped'] === '' && $rtRun['deleted'] === 1 && $rtRun['forward'] > 0 && rtRow($rtClock) === [] && rtDays($rtClockWaits) === 20, 'half an hour apart is near enough: the work is done ' . json_encode($rtRun));
+rtCheck(codeRetentionRun()['ok'] && codeRetentionStatus()['lastRun']['value'] === 'ran', 'and the warning is gone');
+rtSetting('code_keep_anonymous_days', null);
 $rtDb->query("DELETE FROM `tblHumanCheckState` WHERE `stateKey` LIKE '%code_sweep_ran'");
 rtCheck(codeRetentionSweepIsDue() === true && codeRetentionSweepIsDue() === false, 'it runs once a day');
 

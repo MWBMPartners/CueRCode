@@ -15,7 +15,8 @@
  *   - The every-minute job removes each code whose date has passed, record and
  *     picture (codeRetentionRun()). A member deleting a saved code has its
  *     contents and picture removed at once (codeRetentionDeleteSaved()).
- *   - Once a day the live site removes picture files that no record knows
+ *   - Once a day the live site removes leftover picture files: ones that no
+ *     record knows, or that a code no longer uses
  *     (codeRetentionSweepStrayFiles()).
  *
  * ⚠️ THIS FILE DELETES PEOPLE'S CODES. Its rules, all on the side of keeping:
@@ -27,6 +28,9 @@
  *   3. Everything is checked again, with the record locked, just before.
  *   4. A test site touches only codes made on it, and a copy that cannot tell
  *      which copy it is touches nothing (decisions 0085 and 0090).
+ *   5. If the database's clock and PHP's differ by more than an hour, nothing
+ *      is deleted and no date is changed: one of them is wrong, and every
+ *      decision here depends on the date (codeRetentionClockGap()).
  *
  * Codes made before this existed have no date (keepRule is empty) and are left
  * alone; stage 5 of the plan deals with them.
@@ -100,6 +104,21 @@ const CUERCODE_CODE_RETENTION_SHORTEN_BATCH = 1000;
 /** 🧹 The daily sweep: how old a file must be (seconds), and files looked up at a time. */
 const CUERCODE_CODE_SWEEP_FILE_AGE = 172800;
 const CUERCODE_CODE_SWEEP_BATCH    = 500;
+
+/**
+ * 🛑 When too many files have no record to be believed (codeRetentionSweepLooksWrong()):
+ *    this many are always believed, above it no more than this share (percent)
+ *    of all the files, and never more than this many in all.
+ */
+const CUERCODE_CODE_SWEEP_UNKNOWN_FEW     = 5;
+const CUERCODE_CODE_SWEEP_UNKNOWN_PERCENT = 5;
+const CUERCODE_CODE_SWEEP_UNKNOWN_MOST    = 50;
+
+/** 🕰️ How far apart the database's clock and PHP's may be (seconds). */
+const CUERCODE_CODE_CLOCK_LIMIT = 3600;
+
+/** 📒 The note a run leaves when the clocks disagreed (else "ran"). */
+const CUERCODE_CODE_RETENTION_NOTE_CLOCK = 'clock';
 
 /** 🔒 One run at a time for each copy (dynamicQrJobLock()). */
 const CUERCODE_CODE_RETENTION_LOCK_PREFIX = 'cuercode_code_keep:';
@@ -607,6 +626,63 @@ function codeRetentionBringForward(string $copy, bool $apply = true): int
 }
 
 // ==============================================================================
+// 🕰️ Do the clocks agree?
+// ==============================================================================
+
+/**
+ * 🕰️ How far the database's clock is ahead of PHP's, in seconds (negative:
+ *    behind). It reads NOW(), the very value the deletions are decided by, so
+ *    a connection that is not on UTC shows up here too. A failed read, or an
+ *    answer that is not a time, THROWS: "cannot tell" is never "they agree".
+ *
+ * @return int
+ */
+function codeRetentionClockGap(): int
+{
+    $stmt = dbQuery('SELECT NOW() AS `databaseNow`');
+    $row  = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+
+    $databaseNow = false;
+    if (is_array($row)) {
+        $databaseNow = strtotime((string) $row['databaseNow'] . ' UTC');
+    }
+    if ($databaseNow === false) {
+        throw new \RuntimeException('The database gave no time.');
+    }
+
+    return $databaseNow - time();
+}
+
+/**
+ * 🕰️ Are the clocks too far apart to delete anything by date? PURE.
+ *
+ * @param int $gap From codeRetentionClockGap()
+ * @return bool
+ */
+function codeRetentionClockIsWrong(int $gap): bool
+{
+    return abs($gap) > CUERCODE_CODE_CLOCK_LIMIT;
+}
+
+/**
+ * 🗣️ The clocks' disagreement in plain words. PURE.
+ *
+ * @param int $gap From codeRetentionClockGap()
+ * @return string
+ */
+function codeRetentionClockWords(int $gap): string
+{
+    $side = 'behind';
+    if ($gap > 0) {
+        $side = 'ahead of';
+    }
+
+    return 'nothing was deleted, because the database\'s clock is ' . intdiv(abs($gap), 60) . ' minutes ' . $side
+        . ' the web server\'s. One of them is wrong. Deleting starts again by itself once they agree.';
+}
+
+// ==============================================================================
 // ⏱️ The job
 // ==============================================================================
 
@@ -617,12 +693,13 @@ function codeRetentionBringForward(string $copy, bool $apply = true): int
  * @param bool        $dryRun True to count only: nothing is changed
  * @param string|null $copy   null = this copy
  * @param int         $limit  Most codes to delete
- * @return array{ok: bool, skipped: string, due: int, forward: int, deleted: int, stuck: int, kept: int}
- *         skipped: '', 'copy_unknown', 'upgrade' (0047 is not applied) or 'busy'
+ * @return array{ok: bool, skipped: string, due: int, forward: int, deleted: int, stuck: int, kept: int, clockGap: int}
+ *         skipped: '', 'copy_unknown', 'upgrade' (0047 is not applied),
+ *         'clock' (the clocks disagree, by clockGap seconds) or 'busy'
  */
 function codeRetentionRun(bool $dryRun = false, ?string $copy = null, int $limit = CUERCODE_CODE_RETENTION_BATCH): array
 {
-    $result = ['ok' => true, 'skipped' => '', 'due' => 0, 'forward' => 0, 'deleted' => 0, 'stuck' => 0, 'kept' => 0];
+    $result = ['ok' => true, 'skipped' => '', 'due' => 0, 'forward' => 0, 'deleted' => 0, 'stuck' => 0, 'kept' => 0, 'clockGap' => 0];
     if ($copy === null) {
         $copy = siteCopyValuesCopy();
     }
@@ -637,6 +714,21 @@ function codeRetentionRun(bool $dryRun = false, ?string $copy = null, int $limit
     try {
         if (!codeRetentionColumnsReady()) {
             $result['skipped'] = 'upgrade';
+            return $result;
+        }
+
+        // 🕰️ Before anything is decided by date. Logged when it is first seen
+        //    and then once an hour, not every minute.
+        $result['clockGap'] = codeRetentionClockGap();
+        if (codeRetentionClockIsWrong($result['clockGap'])) {
+            $result['skipped'] = 'clock';
+            if (!$dryRun) {
+                $before = codeRetentionReadNote(CUERCODE_JOB_CODE_RETENTION_RAN_KEY, $copy);
+                if (function_exists('logError') && ($before === null || $before['value'] !== CUERCODE_CODE_RETENTION_NOTE_CLOCK || gmdate('i') === '00')) {
+                    logError('error', 'Codes whose time has passed were not deleted: the clocks disagree', codeRetentionClockWords($result['clockGap']));
+                }
+                codeRetentionNote(CUERCODE_JOB_CODE_RETENTION_RAN_KEY, CUERCODE_CODE_RETENTION_NOTE_CLOCK, $copy);
+            }
             return $result;
         }
 
@@ -761,6 +853,10 @@ function codeRetentionLines(array $result, bool $dryRun = false): array
         $words['lines'][] = $prefix . 'nothing to do until database upgrade 0047 is applied.';
         return $words;
     }
+    if ($result['skipped'] === 'clock') {
+        $words['problems'][] = $prefix . codeRetentionClockWords((int) $result['clockGap']);
+        return $words;
+    }
     if ($result['skipped'] === 'busy') {
         $words['lines'][] = $prefix . 'an earlier run is still working, so this one left it to it.';
         return $words;
@@ -786,25 +882,177 @@ function codeRetentionLines(array $result, bool $dryRun = false): array
 }
 
 // ==============================================================================
-// 🧹 Pictures no record knows
+// 🧹 Leftover pictures
 // ==============================================================================
+//
+// ⚠️ A file with no record is only a leftover if the DATABASE is right. After an
+// older backup is restored, the pictures of every code made since look exactly
+// like leftovers. So every file is looked up before any is removed, and nothing
+// at all is removed when more than a few have no record.
 
 /**
- * 🧹 Remove picture files, more than 2 days old, that no record knows. The live
- *    copy only: the folder is shared by every copy.
+ * 🛑 Do so many files have no record that the database is more likely to be the
+ *    wrong one (or an older backup) than the files to be leftovers? PURE.
  *
- * A code's record is always written before its picture, so an old file with no
- * record can never get one. If NONE of a batch of files has a record, the
- * database is probably the wrong one (or was just restored), so nothing more is
- * removed and it says so.
+ * @param int $checked Picture files looked up
+ * @param int $unknown Those with no record
+ * @return bool True: remove nothing
+ */
+function codeRetentionSweepLooksWrong(int $checked, int $unknown): bool
+{
+    if ($unknown <= 0) {
+        return false;
+    }
+    // 📌 Few files in all: most of them must have a record.
+    if ($unknown * 2 >= $checked) {
+        return true;
+    }
+    if ($unknown <= CUERCODE_CODE_SWEEP_UNKNOWN_FEW) {
+        return false;
+    }
+
+    return $unknown > CUERCODE_CODE_SWEEP_UNKNOWN_MOST
+        || $unknown * 100 > $checked * CUERCODE_CODE_SWEEP_UNKNOWN_PERCENT;
+}
+
+/**
+ * 🔎 Look some picture files up in the database, and say which could go. It
+ *    changes nothing, and a database problem throws. A file could go when:
  *
- * @param string|null $copy null = this copy
+ *      - no record has its id;
+ *      - its code has been set aside (deletedAt); or
+ *      - its code is live but uses another file of its own, and that one is there.
+ *
+ *    A file that any other record names, or a live one, is always kept. When a
+ *    live record's own file is missing or its path makes no sense, everything
+ *    of that code is kept: one of the others may be the only good picture.
+ *
+ * @param array<int, array{name: string, uuid: string, changed: int}> $files  Files in the folder
+ * @param string                                                      $folder The real qrcodes folder
+ * @return array{unknown: int, removable: array<int, array{name: string, uuid: string, changed: int}>}
+ *         unknown: how many have no record at all
+ */
+function codeRetentionSweepLookUp(array $files, string $folder): array
+{
+    $answer = ['unknown' => 0, 'removable' => []];
+    if ($files === []) {
+        return $answer;
+    }
+
+    // 🔎 The record with each file's id.
+    $uuids   = array_values(array_unique(array_column($files, 'uuid')));
+    $records = [];
+    $stmt    = dbQuery(
+        'SELECT `qrUUID`, `qrFilePath`, `qrOutputFormat`, `deletedAt` FROM `tblQRCodes` WHERE `qrUUID` IN (' . implode(', ', array_fill(0, count($uuids), '?')) . ')',
+        str_repeat('s', count($uuids)),
+        $uuids
+    );
+    foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+        $records[strtolower((string) $row['qrUUID'])] = $row;
+    }
+    $stmt->close();
+
+    $spare = [];
+    foreach ($files as $file) {
+        if (!isset($records[$file['uuid']]) || $records[$file['uuid']]['deletedAt'] !== null) {
+            $spare[] = $file;
+            continue;
+        }
+
+        // 🖼️ A live code: the file it uses, found as a download finds it.
+        $record = $records[$file['uuid']];
+        $stored = (string) $record['qrFilePath'];
+        if ($stored === '') {
+            $stored = 'qrcodes/' . (string) $record['qrUUID'] . '.' . strtolower(trim((string) $record['qrOutputFormat']));
+        }
+        $used = uploadsResolve($stored, 'qrcodes');
+        // 📌 A file named for another code is no proof that this one's own
+        //    pictures are not needed.
+        if ($used === null || uploadsPictureFileUuid(basename($used)) !== $file['uuid'] || (int) @filesize($used) < 1 || $used === $folder . DIRECTORY_SEPARATOR . $file['name']) {
+            continue;
+        }
+        $spare[] = $file;
+    }
+    if ($spare === []) {
+        return $answer;
+    }
+
+    // 🔗 Is it named by a record after all? Compared by file name alone, so an
+    //    older full path counts too. Only its own set-aside record may name it.
+    $names = array_column($spare, 'name');
+    $named = [];
+    $stmt  = dbQuery(
+        "SELECT `qrUUID`, `deletedAt`, SUBSTRING_INDEX(`qrFilePath`, '/', -1) AS `fileName` FROM `tblQRCodes` "
+        . "WHERE SUBSTRING_INDEX(`qrFilePath`, '/', -1) IN (" . implode(', ', array_fill(0, count($names), '?')) . ')',
+        str_repeat('s', count($names)),
+        $names
+    );
+    foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+        $name = strtolower((string) $row['fileName']);
+        if ($row['deletedAt'] === null || uploadsPictureFileUuid($name) !== strtolower((string) $row['qrUUID'])) {
+            $named[$name] = true;
+        }
+    }
+    $stmt->close();
+
+    foreach ($spare as $file) {
+        if (isset($named[strtolower($file['name'])])) {
+            continue;
+        }
+        if (!isset($records[$file['uuid']])) {
+            $answer['unknown']++;
+        }
+        $answer['removable'][] = $file;
+    }
+
+    return $answer;
+}
+
+/**
+ * 🕰️ When the newest code was made (seconds since 1970), or null when there is
+ *    none. A date in the future is not believed. A database problem throws.
+ *
+ * @return int|null
+ */
+function codeRetentionNewestCodeTime(): ?int
+{
+    $stmt = dbQuery('SELECT MAX(`createdAt`) AS `newest` FROM `tblQRCodes` WHERE `createdAt` <= NOW()');
+    $row  = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!is_array($row) || $row['newest'] === null) {
+        return null;
+    }
+    $newest = strtotime((string) $row['newest'] . ' UTC');
+    if ($newest === false) {
+        return null;
+    }
+
+    return $newest;
+}
+
+/**
+ * 🧹 Remove leftover picture files (codeRetentionSweepLookUp()) that are more
+ *    than 2 days old. The live copy only: the folder is shared by every copy.
+ *
+ * What protects live pictures when the database is the wrong one, or older than
+ * the files (a restored backup):
+ *   1. EVERY picture file is looked up before any is removed. If that cannot be
+ *      finished in time, none is removed.
+ *   2. If too many have no record (codeRetentionSweepLooksWrong()), none is
+ *      removed, and it says so.
+ *   3. A file newer than the newest code in the database is never removed: this
+ *      database may simply not know about it. (A real leftover goes once a
+ *      newer code has been made.)
+ *   4. Each file is looked up again just before it is removed.
+ *
+ * @param string|null $copy  null = this copy
  * @param int         $batch Files looked up at a time
- * @return array{ok: bool, skipped: string, checked: int, removed: int, warning: string}
+ * @return array{ok: bool, skipped: string, checked: int, unknown: int, removed: int, warning: string}
+ *         skipped: '', 'not_live', 'no_folder' or 'clock'
  */
 function codeRetentionSweepStrayFiles(?string $copy = null, int $batch = CUERCODE_CODE_SWEEP_BATCH): array
 {
-    $result = ['ok' => true, 'skipped' => '', 'checked' => 0, 'removed' => 0, 'warning' => ''];
+    $result = ['ok' => true, 'skipped' => '', 'checked' => 0, 'unknown' => 0, 'removed' => 0, 'warning' => ''];
     if ($copy === null) {
         $copy = siteCopyValuesCopy();
     }
@@ -820,91 +1068,95 @@ function codeRetentionSweepStrayFiles(?string $copy = null, int $batch = CUERCOD
         $result['skipped'] = 'no_folder';
         return $result;
     }
-    $names = @scandir($folder);
-    if ($names === false) {
-        $result['ok'] = false;
-        return $result;
-    }
-
-    $old     = [];
-    $tooNew  = time() - CUERCODE_CODE_SWEEP_FILE_AGE;
-    foreach ($names as $name) {
-        $uuid = uploadsPictureFileUuid($name);
-        $path = $folder . DIRECTORY_SEPARATOR . $name;
-        if ($uuid === null || is_link($path) || !is_file($path)) {
-            continue;
-        }
-        $changed = @filemtime($path);
-        if ($changed === false || $changed > $tooNew) {
-            continue;
-        }
-        $old[] = ['name' => $name, 'uuid' => $uuid];
-    }
-    if ($old === []) {
-        return $result;
-    }
-
-    // 🔀 Mixed, so a run that stops for time starts somewhere else next day. A
-    //    few files left over join the batch before them: one stray on its own
-    //    must not look like a wrong database.
-    shuffle($old);
-    $batches = array_chunk($old, max(1, $batch));
-    $last    = count($batches) - 1;
-    if ($last > 0 && count($batches[$last]) < $batch) {
-        $batches[$last - 1] = array_merge($batches[$last - 1], $batches[$last]);
-        unset($batches[$last]);
-    }
 
     $stopAt = microtime(true) + CUERCODE_CODE_RETENTION_SECONDS;
+    $batch  = max(1, $batch);
     try {
-        foreach ($batches as $files) {
-            if (microtime(true) >= $stopAt) {
-                break;
+        // 🕰️ File ages are measured by PHP's clock and codes by the database's.
+        $gap = codeRetentionClockGap();
+        if (codeRetentionClockIsWrong($gap)) {
+            $result['skipped'] = 'clock';
+            $result['warning'] = codeRetentionClockWords($gap);
+        } else {
+            // 📂 Every picture file, new ones too: they are evidence of whether
+            //    this is the right database. A code's record is written before
+            //    its picture, so a file listed here already has its record.
+            $names = @scandir($folder);
+            if ($names === false) {
+                $result['ok'] = false;
+                return $result;
             }
-            $marks    = implode(', ', array_fill(0, count($files), '?'));
-            $relative = [];
-            foreach ($files as $file) {
-                $relative[] = 'qrcodes/' . $file['name'];
-            }
-
-            // 🔎 Known by its id, or by being some record's stored path.
-            $known = [];
-            $stmt  = dbQuery('SELECT `qrUUID` FROM `tblQRCodes` WHERE `qrUUID` IN (' . $marks . ')', str_repeat('s', count($files)), array_column($files, 'uuid'));
-            foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
-                $known[strtolower((string) $row['qrUUID'])] = true;
-            }
-            $stmt->close();
-            $stmt = dbQuery('SELECT `qrFilePath` FROM `tblQRCodes` WHERE `qrFilePath` IN (' . $marks . ')', str_repeat('s', count($files)), $relative);
-            foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
-                $known[(string) $row['qrFilePath']] = true;
-            }
-            $stmt->close();
-
-            $result['checked'] += count($files);
-            if ($known === []) {
-                $result['warning'] = 'none of ' . count($files) . ' stored picture files checked has a record in this database, so none was removed. '
-                    . 'Check that the site is connected to the right database.';
-                break;
-            }
-
-            foreach ($files as $file) {
-                if (isset($known[$file['uuid']]) || isset($known['qrcodes/' . $file['name']])) {
+            clearstatcache();
+            $files = [];
+            foreach ($names as $name) {
+                $uuid = uploadsPictureFileUuid($name);
+                $path = $folder . DIRECTORY_SEPARATOR . $name;
+                if ($uuid === null || is_link($path) || !is_file($path)) {
                     continue;
                 }
-                if (@unlink($folder . DIRECTORY_SEPARATOR . $file['name'])) {
-                    $result['removed']++;
+                $changed = @filemtime($path);
+                if ($changed === false) {
+                    // 📌 Age not known: looked up, but too new to remove.
+                    $changed = PHP_INT_MAX;
+                }
+                $files[] = ['name' => $name, 'uuid' => $uuid, 'changed' => $changed];
+            }
+
+            // 1️⃣ Look every file up. Nothing is removed yet.
+            $spare    = [];
+            $finished = true;
+            foreach (array_chunk($files, $batch) as $some) {
+                if (microtime(true) >= $stopAt) {
+                    $finished = false;
+                    break;
+                }
+                $found              = codeRetentionSweepLookUp($some, $folder);
+                $result['checked'] += count($some);
+                $result['unknown'] += $found['unknown'];
+                $spare              = array_merge($spare, $found['removable']);
+            }
+
+            if (!$finished) {
+                $result['warning'] = 'only ' . $result['checked'] . ' of ' . count($files) . ' stored picture files could be looked up in the time allowed, so none was removed.';
+            } elseif (codeRetentionSweepLooksWrong($result['checked'], $result['unknown'])) {
+                // 2️⃣ Too many to be leftovers.
+                $result['warning'] = $result['unknown'] . ' of ' . $result['checked'] . ' stored picture files have no record in this database. '
+                    . 'That is too many to be leftovers, so none was removed. Check that the site is connected to the right database, and whether an older backup of it was restored.';
+            } else {
+                // 3️⃣ Old enough, and no newer than the newest code.
+                $newest    = codeRetentionNewestCodeTime();
+                $oldEnough = time() - CUERCODE_CODE_SWEEP_FILE_AGE;
+                $going     = [];
+                foreach ($spare as $file) {
+                    if ($newest !== null && $file['changed'] <= $newest && $file['changed'] <= $oldEnough) {
+                        $going[] = $file;
+                    }
+                }
+
+                // 4️⃣ Looked up again, then removed. Mixed, so a run that stops
+                //    for time starts somewhere else next day.
+                shuffle($going);
+                foreach (array_chunk($going, $batch) as $some) {
+                    if (microtime(true) >= $stopAt) {
+                        break;
+                    }
+                    foreach (codeRetentionSweepLookUp($some, $folder)['removable'] as $file) {
+                        if (@unlink($folder . DIRECTORY_SEPARATOR . $file['name'])) {
+                            $result['removed']++;
+                        }
+                    }
                 }
             }
         }
     } catch (\Throwable $e) {
         $result['ok'] = false;
         if (function_exists('logError')) {
-            logError('error', 'Looking for picture files with no record stopped part-way', get_class($e));
+            logError('error', 'Looking for leftover picture files stopped part-way', get_class($e));
         }
     }
 
     if ($result['warning'] !== '' && function_exists('logError')) {
-        logError('warning', 'Picture files with no record were not removed', $result['warning']);
+        logError('warning', 'Leftover picture files were not removed', $result['warning']);
     }
 
     return $result;
@@ -931,7 +1183,9 @@ function codeRetentionSweepIsDue(?string $copy = null): bool
     } catch (\Throwable $e) {
         return false;
     }
-    if ($note !== null && $note['ago'] < 86400) {
+    // 🕰️ A note from the future was made while a clock was wrong: it must not
+    //    put the sweep off until then.
+    if ($note !== null && $note['ago'] < 86400 && $note['ago'] >= -CUERCODE_CODE_CLOCK_LIMIT) {
         return false;
     }
 
@@ -995,7 +1249,8 @@ function codeRetentionReadNote(string $key, string $copy): ?array
  *
  * @param string|null $copy null = this copy
  * @return array{ready: bool, lastRun: array<string, mixed>|null, lastDeleted: array<string, mixed>|null, overdue: int}|null
- *         Null when it could not be read. overdue: codes whose date passed more
+ *         Null when it could not be read. lastRun's value is "clock" when that
+ *         run stopped because the clocks disagree. overdue: codes whose date passed more
  *         than an hour ago and that are still here
  */
 function codeRetentionStatus(?string $copy = null): ?array

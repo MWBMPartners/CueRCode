@@ -160,7 +160,7 @@ Sections G-K of `tests/integration/dynamic_qr_abuse_real_mysql.php`: storing rep
 
 `tests/test_content_store.php` (no database) and `tests/integration/content_store_real_mysql.php` (over real HTTP) check upgrade `0047` and that plain and encrypted code records both download, preview, redraw and export, and that a wrong key, damage or a swap is refused.
 
-`tests/test_code_retention.php` (no database) and `tests/integration/code_retention_real_mysql.php` (over real HTTP, with the real job in its own PHP and a temporary picture folder of its own) check how long codes are kept: which codes are deleted and which never are, settings that cannot be read, pictures that cannot be removed, a save at the same moment as a deletion, test copies, a member's own delete and the daily stray-file sweep.
+`tests/test_code_retention.php` (no database) and `tests/integration/code_retention_real_mysql.php` (over real HTTP, with the real job in its own PHP and a temporary picture folder of its own) check how long codes are kept: which codes are deleted and which never are, settings that cannot be read, pictures that cannot be removed, a save at the same moment as a deletion, test copies, a member's own delete, clocks that disagree, and the daily sweep of leftover pictures (including a database that only partly matches the pictures, as after restoring an older backup).
 
 `tests/integration/site_timezone_real_mysql.php` runs the real link, session,
 lock-out and API-key checks with PHP's clock in UTC, America/New_York,

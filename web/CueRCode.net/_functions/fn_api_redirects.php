@@ -1069,10 +1069,16 @@ function dynamicQrDrawPictureLocked(array $codeRow, array $customization): array
     }
 
     if ($oldPictureId !== null) {
-        // 🧹 The earlier picture is no longer linked; set it aside.
+        // 🧹 The earlier picture is no longer linked; set it aside. Emptied in
+        //    the same statement (#232), because an empty record that still
+        //    names a file is what the every-minute job looks for when the file
+        //    cannot be removed now (dynamicQrRetryErasedPictureFiles()). One
+        //    that any code still points at is left alone.
         try {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
             $retire = dbQuery(
-                'UPDATE `tblQRCodes` SET `deletedAt` = NOW() WHERE `qrID` = ? AND `qrUUID` <> ? AND `deletedAt` IS NULL',
+                'UPDATE `tblQRCodes` SET `deletedAt` = NOW(), ' . codeRetentionBlankSql() . ' WHERE `qrID` = ? AND `qrUUID` <> ? AND `deletedAt` IS NULL '
+                . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)',
                 'is',
                 [$oldPictureId, (string) $result['uuid']]
             );
@@ -1318,13 +1324,14 @@ function dynamicQrRemoveOwnPictureFile(string $stored, string $uuid): string
 }
 
 /**
- * 🔁 Try again to remove the pictures of erased accounts whose record still
- *    has a path (a file could not be removed or the folder not listed, or the
- *    erasure was cut off; accountEraseCodeContent() makes sure there is one).
+ * 🔁 Try again to remove the pictures of erased accounts, deleted codes and
+ *    replaced dynamic-code pictures whose record still has a path (a file
+ *    could not be removed or the folder not listed, or the erasure was cut
+ *    off; accountEraseCodeContent() makes sure there is one).
  *    Every file named for the code goes, not only the one in the path.
- *    A record blanked by an erasure is the only kind with an empty payload
- *    AND no sealed contents (accountEraseCodeContent(), #225). Run by the every-minute job, on the live
- *    copy only: it is clean-up of the folder and records every copy shares.
+ *    Only a record emptied on purpose has an empty payload AND no sealed
+ *    contents (accountEraseCodeContent(), codeRetentionBlankSql(); #225).
+ *    Run by the every-minute job, on the live copy only: it is clean-up of the folder and records every copy shares.
  *    The records are taken in random order, so ones that stay stuck cannot
  *    keep the others waiting.
  *

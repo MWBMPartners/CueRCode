@@ -334,6 +334,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <dd class="col-sm-7">
                                         <?php if ($adminCodeKeeping['lastRun'] === null) { ?>
                                             <?php echo adminStatusHtml('warning', 'Never'); ?>
+                                        <?php } elseif ($adminCodeKeeping['lastRun']['value'] === CUERCODE_CODE_RETENTION_NOTE_CLOCK) { ?>
+                                            <?php echo adminStatusHtml('warning', 'Nothing is being deleted: the database\'s clock and the web server\'s differ by more than an hour'); ?>
                                         <?php } elseif ($adminCodeKeeping['lastRun']['ago'] > CUERCODE_ADMIN_EMAIL_OVERDUE_MINUTES * 60) { ?>
                                             <?php echo adminStatusHtml('warning', $adminCodeKeeping['lastRun']['at'] . ' UTC - the scheduled job may not be running'); ?>
                                         <?php } else { ?>

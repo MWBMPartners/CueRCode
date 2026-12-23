@@ -900,6 +900,29 @@ csCheck(is_array($csSpareRow) && $csSpareRow['deletedAt'] !== null && $csSpareRo
 csCheck(dynamicQrUnlinkedPictureIsLinkedAfterAll($csDynId, (string) $csDrawn['uuid']) === true && (int) $csFreshCode()['qrID'] === $csLinkedId
     && (int) $csDb->query('SELECT COUNT(*) FROM `tblQRCodes` WHERE `deletedAt` IS NULL AND `qrID` = ' . $csLinkedId)->fetch_row()[0] === 1, 'a link that did happen is found, and nothing is removed');
 
+// 🔁 A new picture whose earlier one cannot be removed at that moment (a folder
+//    stands in its place): the record is emptied and marked at once, and the
+//    every-minute job finishes it. Readable and encrypted alike.
+foreach (['0', '1'] as $csOn) {
+    $csSwitch($csOn);
+    dynamicQrDrawPictureLocked($csFreshCode(), buildCustomizationFromRequest(['format' => 'png']));
+    $csOldId   = (int) $csFreshCode()['qrID'];
+    $csOldRow  = $csDb->query('SELECT * FROM `tblQRCodes` WHERE `qrID` = ' . $csOldId)->fetch_assoc();
+    $csOldFile = $csFolder . $csOldRow['qrFilePath'];
+    unlink($csOldFile);
+    mkdir($csOldFile);
+    $csDrawn = dynamicQrDrawPictureLocked($csFreshCode(), buildCustomizationFromRequest(['format' => 'png']));
+    rmdir($csOldFile);
+    file_put_contents($csOldFile, 'left');
+    $csGone = $csDb->query('SELECT * FROM `tblQRCodes` WHERE `qrID` = ' . $csOldId)->fetch_assoc();
+    csCheck($csDrawn['success'] === true && $csGone['deletedAt'] !== null && $csGone['qrPayload'] === '' && $csGone['qrOptions'] === '{}' && $csGone['contentSealed'] === null
+        && $csGone['contentKeyID'] === null && $csGone['qrFilePath'] === $csOldRow['qrFilePath'], 'a replaced picture is emptied as it is set aside and keeps its mark (encryption ' . $csOn . ')');
+    dynamicQrRetryErasedPictureFiles();
+    $csGone = $csDb->query('SELECT * FROM `tblQRCodes` WHERE `qrID` = ' . $csOldId)->fetch_assoc();
+    $csNow  = $csDb->query('SELECT * FROM `tblQRCodes` WHERE `qrID` = ' . (int) $csFreshCode()['qrID'])->fetch_assoc();
+    csCheck(!file_exists($csOldFile) && $csGone['qrFilePath'] === null && $csNow['deletedAt'] === null && is_file($csFolder . $csNow['qrFilePath']), 'the retry removes it, and the new picture stays');
+}
+
 // 🎨 Decision 0113: a dynamic code's saved style is encrypted.
 $csDb->query("UPDATE `tblSubscriptionPlans` SET `featuresJSON` = JSON_SET(`featuresJSON`, '$.dynamic_qr', TRUE), `limitsJSON` = JSON_SET(`limitsJSON`, '$.dynamic_codes', 20)");
 $csStyleWord = 'csstyle' . bin2hex(random_bytes(6));

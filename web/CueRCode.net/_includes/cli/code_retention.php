@@ -18,7 +18,8 @@
  * On a test copy it looks only at codes made on that copy.
  *
  * Exit codes: 0 done | 1 this copy may not run it, or it could not start |
- * 2 bad option | 3 a database problem, or pictures that could not be removed.
+ * 2 bad option | 3 a database problem, pictures that could not be removed, or
+ * the database's and web server's clocks disagree (nothing is then deleted).
  *
  * 🔒 COMMAND LINE ONLY, as the other tools here: no web address, web access
  *    denied by _includes/.htaccess, and the first statement refuses the rest.

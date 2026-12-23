@@ -83,11 +83,39 @@ assertContains('`qrFilePath` IS NULL', $crDelete, 'and waits until the pictures 
 assertTrue(!str_contains(php_strip_whitespace(CUERCODE_FUNCTIONS_DIR . 'fn_code_retention.php'), 'getConfig('), 'no keeping time is read through getConfig(), which answers a failed read with a default');
 
 // 🗣️ What the job says.
-$crZero = ['ok' => true, 'skipped' => '', 'due' => 0, 'forward' => 0, 'deleted' => 0, 'stuck' => 0, 'kept' => 0];
+$crZero = ['ok' => true, 'skipped' => '', 'due' => 0, 'forward' => 0, 'deleted' => 0, 'stuck' => 0, 'kept' => 0, 'clockGap' => 0];
 assertEquals(['lines' => [], 'problems' => []], codeRetentionLines($crZero), 'nothing done, nothing said');
 assertContains('3 code(s) whose time had passed were deleted', implode(' ', codeRetentionLines(array_merge($crZero, ['deleted' => 3]))['lines']), 'deletions are counted');
 assertContains('2 code(s) could not be deleted', implode(' ', codeRetentionLines(array_merge($crZero, ['stuck' => 2]))['problems']), 'stuck ones are a problem');
 assertContains('5 code(s) would be deleted now', implode(' ', codeRetentionLines(array_merge($crZero, ['due' => 5]), true)['lines']), 'a dry run counts');
+// 🕰️ Clocks that disagree.
+foreach ([0 => false, 3600 => false, -3600 => false, 3601 => true, -3601 => true, 86400 => true] as $crGap => $crWrong) {
+    assertEquals($crWrong, codeRetentionClockIsWrong($crGap), 'clocks ' . $crGap . ' seconds apart');
+}
+$crSaid = codeRetentionLines(array_merge($crZero, ['skipped' => 'clock', 'clockGap' => 7200]));
+assertContains('nothing was deleted, because the database\'s clock is 120 minutes ahead of', implode(' ', $crSaid['problems']), 'the job says that it stopped, why, and by how much');
+assertContains('120 minutes behind', codeRetentionClockWords(-7200), 'and which way');
+assertContains('nothing was deleted', implode(' ', codeRetentionLines(array_merge($crZero, ['skipped' => 'clock', 'clockGap' => 7200]), true)['problems']), 'a dry run says so too');
+
+// 🛑 How many files with no record are too many to be leftovers.
+$crShares = [
+    'none'                                       => [false, 10, 0],
+    'no files at all'                            => [false, 0, 0],
+    'one file, unknown'                          => [true, 1, 1],
+    'every file'                                 => [true, 400, 400],
+    'half of a few'                              => [true, 4, 2],
+    'one lone stray among three'                 => [false, 3, 1],
+    'five of eleven'                             => [false, 11, 5],
+    'six of a hundred'                           => [true, 100, 6],
+    'six of 120 (exactly the share)'             => [false, 120, 6],
+    'six of 119'                                 => [true, 119, 6],
+    'fifty of many'                              => [false, 100000, 50],
+    'a day\'s codes missing from a big database' => [true, 100000, 51],
+];
+foreach ($crShares as $crName => $crShare) {
+    assertEquals($crShare[0], codeRetentionSweepLooksWrong($crShare[1], $crShare[2]), 'looks like the wrong database: ' . $crName);
+}
+
 assertContains('upgrade 0047', implode(' ', codeRetentionLines(array_merge($crZero, ['skipped' => 'upgrade']))['lines']), 'before the upgrade it says so');
 
 // 🎚️ The settings screen.
