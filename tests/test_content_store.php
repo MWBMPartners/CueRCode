@@ -163,7 +163,9 @@ requireFn('fn_api_qrcodes.php');
 assertEquals(['/p/old'], qrPatchFilesToRemoveAfterError(false, '/p/new', '/p/new', '/p/old'), 'the update happened: the old picture is spare');
 assertEquals(['/p/new'], qrPatchFilesToRemoveAfterError(false, '/p/old', '/p/new', '/p/old'), 'it did not: the new one is spare');
 assertEquals([], qrPatchFilesToRemoveAfterError(false, '/p/old', '/p/old', '/p/old'), 'written over the old file: nothing goes');
-assertEquals(['/p/new'], qrPatchFilesToRemoveAfterError(false, '/p/other', '/p/new', '/p/old'), 'the record points elsewhere: only ours goes');
+assertEquals(['/p/new', '/p/old'], qrPatchFilesToRemoveAfterError(false, '/p/other', '/p/new', '/p/old'), 'the record points at a third picture: both of ours go');
+assertEquals(['/p/new'], qrPatchFilesToRemoveAfterError(false, '/p/other', '/p/new', null), 'a third picture and no old one: only the new one goes');
+assertEquals(['/p/new'], qrPatchFilesToRemoveAfterError(false, null, '/p/new', '/p/old'), 'the record names no picture: the old one is kept');
 assertEquals(['/p/new'], qrPatchFilesToRemoveAfterError(true, null, '/p/new', '/p/old'), 'the code was deleted: the new picture goes');
 
 // 📦 "Download my data" never puts readable text in its temporary file.
@@ -189,4 +191,29 @@ fclose($csStream);
 
 $csAccountSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php');
 assertContains("stream_filter_append(\$buffer, 'cuercode.export-cipher', STREAM_FILTER_WRITE", $csAccountSource, 'the download\'s buffer is protected');
-assertContains('dynamicQrRemoveNamedPictureFiles($idChunk)', $csAccountSource, 'erasing an account also removes files no record names');
+assertContains("COALESCE(NULLIF(`qrFilePath`, ''), CONCAT('qrcodes/'", $csAccountSource, 'every erased record is marked until its files are gone');
+
+// 🖼️ #232: the one list of picture file names.
+$csName = '11111111-2222-4333-8444-55555555abcd';
+foreach (['.png', '.svg', '.0a1b2c3d.png', '.0a1b2c3d.pdf.sealed', '.0a1b2c3d.jpg.tmp'] as $csEnd) {
+    assertEquals($csName, uploadsPictureFileUuid($csName . $csEnd), 'a picture of the code: ' . $csEnd);
+}
+assertEquals($csName, uploadsPictureFileUuid(strtoupper($csName) . '.png'), 'the id is compared in small letters');
+foreach (['', '.png.bak', '.png.sealed', '.png.tmp', '.0a1b2c3.png', '.0A1B2C3D.png', '.0a1b2c3d.exe', '.0a1b2c3d.png.sealed.tmp', ".png\n", 'x.png'] as $csEnd) {
+    assertEquals(null, uploadsPictureFileUuid($csName . $csEnd), 'not a picture file name: ' . json_encode($csEnd));
+}
+foreach (['.gitkeep', '.htaccess', 'logo.png', '../' . $csName . '.png', 'x' . $csName . '.png'] as $csEnd) {
+    assertEquals(null, uploadsPictureFileUuid($csEnd), 'not a picture file name: ' . $csEnd);
+}
+$csQrSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_qrcodes.php');
+assertTrue(!str_contains($csQrSource, 'saveQRToFile($renderResult'), 'a redraw never writes over a picture file');
+
+// 💾 A picture is written whole or not at all.
+requireFn('fn_qr_generate.php');
+$csTempFolder = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuer-whole-' . bin2hex(random_bytes(6));
+mkdir($csTempFolder, 0700);
+assertTrue(qrWriteWholeFile($csTempFolder . DIRECTORY_SEPARATOR . 'a', 'picture') && file_get_contents($csTempFolder . DIRECTORY_SEPARATOR . 'a') === 'picture', 'a new file is written');
+assertFalse(qrWriteWholeFile($csTempFolder . DIRECTORY_SEPARATOR . 'a', 'other'), 'an existing file is never written over');
+assertEquals('picture', (string) file_get_contents($csTempFolder . DIRECTORY_SEPARATOR . 'a'), 'and keeps what it held');
+unlink($csTempFolder . DIRECTORY_SEPARATOR . 'a');
+rmdir($csTempFolder);

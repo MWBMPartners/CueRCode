@@ -986,20 +986,88 @@ function saveQRToFile(string $imageData, string $uuid, string $format): ?string
 
     // 📌 Write the image data to the file
     // @see https://www.php.net/manual/en/function.file-put-contents.php
-    $bytesWritten = @file_put_contents($filePath, $imageData);
+    // 🖼️ #232: written under a temporary name and moved into place only when
+    //    complete, so a full disk or a stopped run never leaves half a
+    //    picture under the real name, or harms one already there.
+    $temporary = $uploadsDir . $uuid . '.' . bin2hex(random_bytes(4)) . '.' . $format . '.tmp';
+    $saved     = qrWriteWholeFile($temporary, $imageData);
+    if ($saved && !@rename($temporary, $filePath)) {
+        @unlink($temporary);
+        $saved = false;
+    }
 
-    if ($bytesWritten === false) {
+    if (!$saved) {
         if (function_exists('logError')) {
             logError('error', 'Failed to write QR code file', 'Path: ' . $filePath);
         }
         return null;
     }
 
-    // 📌 Set file permissions (readable by web server)
-    // @see https://www.php.net/manual/en/function.chmod.php
-    @chmod($filePath, 0644);
-
     return $filePath;
+}
+
+// ==============================================================================
+// 💾 Writing a picture file whole, and a redrawn picture (#232)
+// ==============================================================================
+
+/**
+ * 💾 Write a NEW file completely, or leave none.
+ *
+ * @param string $path  The full path; it must not exist yet
+ * @param string $bytes What to write
+ * @return bool True when every byte is in the file and on the disk
+ */
+function qrWriteWholeFile(string $path, #[\SensitiveParameter] string $bytes): bool
+{
+    $handle = @fopen($path, 'xb');
+    if ($handle === false) {
+        return false;
+    }
+    $written = @fwrite($handle, $bytes);
+    $synced  = fflush($handle) && fsync($handle);
+    $closed  = fclose($handle);
+    if ($written !== strlen($bytes) || !$synced || !$closed) {
+        @unlink($path);
+        return false;
+    }
+    // 📌 Readable by the web server.
+    // @see https://www.php.net/manual/en/function.chmod.php
+    @chmod($path, 0644);
+
+    return true;
+}
+
+/**
+ * 💾 Write a redrawn picture that is stored readable, ALWAYS as a new file:
+ *    "qrcodes/<uuid>.<8 random characters>.<ext>".
+ *
+ * Redraws of one code used to share one file name. Two at the same moment could
+ * leave the picture of one beside the style of the other, or no picture at all,
+ * and a failed one had already written over the good picture. Now the record is
+ * switched to the new file only if it is still as this redraw read it, and the
+ * old file goes only after that.
+ *
+ * @param string $bytes The picture
+ * @param string $uuid  The code's qrUUID
+ * @param string $ext   png, jpg, jpeg, gif, webp, svg or pdf
+ * @return string|null The file's full path, or null when nothing was kept
+ */
+function qrSaveRedrawnPicture(#[\SensitiveParameter] string $bytes, string $uuid, string $ext): ?string
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+    $name = $uuid . '.' . bin2hex(random_bytes(4)) . '.' . $ext;
+    if (uploadsPictureFileUuid($name) === null) {
+        return null;
+    }
+    $folder = uploadsFolder('qrcodes');
+    if (!is_dir($folder) && !@mkdir($folder, 0755, true) && !is_dir($folder)) {
+        return null;
+    }
+    if (!qrWriteWholeFile($folder . $name, $bytes)) {
+        return null;
+    }
+
+    return $folder . $name;
 }
 
 // ==============================================================================

@@ -1755,8 +1755,10 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             // 🔐 #225: a NEW file each time; the old one goes only after the
             //    record has been switched.
             $savedPath = contentStoreWritePicture($renderResult['output'], (string) $row['qrUUID'], (string) $renderResult['fileExtension'], $writeKey['name'], $writeKey['key']);
-        } elseif (function_exists('saveQRToFile')) {
-            $savedPath = saveQRToFile($renderResult['output'], (string) $row['qrUUID'], $renderResult['fileExtension']);
+        } else {
+            // 🖼️ #232: a new file here too, never over the one the record
+            //    points at (qrSaveRedrawnPicture()).
+            $savedPath = qrSaveRedrawnPicture((string) $renderResult['output'], (string) $row['qrUUID'], (string) $renderResult['fileExtension']);
         }
 
         if ($savedPath === null) {
@@ -1764,8 +1766,8 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             return;
         }
 
-        // 🧹 Best-effort cleanup of a stale file at the OLD path when the
-        // output format (and therefore file extension) changed. #210: the
+        // 🧹 The picture this one replaces, removed further down once the
+        // record points at the new file. #210: the
         // old path is found only inside the uploads folder (uploadsResolve()),
         // so a stored value can never point the removal anywhere else.
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
@@ -1876,18 +1878,19 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         $stillAsRead  = ' AND `contentSealed` = ?';
         $bindTypes   .= 's';
         $bindValues[] = $sealedBefore;
-    } elseif ($customizationProvided && $sealing) {
-        // 📌 The file name too: a redraw meanwhile may have changed the format,
-        //    and its readable picture must not be left behind unrecorded.
-        //    The style text too: a plain redraw writes over the same file
-        //    name, so only the style shows that it happened. (Compared as
-        //    bytes: MySQL's JSON type does not equal a plain string.)
-        $stillAsRead  = ' AND `contentSealed` IS NULL AND `contentKeyID` IS NULL AND `qrFilePath` <=> ? AND CAST(`qrOptions` AS BINARY) = ?';
+    } elseif ($customizationProvided) {
+        // 📌 A plain record: the file name, which every redraw changes (#232),
+        //    so the picture and the saved style always come from one redraw.
+        //    The style text too: a copy of the site still running an older
+        //    program redraws over the same file name. (Compared as bytes:
+        //    MySQL's JSON type does not equal a plain string.)
+        if (contentStoreReady()) {
+            $stillAsRead = ' AND `contentSealed` IS NULL AND `contentKeyID` IS NULL';
+        }
+        $stillAsRead .= ' AND `qrFilePath` <=> ? AND CAST(`qrOptions` AS BINARY) = ?';
         $bindTypes   .= 'ss';
         $bindValues[] = $oldStored;
         $bindValues[] = $optionsAsRead;
-    } elseif ($customizationProvided && contentStoreReady()) {
-        $stillAsRead = ' AND `contentSealed` IS NULL AND `contentKeyID` IS NULL';
     }
 
     try {
@@ -1900,23 +1903,14 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         $updateStmt->close();
 
         // 🔐 #225: someone else changed the record while the picture was being
-        //    redrawn. Ours is thrown away and theirs is left alone. (An
-        //    encrypted bundle is different every time, so 0 rows can only mean that. A
-        //    plain update can change 0 rows for harmless reasons, so it is
-        //    looked at again.)
+        //    redrawn. Ours is thrown away and theirs is left alone. (Every
+        //    redraw has a new file name, so 0 rows can only mean that.)
         if ($customizationProvided && $changedRows === 0) {
-            $lostRace = $sealing;
-            if (!$lostRace && $stillAsRead !== '') {
-                $now      = fetchQrCodeRowByUuid($uuid);
-                $lostRace = ($now !== null && contentStoreRowIsSealed($now));
+            if ($savedPath !== null) {
+                @unlink($savedPath);
             }
-            if ($lostRace) {
-                if ($savedPath !== null) {
-                    @unlink($savedPath);
-                }
-                errorResponse('The QR code changed while it was being redrawn. Please try again.', 409, 'CODE_CHANGED');
-                return;
-            }
+            errorResponse('The QR code changed while it was being redrawn. Please try again.', 409, 'CODE_CHANGED');
+            return;
         }
 
         // 🧹 The record now points at the new file, so the old one goes (only
@@ -2047,6 +2041,17 @@ function qrPatchFilesToRemoveAfterError(bool $deleted, ?string $pointed, ?string
             return [$old];
         }
         return [];
+    }
+    // 🔀 Another redraw switched it to a picture of its own: both of ours are
+    //    spare (#232).
+    if ($pointed !== null && $pointed !== $old) {
+        $spare = [];
+        foreach ([$new, $old] as $file) {
+            if ($file !== null && !in_array($file, $spare, true)) {
+                $spare[] = $file;
+            }
+        }
+        return $spare;
     }
     // ↩️ It did not: the new picture is the spare one (unless it was written
     //    over the old file).

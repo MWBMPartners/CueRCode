@@ -2462,7 +2462,11 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
         $stmt = dbQuery(
             "UPDATE `tblQRCodes` SET `deletedAt` = COALESCE(`deletedAt`, NOW()), `qrPayload` = '', `qrInputData` = NULL, " . $clearSealed
             . "`qrOptions` = '{}', `qrLabel` = NULL, `qrFrameLabel` = NULL, `qrLogoPath` = NULL, `isPublic` = 0, "
-            . '`requestIP` = NULL, `userAgent` = NULL '
+            . '`requestIP` = NULL, `userAgent` = NULL, '
+            // 🖼️ #232: every erased record has a path, which is the mark that
+            //    its files are still to be removed. It goes only once the
+            //    folder has been looked at (dynamicQrRemovePictureFiles()).
+            . "`qrFilePath` = COALESCE(NULLIF(`qrFilePath`, ''), CONCAT('qrcodes/', LOWER(`qrUUID`), '.', LOWER(`qrOutputFormat`))) "
             . 'WHERE `qrID` IN (' . implode(', ', array_fill(0, count($chunk), '?')) . ')',
             str_repeat('i', count($chunk)),
             $chunk
@@ -3010,16 +3014,15 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     // ------------------------------------------------------------------
     deleteUserAvatarFiles($userID);
 
-    // 🧹 The picture files of their codes, BEFORE Go2My.Link is called, so a
-    //    slow or interrupted call cannot leave them behind. A file that
+    // 🧹 The picture files of their codes (every file named for them, recorded
+    //    or not), BEFORE Go2My.Link is called, so a slow or interrupted call
+    //    cannot leave them behind. A file that
     //    cannot be removed keeps its path, is logged by record number, and is
     //    tried again by the every-minute job
     //    (dynamicQrRetryErasedPictureFiles()).
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
     foreach (array_chunk($erasedCodeIds, 500) as $idChunk) {
         dynamicQrRemovePictureFiles($idChunk);
-        // 🧹 And any other file named for these codes, recorded or not.
-        dynamicQrRemoveNamedPictureFiles($idChunk);
     }
 
     // 🧹 Round-eleven review, Low 5 (#190): and the files of their dynamic

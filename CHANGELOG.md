@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Redraws, picture files and erasure leftovers (#225, #232, 2026-12-23)
+
+- Every redraw now makes a new picture file, encrypted or not. Two redraws of one code at the same moment can no longer leave it without a picture, or with a picture that does not match its saved style, and a failed redraw no longer spoils the good picture. The one that finishes second gets `409 CODE_CHANGED`.
+- A new picture is written under a temporary name and moved into place only when complete.
+- After an erasure, every file named for a code is tried again (not only the one its record names), until the folder has been looked at and holds none. A folder that cannot be listed is logged.
+- A redraw that failed after another one had changed the code now removes both of its own pictures.
+- A new dynamic-code picture that could not be linked to its code is set aside and its file removed; the earlier picture stays.
+
 ### Fixed - Review of stored-code encryption (#225, #232, 2026-12-23)
 
 - A dynamic code's picture that could not be stored is now reported as a failure: the earlier picture stays linked and on disk. An unknown picture id can no longer empty a code's link.

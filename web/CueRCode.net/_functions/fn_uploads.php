@@ -316,3 +316,63 @@ function uploadsResolve(?string $stored, string $area, ?string $root = null): ?s
 
     return $real;
 }
+
+// ==============================================================================
+// 🖼️ The names of a code's picture files (#225, #232)
+// ==============================================================================
+
+/**
+ * 🖼️ The code a picture file in qrcodes/ belongs to, from its name. PURE. The
+ *    ONE list of the names this site writes, used by everything that removes
+ *    pictures:
+ *
+ *      <id>.<ext>                         a new picture
+ *      <id>.<8 characters>.<ext>          a redrawn one
+ *      <id>.<8 characters>.<ext>.sealed   an encrypted one
+ *      <id>.<8 characters>.<ext>.tmp      one still being written
+ *
+ *    <id> is the code's qrUUID. Any other name gives null and is never touched.
+ *
+ * @param string $name A file name, with no folder
+ * @return string|null The id, in small letters
+ */
+function uploadsPictureFileUuid(string $name): ?string
+{
+    $id  = '([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})';
+    $ext = '(?:png|jpg|jpeg|gif|webp|svg|pdf)';
+    if (preg_match('/^' . $id . '(?:\\.' . $ext . '|\\.[a-f0-9]{8}\\.' . $ext . '(?:\\.sealed|\\.tmp)?)$/D', $name, $match) !== 1) {
+        return null;
+    }
+
+    return strtolower($match[1]);
+}
+
+/**
+ * 📂 The picture files now in qrcodes/, by code.
+ *
+ * @return array<string, array<int, string>>|null id in small letters => file
+ *         names; null when the folder cannot be listed (which is never the
+ *         same as "no files")
+ */
+function uploadsPictureFilesByUuid(): ?array
+{
+    $rootReal = realpath(uploadsRoot());
+    $folder   = realpath(uploadsFolder('qrcodes'));
+    if ($rootReal === false || $folder === false || !str_starts_with($folder, $rootReal . DIRECTORY_SEPARATOR)) {
+        return null;
+    }
+    $names = @scandir($folder);
+    if ($names === false) {
+        return null;
+    }
+
+    $files = [];
+    foreach ($names as $name) {
+        $uuid = uploadsPictureFileUuid($name);
+        if ($uuid !== null) {
+            $files[$uuid][] = $name;
+        }
+    }
+
+    return $files;
+}

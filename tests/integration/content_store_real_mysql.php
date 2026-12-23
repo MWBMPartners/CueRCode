@@ -781,9 +781,117 @@ $csNotNamed = $csQr . DIRECTORY_SEPARATOR . $csStyleRace . '.png.bak';
 foreach (array_merge($csNamed, [$csNotNamed]) as $csFile) {
     file_put_contents($csFile, 'stray');
 }
-dynamicQrRemoveNamedPictureFiles([(int) $csStray['qrID']]);
+dynamicQrRemovePictureFiles([(int) $csStray['qrID']]);
 csCheck(!is_file($csNamed[0]) && !is_file($csNamed[1]) && is_file($csNotNamed), 'exactly-named files are removed, others are left');
 unlink($csNotNamed);
+
+// 🏁 Two UNENCRYPTED redraws at once: one good picture, and it is the one the
+//    saved style describes.
+$csSwitch('0');
+$csDb->query('DELETE FROM `tblAPIRateLog`');
+$csPlainRace = $csMake('csplainrace' . bin2hex(random_bytes(6)), false);
+$csCall('POST', 'save', ['uuid' => $csPlainRace]);
+$csSecondServer = csServer($csContentKeys, $csDbName, $csKeyText);
+$csStatuses     = [];
+for ($csRound = 0; $csRound < 8; $csRound++) {
+    $csDb->query('DELETE FROM `tblAPIRateLog`');
+    $csMulti   = curl_multi_init();
+    $csHandles = [];
+    foreach ([$csMain, $csSecondServer] as $csIndex => $csUsed) {
+        $csHandle = curl_init('http://' . $csUsed['address'] . '/api/v1/qrcodes/' . $csPlainRace);
+        curl_setopt_array($csHandle, [
+            CURLOPT_CUSTOMREQUEST  => 'PATCH',
+            CURLOPT_HTTPHEADER     => $csHeaders,
+            CURLOPT_POSTFIELDS     => (string) json_encode(['customization' => ['fg_color' => '#0000' . ($csRound + 1) . ($csIndex * 8)]]),
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_PROXY          => '',
+        ]);
+        curl_multi_add_handle($csMulti, $csHandle);
+        $csHandles[] = $csHandle;
+    }
+    do {
+        curl_multi_exec($csMulti, $csRunning);
+        curl_multi_select($csMulti, 0.05);
+    } while ($csRunning > 0);
+    foreach ($csHandles as $csHandle) {
+        $csStatuses[] = (int) curl_getinfo($csHandle, CURLINFO_RESPONSE_CODE);
+        curl_multi_remove_handle($csMulti, $csHandle);
+    }
+    curl_multi_close($csMulti);
+    $csRowNow  = csRow($csDb, $csPlainRace);
+    $csFiles   = (array) glob($csQr . DIRECTORY_SEPARATOR . $csPlainRace . '.*');
+    $csOptions = json_decode((string) $csRowNow['qrOptions'], true);
+    $csPixels  = imagecreatefromstring((string) file_get_contents($csFolder . $csRowNow['qrFilePath']));
+    $csColours = [];
+    for ($csAt = 0; $csAt < imagesx($csPixels); $csAt += 4) {
+        $csPixel = imagecolorsforindex($csPixels, imagecolorat($csPixels, $csAt, intdiv(imagesy($csPixels), 3)));
+        $csColours[sprintf('#%02x%02x%02x', $csPixel['red'], $csPixel['green'], $csPixel['blue'])] = true;
+    }
+    csCheck($csFiles === [$csFolder . $csRowNow['qrFilePath']] && isset($csColours[$csOptions['fg_color']]), 'unencrypted: two redraws at once leave one picture, drawn in the saved style (round ' . ($csRound + 1) . ')');
+}
+csCheck(array_diff($csStatuses, [200, 409]) === [] && in_array(200, $csStatuses, true), 'each answered done or changed meanwhile: ' . implode(' ', $csStatuses));
+itWebServerStop($csSecondServer['server']);
+unlink($csSecondServer['log']);
+
+// 🧯 A failed unencrypted redraw in the SAME format leaves the good picture as
+//    it was.
+$csRowNow = csRow($csDb, $csPlainRace);
+$csBytes  = (string) file_get_contents($csFolder . $csRowNow['qrFilePath']);
+$csDb->query("CREATE TRIGGER `cs_refuse_update` BEFORE UPDATE ON `tblQRCodes` FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused by the test'");
+$csAnswer = $csCall('PATCH', 'qrcodes/' . $csPlainRace, ['customization' => ['fg_color' => '#440000']]);
+$csDb->query('DROP TRIGGER `cs_refuse_update`');
+csCheck($csAnswer['status'] === 500 && file_get_contents($csFolder . $csRowNow['qrFilePath']) === $csBytes && count((array) glob($csQr . DIRECTORY_SEPARATOR . $csPlainRace . '.*')) === 1, 'a failed redraw in the same format leaves the good picture untouched (' . $csAnswer['status'] . ')');
+
+// 💾 A picture that cannot be moved into place leaves nothing behind.
+$csBlockedId = generateUUIDv4();
+mkdir($csQr . DIRECTORY_SEPARATOR . $csBlockedId . '.png');
+csCheck(saveQRToFile('bytes', $csBlockedId, 'png') === null && count((array) glob($csQr . DIRECTORY_SEPARATOR . $csBlockedId . '.*')) === 1, 'a picture that cannot be put in place is not kept, and its temporary file is removed');
+rmdir($csQr . DIRECTORY_SEPARATOR . $csBlockedId . '.png');
+
+// 🧹 Leftovers of an erased code are tried again until the folder has been
+//    looked at and is clear of ALL of them.
+$csErasedRow = csRow($csDb, $csPlainRace);
+$csLeftovers = ['.svg', '.0a1b2c3d.png', '.0a1b2c3d.jpg.tmp', '.1a1b2c3d.png.sealed'];
+foreach ($csLeftovers as $csEnd) {
+    file_put_contents($csQr . DIRECTORY_SEPARATOR . $csPlainRace . $csEnd, 'left');
+}
+$csDb->query("UPDATE `tblQRCodes` SET `deletedAt` = NOW(), `qrPayload` = '', `qrOptions` = '{}' WHERE `qrID` = " . (int) $csErasedRow['qrID']);
+$csLogged = static function () use ($csDb): int {
+    return (int) $csDb->query("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorTitle` LIKE '%could not be listed%' OR `errorDetail` LIKE '%could not be listed%'")->fetch_row()[0];
+};
+$csLoggedBefore = $csLogged();
+$csBlock();
+dynamicQrRetryErasedPictureFiles();
+$csUnblock();
+csCheck(csRow($csDb, $csPlainRace)['qrFilePath'] === $csErasedRow['qrFilePath'] && $csLogged() > $csLoggedBefore, 'the folder cannot be listed: the record keeps its mark, and it is logged');
+dynamicQrRetryErasedPictureFiles();
+csCheck((array) glob($csQr . DIRECTORY_SEPARATOR . $csPlainRace . '.*') === [] && csRow($csDb, $csPlainRace)['qrFilePath'] === null, 'the retry removes every leftover, then forgets the mark');
+$csUnsaved2 = $csMake('csmark' . bin2hex(random_bytes(6)), false);
+$csDb->query("UPDATE `tblQRCodes` SET `qrFilePath` = NULL, `qrOutputFormat` = 'PNG' WHERE `qrUUID` = '" . $csDb->real_escape_string($csUnsaved2) . "'");
+getDB()->begin_transaction();
+accountEraseCodeContent($csUserId, false);
+getDB()->commit();
+csCheck(csRow($csDb, $csUnsaved2)['qrFilePath'] === 'qrcodes/' . $csUnsaved2 . '.png', 'an erasure marks a record that named no picture, so one cut off half-way is finished later');
+dynamicQrRetryErasedPictureFiles();
+csCheck((array) glob($csQr . DIRECTORY_SEPARATOR . $csUnsaved2 . '.*') === [] && csRow($csDb, $csUnsaved2)['qrFilePath'] === null, 'and it is');
+
+// 🔗 A new dynamic picture that cannot be linked is not left lying about.
+$csFreshCode = static function () use ($csDynId): array {
+    return fetchRedirectRowById($csDynId);
+};
+$csDrawn = dynamicQrDrawPictureLocked($csFreshCode(), buildCustomizationFromRequest(['format' => 'png']));
+csCheck($csDrawn['success'] === true, 'the dynamic code has a picture again');
+$csLinkedId   = (int) $csFreshCode()['qrID'];
+$csFilesNow   = (array) glob($csQr . DIRECTORY_SEPARATOR . '*.*');
+$csHighest    = (int) $csDb->query('SELECT MAX(`qrID`) FROM `tblQRCodes`')->fetch_row()[0];
+$csDb->query("CREATE TRIGGER `cs_refuse_link` BEFORE UPDATE ON `tblQRRedirects` FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused by the test'");
+$csAgain = dynamicQrDrawPictureLocked($csFreshCode(), buildCustomizationFromRequest(['format' => 'png']));
+$csDb->query('DROP TRIGGER `cs_refuse_link`');
+$csSpareRow = $csDb->query('SELECT * FROM `tblQRCodes` WHERE `qrID` > ' . $csHighest)->fetch_assoc();
+csCheck($csAgain['success'] === false && (int) $csFreshCode()['qrID'] === $csLinkedId && (array) glob($csQr . DIRECTORY_SEPARATOR . '*.*') === $csFilesNow, 'linking failed: the earlier picture stays, the new file is removed');
+csCheck(is_array($csSpareRow) && $csSpareRow['deletedAt'] !== null && $csSpareRow['qrPayload'] === '' && $csSpareRow['qrFilePath'] === null, 'and the new record is set aside');
+csCheck(dynamicQrUnlinkedPictureIsLinkedAfterAll($csDynId, (string) $csDrawn['uuid']) === true && (int) $csFreshCode()['qrID'] === $csLinkedId
+    && (int) $csDb->query('SELECT COUNT(*) FROM `tblQRCodes` WHERE `deletedAt` IS NULL AND `qrID` = ' . $csLinkedId)->fetch_row()[0] === 1, 'a link that did happen is found, and nothing is removed');
 
 // 🎨 Decision 0113: a dynamic code's saved style is encrypted.
 $csDb->query("UPDATE `tblSubscriptionPlans` SET `featuresJSON` = JSON_SET(`featuresJSON`, '$.dynamic_qr', TRUE), `limitsJSON` = JSON_SET(`limitsJSON`, '$.dynamic_codes', 20)");
