@@ -105,6 +105,12 @@ use chillerlan\QRCode\QRCode;
  *
  * @see https://php-qrcode.readthedocs.io/en/main/Usage/Quickstart.html
  *
+ * @param bool   $store         False makes the code and keeps nothing: no
+ *                              row in tblQRCodes, no picture file, no id
+ *                              ('uuid' stays ''). A separate argument, not
+ *                              a customisation value, so a request's
+ *                              customisation can never switch it.
+ *
  * @example
  *   $result = generateQRCode('url', ['url' => 'https://example.com'], [
  *       'format'   => 'png',
@@ -120,7 +126,7 @@ use chillerlan\QRCode\QRCode;
  *       echo 'Error: ' . $result['error'];
  *   }
  */
-function generateQRCode(string $typeName, array $inputData, array $customization = []): array
+function generateQRCode(string $typeName, array $inputData, array $customization = [], bool $store = true): array
 {
     // 📌 Initialise the result array with default (error) values
     $result = [
@@ -553,7 +559,11 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     // 📌 Step 7: Generate UUID v4
     // @see https://datatracker.ietf.org/doc/html/rfc4122
     // ==================================================================
-    $uuid = generateUUIDv4();
+    // 🗄️ An unkept code gets no id: there would be nothing to find with it.
+    $uuid = '';
+    if ($store) {
+        $uuid = generateUUIDv4();
+    }
     $result['uuid'] = $uuid;
 
     // ==================================================================
@@ -579,7 +589,10 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     // @see https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
     // ==================================================================
     $accountGone = false;
-    $qrCodeId    = saveQRCodeRecord($uuid, $typeName, $payload, $customization, $format, $accountGone);
+    $qrCodeId    = null;
+    if ($store) {
+        $qrCodeId = saveQRCodeRecord($uuid, $typeName, $payload, $customization, $format, $accountGone);
+    }
 
     // ==================================================================
     // 📌 Step 10: Optionally save file to _uploads/qrcodes/
@@ -592,7 +605,8 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     }
 
     // 🗑️ No record, no picture: nothing would know the file is there, so
-    //    nothing could ever remove it (an erased account, or a failed write).
+    //    nothing could ever remove it (store = false, an erased account, or
+    //    a failed write).
     if ($qrCodeId === null) {
         $saveFile = false;
     }
@@ -619,19 +633,25 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     // @see fn_activity_log.php - logActivity()
     // ==================================================================
     if (function_exists('logActivity')) {
+        $logDetails = [
+            'uuid'          => $uuid,
+            'typeName'      => $typeName,
+            'format'        => $format,
+            'payloadLength' => strlen($payload),
+            'hasLogo'       => !empty($customization['logo']),
+            'hasFrame'      => ($frameStyle !== 'none'),
+        ];
+        // 🗄️ An unkept code: the entry says so and names no id.
+        if (!$store) {
+            unset($logDetails['uuid']);
+            $logDetails['stored'] = false;
+        }
         logActivity(
             'qr_generated',
             'Generated ' . strtoupper($format) . ' QR code for type: ' . $typeName,
             'qr_code',
             $qrCodeId,
-            [
-                'uuid'          => $uuid,
-                'typeName'      => $typeName,
-                'format'        => $format,
-                'payloadLength' => strlen($payload),
-                'hasLogo'       => !empty($customization['logo']),
-                'hasFrame'      => ($frameStyle !== 'none'),
-            ]
+            $logDetails
         );
     }
 

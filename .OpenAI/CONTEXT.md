@@ -41,3 +41,7 @@ review once it's available again. Record every review outcome in
   work): don't move to a dependent step until it has really finished and the
   result has been checked (#116, `.claude/CLAUDE.md` Standing Rules).
 - GIRFT — Get It Right First Time.
+
+## 2026-12-23: plan 1.2 stage 1 (`store: false`)
+
+Built, not pushed. `store: false` on `/generate` and `/barcode` keeps nothing; `/bulk-generate` no longer records items. Stages 2-7: `.claude/plans/retention-and-encryption-plan.md`. Reviews owed.

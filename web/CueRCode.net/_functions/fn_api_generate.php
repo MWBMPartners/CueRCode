@@ -190,6 +190,35 @@ function validateRequestFieldLengths(array $requestData): ?string
 }
 
 // ==============================================================================
+// 🗄️ apiReadStoreOption() - may this code be kept? (retention plan, stage 1)
+// ==============================================================================
+
+/**
+ * 🗄️ Read a request's top-level "store" field.
+ *
+ * Leaving it out means true: the code is recorded and its picture kept, as
+ * it always has been. false means "make it, give it to me, keep nothing".
+ * Only the JSON values true and false are accepted: a guess about what "no"
+ * or 0 meant could keep something the caller asked us not to keep.
+ *
+ * @param array $requestData The parsed JSON request body
+ *
+ * @return bool|null True or false, or null when the field is neither
+ */
+function apiReadStoreOption(array $requestData): ?bool
+{
+    // 📌 array_key_exists, not isset: "store": null is a wrong value, not
+    //    a missing one.
+    if (!array_key_exists('store', $requestData)) {
+        return true;
+    }
+    if (!is_bool($requestData['store'])) {
+        return null;
+    }
+    return $requestData['store'];
+}
+
+// ==============================================================================
 // 🎯 handleGenerate() - Handle QR code generation API request
 // ==============================================================================
 
@@ -199,6 +228,10 @@ function validateRequestFieldLengths(array $requestData): ?string
  * Processes a POST request to generate a full QR code. The generated code
  * is saved to the database and filesystem, and the response includes a
  * base64 data URI, UUID, and download URL.
+ *
+ * 🗄️ "store": false (top level) keeps nothing: no record and no picture
+ * file. The answer then has "uuid": null, "download_url": null and
+ * "stored": false. A dynamic code cannot be made that way (400).
  *
  * Expected request body (JSON):
  *   {
@@ -272,6 +305,13 @@ function handleGenerate(array $requestData, array $auth = []): void
     // 📌 Step 1: Validate required fields
     // ==================================================================
 
+    // 🗄️ Whether the code may be kept. A wrong value is refused outright.
+    $store = apiReadStoreOption($requestData);
+    if ($store === null) {
+        errorResponse('Field "store" must be true or false.', 400, 'INVALID_STORE');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
     // ❌ Validate 'type' field
     if (isset($requestData['type'])) {
         $typeName = $requestData['type'];
@@ -339,6 +379,17 @@ function handleGenerate(array $requestData, array $auth = []): void
     //    one of the person's dynamic-code places.
     // ==================================================================
     if (strtolower($typeName) === 'dynamic_url') {
+        // 🗄️ A dynamic code IS its record (where it forwards to, and the
+        //    picture nothing can draw again), so it cannot be made unkept.
+        //    Refused before any place is taken or anything is sent away.
+        if ($store === false) {
+            errorResponse(
+                'A dynamic code has to be stored, so "store": false cannot be used with type "dynamic_url". No dynamic code was made.',
+                400,
+                'STORE_REQUIRED'
+            );
+            return; // @codeCoverageIgnore - errorResponse exits
+        }
         handleGenerateDynamic($inputData, $customization, $auth, $accessibleMeta);
         return;
     }
@@ -356,7 +407,7 @@ function handleGenerate(array $requestData, array $auth = []): void
         return;
     }
 
-    $result = generateQRCode($typeName, $inputData, $customization);
+    $result = generateQRCode($typeName, $inputData, $customization, $store);
 
     // ==================================================================
     // 📌 Step 6: Handle result
@@ -391,6 +442,12 @@ function handleGenerate(array $requestData, array $auth = []): void
         'mime_type'    => $result['mimeType'],
         'format'       => $format,
     ];
+    // 🗄️ Nothing was kept, so there is no id and no address to give.
+    if ($store === false) {
+        $responseData['uuid']         = null;
+        $responseData['download_url'] = null;
+        $responseData['stored']       = false;
+    }
     // 🗣️ #195 M3: what the picture could not hold, in plain words.
     if (isset($result['notes']) && is_array($result['notes']) && $result['notes'] !== []) {
         $responseData['notes'] = $result['notes'];
@@ -419,17 +476,23 @@ function handleGenerate(array $requestData, array $auth = []): void
 
     // 📝 Log the API generation activity
     if (function_exists('logActivity')) {
+        $logDetails = [
+            'uuid'     => $result['uuid'],
+            'typeName' => $typeName,
+            'format'   => $format,
+            'endpoint' => 'generate',
+        ];
+        // 🗄️ An unkept code has no id, in the log as anywhere else.
+        if ($store === false) {
+            unset($logDetails['uuid']);
+            $logDetails['stored'] = false;
+        }
         logActivity(
             'api_generate',
             'API: Generated ' . strtoupper($format) . ' QR code for type: ' . $typeName,
             'qr_code',
             null,
-            [
-                'uuid'     => $result['uuid'],
-                'typeName' => $typeName,
-                'format'   => $format,
-                'endpoint' => 'generate',
-            ]
+            $logDetails
         );
     }
 
@@ -857,6 +920,13 @@ function handlePreview(array $requestData): void
  */
 function handleBarcodeGenerate(array $requestData): void
 {
+    // 🗄️ "store": false keeps nothing (the same rule as handleGenerate()).
+    $store = apiReadStoreOption($requestData);
+    if ($store === null) {
+        errorResponse('Field "store" must be true or false.', 400, 'INVALID_STORE');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
     // ==================================================================
     // 📌 Step 1: Validate required fields
     // ==================================================================
@@ -941,7 +1011,7 @@ function handleBarcodeGenerate(array $requestData): void
     // ==================================================================
     // 📌 Step 4: Generate
     // ==================================================================
-    $result = generateBarcode($symbology, $barcodeData, $options);
+    $result = generateBarcode($symbology, $barcodeData, $options, $store);
 
     if (!$result['success']) {
         if (isset($result['error'])) {
@@ -970,19 +1040,31 @@ function handleBarcodeGenerate(array $requestData): void
         'format'       => $options['format'],
         'symbology'    => $symbologyKey,
     ];
+    // 🗄️ Nothing was kept, so there is no id and no address to give.
+    if ($store === false) {
+        $responseData['uuid']         = null;
+        $responseData['download_url'] = null;
+        $responseData['stored']       = false;
+    }
 
     if (function_exists('logActivity')) {
+        $logDetails = [
+            'uuid'      => $result['uuid'],
+            'symbology' => $symbologyKey,
+            'format'    => $options['format'],
+            'endpoint'  => 'barcode',
+        ];
+        // 🗄️ An unkept code has no id, in the log as anywhere else.
+        if ($store === false) {
+            unset($logDetails['uuid']);
+            $logDetails['stored'] = false;
+        }
         logActivity(
             'api_barcode_generate',
             'API: Generated ' . strtoupper($options['format']) . ' barcode for symbology: ' . $symbologyKey,
             'qr_code',
             null,
-            [
-                'uuid'      => $result['uuid'],
-                'symbology' => $symbologyKey,
-                'format'    => $options['format'],
-                'endpoint'  => 'barcode',
-            ]
+            $logDetails
         );
     }
 

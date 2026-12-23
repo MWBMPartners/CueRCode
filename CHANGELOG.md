@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Ask for a code and have nothing kept: `store: false` (retention plan stage 1, 2026-12-23)
+
+- `POST /generate` and `POST /barcode` accept a top-level `"store": false`. The code is made and returned, and no record and no picture file are kept: `uuid` and `download_url` are `null`, `stored` is `false`, and the activity log entry has no id. Leaving it out behaves as before.
+- Only `true` or `false` is accepted (`400 INVALID_STORE`). A dynamic code has to be stored (`400 STORE_REQUIRED`).
+- **Behaviour change:** `POST /bulk-generate` no longer records its items, whatever `store` says. The caller was never told their ids, so the records only held contents nobody had asked us to keep.
+- This does not change what is kept for other codes, and does not clear records made before it.
+- Updated `openapi.json` and the developer recipes and quickstart. Tests: `tests/test_store_false.php`, `tests/integration/store_false_real_mysql.php`, and new calls in `api_contract_real_mysql.php`.
+
 ### Changed - The API description now matches the API (#230, plan item 1.8, 2026-12-23)
 
 - **Behaviour change:** API answers now send dates as RFC 3339 UTC (`2026-12-23T10:00:00+00:00`), including "Download my data". Before, they sent `2026-12-23 10:00:00`. The website's pages look the same.

@@ -111,7 +111,8 @@ open qr-output/001-url.png   # macOS; use "xdg-open" on Linux, "start" on Window
                         <p>
                             The ZIP always contains a <code>manifest.txt</code> plus one image per item,
                             named <code>NNN-&lt;type&gt;.&lt;ext&gt;</code> - for a single <code>url</code>
-                            item at the default PNG format, that is <code>001-url.png</code>.
+                            item at the default PNG format, that is <code>001-url.png</code>. Nothing from a bulk
+                            request is kept, so this file is your only copy.
                         </p>
 
                         <?php /* ============================================================

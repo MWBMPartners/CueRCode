@@ -797,6 +797,8 @@ function appendBarcodeTextToPng(string $pngBytes, string $text): string
  *                          for the recognised keys, plus:
  *   - 'format'    (string) 'svg' or 'png' (default 'svg').
  *   - 'save_file' (bool)   Whether to persist to the filesystem (default true).
+ * @param bool   $store     False draws the barcode and keeps nothing: no
+ *                          row, no file, no id ('uuid' stays '').
  *
  * @return array Result array (SAME shape as generateQRCode()):
  *   - 'success'  (bool)
@@ -807,7 +809,7 @@ function appendBarcodeTextToPng(string $pngBytes, string $text): string
  *   - 'payload'  (string)      The normalised/validated barcode value encoded.
  *   - 'error'    (string|null)
  */
-function generateBarcode(string $symbology, string $data, array $options = []): array
+function generateBarcode(string $symbology, string $data, array $options = [], bool $store = true): array
 {
     $result = [
         'success'  => false,
@@ -868,7 +870,11 @@ function generateBarcode(string $symbology, string $data, array $options = []): 
     // ==================================================================
     // 📌 Step 3: Generate UUID + format output data
     // ==================================================================
-    $uuid = generateUUIDv4();
+    // 🗄️ An unkept code gets no id: there would be nothing to find with it.
+    $uuid = '';
+    if ($store) {
+        $uuid = generateUUIDv4();
+    }
     $result['uuid'] = $uuid;
 
     if ($format === 'svg') {
@@ -888,7 +894,10 @@ function generateBarcode(string $symbology, string $data, array $options = []): 
     $customizationForStorage['format']    = $format;
 
     $accountGone = false;
-    $qrCodeId    = saveQRCodeRecord($uuid, $symbologyDef['typeName'], $normalizedData, $customizationForStorage, $format, $accountGone);
+    $qrCodeId    = null;
+    if ($store) {
+        $qrCodeId = saveQRCodeRecord($uuid, $symbologyDef['typeName'], $normalizedData, $customizationForStorage, $format, $accountGone);
+    }
 
     if (isset($options['save_file'])) {
         $saveFile = (bool) $options['save_file'];
@@ -897,7 +906,8 @@ function generateBarcode(string $symbology, string $data, array $options = []): 
     }
 
     // 🗑️ No record, no picture: nothing would know the file is there, so
-    //    nothing could ever remove it (an erased account, or a failed write).
+    //    nothing could ever remove it (store = false, an erased account, or
+    //    a failed write).
     if ($qrCodeId === null) {
         $saveFile = false;
     }
@@ -921,16 +931,22 @@ function generateBarcode(string $symbology, string $data, array $options = []): 
     // 📌 Step 5: Log activity
     // ==================================================================
     if (function_exists('logActivity')) {
+        $logDetails = [
+            'uuid'      => $uuid,
+            'symbology' => $symbologyKey,
+            'format'    => $format,
+        ];
+        // 🗄️ An unkept code: the entry says so and names no id.
+        if (!$store) {
+            unset($logDetails['uuid']);
+            $logDetails['stored'] = false;
+        }
         logActivity(
             'barcode_generated',
             'Generated ' . strtoupper($format) . ' barcode for symbology: ' . $symbologyKey,
             'qr_code',
             $qrCodeId,
-            [
-                'uuid'      => $uuid,
-                'symbology' => $symbologyKey,
-                'format'    => $format,
-            ]
+            $logDetails
         );
     }
 

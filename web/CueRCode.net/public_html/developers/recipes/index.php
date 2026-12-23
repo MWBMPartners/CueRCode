@@ -101,6 +101,7 @@ $siteURLEscaped = htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8');
                                 <li><a href="#accessible">3. Accessible QR via the API</a></li>
                                 <li><a href="#dynamic">4. Dynamic QR via API<?php if (!$developersDynamicOn) { ?> - coming soon<?php } ?></a></li>
                                 <li><a href="#barcode">5. Non-QR barcodes via the API</a></li>
+                                <li><a href="#keep-nothing">6. Make a code without it being kept</a></li>
                             </ul>
                         </nav>
 
@@ -156,7 +157,8 @@ $result = json_decode((string) curl_exec($curlHandle), true, 512, JSON_THROW_ON_
                             column; any column that is not recognised as a shared customisation field (see the
                             reserved-column list on <a href="/developers/reference/">Endpoint Reference</a>
                             under <code>BulkGenerateRequest.csv</code>) becomes an <code>input.&lt;field&gt;</code>
-                            value for that row.
+                            value for that row. Nothing from a bulk request is kept: the file you
+                            receive is the only copy of those codes.
                         </p>
                         <p>Example spreadsheet, exported as <code>codes.csv</code>:</p>
                         <pre class="bg-body-tertiary p-3 rounded"><code>type,input.url,format
@@ -303,12 +305,39 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
         "data": "400638133393",
         "options": { "format": "svg" }
       }'</code></pre>
-                        <p class="mb-0">
+                        <p>
                             Check digits are verified server-side: EAN-13/EAN-8/UPC-A codes with a wrong
                             check digit are rejected with <code>422 GENERATION_FAILED</code> naming the
                             specific problem, never silently coerced. For <code>pdf417</code> codes containing
                             long runs of digits, the server's PHP <code>bcmath</code> extension is required
                             for the numeric-compaction encode mode to work.
+                        </p>
+
+                        <?php /* ============================================================
+                             6. Keep nothing ("store": false)
+                             ============================================================ */ ?>
+                        <h2 id="keep-nothing" class="h5 mt-4 mb-3">6. Make a code without it being kept</h2>
+                        <p>
+                            Send <code>"store": false</code> to <code>/generate</code> or
+                            <code>/barcode</code> when the content is private, or when you only need the
+                            picture. The code is made and sent back to you, and no record of it and no
+                            picture file are kept. That makes the answer your only copy.
+                        </p>
+                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/generate \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: cuercode_your_api_key_here" \
+  -d '{
+        "type": "wifi",
+        "input": { "ssid": "Guest", "password": "example-only", "encryption": "WPA" },
+        "store": false
+      }'</code></pre>
+                        <p class="mb-0">
+                            The answer has <code>"uuid": null</code>, <code>"download_url": null</code> and
+                            <code>"stored": false</code>, so the code cannot be downloaded again, saved,
+                            listed or changed. Dynamic codes have to be kept, so they refuse it
+                            (<code>400 STORE_REQUIRED</code>). <code>/bulk-generate</code> never keeps any
+                            of its items. The usual note that a request was made, and its type and format,
+                            is still written to the activity log; the content of the code is not.
                         </p>
 
                     </div>

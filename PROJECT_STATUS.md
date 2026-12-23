@@ -1,6 +1,6 @@
 # 📊 CueRCode - Project Status
 
-**📅 Last Updated:** 2026-12-01 (#210: the separate test copies sharing the live database are built - one shared pictures folder, test sites open to testers only, the test sites' share of the link checks, round-twenty-nine fixes; not yet reviewed or tried on DreamHost)
+**📅 Last Updated:** 2026-12-23 (plan 1.2 stage 1: `store: false` keeps nothing, and bulk items are no longer recorded; not yet reviewed). Earlier: 2026-12-01 (#210: the separate test copies sharing the live database are built - one shared pictures folder, test sites open to testers only, the test sites' share of the link checks, round-twenty-nine fixes; not yet reviewed or tried on DreamHost)
 **🔄 Current Phase:** Phase 1.5 - Live Server Testing & Verification (Phase 2 stage 1 code-complete, pending live-server verification)
 **📈 Overall Status:** In Development
 **🌿 Branch cadence:** `work-in-progress → alpha → beta → release-candidate → main` (four-tier; scanning + Dependabot + security-fix propagation cover all four branches, #64)

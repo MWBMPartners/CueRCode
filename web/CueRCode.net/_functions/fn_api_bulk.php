@@ -816,6 +816,16 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
     }
 
     // ==================================================================
+    // 🗄️ "store" is accepted here as on /generate, and checked the same
+    // way. It changes nothing: a bulk answer is a file, no item's id is
+    // ever told to the caller, so no item is recorded whatever it says.
+    // ==================================================================
+    if (function_exists('apiReadStoreOption') && apiReadStoreOption($requestData) === null) {
+        errorResponse('Field "store" must be true or false.', 400, 'INVALID_STORE');
+        return;
+    }
+
+    // ==================================================================
     // 📌 Step 3: Parse the body into a normalised item list.
     // ==================================================================
     $parsed = parseBulkInput($requestData);
@@ -1086,7 +1096,10 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
         // 📌 Generate the QR code in-memory. generateQRCode() returns the image
         //    as a base64 data URI for raster formats, or raw markup for SVG/PDF.
         try {
-            $result = generateQRCode($type, $input, $customization);
+            // 🗄️ Never recorded (retention plan, stage 1): the caller is
+            //    not told an item's id, so a record would only hold contents
+            //    nobody asked us to keep.
+            $result = generateQRCode($type, $input, $customization, false);
         } catch (\Throwable $e) {
             $failureCount++;
             $manifestLines[] = sprintf(
