@@ -108,5 +108,7 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0109](0109-unsaved-codes-of-account-holders-default-to-thirty-days.md) | 2026-12-23 | Owner: unsaved codes of account holders and apps are kept 30 days unless they choose otherwise | Current; not built |
 | [0110](0110-dynamic-destination-not-encrypted-yet.md) | 2026-12-23 | Owner: a dynamic code's destination address is not encrypted yet (stated exception to 0106) | Current; not built |
 | [0111](0111-code-contents-have-their-own-encryption-key.md) | 2026-12-23 | Owner: code contents have their own encryption key | Current; not built |
+| [0112](0112-encryption-goes-live-on-every-copy-first.md) | 2026-12-23 | Owner: code encryption is released to every copy, live included, before real personal data | Current; the release itself is still to do |
+| [0113](0113-dynamic-frame-text-is-encrypted-before-launch.md) | 2026-12-23 | Owner: a dynamic code's saved style, including frame text, is encrypted before launch | Current; not built |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.
