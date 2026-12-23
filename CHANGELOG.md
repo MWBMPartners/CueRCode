@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - The activity log no longer stores real session ids (#227, 2026-12-23)
+
+- New lines store the first 16 characters of the session id's SHA-256 hash, the same reference the error log already stores.
+- Upgrade `0045_hash_activity_log_session_ids` changes older lines the same way. It changes rows, so a test site cannot apply it: it waits for the live site (decision 0074). Deploy the new program to every copy first. Tests: `tests/test_activity_log_session_reference.php`, scenario X of `tests/integration/migrations_real_mysql.php`.
+
 ### Fixed - Downloads: cross-site header and caching (#226, 2026-12-23)
 
 - `GET /api/v1/download/{uuid}` no longer replaces the cross-site (CORS) header with the raw setting (blank, or a whole list that browsers refuse). An allowed website can now download; others are refused.

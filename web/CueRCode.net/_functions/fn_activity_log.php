@@ -31,7 +31,7 @@
  * @package     CueRCode
  * @subpackage  Logging
  * @copyright   2025–2026 MWBM Partners Ltd
- * @version     1.2.0 (Codex round 2 R2-1: logActivityChecked())
+ * @version     1.3.0 (#227: no raw session id is stored)
  * @since       Phase 1
  * @see         fn_log_mask.php - cleanLogText(), used by the error-log fallbacks (#126)
  * @see         https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
@@ -179,13 +179,23 @@ function logActivityChecked(
         $userID = null;
     }
 
-    // 🎫 Session ID (if a session is active)
+    // 🎫 A REFERENCE to the session, never the session id itself (#227).
+    //    Whoever holds a live session id can take that session over, so a copy
+    //    of it must not sit in a log table. What is stored is the first 16
+    //    characters of its SHA-256 hash: enough to see which lines came from
+    //    the same session, and the same value the error log stores
+    //    (fn_error_handler.php, F-022), so the two can be matched. No secret
+    //    key is needed: a session id is long and random, so it cannot be
+    //    guessed back from the hash. Upgrade 0045 changed the older rows the
+    //    same way.
     // @see https://www.php.net/manual/en/function.session-id.php
     // @see https://www.php.net/manual/en/function.session-status.php
+    $sessionID = null;
     if (session_status() === PHP_SESSION_ACTIVE) {
-        $sessionID = session_id();
-    } else {
-        $sessionID = null;
+        $rawSessionID = session_id();
+        if (is_string($rawSessionID) && $rawSessionID !== '') {
+            $sessionID = substr(hash('sha256', $rawSessionID), 0, 16);
+        }
     }
 
     // 🌍 Client IP address - use getClientIP() if available (trusted proxy aware),
@@ -295,13 +305,13 @@ function logActivityChecked(
             //    3    s    entityType      string|null VARCHAR(50)
             //    4    i    entityID        int|null   BIGINT UNSIGNED
             //    5    i    userID          int|null   INT UNSIGNED
-            //    6    s    sessionID       string|null VARCHAR(128)  <-- was wrongly 'i'
+            //    6    s    sessionID       string|null VARCHAR(128)  <-- was wrongly 'i'; a 16-character hash (#227)
             //    7    s    requestIP       string     VARCHAR(45)
             //    8    s    userAgent       string     VARCHAR(500)
             //    9    s    requestURL      string     VARCHAR(2048)
             //   10    s    additionalData  string|null JSON
-            // 🐛 B-020 fix: sessionID (pos 6) is a non-numeric session-id string
-            //    (e.g. from session_id()); the previous 'sssiiissss' bound it as an
+            // 🐛 B-020 fix: sessionID (pos 6) is non-numeric text (a hex
+            //    reference to the session, #227); the previous 'sssiiissss' bound it as an
             //    integer, coercing it to 0 and corrupting the stored value. The
             //    correct type string is 'sssiisssss'.
             //   (#210 P4: the copy's tag, when there is one, goes first.)
@@ -313,7 +323,7 @@ function logActivityChecked(
                 $entityType,                          // entityType (VARCHAR 50, nullable)
                 $entityID,                            // entityID (BIGINT UNSIGNED, nullable)
                 $userID,                              // userID (INT UNSIGNED, nullable)
-                $sessionID,                           // sessionID (VARCHAR 128, nullable)
+                $sessionID,                           // sessionID: hash reference, never the raw id (#227)
                 mb_substr($requestIP, 0, 45),         // requestIP (VARCHAR 45)
                 mb_substr($userAgent, 0, 500),        // userAgent (VARCHAR 500)
                 mb_substr($requestURL, 0, 2048),      // requestURL (VARCHAR 2048)

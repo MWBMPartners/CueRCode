@@ -615,6 +615,8 @@ function itLaterUpgrades(): array
         '0044_link_check_test_sites_share'    => ['steps' => 1, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
             'tblLinkCheckUsage' => ['testChecks'],
         ]],
+        // 🎫 #227: one data step (no new column or table); it always runs.
+        '0045_hash_activity_log_session_ids'  => ['steps' => 1, 'redirectPieces' => [], 'tables' => []],
     ];
 }
 
@@ -2585,6 +2587,30 @@ foreach ((array) glob($itDir0015 . '*') as $itTempFile) {
     @unlink((string) $itTempFile);
 }
 @rmdir($itDir0015);
+
+// ==============================================================================
+// 🇽 Scenario X (#227): upgrade 0045 - the activity log's real session ids
+//    become the same short reference PHP stores now; other rows are untouched
+// ==============================================================================
+echo PHP_EOL . 'Scenario X: upgrade 0045 (no real session ids in the activity log)' . PHP_EOL;
+
+$itDbX = 'cuercode_it_mig_x_' . bin2hex(random_bytes(4));
+$itX = itFreshDb($itEnv, $itPort, $itDbX);
+itRunSqlFile($itX, $itInstallSql);
+itRunSqlFile($itX, $itSeedSql);
+migrationRun($itX, 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+$itRawId = 'q1w2e3r4t5y6u7i8o9p0asdfgh';
+$itReference = substr(hash('sha256', $itRawId), 0, 16);
+itQExec($itX, "INSERT INTO `tblActivityLog` (`activityType`, `sessionID`) VALUES ('it_raw', '" . $itRawId . "'), ('it_done', '" . $itReference . "'), ('it_none', NULL)");
+itQExec($itX, "DELETE FROM `tblSchemaMigrations` WHERE `migrationKey` = '0045_hash_activity_log_session_ids'");
+$itUpX = migrationRun($itX, 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+$itSessionX = static function (string $itType) use ($itX): mixed {
+    return itValue($itX, "SELECT `sessionID` FROM `tblActivityLog` WHERE `activityType` = '" . $itType . "'");
+};
+itCheck('X 0045 session ids', $itUpX['status'] === 'ok', '0045 applies: ' . json_encode($itUpX['migrations']));
+itCheck('X 0045 session ids', $itSessionX('it_raw') === $itReference, 'a real id becomes the reference PHP makes');
+itCheck('X 0045 session ids', $itSessionX('it_done') === $itReference && $itSessionX('it_none') === '', 'a reference and an empty value are left alone');
+itDropDb($itEnv, $itPort, $itDbX);
 
 // ==============================================================================
 // 🧹 Clean up and report
