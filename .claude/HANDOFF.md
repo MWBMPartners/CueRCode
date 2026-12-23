@@ -8,9 +8,13 @@
 ### Owner's current requests (2026-12-23)
 1. Use GitHub Security and fix what it flags (#221). 2. One dependency PR per target branch, then merge: the `release-candidate` one (#224), then #222, #223, and `main` (#199, brought to 4.39.7) LAST, watching every check before and after. 3. Bring over `docs/sign-in-duration-note` (done). 4. Make CueRCode usable by our own apps (#225), **interleaved** with first launch; **Go2My.Link first**.
 
-### Blocked
-- **GitHub Actions starts no jobs: billing / spending limit** (the repo is private now). That is the CodeQL "configuration error". **Owner is fixing it.** Merge nothing until checks really run; then re-run the failed runs on #222-#224 (and the CodeQL run on `main`, 50727580467).
-- **Work built locally is not on GitHub:** `e11ae57` (set-up wizard, #216), `d519dc1` (browser fixes, #219), decisions 0092-0104. Asked the owner to push it to a separate branch. Until then avoid rebuilding those.
+### Dependency PRs (billing fixed, about 11:00 UTC)
+- Merged, all checks green before and after: #224 (`release-candidate`, `ba88ae7`), #223 (`alpha`, `4b72542`), #222 (`beta`, `941c650`). #201 closed (contained in #224).
+- **#199 (`main`) still 4.39.5.** `@dependabot recreate` from the session was neutralised by GitHub safety filtering (do not work around it). Asked the owner: run it themselves, or merge as is.
+- Owner to delete stale branches `dependabot/github_actions/{alpha/github-actions-all-459db3049e, release-candidate/github-actions-all-62ac324e47}`.
+
+### Still waiting
+- **Work built locally is not on GitHub** (`e11ae57`, `d519dc1`, decisions 0092-0104): the owner will push it later; carry on meanwhile.
 
 ### Done today
 - `508939c` (sign-in length note) is on `work-in-progress`. #201 closed (#224 contains it); deleting its branch was refused to the session.
@@ -19,6 +23,8 @@
 - #226 fixed `6755713`; #227 fixed `dc0a66e`, then review findings fixed `559c7d3`, `d9a450a` (**upgrade 0045 removed**: no number clash; old log rows are cleaned by the live copy's email-queue job instead). Opus re-check in flight; Codex owed. Not verified on PHP 8.4-8.6 or the CI databases. `dynamic_qr` and `round_thirteen_fixes` database scripts fail here on PHP 8.3 and did so before this work.
 - Log clean-up fault (one long address stopped it) fixed `f1fa7a9`. #228 (code ownership) built `e8afa83` (**upgrade 0046**, apply straight after upload). Opus check of both in flight; Codex owed. New #229: suspended accounts' API keys still work; fix in flight.
 - To confirm with the owner (#228, cautious defaults): erasing an account also deletes codes it made but never saved; data download includes them; the new privacy 2.4 sentence.
+- #229 (inactive accounts' keys) `aeda983`; #228 erasure follow-up `ca60b73`. Unit suite 14,789/14,794 (5 known PHP 8.3 failures). MySQL not run on these two; no CI runs on `work-in-progress`. Opus check in flight; Codex owed.
+- Accounts erased before `ca60b73` still hold code contents (one-off clean-up only if real ones exist).
 - Decisions 0105-0108 (app sign-in, encryption and keeping time, key expiry, anonymous 30 days). Next build: keep less data (plan item 1.2).
 - Owner to delete `dependabot/github_actions/release-candidate/github-actions-all-62ac324e47`. Self check-in set for billing (trigger `trig_01Y96zR3cWv3mMZKCc8adfiJ`).
 - Not readable from the cloud session: code-scanning and secret-scanning alert lists (ask the owner to paste any).
