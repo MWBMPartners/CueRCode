@@ -435,7 +435,10 @@ function clampPaginationParams(
  *                     qrOptions, qrOutputFormat, qrFilePath, qrFileSize,
  *                     userID, isPublic, qrLabel, downloadCount, createdAt,
  *                     updatedAt), or null if not found / soft-deleted / DB
- *                     unavailable.
+ *                     unavailable. Once upgrade 0047 is there, also
+ *                     contentSealed and contentKeyID: the row is returned AS
+ *                     STORED, so deleting never needs a key. A caller that
+ *                     reads the contents opens it with contentStoreOpenRow().
  */
 function fetchQrCodeRowByUuid(string $uuid): ?array
 {
@@ -450,12 +453,16 @@ function fetchQrCodeRowByUuid(string $uuid): ?array
         $makerColumn = '`q`.`madeByUserID`, ';
     }
 
+    // 🔐 #225: the sealed form's columns, once upgrade 0047 has added them.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+    $contentColumns = contentStoreSelectSql('q');
+
     try {
         $stmt = dbQuery(
             // 🔤 Round-nine review, Info 8: every name back-quoted, aliases too.
             'SELECT `q`.`qrID`, `q`.`qrUUID`, `q`.`qrTypeID`, `t`.`typeName`, `q`.`qrPayload`, '
             . '`q`.`qrOptions`, `q`.`qrOutputFormat`, `q`.`qrFilePath`, `q`.`qrFileSize`, '
-            . $makerColumn . '`q`.`apiKeyID`, `q`.`userID`, `q`.`isPublic`, `q`.`qrLabel`, `q`.`downloadCount`, '
+            . $makerColumn . $contentColumns . '`q`.`apiKeyID`, `q`.`userID`, `q`.`isPublic`, `q`.`qrLabel`, `q`.`downloadCount`, '
             . '`q`.`createdAt`, `q`.`updatedAt`, '
             . '(SELECT COUNT(*) FROM `tblQRRedirects` AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` '
             . 'FROM `tblQRCodes` AS `q` '
@@ -1577,6 +1584,11 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
     $newFormat        = null;
     $newFilePath      = null;
     $newFileSize      = null;
+    // 🔐 #225: set only when the record redrawn is in the sealed form.
+    $sealedBefore     = null;
+    $newSealed        = null;
+    $writeKey         = null;
+    $oldReal          = null;
     // 🗣️ #197: plain-English notes for the caller (empty when there is nothing to say).
     $patchNotes       = [];
 
@@ -1588,6 +1600,31 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         if (!function_exists('buildCustomizationFromRequest') || !function_exists('validateCustomization')) {
             errorResponse('The QR customisation service is unavailable. Please try again later.', 503, 'SERVICE_UNAVAILABLE');
             return;
+        }
+
+        // 🔐 #225: a sealed record is opened here, only because it is about to
+        //    be redrawn. It must be redrawn SEALED (never back to plain), so
+        //    the key to write with is checked before any work is done.
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+        if (contentStoreRowIsSealed($row)) {
+            $sealedBefore = (string) $row['contentSealed'];
+            try {
+                $row = contentStoreOpenRow($row);
+            } catch (ContentStoreException $e) {
+                if (function_exists('logError')) {
+                    logError('error', 'A stored code could not be decrypted', 'qrID: ' . (int) $row['qrID'] . ' | ' . logErrorKind($e));
+                }
+                errorResponse('This QR code cannot be read at the moment, so it was not changed. Please try again later.', 503, 'CONTENT_UNREADABLE');
+                return;
+            }
+            $writeKey = contentStoreCurrentKey();
+            if ($writeKey === null || !contentStoreKeyReady($writeKey['name'], $writeKey['key'])) {
+                if (function_exists('logError')) {
+                    logError('error', 'No usable content key: a stored code was not redrawn', 'qrID: ' . (int) $row['qrID']);
+                }
+                errorResponse('This QR code cannot be redrawn at the moment, so it was not changed. Please try again later.', 503, 'CONTENT_KEY_UNAVAILABLE');
+                return;
+            }
         }
 
         $storedOptions = json_decode((string) $row['qrOptions'], true);
@@ -1693,7 +1730,11 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         }
 
         $savedPath = null;
-        if (function_exists('saveQRToFile')) {
+        if ($sealedBefore !== null) {
+            // 🔐 #225: a NEW file each time; the old one goes only after the
+            //    record has been switched.
+            $savedPath = contentStoreWritePicture($renderResult['output'], (string) $row['qrUUID'], (string) $renderResult['fileExtension'], $writeKey['name'], $writeKey['key']);
+        } elseif (function_exists('saveQRToFile')) {
             $savedPath = saveQRToFile($renderResult['output'], (string) $row['qrUUID'], $renderResult['fileExtension']);
         }
 
@@ -1713,7 +1754,7 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         }
         $oldReal = uploadsResolve($oldStored, 'qrcodes');
         $newReal = realpath($savedPath);
-        if ($oldReal !== null && $oldReal !== $newReal) {
+        if ($sealedBefore === null && $oldReal !== null && $oldReal !== $newReal) {
             @unlink($oldReal);
         }
 
@@ -1723,6 +1764,16 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         // 🖼️ #210 (decision 0080): kept relative to the uploads folder.
         $newFilePath      = uploadsRelativeFromAbsolute($savedPath);
         $newFileSize      = strlen($renderResult['output']);
+
+        if ($sealedBefore !== null) {
+            try {
+                $newSealed = contentStoreSealRow((int) $row['qrID'], (string) $row['qrPayload'], (string) $newQrOptionsJson, $writeKey['key']);
+            } catch (ContentStoreException $e) {
+                @unlink($savedPath);
+                errorResponse('The QR code could not be updated. Please try again.', 500, 'UPDATE_FAILED');
+                return;
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1746,9 +1797,20 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
     }
 
     if ($customizationProvided) {
-        $setClauses[] = '`qrOptions` = ?';
-        $bindTypes   .= 's';
-        $bindValues[] = $newQrOptionsJson;
+        if ($sealedBefore !== null) {
+            // 🔐 #225: the style goes only inside the bundle.
+            $setClauses[] = '`contentSealed` = ?';
+            $bindTypes   .= 's';
+            $bindValues[] = $newSealed;
+
+            $setClauses[] = '`contentKeyID` = ?';
+            $bindTypes   .= 's';
+            $bindValues[] = $writeKey['name'];
+        } else {
+            $setClauses[] = '`qrOptions` = ?';
+            $bindTypes   .= 's';
+            $bindValues[] = $newQrOptionsJson;
+        }
 
         $setClauses[] = '`qrOutputFormat` = ?';
         $bindTypes   .= 's';
@@ -1769,13 +1831,50 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
     $bindValues[] = (int) $row['qrID'];
     $bindValues[] = $currentUserId;
 
+    // 🔐 #225: a redraw changes the record only if it is still as it was read:
+    //    the same bundle (sealed), or still not sealed (plain).
+    $stillAsRead = '';
+    if ($customizationProvided && $sealedBefore !== null) {
+        $stillAsRead  = ' AND `contentSealed` = ?';
+        $bindTypes   .= 's';
+        $bindValues[] = $sealedBefore;
+    } elseif ($customizationProvided && contentStoreReady()) {
+        $stillAsRead = ' AND `contentSealed` IS NULL';
+    }
+
     try {
         $updateStmt = dbQuery(
-            'UPDATE `tblQRCodes` SET ' . implode(', ', $setClauses) . ' WHERE `qrID` = ? AND `userID` = ? AND `deletedAt` IS NULL',
+            'UPDATE `tblQRCodes` SET ' . implode(', ', $setClauses) . ' WHERE `qrID` = ? AND `userID` = ? AND `deletedAt` IS NULL' . $stillAsRead,
             $bindTypes,
             $bindValues
         );
+        $changedRows = $updateStmt->affected_rows;
         $updateStmt->close();
+
+        // 🔐 #225: someone else changed the record while the picture was being
+        //    redrawn. Ours is thrown away and theirs is left alone. (A sealed
+        //    bundle is different every time, so 0 rows can only mean that. A
+        //    plain update can change 0 rows for harmless reasons, so it is
+        //    looked at again.)
+        if ($customizationProvided && $changedRows === 0) {
+            $lostRace = ($sealedBefore !== null);
+            if (!$lostRace && $stillAsRead !== '') {
+                $now      = fetchQrCodeRowByUuid($uuid);
+                $lostRace = ($now !== null && contentStoreRowIsSealed($now));
+            }
+            if ($lostRace) {
+                if ($savedPath !== null) {
+                    @unlink($savedPath);
+                }
+                errorResponse('The QR code changed while it was being redrawn. Please try again.', 409, 'CODE_CHANGED');
+                return;
+            }
+        }
+
+        // 🔐 #225: the record now points at the new file, so the old one goes.
+        if ($customizationProvided && $sealedBefore !== null && $oldReal !== null) {
+            @unlink($oldReal);
+        }
         // 🧹 Deleted (or the account erased) while the picture was redrawn.
         if ($customizationProvided) {
             qrRemoveFileIfCodeGone((int) $row['qrID'], $savedPath);

@@ -1,0 +1,506 @@
+<?php
+/**
+ * ==============================================================================
+ * 🔐 CueRCode - What codes contain, kept encrypted (#225)
+ * ==============================================================================
+ *
+ * Path: _functions/fn_content_store.php
+ *
+ * WHAT IT DOES (plain English):
+ *   This is the ONE place that encrypts or decrypts what a code contains
+ *   (decisions 0106 and 0111). There are two forms of stored code, and both
+ *   are read correctly:
+ *     - OLD (plain): the content is in tblQRCodes.qrPayload, the style in
+ *       qrOptions, and the picture file is the picture itself.
+ *     - NEW (sealed): content and style are one encrypted bundle in
+ *       tblQRCodes.contentSealed (qrPayload is empty and qrOptions is "{}"),
+ *       and the picture file, named "<uuid>.<8 characters>.<ext>.sealed",
+ *       holds the picture encrypted.
+ *
+ * THE KEY (decision 0111): contents have their OWN keys, never ENCRYPTION_KEY,
+ * from one line of auth_creds.php:
+ *     define('CUERCODE_CONTENT_KEYS', ['main' => '<64 hex characters>']);
+ * The first entry is the one new writes use; every entry can read.
+ *
+ * NEVER FALL BACK TO PLAIN, AND UNREADABLE IS NOT EMPTY: something that cannot
+ * be opened (no key, wrong key, damaged, or moved from another code) throws
+ * ContentStoreException, so no caller can mistake it for an empty code.
+ *
+ * @package     CueRCode
+ * @subpackage  Security
+ * @copyright   2025–2026 MWBM Partners Ltd
+ * @version     1.0.0
+ * @since       2026-12-23 (#225)
+ * @see         fn_encryption.php - encryptValue(), decryptValue()
+ * @see         _includes/sql/migrations/0047_code_contents_and_keeping_time.php
+ */
+
+// 🚫 Included by other files only, never requested directly.
+if (isset($_SERVER['SCRIPT_FILENAME']) && realpath((string) $_SERVER['SCRIPT_FILENAME']) === __FILE__) {
+    if (!headers_sent()) {
+        header('HTTP/1.1 403 Forbidden');
+    }
+    exit('Access denied.');
+}
+
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_encryption.php';
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+
+/**
+ * 🚨 Stored contents that cannot be opened (or sealed). Its message never
+ *    holds any content or key.
+ */
+class ContentStoreException extends \RuntimeException
+{
+}
+
+/** 🧪 The text a key's check phrase holds, followed by the key's name. */
+const CUERCODE_CONTENT_KEY_CHECK_PHRASE = 'CueRCode content key check:';
+
+/** 🏷️ The first line of a sealed picture's decrypted text. */
+const CUERCODE_SEALED_PICTURE_MARK = 'CUERCODE-PICTURE-1';
+
+/** 📄 The ending of a sealed picture's file name. */
+const CUERCODE_SEALED_PICTURE_SUFFIX = '.sealed';
+
+// ==============================================================================
+// 🧱 Upgrade 0047
+// ==============================================================================
+
+/**
+ * 🧱 Has upgrade 0047 added the two content columns to tblQRCodes?
+ *
+ * If the question itself cannot be answered the columns are assumed to be
+ * there: the query that follows then fails and nothing is given out, rather
+ * than a sealed record being read as an empty one. (Not remembered, so it is
+ * asked again next time.)
+ *
+ * @param bool $forget True to ask again (tests, after an upgrade)
+ * @return bool
+ */
+function contentStoreReady(bool $forget = false): bool
+{
+    static $ready = null;
+
+    if ($forget) {
+        $ready = null;
+        return false;
+    }
+
+    if ($ready !== null) {
+        return $ready;
+    }
+
+    if (!function_exists('dbQuery')) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `found` FROM `information_schema`.`COLUMNS` '
+            . 'WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` IN (?, ?)',
+            'sss',
+            ['tblQRCodes', 'contentSealed', 'contentKeyID']
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return true;
+    }
+
+    $ready = (is_array($row) && isset($row['found']) && (int) $row['found'] === 2);
+
+    return $ready;
+}
+
+/**
+ * 🧾 The extra columns a query must read so a sealed record can be opened.
+ *    Empty before upgrade 0047.
+ *
+ * @param string $alias The tblQRCodes alias in the query (a fixed word in code)
+ * @return string Ending with ", " when not empty
+ */
+function contentStoreSelectSql(string $alias): string
+{
+    if (!contentStoreReady()) {
+        return '';
+    }
+
+    return '`' . $alias . '`.`contentSealed`, `' . $alias . '`.`contentKeyID`, ';
+}
+
+// ==============================================================================
+// 🔑 Keys
+// ==============================================================================
+
+/**
+ * 📋 The list as written in auth_creds.php (or the one a caller passes).
+ *
+ * @param array<mixed>|null $list A list to use instead of the constant
+ * @return array<mixed>
+ */
+function contentStoreKeyList(#[\SensitiveParameter] ?array $list = null): array
+{
+    if ($list !== null) {
+        return $list;
+    }
+    if (defined('CUERCODE_CONTENT_KEYS') && is_array(constant('CUERCODE_CONTENT_KEYS'))) {
+        return constant('CUERCODE_CONTENT_KEYS');
+    }
+
+    return [];
+}
+
+/**
+ * 🔑 The usable keys, name => key, in the order written. A name is up to 32
+ *    letters, digits, "-" or "_"; a key is 64 hex characters
+ *    ("openssl rand -hex 32") and is never ENCRYPTION_KEY (decision 0111).
+ *    Anything else (such as the template's placeholder) is left out.
+ *
+ * @param array<mixed>|null $list A list to use instead of the constant
+ * @return array<string, string>
+ */
+function contentStoreKeys(#[\SensitiveParameter] ?array $list = null): array
+{
+    $usable = [];
+    foreach (contentStoreKeyList($list) as $name => $key) {
+        $name = (string) $name;
+        if (preg_match('/^[A-Za-z0-9_-]{1,32}$/D', $name) !== 1) {
+            continue;
+        }
+        if (!is_string($key) || preg_match('/^[0-9a-fA-F]{64}$/D', $key) !== 1) {
+            continue;
+        }
+        if (defined('ENCRYPTION_KEY') && hash_equals((string) constant('ENCRYPTION_KEY'), $key)) {
+            continue;
+        }
+        $usable[$name] = $key;
+    }
+
+    return $usable;
+}
+
+/**
+ * ✍️ The key new writes use: the FIRST entry of the list. If that entry is not
+ *    usable there is none - a mistyped new key must not mean writing with an
+ *    older one.
+ *
+ * @param array<mixed>|null $list A list to use instead of the constant
+ * @return array{name: string, key: string}|null
+ */
+function contentStoreCurrentKey(#[\SensitiveParameter] ?array $list = null): ?array
+{
+    $all = contentStoreKeyList($list);
+    if ($all === []) {
+        return null;
+    }
+    $first  = (string) array_key_first($all);
+    $usable = contentStoreKeys($list);
+    if (!isset($usable[$first])) {
+        return null;
+    }
+
+    return ['name' => $first, 'key' => $usable[$first]];
+}
+
+/**
+ * 🧪 Before anything is written with a key: can this copy open the check
+ *    phrase stored for the key's name? Every copy shares the database, so a
+ *    copy holding a different key under the same name would write records the
+ *    others cannot read. The first copy to use a name stores the phrase.
+ *
+ * @param string $name The key's name
+ * @param string $key  The key
+ * @return bool False when it cannot be shown to be the same key (write nothing)
+ */
+function contentStoreKeyReady(string $name, #[\SensitiveParameter] string $key): bool
+{
+    if (!function_exists('dbQuery')) {
+        return false;
+    }
+
+    try {
+        $read = static function () use ($name): ?string {
+            $stmt = dbQuery('SELECT `checkPhrase` FROM `tblContentKeys` WHERE `keyName` = ? LIMIT 1', 's', [$name]);
+            $row  = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if (!is_array($row)) {
+                return null;
+            }
+            return (string) $row['checkPhrase'];
+        };
+
+        $stored = $read();
+        if ($stored === null) {
+            // 📌 IGNORE: another request may have stored it a moment ago; the
+            //    phrase that is actually stored is read and checked below.
+            $insert = dbQuery(
+                'INSERT IGNORE INTO `tblContentKeys` (`keyName`, `checkPhrase`) VALUES (?, ?)',
+                'ss',
+                [$name, encryptValue(CUERCODE_CONTENT_KEY_CHECK_PHRASE . $name, $key)]
+            );
+            $insert->close();
+            $stored = $read();
+        }
+        if ($stored === null) {
+            return false;
+        }
+
+        return decryptValue($stored, $key) === CUERCODE_CONTENT_KEY_CHECK_PHRASE . $name;
+    } catch (\Throwable $e) {
+        return false;
+    }
+}
+
+// ==============================================================================
+// 🗄️ The record
+// ==============================================================================
+
+/**
+ * ❓ Is this record in the sealed form?
+ *
+ * @param array<string, mixed> $row A tblQRCodes row
+ * @return bool
+ */
+function contentStoreRowIsSealed(array $row): bool
+{
+    return isset($row['contentSealed']) && (string) $row['contentSealed'] !== '';
+}
+
+/**
+ * 🔒 Content and style as one encrypted bundle, tied to its record's number.
+ *    The content is base64 inside it, because JSON refuses some byte runs.
+ *
+ * @param int    $qrID        The record it belongs to
+ * @param string $payload     What the code contains
+ * @param string $optionsJson The style, as the JSON text qrOptions would hold
+ * @param string $key         The content key
+ * @return string For tblQRCodes.contentSealed
+ *
+ * @throws ContentStoreException
+ */
+function contentStoreSealRow(
+    int $qrID,
+    #[\SensitiveParameter] string $payload,
+    #[\SensitiveParameter] string $optionsJson,
+    #[\SensitiveParameter] string $key
+): string {
+    $bundle = json_encode(
+        ['v' => 1, 'qrID' => $qrID, 'payload' => base64_encode($payload), 'options' => $optionsJson],
+        JSON_UNESCAPED_SLASHES
+    );
+    if ($bundle === false) {
+        throw new ContentStoreException('The contents could not be prepared for encryption.');
+    }
+
+    try {
+        return encryptValue($bundle, $key);
+    } catch (\Throwable $e) {
+        throw new ContentStoreException('The contents could not be encrypted.');
+    }
+}
+
+/**
+ * 🔓 A record with qrPayload and qrOptions filled in, whichever form it is
+ *    stored in. An old (plain) record is returned unchanged.
+ *
+ * @param array<string, mixed>   $row  Needs qrID, and contentSealed and
+ *                                     contentKeyID once upgrade 0047 is there
+ * @param array<mixed>|null      $list Keys to use instead of the constant
+ * @return array<string, mixed>
+ *
+ * @throws ContentStoreException When a sealed record cannot be opened
+ */
+function contentStoreOpenRow(array $row, #[\SensitiveParameter] ?array $list = null): array
+{
+    if (!contentStoreRowIsSealed($row)) {
+        return $row;
+    }
+
+    $keys = contentStoreKeys($list);
+    $name = '';
+    if (isset($row['contentKeyID'])) {
+        $name = (string) $row['contentKeyID'];
+    }
+    if (!isset($keys[$name])) {
+        throw new ContentStoreException('This copy of the site does not hold the key these contents need.');
+    }
+
+    try {
+        $text = decryptValue((string) $row['contentSealed'], $keys[$name]);
+    } catch (\Throwable $e) {
+        throw new ContentStoreException('The stored contents could not be decrypted (wrong key, or damaged).');
+    }
+
+    $bundle = json_decode($text, true);
+    if (!is_array($bundle) || !isset($bundle['v'], $bundle['qrID'], $bundle['payload'], $bundle['options'])
+        || $bundle['v'] !== 1 || !is_string($bundle['payload']) || !is_string($bundle['options'])
+    ) {
+        throw new ContentStoreException('The stored contents are not in a form this site knows.');
+    }
+    // 🔀 A bundle copied onto another record is refused.
+    if (!isset($row['qrID']) || $bundle['qrID'] !== (int) $row['qrID']) {
+        throw new ContentStoreException('The stored contents belong to another record.');
+    }
+    $payload = base64_decode($bundle['payload'], true);
+    if ($payload === false) {
+        throw new ContentStoreException('The stored contents are damaged.');
+    }
+
+    $row['qrPayload'] = $payload;
+    $row['qrOptions'] = $bundle['options'];
+
+    return $row;
+}
+
+// ==============================================================================
+// 🖼️ The picture file
+// ==============================================================================
+
+/**
+ * ❓ Is this the file name of a sealed picture?
+ *
+ * @param string $path A stored or full path
+ * @return bool
+ */
+function contentStorePictureIsSealed(string $path): bool
+{
+    return str_ends_with($path, CUERCODE_SEALED_PICTURE_SUFFIX);
+}
+
+/**
+ * 🔒 The text of a sealed picture file: the key's name on the first line, then
+ *    the encrypted picture. The code's uuid is encrypted with the picture, so
+ *    a file moved to another code is refused.
+ *
+ * @param string $bytes   The picture
+ * @param string $uuid    The code's qrUUID
+ * @param string $keyName The key's name
+ * @param string $key     The key
+ * @return string
+ *
+ * @throws ContentStoreException
+ */
+function contentStoreSealPicture(
+    #[\SensitiveParameter] string $bytes,
+    string $uuid,
+    string $keyName,
+    #[\SensitiveParameter] string $key
+): string {
+    try {
+        $sealed = encryptValue(CUERCODE_SEALED_PICTURE_MARK . "\n" . $uuid . "\n" . $bytes, $key);
+    } catch (\Throwable $e) {
+        throw new ContentStoreException('The picture could not be encrypted.');
+    }
+
+    return $keyName . "\n" . $sealed;
+}
+
+/**
+ * 🔓 The picture inside a sealed file's text.
+ *
+ * @param string            $fileText The file's contents
+ * @param string            $uuid     The qrUUID of the code asked for
+ * @param array<mixed>|null $list     Keys to use instead of the constant
+ * @return string The picture
+ *
+ * @throws ContentStoreException
+ */
+function contentStoreOpenPicture(string $fileText, string $uuid, #[\SensitiveParameter] ?array $list = null): string
+{
+    $parts = explode("\n", $fileText, 2);
+    $keys  = contentStoreKeys($list);
+    if (count($parts) !== 2 || !isset($keys[$parts[0]])) {
+        throw new ContentStoreException('This copy of the site does not hold the key this picture needs, or the file is damaged.');
+    }
+
+    try {
+        $text = decryptValue($parts[1], $keys[$parts[0]]);
+    } catch (\Throwable $e) {
+        throw new ContentStoreException('The stored picture could not be decrypted (wrong key, or damaged).');
+    }
+
+    $inside = explode("\n", $text, 3);
+    if (count($inside) !== 3 || $inside[0] !== CUERCODE_SEALED_PICTURE_MARK || $inside[1] !== $uuid) {
+        throw new ContentStoreException('The stored picture belongs to another code.');
+    }
+
+    return $inside[2];
+}
+
+/**
+ * 📖 The picture in a file the caller has already found with uploadsResolve(),
+ *    sealed or plain.
+ *
+ * @param string            $realPath The file's full path
+ * @param string            $uuid     The code's qrUUID
+ * @param array<mixed>|null $list     Keys to use instead of the constant
+ * @return string The picture
+ *
+ * @throws ContentStoreException
+ */
+function contentStoreReadPicture(string $realPath, string $uuid, #[\SensitiveParameter] ?array $list = null): string
+{
+    $text = @file_get_contents($realPath);
+    if ($text === false) {
+        throw new ContentStoreException('The stored picture could not be read.');
+    }
+    if (!contentStorePictureIsSealed($realPath)) {
+        return $text;
+    }
+
+    return contentStoreOpenPicture($text, $uuid, $list);
+}
+
+/**
+ * 💾 Write a picture sealed, ALWAYS as a new file
+ *    ("qrcodes/<uuid>.<8 random characters>.<ext>.sealed"): the caller then
+ *    switches the record to it only if the record still points at the old
+ *    file, so two writers cannot overwrite each other.
+ *
+ * @param string $bytes   The picture
+ * @param string $uuid    The code's qrUUID
+ * @param string $ext     png, jpg, jpeg, gif, webp, svg or pdf
+ * @param string $keyName The key's name
+ * @param string $key     The key
+ * @return string|null The file's full path, or null when nothing was kept
+ */
+function contentStoreWritePicture(
+    #[\SensitiveParameter] string $bytes,
+    string $uuid,
+    string $ext,
+    string $keyName,
+    #[\SensitiveParameter] string $key
+): ?string {
+    if (preg_match('/^[0-9a-fA-F-]{36}$/D', $uuid) !== 1
+        || !in_array($ext, ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'pdf'], true)
+    ) {
+        return null;
+    }
+
+    $folder = uploadsFolder('qrcodes');
+    if (!is_dir($folder) && !@mkdir($folder, 0755, true) && !is_dir($folder)) {
+        return null;
+    }
+
+    try {
+        $text = contentStoreSealPicture($bytes, $uuid, $keyName, $key);
+    } catch (ContentStoreException $e) {
+        return null;
+    }
+
+    $path   = $folder . $uuid . '.' . bin2hex(random_bytes(4)) . '.' . $ext . CUERCODE_SEALED_PICTURE_SUFFIX;
+    $handle = @fopen($path, 'xb');
+    if ($handle === false) {
+        return null;
+    }
+    $written = fwrite($handle, $text);
+    $closed  = fclose($handle);
+    if ($written !== strlen($text) || !$closed) {
+        @unlink($path);
+        return null;
+    }
+    @chmod($path, 0644);
+
+    return $path;
+}

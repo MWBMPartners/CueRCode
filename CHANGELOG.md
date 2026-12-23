@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Groundwork for encrypting what codes contain (#225, retention plan stage 2, 2026-12-23)
+
+- Upgrade `0047` (only adds columns, indexes and one table, so a test site may apply it). Downloads, previews, redraws and "Download my data" now read both the old plain records and the new encrypted form, with their own key (`CUERCODE_CONTENT_KEYS`, decision 0111; see `docs/INSTALL.md`). Nothing is encrypted yet, and no existing record is changed. A record that cannot be opened is refused (`503 CONTENT_UNREADABLE`), never treated as empty.
+
 ### Fixed - A database check now runs on a default MariaDB (#233, 2026-12-23)
 
 - `tests/integration/round_thirteen_fixes_real_mysql.php` makes its restricted logins for the host the server sees, and checks it is connected as them. Tests only.

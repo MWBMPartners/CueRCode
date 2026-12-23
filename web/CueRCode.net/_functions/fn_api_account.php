@@ -1621,9 +1621,13 @@ function accountExportParts(int $userID, bool $streamed): array
     // ------------------------------------------------------------------
     // 📚 Saved QR codes (metadata + payload, NEVER the rendered image blob)
     // ------------------------------------------------------------------
+    // 🔐 #225: sealed records are decrypted here, for their owner, as the
+    //    download is written. One that cannot be opened is a FAILED read, so
+    //    the whole download is refused rather than leaving it out quietly.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
     try {
         $stmt = dbQuery(
-            'SELECT q.`qrUUID`, t.`typeName`, q.`qrLabel`, q.`qrPayload`, q.`qrInputData`, '
+            'SELECT q.`qrID`, q.`qrUUID`, t.`typeName`, q.`qrLabel`, q.`qrPayload`, q.`qrInputData`, ' . contentStoreSelectSql('q')
             . 'q.`qrOptions`, q.`qrOutputFormat`, q.`isPublic`, q.`downloadCount`, '
             . 'q.`createdAt`, q.`updatedAt` '
             . 'FROM `tblQRCodes` q '
@@ -1636,6 +1640,7 @@ function accountExportParts(int $userID, bool $streamed): array
         $result = $stmt->get_result();
 
         while ($row = $result->fetch_assoc()) {
+            $row       = contentStoreOpenRow($row);
             $inputData = null;
             if ($row['qrInputData'] !== null) {
                 $decodedInput = json_decode((string) $row['qrInputData'], true);
@@ -1887,11 +1892,12 @@ function accountExportUnsavedCodesEach(int $userID): \Generator
         $madeByValues = array_merge($madeByValues, $keyIds);
     }
 
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
     $afterId = 0;
     do {
         try {
             $stmt = dbQuery(
-                'SELECT q.`qrID`, q.`qrUUID`, t.`typeName`, q.`qrPayload`, q.`qrOptions`, q.`qrOutputFormat`, q.`createdAt` '
+                'SELECT q.`qrID`, q.`qrUUID`, t.`typeName`, q.`qrPayload`, q.`qrOptions`, q.`qrOutputFormat`, ' . contentStoreSelectSql('q') . 'q.`createdAt` '
                 . 'FROM `tblQRCodes` q '
                 . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
                 . 'WHERE ' . $madeBy . ' AND q.`userID` IS NULL AND q.`deletedAt` IS NULL AND q.`qrID` > ? '
@@ -1913,7 +1919,16 @@ function accountExportUnsavedCodesEach(int $userID): \Generator
         }
 
         foreach ($rows as $row) {
-            $afterId       = (int) $row['qrID'];
+            $afterId = (int) $row['qrID'];
+            try {
+                $row = contentStoreOpenRow($row);
+            } catch (ContentStoreException $e) {
+                readFailureNote($e);
+                if (function_exists('logError')) {
+                    logError('error', 'Account export: a stored code could not be decrypted', 'qrID: ' . $afterId . ' | ' . logErrorKind($e));
+                }
+                return;
+            }
             $customization = null;
             if ($row['qrOptions'] !== null) {
                 $decodedOptions = json_decode((string) $row['qrOptions'], true);
@@ -2333,9 +2348,15 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
     //    including other people's codes. Batches do not help while the table is
     //    small and this member owns most of it: every row is then locked until
     //    the transaction ends.
+    // 🔐 #225: the sealed form of the contents goes too, once it can exist.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+    $clearSealed = '';
+    if (contentStoreReady()) {
+        $clearSealed = '`contentSealed` = NULL, `contentKeyID` = NULL, ';
+    }
     foreach (array_chunk($ids, 100) as $chunk) {
         $stmt = dbQuery(
-            "UPDATE `tblQRCodes` SET `deletedAt` = COALESCE(`deletedAt`, NOW()), `qrPayload` = '', `qrInputData` = NULL, "
+            "UPDATE `tblQRCodes` SET `deletedAt` = COALESCE(`deletedAt`, NOW()), `qrPayload` = '', `qrInputData` = NULL, " . $clearSealed
             . "`qrOptions` = '{}', `qrLabel` = NULL, `qrFrameLabel` = NULL, `qrLogoPath` = NULL, `isPublic` = 0, "
             . '`requestIP` = NULL, `userAgent` = NULL '
             . 'WHERE `qrID` IN (' . implode(', ', array_fill(0, count($chunk), '?')) . ')',

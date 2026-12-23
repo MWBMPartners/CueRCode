@@ -158,6 +158,8 @@ Sections G-K of `tests/integration/dynamic_qr_abuse_real_mysql.php`: storing rep
 
 `tests/test_store_false.php` (no database) and `tests/integration/store_false_real_mysql.php` (over real HTTP) prove that `"store": false` on `/generate` and `/barcode`, and every bulk request, keep no record, picture file or content and log no code id.
 
+`tests/test_content_store.php` (no database) and `tests/integration/content_store_real_mysql.php` (over real HTTP) check upgrade `0047` and that plain and encrypted code records both download, preview, redraw and export, and that a wrong key, damage or a swap is refused.
+
 `tests/integration/site_timezone_real_mysql.php` runs the real link, session,
 lock-out and API-key checks with PHP's clock in UTC, America/New_York,
 Europe/London, Pacific/Kiritimati and Pacific/Pago_Pago, each half an hour

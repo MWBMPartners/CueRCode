@@ -390,9 +390,33 @@ function handleDownload(string $uuid, array $auth = []): void
     // @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Content-Disposition
     // ==================================================================
 
+    // 🔐 #225: a sealed picture is opened BEFORE any header is sent, so one
+    //    that cannot be opened gives a clear refusal, never a broken file.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+    $openedPicture = null;
+    if (contentStorePictureIsSealed($filePath)) {
+        try {
+            $openedPicture = contentStoreReadPicture($filePath, (string) $row['qrUUID']);
+        } catch (ContentStoreException $e) {
+            if (function_exists('logError')) {
+                logError('error', 'A stored code could not be decrypted', 'qrID: ' . (int) $row['qrID'] . ' | ' . logErrorKind($e));
+            }
+            errorResponse(
+                'This QR code cannot be read at the moment. Please try again later.',
+                503,
+                'CONTENT_UNREADABLE'
+            );
+            return;
+        }
+    }
+
     // 📌 Get the file size for Content-Length header
     // @see https://www.php.net/manual/en/function.filesize.php
-    $fileSize = filesize($filePath);
+    if ($openedPicture === null) {
+        $fileSize = filesize($filePath);
+    } else {
+        $fileSize = strlen($openedPicture);
+    }
 
     // 📌 Send HTTP headers
     if (!headers_sent()) {
@@ -449,7 +473,11 @@ function handleDownload(string $uuid, array $auth = []): void
     // readfile() reads the file and writes it directly to the output buffer,
     // which is more memory-efficient than file_get_contents() + echo.
     // @see https://www.php.net/manual/en/function.readfile.php
-    readfile($filePath);
+    if ($openedPicture === null) {
+        readfile($filePath);
+    } else {
+        echo $openedPicture;
+    }
 
     // 📝 Log the download activity
     if (function_exists('logActivity')) {

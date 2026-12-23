@@ -43,6 +43,17 @@ define('DB_PASS', 'REPLACE_ME');       // the database password
 //    passwords) cannot be read back and must be entered again.
 define('ENCRYPTION_KEY', 'REPLACE_ME_WITH_64_RANDOM_HEX_CHARACTERS');
 
+// 🔐 A SECOND long random secret, only for what codes contain (decision 0111).
+//    It must NOT be the same as ENCRYPTION_KEY. Make it the same way:
+//        openssl rand -hex 32
+//    The word before it ('main') is the key's name. Every copy of the site
+//    needs this same line, because the copies share one database.
+//    ⚠️ BACK IT UP SEPARATELY from the database. If it is lost, stored code
+//    contents and pictures are gone for good.
+//    To change the key later, add the new one AFTER the old one on every copy,
+//    then move it to the front on every copy (docs/INSTALL.md, section 2).
+define('CUERCODE_CONTENT_KEYS', ['main' => 'REPLACE_ME_WITH_64_DIFFERENT_RANDOM_HEX_CHARACTERS']);
+
 // 🏷️ Optional: which copy of the site uses THIS file - 'live', 'alpha', 'beta' or 'rc'
 //    (#181, #210). Each copy (<service folder>/live/, alpha/, beta/, rc/)
 //    has its OWN credentials file in its own CueRCode.net/_auth_keys/

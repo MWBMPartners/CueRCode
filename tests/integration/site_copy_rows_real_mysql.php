@@ -285,7 +285,7 @@ function srWriteEverything(array $srAdmin, string $srWhat): array
 // A. Before upgrade 0042
 // ==============================================================================
 echo PHP_EOL . 'A. Before upgrade 0042' . PHP_EOL;
-srCheck('A', $srOlder['status'] === 'ok' && srCount($srServer, "SELECT COUNT(*) FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `COLUMN_NAME` = 'siteCopy'") === 1, 'every upgrade but 0042 applied; no siteCopy column but tblSiteCopyValues\' own');
+srCheck('A', $srOlder['status'] === 'ok' && srCount($srServer, "SELECT COUNT(*) FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `COLUMN_NAME` = 'siteCopy' AND `TABLE_NAME` <> 'tblQRCodes'") === 1, 'every upgrade but 0042 applied; no siteCopy column but tblSiteCopyValues\' own (and upgrade 0047\'s on tblQRCodes)');
 srCheck('A', siteCopyRowsReady() === false, 'the code sees upgrade 0042 as not applied');
 
 $srOldOutput  = (string) srRow($srServer, 'SELECT @@GLOBAL.log_output AS `o`')['o'];

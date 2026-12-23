@@ -55,6 +55,12 @@ define('DB_PASS', (string) getenv('CUERCODE_IT_DB_PASS'));
 define('DB_NAME', $hcrDbName);
 define('ENCRYPTION_KEY', (string) getenv('CUERCODE_IT_ENCRYPTION_KEY'));
 
+// 🔐 #225: a run about encrypted contents passes its content keys (JSON).
+$hcrContentKeys = json_decode((string) getenv('CUERCODE_IT_CONTENT_KEYS'), true);
+if (is_array($hcrContentKeys)) {
+    define('CUERCODE_CONTENT_KEYS', $hcrContentKeys);
+}
+
 // 🛡️ #183: a test may point the link-safety check at its own stand-in Web
 //    Risk server on this machine (never anywhere else), so nothing is sent
 //    to Google. fn_url_reputation.php only defines the real address when

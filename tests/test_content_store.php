@@ -1,0 +1,96 @@
+<?php
+/**
+ * ==============================================================================
+ * 🧪 CueRCode - Encrypted code contents: keys, records and pictures (#225)
+ * ==============================================================================
+ *
+ * Path: tests/test_content_store.php
+ *
+ * The pure parts of _functions/fn_content_store.php, with keys passed in (no
+ * database, nothing written outside a temporary folder):
+ *   - only a proper key list is used, and the first entry writes (0111);
+ *   - a record and a picture open again with their key;
+ *   - a wrong or missing key, damage, or a move to another code is refused.
+ * Over real HTTP and a real database: integration/content_store_real_mysql.php.
+ *
+ * ⚠️ Lives under repo-root tests/ - never deployed.
+ *
+ * @package     CueRCode
+ * @subpackage  Tests
+ * @copyright   2025–2026 MWBM Partners Ltd
+ */
+
+requireFn('fn_content_store.php');
+
+$csKey   = bin2hex(random_bytes(32));
+$csOther = bin2hex(random_bytes(32));
+$csList  = ['one' => $csKey];
+
+// 🔑 The key list.
+assertEquals(['one' => $csKey, 'two' => $csOther], contentStoreKeys(['one' => $csKey, 'two' => $csOther]), 'two good keys, in order');
+assertEquals([], contentStoreKeys(['one' => 'REPLACE_ME_WITH_64_DIFFERENT_RANDOM_HEX_CHARACTERS']), 'the template placeholder is not a key');
+assertEquals([], contentStoreKeys(['bad name' => $csKey]), 'a name with a space is refused');
+assertEquals([], contentStoreKeys(['one' => substr($csKey, 0, 32)]), 'a short key is refused');
+assertEquals([], contentStoreKeys([]), 'an empty list gives nothing');
+if (defined('ENCRYPTION_KEY') && preg_match('/^[0-9a-fA-F]{64}$/D', (string) ENCRYPTION_KEY) === 1) {
+    assertEquals([], contentStoreKeys(['one' => (string) ENCRYPTION_KEY]), 'ENCRYPTION_KEY is never a content key (0111)');
+}
+assertEquals(['name' => 'two', 'key' => $csOther], contentStoreCurrentKey(['two' => $csOther, 'one' => $csKey]), 'the first entry writes');
+assertEquals(null, contentStoreCurrentKey(['new' => 'mistyped', 'one' => $csKey]), 'a mistyped first entry means no writing key, not the older one');
+assertEquals(null, contentStoreCurrentKey([]), 'no list, no writing key');
+
+// 🗄️ A record.
+$csPayload = "WIFI:S:home;P:\xff\xfe secret;;";
+$csOptions = '{"frame_label":"Héllo"}';
+$csRow     = [
+    'qrID'          => 41,
+    'qrPayload'     => '',
+    'qrOptions'     => '{}',
+    'contentKeyID'  => 'one',
+    'contentSealed' => contentStoreSealRow(41, $csPayload, $csOptions, $csKey),
+];
+assertFalse(str_contains((string) base64_decode($csRow['contentSealed']), 'secret'), 'the bundle does not show the contents');
+$csOpen = contentStoreOpenRow($csRow, $csList);
+assertEquals($csPayload, $csOpen['qrPayload'], 'the contents come back byte for byte');
+assertEquals($csOptions, $csOpen['qrOptions'], 'and the style');
+
+$csPlain = ['qrID' => 1, 'qrPayload' => 'hello', 'qrOptions' => '{}', 'contentSealed' => null];
+assertEquals($csPlain, contentStoreOpenRow($csPlain, []), 'an old plain record needs no key and is unchanged');
+assertEquals(['qrPayload' => 'x'], contentStoreOpenRow(['qrPayload' => 'x'], []), 'as is a row from before upgrade 0047');
+
+$csDamaged = $csRow;
+$csBytes   = (string) base64_decode($csRow['contentSealed']);
+$csBytes[strlen($csBytes) - 1] = chr(ord($csBytes[strlen($csBytes) - 1]) ^ 1);
+$csDamaged['contentSealed'] = base64_encode($csBytes);
+
+$csRefused = [
+    'a wrong key'           => [$csRow, ['one' => $csOther]],
+    'a missing key'         => [$csRow, []],
+    'an unknown key name'   => [array_merge($csRow, ['contentKeyID' => 'gone']), $csList],
+    'a damaged bundle'      => [$csDamaged, $csList],
+    'a swapped bundle'      => [array_merge($csRow, ['qrID' => 42]), $csList],
+    'a bundle with no id'   => [array_diff_key($csRow, ['qrID' => 0]), $csList],
+];
+foreach ($csRefused as $csName => [$csBad, $csKeys]) {
+    assertThrows(static fn () => contentStoreOpenRow($csBad, $csKeys), $csName . ' is refused', ContentStoreException::class);
+}
+
+// 🖼️ A picture.
+$csUuid    = '11111111-2222-4333-8444-555555555555';
+$csPicture = "\x89PNG\r\n\x1a\n" . random_bytes(2000);
+$csSealed  = contentStoreSealPicture($csPicture, $csUuid, 'one', $csKey);
+assertEquals($csPicture, contentStoreOpenPicture($csSealed, $csUuid, $csList), 'the picture comes back byte for byte');
+assertThrows(static fn () => contentStoreOpenPicture($csSealed, $csUuid, ['one' => $csOther]), 'a picture with a wrong key is refused', ContentStoreException::class);
+assertThrows(static fn () => contentStoreOpenPicture($csSealed, '99999999-2222-4333-8444-555555555555', $csList), 'a picture moved to another code is refused', ContentStoreException::class);
+assertThrows(static fn () => contentStoreOpenPicture(substr($csSealed, 0, -8), $csUuid, $csList), 'a cut-off picture file is refused', ContentStoreException::class);
+assertThrows(static fn () => contentStoreOpenPicture('nonsense', $csUuid, $csList), 'a file that is not a sealed picture is refused', ContentStoreException::class);
+
+$csFile = tempnam(sys_get_temp_dir(), 'cuer-cs-');
+file_put_contents($csFile, $csPicture);
+assertEquals($csPicture, contentStoreReadPicture($csFile, $csUuid, []), 'a plain picture file is read as it is');
+file_put_contents($csFile . '.sealed', $csSealed);
+assertEquals($csPicture, contentStoreReadPicture($csFile . '.sealed', $csUuid, $csList), 'a ".sealed" file is opened');
+unlink($csFile);
+unlink($csFile . '.sealed');
+
+assertTrue(uploadsRelativeIsSafe('qrcodes/' . $csUuid . '.0a1b2c3d.png.sealed', 'qrcodes'), 'the sealed file name is one the uploads folder accepts');

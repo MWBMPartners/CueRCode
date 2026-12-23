@@ -1192,8 +1192,9 @@ function dynamicQrRemoveOwnPictureFile(string $stored, string $uuid): string
         return 'gone';
     }
 
-    // 🔐 Only the record's own file: "<qrUUID>.<ext>".
-    if ($uuid === '' || preg_match('/^' . preg_quote($uuid, '/') . '\.[a-z0-9]+$/D', $name) !== 1) {
+    // 🔐 Only the record's own file: "<qrUUID>.<ext>", or the sealed form
+    //    "<qrUUID>.<8 characters>.<ext>.sealed" (#225).
+    if ($uuid === '' || preg_match('/^' . preg_quote($uuid, '/') . '(\.[a-z0-9]+|\.[a-f0-9]{8}\.[a-z0-9]+\.sealed)$/D', $name) !== 1) {
         return 'kept';
     }
 
@@ -1213,7 +1214,7 @@ function dynamicQrRemoveOwnPictureFile(string $stored, string $uuid): string
  * 🔁 Try again to remove the pictures of erased accounts whose record still
  *    has a path (the file could not be removed, or the erasure was cut off).
  *    A record blanked by an erasure is the only kind with an empty payload
- *    (accountEraseCodeContent()). Run by the every-minute job, on the live
+ *    AND no sealed contents (accountEraseCodeContent(), #225). Run by the every-minute job, on the live
  *    copy only: it is clean-up of the folder and records every copy shares.
  *    The records are taken in random order, so ones that stay stuck cannot
  *    keep the others waiting.
@@ -1223,9 +1224,16 @@ function dynamicQrRemoveOwnPictureFile(string $stored, string $uuid): string
  */
 function dynamicQrRetryErasedPictureFiles(bool $logFailures = true): array
 {
+    // 🔐 #225: a sealed record also has an empty payload; it is not erased.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+    $notSealed = '';
+    if (contentStoreReady()) {
+        $notSealed = 'AND `contentSealed` IS NULL ';
+    }
+
     try {
         $stmt = dbQuery(
-            "SELECT `qrID` FROM `tblQRCodes` WHERE `deletedAt` IS NOT NULL AND `qrFilePath` IS NOT NULL AND `qrPayload` = '' ORDER BY RAND() LIMIT 100"
+            "SELECT `qrID` FROM `tblQRCodes` WHERE `deletedAt` IS NOT NULL AND `qrFilePath` IS NOT NULL AND `qrPayload` = '' " . $notSealed . 'ORDER BY RAND() LIMIT 100'
         );
         $ids = array_map('intval', array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'qrID'));
         $stmt->close();

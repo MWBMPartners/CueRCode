@@ -619,6 +619,11 @@ function itLaterUpgrades(): array
         '0046_qr_code_maker'                  => ['steps' => 2, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
             'tblQRCodes' => ['madeByUserID', 'idx_qr_made_by'],
         ]],
+        // 🔐 #225: room for encrypted contents and keeping times.
+        '0047_code_contents_and_keeping_time' => ['steps' => 9, 'redirectPieces' => [], 'tables' => ['tblContentKeys'], 'otherPieces' => [
+            'tblQRCodes' => ['contentSealed', 'contentKeyID', 'keepUntil', 'keepRule', 'siteCopy', 'idx_qr_keep_until', 'idx_qr_content_key'],
+            'tblUsers'   => ['codeKeepDays'],
+        ]],
     ];
 }
 

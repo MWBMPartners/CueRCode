@@ -5,7 +5,9 @@
 
 ## 0. ⚡ LATEST — 2026-12-23
 
-**Plan 1.2 stage 1 built** (`store: false` on `/generate` and `/barcode`; bulk items are no longer recorded; `.claude/plans/retention-and-encryption-plan.md`). Committed on `work-in-progress`, not pushed. Owed: GitHub issue update, Opus check, then Codex. Next: stage 2.
+**Plan 1.2 stage 2 built** (groundwork: upgrade `0047`, `_functions/fn_content_store.php`, plain and encrypted records both read; nothing new is encrypted yet). Contents use only `CUERCODE_CONTENT_KEYS` (decision 0111): the plan's "no list, use ENCRYPTION_KEY" fallback is not built. Committed, not pushed. Owed: GitHub issue update, Opus check, then Codex (stages 1 and 2). Next: stage 3. `0047` must be renumbered if the owner's unpushed local work also uses it.
+
+**Plan 1.2 stage 1 built** (`store: false` on `/generate` and `/barcode`; bulk items are no longer recorded; `.claude/plans/retention-and-encryption-plan.md`). Committed on `work-in-progress`, not pushed. Owed: GitHub issue update, Opus check, then Codex.
 
 ### Owner's current requests (2026-12-23)
 1. Use GitHub Security and fix what it flags (#221). 2. One dependency PR per target branch, then merge: the `release-candidate` one (#224), then #222, #223, and `main` (#199, brought to 4.39.7) LAST, watching every check before and after. 3. Bring over `docs/sign-in-duration-note` (done). 4. Make CueRCode usable by our own apps (#225), **interleaved** with first launch; **Go2My.Link first**.

@@ -148,7 +148,27 @@ if ($filePathReal === null) {
 // 📤 Stream
 // ==============================================================================
 
-$extension = strtolower((string) pathinfo($filePathReal, PATHINFO_EXTENSION));
+// 🔐 #225: a sealed picture is opened before any header is sent. Its file
+//    name ends ".sealed", so the kind of picture comes from the record.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_content_store.php';
+$openedPicture = null;
+if (contentStorePictureIsSealed($filePathReal)) {
+    try {
+        $openedPicture = contentStoreReadPicture($filePathReal, (string) $row['qrUUID']);
+    } catch (ContentStoreException $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A stored code could not be decrypted', 'qrID: ' . (int) $row['qrID'] . ' | ' . logErrorKind($e));
+        }
+        http_response_code(503);
+        header('Content-Type: text/plain; charset=UTF-8');
+        header('Cache-Control: private, no-store');
+        echo 'This picture cannot be read at the moment.';
+        exit;
+    }
+    $extension = strtolower((string) $row['qrOutputFormat']);
+} else {
+    $extension = strtolower((string) pathinfo($filePathReal, PATHINFO_EXTENSION));
+}
 
 $mimeMap = [
     'png'  => 'image/png',
@@ -167,7 +187,11 @@ if (isset($mimeMap[$extension])) {
 }
 
 $isDownload = isset($_GET['download']) && $_GET['download'] === '1';
-$fileSize   = filesize($filePathReal);
+if ($openedPicture === null) {
+    $fileSize = filesize($filePathReal);
+} else {
+    $fileSize = strlen($openedPicture);
+}
 
 if (!headers_sent()) {
     header('Content-Type: ' . $mimeType);
@@ -175,7 +199,7 @@ if (!headers_sent()) {
         header('Content-Length: ' . $fileSize);
     }
     if ($isDownload) {
-        $downloadName = 'cuercode-' . $uuid . '.' . $extension;
+        $downloadName = 'cuercode-' . $uuid . '.' . preg_replace('/[^a-z0-9]/', '', $extension);
         header('Content-Disposition: attachment; filename="' . $downloadName . '"');
     } else {
         header('Content-Disposition: inline');
@@ -205,5 +229,9 @@ if (!headers_sent()) {
     header('X-Content-Type-Options: nosniff');
 }
 
-readfile($filePathReal);
+if ($openedPicture === null) {
+    readfile($filePathReal);
+} else {
+    echo $openedPicture;
+}
 exit;
