@@ -75,6 +75,8 @@ if (basename($scriptFilenameValue) === basename(__FILE__)) {
 //    Loaded here as well as by bootstrap.php so this file works when loaded on its
 //    own (the tests and the cron runner do that). require_once does nothing twice.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
+// 🙈 logErrorKind(): a failure is logged by its kind, never its message.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_log_mask.php';
 
 // ==============================================================================
 // 📋 CUERCODE_BARCODE_SYMBOLOGIES - the symbology registry
@@ -832,7 +834,7 @@ function generateBarcode(string $symbology, string $data, array $options = [], b
     } catch (\InvalidArgumentException $e) {
         $result['error'] = $e->getMessage();
         if (function_exists('logError')) {
-            logError('warning', 'Barcode generation input validation failed', $e->getMessage());
+            logError('warning', 'Barcode generation input validation failed', logErrorKind($e));
         }
         return $result;
     }
@@ -857,7 +859,7 @@ function generateBarcode(string $symbology, string $data, array $options = [], b
     } catch (\Throwable $e) {
         $result['error'] = 'Barcode rendering failed: ' . $e->getMessage();
         if (function_exists('logError')) {
-            logError('error', 'Barcode render failed', $e->getMessage(), [
+            logError('error', 'Barcode render failed', logErrorKind($e), [
                 'symbology' => $symbologyKey,
                 'format'    => $format,
             ]);
@@ -922,7 +924,7 @@ function generateBarcode(string $symbology, string $data, array $options = [], b
             }
         } catch (\Throwable $e) {
             if (function_exists('logError')) {
-                logError('warning', 'Barcode file save failed', $e->getMessage());
+                logError('warning', 'Barcode file save failed', logErrorKind($e));
             }
         }
     }

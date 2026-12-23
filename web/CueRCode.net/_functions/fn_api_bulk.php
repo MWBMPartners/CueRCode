@@ -1004,6 +1004,22 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
             $rawCustomization = [];
         }
 
+        // 🔤 A list where text belongs fails this item, not the request.
+        $typeProblem = null;
+        if (function_exists('qrCustomizationTypeProblem')) {
+            $typeProblem = qrCustomizationTypeProblem($rawCustomization);
+        }
+        if ($typeProblem !== null) {
+            $failureCount++;
+            $manifestLines[] = sprintf(
+                '[%03d] FAILED  type=%s  reason=%s',
+                $oneBased,
+                $type,
+                $typeProblem
+            );
+            continue;
+        }
+
         if (function_exists('buildCustomizationFromRequest')) {
             $customization = buildCustomizationFromRequest($rawCustomization);
         } else {
@@ -1378,6 +1394,18 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
             $rawCustomization = [];
         }
 
+        // 🔤 As in the ZIP loop: a list where text belongs fails this item.
+        $typeProblem = null;
+        if (function_exists('qrCustomizationTypeProblem')) {
+            $typeProblem = qrCustomizationTypeProblem($rawCustomization);
+        }
+        if ($typeProblem !== null) {
+            $failureCount++;
+            $failedItems[]    = (int) $index + 1;
+            $failureReasons[] = 'Item ' . ((int) $index + 1) . ': ' . $typeProblem;
+            continue;
+        }
+
         if (function_exists('buildCustomizationFromRequest')) {
             $customization = buildCustomizationFromRequest($rawCustomization);
         } else {
@@ -1463,9 +1491,12 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
             $failedItems[]    = (int) $index + 1;
             $failureReasons[] = 'Item ' . ((int) $index + 1) . ': it could not be made (check its type and its details).';
             if (function_exists('logError')) {
-                logError('warning', 'Bulk Avery item generation failed', $e->getMessage(), [
+                // 🙈 Kind of error and known type only (the message and the
+                //    type as sent can both quote the item).
+                require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_log_mask.php';
+                logError('warning', 'Bulk Avery item generation failed', logErrorKind($e), [
                     'index' => (int) $index,
-                    'type'  => $type,
+                    'type'  => logKnownTypeName((string) $type),
                 ]);
             }
             continue;

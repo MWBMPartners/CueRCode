@@ -395,6 +395,27 @@ function errorResponse(string $message, int $httpCode = 400, string $errorCode =
         $payload[$extraKey] = $extraValue;
     }
 
+    // 🙈 These messages can quote what the person sent (an address, a type, a
+    //    field name, frame text). The caller still gets them in full; the log
+    //    gets a fixed text instead. Add a code here if its message quotes.
+    $unquotedLogText = [
+        'GENERATION_FAILED'       => 'The code could not be generated',
+        'INVALID_CUSTOMIZATION'   => 'A customisation value was refused',
+        'REGENERATION_FAILED'     => 'The code could not be regenerated',
+        'FIELD_TOO_LONG'          => 'A field was too long',
+        'LOGO_SVG_REJECTED'       => 'The uploaded logo was refused',
+        'LOGO_TOO_LARGE'          => 'The uploaded logo was too large',
+        'LOGO_NOT_USABLE'         => 'The uploaded logo could not be used',
+        'BULK_ITEM_MISSING_INPUT' => 'A bulk item had no input',
+        'BULK_AVERY_ALL_FAILED'   => 'No label on the sheet could be made',
+        'INVALID_DESTINATION'     => 'The destination address was refused',
+    ];
+    if (isset($unquotedLogText[$errorCode])) {
+        $logMessage = $unquotedLogText[$errorCode];
+    } else {
+        $logMessage = $message;
+    }
+
     // 📝 Log errors with severity >= 400 to the error log
     // Client errors (4xx) are logged as warnings; server errors (5xx) as errors.
     if (function_exists('logError')) {
@@ -405,7 +426,7 @@ function errorResponse(string $message, int $httpCode = 400, string $errorCode =
         }
         logError(
             $severity,
-            'API Error Response: ' . $message,
+            'API Error Response: ' . $logMessage,
             'HTTP ' . $httpCode . ' | Code: ' . $errorCode,
             ['httpCode' => $httpCode, 'errorCode' => $errorCode]
         );

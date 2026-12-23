@@ -15,7 +15,10 @@
  *     picture file, leave the phrase in no table, and log no code id;
  *   - leaving "store" out (the control) does keep the row, file and phrase,
  *     so the search itself is known to work;
- *   - a wrong "store" and a dynamic code with false are refused.
+ *   - a wrong "store" and a dynamic code with false are refused;
+ *   - a request that FAILS leaves what was sent in no table either (the
+ *     caller still gets the full message), and a list where text belongs is
+ *     refused with 400.
  * The picture files it makes are removed.
  *
  * ⚠️ SAFETY: it creates and DROPS a whole database and refuses to run (exit 2)
@@ -176,7 +179,7 @@ $sfUserId = (int) $sfStmt->insert_id;
 $sfRaw    = 'cuercode_' . bin2hex(random_bytes(20));
 $sfHash   = hashAPIKey($sfRaw);
 $sfPrefix = substr($sfRaw, 0, 12);
-$sfScopes = '["generate","download","bulk","dynamic"]';
+$sfScopes = '["generate","preview","download","bulk","dynamic"]';
 $sfStmt   = $sfDb->prepare('INSERT INTO `tblAPIKeys` (`apiKeyHash`, `apiKeyPrefix`, `userID`, `permissions`, `rateLimitPerMin`, `rateLimitPerDay`) VALUES (?, ?, ?, ?, 500, 5000)');
 $sfStmt->bind_param('ssis', $sfHash, $sfPrefix, $sfUserId, $sfScopes);
 $sfStmt->execute();
@@ -287,6 +290,58 @@ sfCheck($sfRows() === $sfRowsBefore + 2, 'two rows were added');
 sfCheck(count($sfFiles()) === count($sfFilesAtStart) + 2, 'two picture files were added');
 sfCheck(in_array('tblQRCodes', sfTablesHolding($sfDb, $sfPhrase), true), 'and the search does find the phrase');
 sfCheck(sfNamedLogEntries($sfDb) > 0, 'and the log check does see ids');
+
+echo 'D. A failed request leaves nothing that was sent either' . PHP_EOL;
+// 🔢 A barcode whose refusal quotes it: 13 digits, the last one wrong.
+$sfDigits = '29' . (string) random_int(1000000000, 9999999999);
+$sfSum    = 0;
+for ($sfI = 0; $sfI < 12; $sfI++) {
+    $sfSum += (int) $sfDigits[$sfI] * (1 + 2 * ($sfI % 2));
+}
+$sfDigits .= (string) ((11 - ($sfSum % 10)) % 10);
+$sfWord = 'sffail' . bin2hex(random_bytes(6));
+$sfWeb  = ['type' => 'url', 'input' => ['url' => 'https://example.com/']];
+$sfDate = ['type' => 'calendar', 'input' => ['title' => 'x', 'start_date' => $sfWord]];
+$sfBad  = [
+    'unknown type'        => ['generate', ['type' => $sfWord, 'input' => ['text' => 'x'], 'store' => false]],
+    'bad date'            => ['generate', $sfDate + ['store' => false]],
+    'bad date, preview'   => ['preview', $sfDate],
+    'bad colour'          => ['generate', $sfWeb + ['customization' => ['fg_color' => $sfWord], 'store' => false]],
+    'bad colour, preview' => ['preview', $sfWeb + ['customization' => ['fg_color' => $sfWord]]],
+    'bad version'         => ['generate', $sfWeb + ['customization' => ['version' => $sfWord], 'store' => false]],
+    'long field'          => ['generate', ['type' => 'url', 'input' => [$sfWord => str_repeat('a', 20000)], 'store' => false]],
+    'logo not found'      => ['generate', $sfWeb + ['customization' => ['logo' => $sfWord], 'store' => false]],
+    'bad emoji logo'      => ['generate', $sfWeb + ['customization' => ['logo' => 'emoji:' . $sfWord], 'store' => false]],
+    'bad barcode'         => ['barcode', ['symbology' => 'ean13', 'data' => $sfDigits, 'store' => false]],
+    'bad barcode preview' => ['barcode/preview', ['symbology' => 'ean13', 'data' => $sfDigits]],
+    'unknown symbology'   => ['barcode', ['symbology' => $sfWord, 'data' => 'x', 'store' => false]],
+    'bulk, bad items'     => ['bulk-generate', ['items' => [$sfDate, ['type' => $sfWord, 'input' => ['text' => 'x']]]]],
+    'bulk, no input'      => ['bulk-generate', ['items' => [['type' => $sfWord]]]],
+    'label sheet, bad'    => ['bulk-generate', ['items' => [$sfDate], 'customization' => ['format' => 'pdf', 'pdf_layout' => 'avery_5160']]],
+];
+$sfErrorRows = (int) sfRow($sfDb, 'SELECT COUNT(*) AS `n` FROM `tblErrorLog`')['n'];
+foreach ($sfBad as $sfName => [$sfRoute, $sfBody]) {
+    $sfAnswer = $sfPost($sfRoute, $sfBody);
+    sfCheck($sfAnswer['status'] < 500, $sfName . ': answered ' . $sfAnswer['status']);
+}
+sfCheck((int) sfRow($sfDb, 'SELECT COUNT(*) AS `n` FROM `tblErrorLog`')['n'] > $sfErrorRows, 'the failures are still logged');
+foreach (['the phrase' => $sfWord, 'the barcode digits' => $sfDigits] as $sfName => $sfNeedle) {
+    $sfHeld = sfTablesHolding($sfDb, $sfNeedle);
+    sfCheck($sfHeld === [], $sfName . ' of a failed request is in no table (' . implode(', ', $sfHeld) . ')');
+}
+$sfAnswer = $sfPost('generate', $sfDate);
+sfCheck($sfAnswer['status'] === 422 && str_contains((string) ($sfAnswer['json']['message'] ?? ''), $sfWord), 'the caller is still told the whole message');
+sfCheck(sfTablesHolding($sfDb, $sfWord) === [], 'and with "store" left out it is still not logged');
+
+echo 'E. A list where text belongs: 400, not 500' . PHP_EOL;
+foreach (['format', 'ecc', 'frame_style', 'pattern', 'fg_color', 'frame_label'] as $sfKey) {
+    foreach (['generate', 'preview'] as $sfRoute) {
+        $sfAnswer = $sfPost($sfRoute, $sfWeb + ['customization' => [$sfKey => ['a']]]);
+        sfCheck($sfAnswer['status'] === 400 && ($sfAnswer['json']['error_code'] ?? '') === 'INVALID_CUSTOMIZATION', $sfRoute . ', ' . $sfKey . ' as a list: ' . $sfAnswer['status']);
+    }
+}
+$sfAnswer = $sfPost('bulk-generate', ['items' => [$sfWeb + ['customization' => ['ecc' => ['a']]], $sfWeb]]);
+sfCheck($sfAnswer['status'] === 200, 'bulk with one such item: ' . $sfAnswer['status']);
 
 // 🧹 The pictures the control made.
 foreach (array_diff($sfFiles(), $sfFilesAtStart) as $sfFile) {

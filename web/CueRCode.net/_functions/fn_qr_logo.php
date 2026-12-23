@@ -47,6 +47,8 @@ if (basename($scriptFilenameValue) === basename(__FILE__)) {
 //    Loaded here as well as by bootstrap.php so this file works when loaded on its
 //    own (the tests and the cron runner do that). require_once does nothing twice.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
+// 🙈 logErrorKind(): a failure is logged by its kind, never its message.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_log_mask.php';
 
 // ==============================================================================
 // 🛡️ Resource limits for logo decode/processing (F-005)
@@ -1608,22 +1610,19 @@ function getLogoPath(mixed $logoInput): ?string
             logError(
                 'error',
                 'Logo file-path containment check failed (F-017 guard)',
-                'Input: ' . mb_substr($logoInput, 0, 200)
+                // 🙈 Not the value: it is what the person sent.
+                'Input length: ' . strlen($logoInput)
             );
         }
     }
 
-    // ❌ Could not resolve logo path
+    // ❌ Could not resolve logo path. 🙈 Only what kind of value it was, never
+    //    the value: it is what the person sent.
     if (function_exists('logError')) {
-        if (is_string($logoInput)) {
-            $logoInputDisplay = mb_substr($logoInput, 0, 100);
-        } else {
-            $logoInputDisplay = 'non-string';
-        }
         logError(
             'warning',
             'Logo path could not be resolved',
-            'Input: ' . $logoInputDisplay
+            'Value type: ' . gettype($logoInput)
         );
     }
 
@@ -1889,7 +1888,7 @@ function getLogoPathFromDatabase(int $logoId): ?string
             logError(
                 'warning',
                 'Predefined logo lookup failed',
-                'Logo ID: ' . $logoId . ' | ' . $e->getMessage()
+                'Logo ID: ' . $logoId . ' | ' . logErrorKind($e)
             );
         }
         return null;
@@ -1954,7 +1953,7 @@ function getEmojiLogoPath(string $codepointSeq): ?string
             logError(
                 'warning',
                 'Emoji logo rejected: malformed codepoint sequence (#67 guard)',
-                'Input: ' . mb_substr($codepointSeq, 0, 100)
+                ''
             );
         }
         return null;
@@ -2188,7 +2187,7 @@ function saveBase64LogoToTemp(string $dataUri, ?int $maxSide = null): ?string
                     logError(
                         'warning',
                         'Base64 logo rejected: unsafe SVG content (F-024)',
-                        (string) $svgScreen['error']
+                        ''
                     );
                 }
                 return null;
@@ -2641,7 +2640,7 @@ function loadLogoImage(string $logoPath): ?\GdImage
                     logError(
                         'warning',
                         'Imagick SVG rasterisation failed for logo overlay',
-                        'Path: ' . $logoPath . ' | ' . $e->getMessage()
+                        'Path: ' . $logoPath . ' | ' . logErrorKind($e)
                     );
                 }
             }
@@ -2748,7 +2747,7 @@ function loadLogoImage(string $logoPath): ?\GdImage
             logError(
                 'warning',
                 'Failed to load logo image via GD',
-                'Path: ' . $logoPath . ' | ' . $e->getMessage()
+                'Path: ' . $logoPath . ' | ' . logErrorKind($e)
             );
         }
         return null;

@@ -120,10 +120,13 @@ function buildQRPayload(string $typeName, array $inputData): string
             // ⚠️ Database lookup failed - continue with builder functions
             // The builder functions do not require a database record to exist.
             if (function_exists('logError')) {
+                // 🙈 The type sent is free text, and a database message
+                //    can quote it: only a known type and the kind of error.
+                require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_log_mask.php';
                 logError(
                     'warning',
                     'QR type lookup failed',
-                    'Type: ' . $typeName . ' | ' . $e->getMessage()
+                    'Type: ' . logKnownTypeName($typeName) . ' | ' . logErrorKind($e)
                 );
             }
         }

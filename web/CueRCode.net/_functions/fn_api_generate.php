@@ -743,6 +743,12 @@ function handlePreview(array $requestData): void
         $rawCustomization = [];
     }
 
+    $typeProblem = qrCustomizationTypeProblem($rawCustomization);
+    if ($typeProblem !== null) {
+        errorResponse($typeProblem, 400, 'INVALID_CUSTOMIZATION');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
     $customization = buildCustomizationFromRequest($rawCustomization);
 
     // 📌 Override format and size for preview
@@ -1271,6 +1277,39 @@ function buildBarcodeOptionsFromRequest(array $raw): array
 }
 
 // ==============================================================================
+// 🔤 qrCustomizationTypeProblem() - refuse a list or object where text belongs
+// ==============================================================================
+
+/**
+ * 🔤 The text settings of a "customization" object must not be lists or
+ *    objects: the functions that read them would stop with a server error
+ *    (500). Checked BEFORE buildCustomizationFromRequest(), on every way in.
+ *
+ * @param array<string, mixed> $raw The "customization" as sent
+ *
+ * @return string|null What is wrong, in plain words, or null
+ */
+function qrCustomizationTypeProblem(array $raw): ?string
+{
+    // 📌 These are trimmed as text, so must be text.
+    foreach (['format', 'ecc', 'frame_style', 'pattern'] as $key) {
+        if (isset($raw[$key]) && !is_string($raw[$key])) {
+            return 'Invalid "' . $key . '": send it as text.';
+        }
+    }
+
+    // 📌 These may arrive as a number or true/false (converted safely), but
+    //    never as a list or object.
+    foreach (['marker_border', 'marker_center', 'fg_color', 'bg_color', 'marker_color', 'frame_color', 'frame_label', 'logo', 'preset', 'pdf_layout'] as $key) {
+        if (isset($raw[$key]) && !is_scalar($raw[$key])) {
+            return 'Invalid "' . $key . '": send one value, not a list.';
+        }
+    }
+
+    return null;
+}
+
+// ==============================================================================
 // 🔧 buildCustomizationFromRequest() - Build customization array from request
 // ==============================================================================
 
@@ -1422,6 +1461,15 @@ function noScriptGeneratorRawCustomization(array $post, ?string $uploadBytes, in
 function qrPrepareCustomization(array $rawCustomization): array
 {
     $answer = ['customization' => [], 'accessibleMeta' => null, 'error' => null, 'status' => 200, 'errorCode' => null];
+
+    $typeProblem = qrCustomizationTypeProblem($rawCustomization);
+    if ($typeProblem !== null) {
+        $answer['error']     = $typeProblem;
+        $answer['status']    = 400;
+        $answer['errorCode'] = 'INVALID_CUSTOMIZATION';
+
+        return $answer;
+    }
 
     $customization = buildCustomizationFromRequest($rawCustomization);
 

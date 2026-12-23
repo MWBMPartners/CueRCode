@@ -516,3 +516,39 @@ function cutToLogColumn(string $column, string $value): string
 
     return $value;
 }
+
+// ==============================================================================
+// 🏷️ logErrorKind() / logKnownTypeName() - log a failure without its contents
+// ==============================================================================
+
+/**
+ * 🏷️ The KIND of a failure, safe to store: its class and the line of OUR code
+ *    (or a library's) that raised it. Never its message - a generation error
+ *    often quotes what the person sent (an address, a password, frame text),
+ *    and the error log is kept long after an unkept code is gone.
+ *
+ * @param \Throwable $error The failure
+ *
+ * @return string For example "InvalidArgumentException (fn_qr_payloads.php:1163)"
+ */
+function logErrorKind(\Throwable $error): string
+{
+    return get_class($error) . ' (' . basename($error->getFile()) . ':' . $error->getLine() . ')';
+}
+
+/**
+ * 🏷️ A QR type name for the log: only one CueRCode itself knows (it has a
+ *    payload builder), otherwise "unknown" - the "type" sent is free text.
+ *
+ * @param string $typeName The type as sent
+ *
+ * @return string The known type in lower case, or "unknown"
+ */
+function logKnownTypeName(string $typeName): string
+{
+    $typeName = strtolower(trim($typeName));
+    if (preg_match('/^[a-z0-9_]{1,40}$/', $typeName) === 1 && function_exists('buildPayload_' . $typeName)) {
+        return $typeName;
+    }
+    return 'unknown';
+}

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Failed requests no longer put what was sent into the error log (2026-12-23)
+
+- When a request failed, the message quoting it (an address, a date, a type, frame text, a logo value) was written to the error log, whatever `store` said. The log now records the stage, a known type and the kind of error; the caller still gets the full message. Function arguments are left out of stack traces, and an unkept code's content length is not logged.
+- A `customization` setting sent as a list or object (for example `format`, `ecc` or `frame_style`) is now refused with `400 INVALID_CUSTOMIZATION` instead of a server error (`500`).
+- Rows already in the error log are not changed by this.
+
 ### Added - Ask for a code and have nothing kept: `store: false` (retention plan stage 1, 2026-12-23)
 
 - `POST /generate` and `POST /barcode` accept a top-level `"store": false`. The code is made and returned, and no record and no picture file are kept: `uuid` and `download_url` are `null`, `stored` is `false`, and the activity log entry has no id. Leaving it out behaves as before.

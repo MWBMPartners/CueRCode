@@ -133,6 +133,8 @@ if (basename($scriptFilename) === basename(__FILE__)) {
  */
 // 🕰️ Dates in API answers (RFC 3339): apiDateTime(), apiDateFields().
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_dates.php';
+// 🙈 logErrorKind(): a failure is logged by its kind, never its message.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_log_mask.php';
 
 if (!defined('CUERCODE_QR_UUID_REGEX')) {
     define('CUERCODE_QR_UUID_REGEX', '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i');
@@ -791,7 +793,7 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
     } catch (\Throwable $e) {
         $result['error'] = 'Failed to regenerate QR code image: ' . $e->getMessage();
         if (function_exists('logError')) {
-            logError('error', 'PATCH QR code regeneration failed', $e->getMessage());
+            logError('error', 'PATCH QR code regeneration failed', logErrorKind($e));
         }
         return $result;
     }
@@ -850,7 +852,7 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
             }
         } catch (\Throwable $e) {
             if (function_exists('logError')) {
-                logError('warning', 'Logo overlay failed during PATCH regeneration', $e->getMessage());
+                logError('warning', 'Logo overlay failed during PATCH regeneration', logErrorKind($e));
             }
         } finally {
             // 🧹 Codex C5 finding 3: delete the base64 logo's temp file.
@@ -889,7 +891,7 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
             }
         } catch (\Throwable $e) {
             if (function_exists('logError')) {
-                logError('warning', 'Frame rendering failed during PATCH regeneration', $e->getMessage());
+                logError('warning', 'Frame rendering failed during PATCH regeneration', logErrorKind($e));
             }
         }
     }
@@ -1173,7 +1175,7 @@ function handleSaveQRCode(array $requestBody, array $auth): void
                     }
                 }
                 if (function_exists('logError')) {
-                    logError('error', 'Save QR code failed', 'uuid: ' . $uuid . ' | ' . $e->getMessage());
+                    logError('error', 'Save QR code failed', 'uuid: ' . $uuid . ' | ' . logErrorKind($e));
                 }
                 $outcome = ['type' => 'save_failed'];
             }
@@ -1200,7 +1202,7 @@ function handleSaveQRCode(array $requestBody, array $auth): void
         // exception; only exit() would skip it, and nothing in this try
         // calls exit()).
         if (function_exists('logError')) {
-            logError('error', 'Unexpected error in save critical section', 'uuid: ' . $uuid . ' | ' . $e->getMessage());
+            logError('error', 'Unexpected error in save critical section', 'uuid: ' . $uuid . ' | ' . logErrorKind($e));
         }
         $outcome = ['type' => 'save_failed'];
     } finally {
@@ -1611,6 +1613,13 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             return;
         }
 
+        // 🔤 A list where text belongs is refused, as when a code is made.
+        $typeProblem = qrCustomizationTypeProblem($mergedRaw);
+        if ($typeProblem !== null) {
+            errorResponse($typeProblem, 400, 'INVALID_CUSTOMIZATION');
+            return;
+        }
+
         $customization = buildCustomizationFromRequest($mergedRaw);
 
         if (function_exists('applyAccessiblePreset')) {
@@ -1773,7 +1782,7 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         }
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
-            logError('error', 'Update saved QR code failed', 'uuid: ' . $uuid . ' | ' . $e->getMessage());
+            logError('error', 'Update saved QR code failed', 'uuid: ' . $uuid . ' | ' . logErrorKind($e));
         }
         errorResponse('The QR code could not be updated. Please try again.', 500, 'UPDATE_FAILED');
         return;

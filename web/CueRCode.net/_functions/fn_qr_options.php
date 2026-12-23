@@ -45,6 +45,8 @@ if (basename($scriptFilenameValue) === basename(__FILE__)) {
 //    Loaded here as well as by bootstrap.php so this file works when loaded on its
 //    own (the tests and the cron runner do that). require_once does nothing twice.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
+// 🙈 logErrorKind(): a failure is logged by its kind, never its message.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_log_mask.php';
 
 // ==============================================================================
 // 📦 Import QR code library classes
@@ -496,19 +498,14 @@ function buildQROptions(array $customization): QROptions
         $options = new $optionsClass($optionsArray);
     } catch (\Throwable $e) {
         // ❌ QROptions creation failed - log and rethrow
-        // 🖼️ #195 M1: never an uploaded logo's picture in the error log.
-        $loggedCustomization = $customization;
-        if (function_exists('qrOptionsForStorage')) {
-            $loggedCustomization = qrOptionsForStorage($customization);
-        } else {
-            unset($loggedCustomization['logo'], $loggedCustomization['logo_data']);
-        }
+        // 🙈 Neither the customisation (frame text, logo) nor the library's
+        //    message, which can quote it: only the kind of error and format.
         if (function_exists('logError')) {
             logError(
                 'error',
                 'QROptions creation failed',
-                $e->getMessage(),
-                ['customization' => $loggedCustomization]
+                logErrorKind($e),
+                ['format' => $format]
             );
         }
         throw new \RuntimeException('Failed to create QR code options: ' . $e->getMessage(), 0, $e);
@@ -1086,7 +1083,7 @@ function mapOutputFormat(string $format): array
         logError(
             'warning',
             'Unknown QR output format',
-            'Requested format "' . $format . '" is not supported. Falling back to PNG.'
+            'The requested format is not supported. Falling back to PNG.'
         );
     }
 

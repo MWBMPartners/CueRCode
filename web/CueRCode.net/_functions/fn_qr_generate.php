@@ -51,6 +51,8 @@ if (basename($scriptFilenameValue) === basename(__FILE__)) {
 
 // 📐 Decision 0070 (#207): the largest picture-format code (qrCapPictureSize()).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_limits.php';
+// 🙈 logErrorKind(): a failure is logged by its kind, never its message.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_log_mask.php';
 
 // ==============================================================================
 // 📦 Import QR code library class
@@ -176,7 +178,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         $result['error']        = $e->getMessage();
         $result['visitorError'] = qrGenerationVisitorError($e, 'input');
         if (function_exists('logError')) {
-            logError('warning', 'QR generation input validation failed', $e->getMessage());
+            logError('warning', 'QR generation input validation failed', logErrorKind($e));
         }
         return $result;
     }
@@ -198,8 +200,8 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         $result['error']        = 'Failed to build QR code payload: ' . $e->getMessage();
         $result['visitorError'] = qrGenerationVisitorError($e, 'input');
         if (function_exists('logError')) {
-            logError('error', 'QR payload build failed', $e->getMessage(), [
-                'typeName' => $typeName,
+            logError('error', 'QR payload build failed', logErrorKind($e), [
+                'typeName' => logKnownTypeName($typeName),
             ]);
         }
         return $result;
@@ -308,7 +310,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         $result['error']        = 'Failed to build QR code options: ' . $e->getMessage();
         $result['visitorError'] = qrGenerationVisitorError($e, 'options');
         if (function_exists('logError')) {
-            logError('error', 'QR options build failed', $e->getMessage());
+            logError('error', 'QR options build failed', logErrorKind($e));
         }
         return $result;
     }
@@ -331,11 +333,15 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         $result['error']        = 'QR code generation failed: ' . $e->getMessage();
         $result['visitorError'] = qrGenerationVisitorError($e, 'drawing');
         if (function_exists('logError')) {
-            logError('error', 'QR code render failed', $e->getMessage(), [
-                'typeName'      => $typeName,
-                'payloadLength' => strlen($payload),
-                'format'        => $format,
-            ]);
+            $renderLog = [
+                'typeName' => logKnownTypeName($typeName),
+                'format'   => $format,
+            ];
+            // 🗄️ An unkept code: not even the length of what it holds.
+            if ($store) {
+                $renderLog['payloadLength'] = strlen($payload);
+            }
+            logError('error', 'QR code render failed', logErrorKind($e), $renderLog);
         }
         return $result;
     }
@@ -375,7 +381,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
                     logError(
                         'warning',
                         'Accessible PDF layout composition failed - falling back to standard PDF',
-                        $e->getMessage(),
+                        logErrorKind($e),
                         ['pdf_layout' => $pdfLayout]
                     );
                 }
@@ -471,7 +477,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             // ⚠️ Logo overlay failed - continue without logo
             // The QR code itself is still valid; the logo is a nice-to-have.
             if (function_exists('logError')) {
-                logError('warning', 'Logo overlay failed', $e->getMessage());
+                logError('warning', 'Logo overlay failed', logErrorKind($e));
             }
         } finally {
             // 🧹 Codex C5 finding 3: delete the temp file a base64 logo was
@@ -533,7 +539,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         } catch (\Throwable $e) {
             // ⚠️ Frame rendering failed - continue without frame
             if (function_exists('logError')) {
-                logError('warning', 'Frame rendering failed', $e->getMessage());
+                logError('warning', 'Frame rendering failed', logErrorKind($e));
             }
         }
     }
@@ -549,7 +555,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             $result['error']        = 'The PDF could not be made: ' . $e->getMessage();
             $result['visitorError'] = qrGenerationVisitorError($e, 'pdf');
             if (function_exists('logError')) {
-                logError('error', 'QR picture could not be put on a PDF page', $e->getMessage());
+                logError('error', 'QR picture could not be put on a PDF page', logErrorKind($e));
             }
             return $result;
         }
@@ -623,7 +629,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         } catch (\Throwable $e) {
             // ⚠️ File save failed - log but don't fail the generation
             if (function_exists('logError')) {
-                logError('warning', 'QR code file save failed', $e->getMessage());
+                logError('warning', 'QR code file save failed', logErrorKind($e));
             }
         }
     }
@@ -641,9 +647,10 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             'hasLogo'       => !empty($customization['logo']),
             'hasFrame'      => ($frameStyle !== 'none'),
         ];
-        // 🗄️ An unkept code: the entry says so and names no id.
+        // 🗄️ An unkept code: the entry says so, names no id and does not
+        //    record how long its contents were.
         if (!$store) {
-            unset($logDetails['uuid']);
+            unset($logDetails['uuid'], $logDetails['payloadLength']);
             $logDetails['stored'] = false;
         }
         logActivity(
@@ -1355,7 +1362,7 @@ function saveQRCodeRecord(
             logError(
                 'error',
                 'Failed to save QR code record',
-                'UUID: ' . $uuid . ' | ' . $e->getMessage()
+                'UUID: ' . $uuid . ' | ' . logErrorKind($e)
             );
         }
         return null;

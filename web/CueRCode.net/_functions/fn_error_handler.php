@@ -113,6 +113,10 @@ unset($cuercodeErrorSeverityMap);
 // @see https://www.php.net/manual/en/function.set-error-handler.php
 // ==============================================================================
 
+// 🙈 A stack trace must not carry the values passed to functions: they are
+//    often what the person sent (PHP puts them in unless this is on).
+ini_set('zend.exception_ignore_args', '1');
+
 set_error_handler(function (
     int    $errno,
     string $errstr,
