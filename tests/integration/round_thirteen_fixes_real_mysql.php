@@ -121,6 +121,17 @@ function r13DefineDatabase(string $r13DbName, string $r13User = '', string $r13P
 }
 
 /**
+ * 🔐 The database login this process is really using ("user@host").
+ */
+function r13ConnectedAs(): string
+{
+    $r13Stmt  = dbQuery('SELECT CURRENT_USER()');
+    $r13Login = (string) $r13Stmt->get_result()->fetch_row()[0];
+    $r13Stmt->close();
+    return $r13Login;
+}
+
+/**
  * 📂 This run's private picture folder (the same in every child process).
  *
  * @param string $r13DbName
@@ -348,9 +359,10 @@ if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-limited') {
     require_once $r13SiteRoot . '_functions' . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
     restore_error_handler();
     restore_exception_handler();
+    $r13Login = r13ConnectedAs();
     $r13Count = dynamicQrCountHeldCodes((int) $r13Arguments[2]);
     $r13Erase = eraseUserAccount((int) $r13Arguments[2], 'R13-pass-' . $r13Arguments[3], true, 'switch_off', r13Options(['go2mylink' => ['settings' => ['problem' => 'not_configured']]]));
-    echo '@@RESULT@@' . json_encode(['count' => $r13Count, 'ok' => $r13Erase['success'], 'errorCode' => $r13Erase['errorCode']]) . PHP_EOL;
+    echo '@@RESULT@@' . json_encode(['login' => $r13Login, 'count' => $r13Count, 'ok' => $r13Erase['success'], 'errorCode' => $r13Erase['errorCode']]) . PHP_EOL;
     exit(0);
 }
 
@@ -370,8 +382,9 @@ if (isset($r13Arguments[0]) && $r13Arguments[0] === '--child-tidy') {
     restore_error_handler();
     restore_exception_handler();
     $GLOBALS['r13Fake']['links'][strtolower($r13Arguments[2])] = ['code' => $r13Arguments[2], 'destination' => $r13Arguments[4], 'uuid' => strtolower($r13Arguments[3])];
-    $r13Tidy = dynamicQrTidyPendingRows(r13Options(['staleMinutes' => 0]));
-    echo '@@RESULT@@' . json_encode(['ok' => $r13Tidy['ok'], 'waiting' => $r13Tidy['waiting'], 'active' => $r13Tidy['active'], 'sent' => $GLOBALS['r13Fake']['requests']]) . PHP_EOL;
+    $r13Login = r13ConnectedAs();
+    $r13Tidy  = dynamicQrTidyPendingRows(r13Options(['staleMinutes' => 0]));
+    echo '@@RESULT@@' . json_encode(['login' => $r13Login, 'ok' => $r13Tidy['ok'], 'waiting' => $r13Tidy['waiting'], 'active' => $r13Tidy['active'], 'sent' => $GLOBALS['r13Fake']['requests']]) . PHP_EOL;
     exit(0);
 }
 
@@ -814,20 +827,27 @@ $r13Rae = r13User('rae');
 $r13RaeCode = createDynamicRedirectForOwner($r13Rae, 'https://example.com/l4', r13Options());
 r13Check($r13RaeCode['ok'] === true && dynamicQrCountHeldCodes($r13Rae) === 1, 'Rae holds one working code');
 // 🔐 An account with every right on every table except tblQRRedirects.
-$r13Server->query("DROP USER IF EXISTS 'r13limited'@'%'");
-$r13Server->query("CREATE USER 'r13limited'@'%' IDENTIFIED BY 'R13-limited-pass'");
+//    Made for the host the server actually sees us come from: a default
+//    MariaDB has a nameless ''@'localhost' login, which is chosen before any
+//    'name'@'%' login, so a '%' login would never be the one connected (#233).
+$r13SeenUser  = (string) $r13Server->query('SELECT USER()')->fetch_row()[0];
+$r13LoginHost = substr($r13SeenUser, (int) strrpos($r13SeenUser, '@') + 1);
+$r13Host      = $r13Server->real_escape_string($r13LoginHost);
+$r13Server->query("DROP USER IF EXISTS 'r13limited'@'{$r13Host}'");
+$r13Server->query("CREATE USER 'r13limited'@'{$r13Host}' IDENTIFIED BY 'R13-limited-pass'");
 foreach (r13Rows('SHOW TABLES') as $r13TableRow) {
     $r13Table = (string) array_values($r13TableRow)[0];
     if ($r13Table !== 'tblQRRedirects' && preg_match('/^[A-Za-z0-9_]+$/', $r13Table) === 1) {
-        $r13Server->query('GRANT SELECT, INSERT, UPDATE, DELETE ON `' . $r13DbName . '`.`' . $r13Table . "` TO 'r13limited'@'%'");
+        $r13Server->query('GRANT SELECT, INSERT, UPDATE, DELETE ON `' . $r13DbName . '`.`' . $r13Table . "` TO 'r13limited'@'" . $r13Host . "'");
     }
 }
 $r13Limited = r13Child(['--child-limited', $r13DbName, (string) $r13Rae, 'rae']);
+r13Check(is_array($r13Limited) && $r13Limited['login'] === 'r13limited@' . $r13LoginHost, 'the child is connected as the restricted login r13limited@' . $r13LoginHost);
 r13Check(is_array($r13Limited) && $r13Limited['count'] === null, 'the count is "could not tell" (null), never "no codes" (' . json_encode($r13Limited) . ')');
 r13Check(is_array($r13Limited) && $r13Limited['ok'] === false && $r13Limited['errorCode'] === 'SERVICE_UNAVAILABLE', 'so the deletion is refused (503), not done as if she had no codes');
 $r13RaeNow = r13Rows('SELECT `status` FROM `tblUsers` WHERE `userID` = ?', 'i', [$r13Rae]);
 r13Check($r13RaeNow[0]['status'] === 'active', 'and nothing was changed: her account is still active');
-$r13Server->query("DROP USER IF EXISTS 'r13limited'@'%'");
+$r13Server->query("DROP USER IF EXISTS 'r13limited'@'{$r13Host}'");
 // 🧱 A column really missing (upgrade 0007 not applied) still reads as none.
 $r13MissingError = null;
 try {
@@ -849,20 +869,21 @@ r13Exec(
     [$r13SidUuid, $r13Sid]
 );
 // 🔐 An account with every right on every table except tblUsers.
-$r13Server->query("DROP USER IF EXISTS 'r13nousers'@'%'");
-$r13Server->query("CREATE USER 'r13nousers'@'%' IDENTIFIED BY 'R13-nousers-pass'");
+$r13Server->query("DROP USER IF EXISTS 'r13nousers'@'{$r13Host}'");
+$r13Server->query("CREATE USER 'r13nousers'@'{$r13Host}' IDENTIFIED BY 'R13-nousers-pass'");
 foreach (r13Rows('SHOW TABLES') as $r13TableRow) {
     $r13Table = (string) array_values($r13TableRow)[0];
     if ($r13Table !== 'tblUsers' && preg_match('/^[A-Za-z0-9_]+$/', $r13Table) === 1) {
-        $r13Server->query('GRANT SELECT, INSERT, UPDATE, DELETE ON `' . $r13DbName . '`.`' . $r13Table . "` TO 'r13nousers'@'%'");
+        $r13Server->query('GRANT SELECT, INSERT, UPDATE, DELETE ON `' . $r13DbName . '`.`' . $r13Table . "` TO 'r13nousers'@'" . $r13Host . "'");
     }
 }
 $r13TidyChild = r13Child(['--child-tidy', $r13DbName, 'Tidy6Ab', $r13SidUuid, 'https://example.com/l6']);
 $r13SidRow    = r13Rows('SELECT `syncState`, `isActive`, `disabledReason`, `lastSyncError` FROM `tblQRRedirects` WHERE `redirectUUID` = ?', 's', [$r13SidUuid])[0];
+r13Check(is_array($r13TidyChild) && $r13TidyChild['login'] === 'r13nousers@' . $r13LoginHost, 'the child is connected as the restricted login r13nousers@' . $r13LoginHost);
 r13Check(is_array($r13TidyChild) && $r13TidyChild['ok'] === true && $r13TidyChild['waiting'] === 1, 'the tidy step ran and left the code waiting (' . json_encode($r13TidyChild) . ')');
 r13Check($r13SidRow['syncState'] === 'pending' && (int) $r13SidRow['isActive'] === 1 && $r13SidRow['disabledReason'] === null && $r13SidRow['lastSyncError'] === 'account_unreadable', 'the code was NOT switched off "by its owner"; it waits, noted "account_unreadable" (' . json_encode($r13SidRow) . ')');
 r13Check(is_array($r13TidyChild) && !in_array('POST urls', $r13TidyChild['sent'], true), 'and nothing was settled on Go2My.Link');
-$r13Server->query("DROP USER IF EXISTS 'r13nousers'@'%'");
+$r13Server->query("DROP USER IF EXISTS 'r13nousers'@'{$r13Host}'");
 // ✅ With the account readable, the next run settles it as usual.
 $GLOBALS['r13Fake']['links']['tidy6ab'] = ['code' => 'Tidy6Ab', 'destination' => 'https://example.com/l6', 'uuid' => strtolower($r13SidUuid)];
 r13Exec("UPDATE `tblQRRedirects` SET `updatedAt` = DATE_SUB(NOW(), INTERVAL 1 HOUR) WHERE `redirectUUID` = ?", 's', [$r13SidUuid]);

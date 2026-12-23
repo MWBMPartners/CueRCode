@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - A database check now runs on a default MariaDB (#233, 2026-12-23)
+
+- `tests/integration/round_thirteen_fixes_real_mysql.php` makes its restricted logins for the host the server sees, and checks it is connected as them. Tests only.
+
 ### Fixed - Failed requests no longer put what was sent into the error log (2026-12-23)
 
 - When a request failed, the message quoting it (an address, a date, a type, frame text, a logo value) was written to the error log, whatever `store` said. The log now records the stage, a known type and the kind of error; the caller still gets the full message. Function arguments are left out of stack traces, and an unkept code's content length is not logged.
