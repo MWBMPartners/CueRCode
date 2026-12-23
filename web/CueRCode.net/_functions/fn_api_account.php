@@ -298,7 +298,9 @@ function deleteUserAvatarFiles(int $userID): void
 
     foreach ($matches as $existingFile) {
         if (is_file($existingFile)) {
-            @unlink($existingFile);
+            if (!@unlink($existingFile) && function_exists('logError')) {
+                logError('warning', 'A stored account picture could not be removed', 'userID: ' . $userID);
+            }
         }
     }
 }
@@ -323,6 +325,11 @@ function deleteUserAvatarFiles(int $userID): void
 function storeUserAvatarFile(int $userID, string $sourceFilePath, string $extension): ?string
 {
     if (!is_file($sourceFilePath)) {
+        return null;
+    }
+
+    // 🔒 The picture of an account that is not active is not replaced.
+    if (!accountIsActiveNow($userID)) {
         return null;
     }
 
@@ -540,12 +547,44 @@ function validateAvatarFileUpload(array $file): array
 // ==============================================================================
 
 /**
- * 📝 Update a user's display name.
+ * 🔎 Is this account active? A locking read, so it waits for an erasure that
+ * is under way and answers with what that erasure committed. False when it
+ * cannot be read.
+ *
+ * @param int $userID The tblUsers.userID.
+ *
+ * @return bool
+ */
+function accountIsActiveNow(int $userID): bool
+{
+    if (!function_exists('dbQuery')) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            "SELECT `userID` FROM `tblUsers` WHERE `userID` = ? AND `status` = 'active' LOCK IN SHARE MODE",
+            'i',
+            [$userID]
+        );
+        $active = ($stmt->get_result()->fetch_assoc() !== null);
+        $stmt->close();
+        return $active;
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Account status lookup failed', 'userID: ' . $userID . ' | ' . $e->getMessage());
+        }
+        return false;
+    }
+}
+
+/**
+ * 📝 Update a user's display name. Only an ACTIVE account is changed.
  *
  * @param int    $userID      The caller's own tblUsers.userID.
  * @param string $displayName The new display name (already trimmed/length-checked by the caller).
  *
- * @return bool True on success, false on a database error.
+ * @return bool True on success; false on a database error or when the account is not active.
  */
 function updateUserDisplayName(int $userID, string $displayName): bool
 {
@@ -555,12 +594,14 @@ function updateUserDisplayName(int $userID, string $displayName): bool
 
     try {
         $stmt = dbQuery(
-            'UPDATE `tblUsers` SET `displayName` = ? WHERE `userID` = ?',
+            "UPDATE `tblUsers` SET `displayName` = ? WHERE `userID` = ? AND `status` = 'active'",
             'si',
             [$displayName, $userID]
         );
+        $changed = $stmt->affected_rows;
         $stmt->close();
-        return true;
+        // 📌 No row changed also happens when the name is the same as before.
+        return $changed > 0 || accountIsActiveNow($userID);
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'Display name update failed', 'userID: ' . $userID . ' | ' . $e->getMessage());
@@ -575,7 +616,7 @@ function updateUserDisplayName(int $userID, string $displayName): bool
  * @param int         $userID     The caller's own tblUsers.userID.
  * @param string|null $avatarPath The relative avatarPath to store, or null to clear it.
  *
- * @return bool True on success, false on a database error.
+ * @return bool True on success; false on a database error or when the account is not active.
  */
 function setUserAvatarPath(int $userID, ?string $avatarPath): bool
 {
@@ -585,12 +626,26 @@ function setUserAvatarPath(int $userID, ?string $avatarPath): bool
 
     try {
         $stmt = dbQuery(
-            'UPDATE `tblUsers` SET `avatarPath` = ? WHERE `userID` = ?',
+            "UPDATE `tblUsers` SET `avatarPath` = ? WHERE `userID` = ? AND `status` = 'active'",
             'si',
             [$avatarPath, $userID]
         );
+        $changed = $stmt->affected_rows;
         $stmt->close();
-        return true;
+        // 📌 No row changed also happens when the path is the same as before.
+        if ($changed > 0 || accountIsActiveNow($userID)) {
+            return true;
+        }
+
+        // 🗑️ Erased while the picture was being stored: the file just written
+        //    must not stay.
+        $goneStmt = dbQuery("SELECT `userID` FROM `tblUsers` WHERE `userID` = ? AND `status` = 'deleted'", 'i', [$userID]);
+        $isErased = ($goneStmt->get_result()->fetch_assoc() !== null);
+        $goneStmt->close();
+        if ($isErased) {
+            deleteUserAvatarFiles($userID);
+        }
+        return false;
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'Avatar path update failed', 'userID: ' . $userID . ' | ' . $e->getMessage());
@@ -1206,12 +1261,14 @@ function handleAccountProfilePatch(array $requestBody, array $auth): void
             return;
         }
     } elseif ($removeAvatar) {
-        deleteUserAvatarFiles($currentUserId);
-
+        // 🔒 The path first: it is refused for an account that is not active,
+        //    and then its file is not touched either.
         if (!setUserAvatarPath($currentUserId, null)) {
             errorResponse('Your avatar could not be removed. Please try again.', 500, 'AVATAR_REMOVE_FAILED');
             return;
         }
+
+        deleteUserAvatarFiles($currentUserId);
     }
 
     if (function_exists('logActivity')) {
@@ -2228,14 +2285,18 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
     $madeByReady = qrMadeByColumnReady();
 
-    $lookups = [['SELECT `qrID` FROM `tblQRCodes` WHERE `userID` = ? FOR UPDATE', [$userID]]];
+    // 📌 None of these reads says FOR UPDATE. The server may answer them by
+    //    combining two indexes, which locked other people's unsaved codes too.
+    //    They need no lock: nothing can add a code to this account while its
+    //    row is locked (saveQRCodeRecord() and POST /save both share-lock that
+    //    row first), and these are the transaction's first plain reads of the
+    //    codes, so they see everything committed before the lock was given.
+    $lookups = [['SELECT `qrID` FROM `tblQRCodes` WHERE `userID` = ?', [$userID]]];
     if ($madeByReady) {
-        $lookups[] = ['SELECT `qrID` FROM `tblQRCodes` WHERE `madeByUserID` = ? AND `userID` IS NULL FOR UPDATE', [$userID]];
+        $lookups[] = ['SELECT `qrID` FROM `tblQRCodes` WHERE `madeByUserID` = ? AND `userID` IS NULL', [$userID]];
     }
     $keyIds = qrAccountApiKeyIds($userID);
     if ($keyIds !== []) {
-        // 📌 No index on apiKeyID, so no FOR UPDATE: it would lock every row
-        //    looked at. These are old rows nothing else is writing to.
         $sql = 'SELECT `qrID` FROM `tblQRCodes` WHERE `userID` IS NULL AND `apiKeyID` IN ('
             . implode(', ', array_fill(0, count($keyIds), '?')) . ')';
         if ($madeByReady) {
@@ -2245,7 +2306,16 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
     }
     if ($dynamicReady) {
         // 🖼️ Pictures of their dynamic codes drawn before makers were kept.
-        $lookups[] = ['SELECT `qrID` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `qrID` IS NOT NULL', [$userID]];
+        //    Only a code that is nobody else's: a link alone does not make
+        //    another account's code theirs.
+        $sql    = 'SELECT `q`.`qrID` FROM `tblQRRedirects` AS `r` INNER JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `r`.`qrID` '
+            . 'WHERE `r`.`ownerUserID` = ? AND (`q`.`userID` IS NULL OR `q`.`userID` = ?)';
+        $values = [$userID, $userID];
+        if ($madeByReady) {
+            $sql     .= ' AND (`q`.`madeByUserID` IS NULL OR `q`.`madeByUserID` = ?)';
+            $values[] = $userID;
+        }
+        $lookups[] = [$sql, $values];
     }
 
     $ids = [];
@@ -2258,7 +2328,10 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
     }
     $ids = array_values($ids);
 
-    foreach (array_chunk($ids, 500) as $chunk) {
+    // 📌 In small batches: given a long list that is a large part of the table,
+    //    MariaDB reads the whole table for this change and so locks every row,
+    //    including other people's codes.
+    foreach (array_chunk($ids, 100) as $chunk) {
         $stmt = dbQuery(
             "UPDATE `tblQRCodes` SET `deletedAt` = COALESCE(`deletedAt`, NOW()), `qrPayload` = '', `qrInputData` = NULL, "
             . "`qrOptions` = '{}', `qrLabel` = NULL, `qrFrameLabel` = NULL, `qrLogoPath` = NULL, `isPublic` = 0, "
@@ -2804,7 +2877,30 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     }
 
     // ------------------------------------------------------------------
-    // 🔗 Step 2b (decision 0050): switch a few codes that are due now off at
+    // 🖼️ Step 2b: delete the avatar FILE from disk (file I/O only - never
+    // part of the DB transaction above, best-effort/non-fatal exactly like
+    // every other avatar-removal call site in this file).
+    // ------------------------------------------------------------------
+    deleteUserAvatarFiles($userID);
+
+    // 🧹 The picture files of their codes, BEFORE Go2My.Link is called, so a
+    //    slow or interrupted call cannot leave them behind. A file that
+    //    cannot be removed keeps its path, is logged by record number, and is
+    //    tried again by the every-minute job
+    //    (dynamicQrRetryErasedPictureFiles()).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
+    foreach (array_chunk($erasedCodeIds, 500) as $idChunk) {
+        dynamicQrRemovePictureFiles($idChunk);
+    }
+
+    // 🧹 Round-eleven review, Low 5 (#190): and the files of their dynamic
+    //    codes' pictures, set aside in the transaction (best effort).
+    if ($dynamicCodesHeld > 0) {
+        dynamicQrRemoveOwnerPictureFiles($userID);
+    }
+
+    // ------------------------------------------------------------------
+    // 🔗 Step 3 (decision 0050): switch a few codes that are due now off at
     // once (stopping at the first Go2My.Link cannot take) - all of them for
     // "switch off", and, whatever the choice, codes the member had already
     // switched off or that were never made (#190 Low 4: nothing to keep
@@ -2819,26 +2915,6 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
                 logError('warning', 'Account erasure: switching dynamic codes off at once failed; the cron job will do it', 'userID: ' . $userID . ' | ' . get_class($e));
             }
         }
-    }
-
-    // ------------------------------------------------------------------
-    // 🖼️ Step 3: delete the avatar FILE from disk (file I/O only - never
-    // part of the DB transaction above, best-effort/non-fatal exactly like
-    // every other avatar-removal call site in this file).
-    // ------------------------------------------------------------------
-    deleteUserAvatarFiles($userID);
-
-    // 🧹 The picture files of their codes (best effort). The function also
-    //    keeps a file that another, live record uses.
-    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
-    foreach (array_chunk($erasedCodeIds, 500) as $idChunk) {
-        dynamicQrRemovePictureFiles($idChunk);
-    }
-
-    // 🧹 Round-eleven review, Low 5 (#190): and the files of their dynamic
-    //    codes' pictures, set aside in the transaction (best effort).
-    if ($dynamicCodesHeld > 0) {
-        dynamicQrRemoveOwnerPictureFiles($userID);
     }
 
     // ------------------------------------------------------------------

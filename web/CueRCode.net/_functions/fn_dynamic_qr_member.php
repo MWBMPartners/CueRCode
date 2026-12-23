@@ -1312,12 +1312,18 @@ function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
     $marked = (int) $stmt->affected_rows;
     $stmt->close();
 
-    $pictures = dbQuery(
-        'UPDATE `tblQRCodes` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`qrID` = `q`.`qrID` '
-        . 'SET `q`.`deletedAt` = NOW() WHERE `r`.`ownerUserID` = ? AND `q`.`deletedAt` IS NULL',
-        'i',
-        [$userId]
-    );
+    // 🖼️ Only pictures that are nobody else's (the same rule as
+    //    accountEraseCodeContent()).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+    $sql    = 'UPDATE `tblQRCodes` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`qrID` = `q`.`qrID` '
+        . 'SET `q`.`deletedAt` = NOW() WHERE `r`.`ownerUserID` = ? AND `q`.`deletedAt` IS NULL '
+        . 'AND (`q`.`userID` IS NULL OR `q`.`userID` = ?)';
+    $values = [$userId, $userId];
+    if (qrMadeByColumnReady()) {
+        $sql     .= ' AND (`q`.`madeByUserID` IS NULL OR `q`.`madeByUserID` = ?)';
+        $values[] = $userId;
+    }
+    $pictures = dbQuery($sql, str_repeat('i', count($values)), $values);
     $pictures->close();
 
     // ⏳ #185: their changes still waiting for a link-safety check are never

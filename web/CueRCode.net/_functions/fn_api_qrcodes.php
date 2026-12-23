@@ -1124,21 +1124,54 @@ function handleSaveQRCode(array $requestBody, array $auth): void
         }
 
         if ($outcome === null) {
+            // 🗑️ The account is read and share-locked in the same transaction
+            //    as the claim. An erasure locks that row first, so either this
+            //    save commits before the erasure reads the codes, or it waits
+            //    and then finds the account is no longer active. A plain read,
+            //    or the foreign key's own lock, would let a live code land
+            //    under a deleted account.
+            $db                 = null;
+            $transactionStarted = false;
             try {
-                // 🔒 Atomic claim: the WHERE guard re-checks ownership at
-                // UPDATE time (not merely at the SELECT above) so two
-                // concurrent /save calls for the SAME anonymous code cannot
-                // both "win" the claim - defence in depth alongside the
-                // per-user advisory lock above, which closes the
-                // DIFFERENT-qrID race the WHERE guard alone cannot.
-                $updateStmt = dbQuery(
-                    'UPDATE `tblQRCodes` SET `userID` = ?, `qrLabel` = ?, `isPublic` = ?, `updatedAt` = NOW() '
-                    . 'WHERE `qrID` = ? AND (`userID` IS NULL OR `userID` = ?) AND `deletedAt` IS NULL',
-                    'isiii',
-                    [$currentUserId, $effectiveLabel, $effectiveIsPublic, (int) $row['qrID'], $currentUserId]
+                $db = getDB();
+                $db->begin_transaction();
+                $transactionStarted = true;
+
+                $accountStmt = dbQuery(
+                    "SELECT `userID` FROM `tblUsers` WHERE `userID` = ? AND `status` = 'active' LOCK IN SHARE MODE",
+                    'i',
+                    [$currentUserId]
                 );
-                $updateStmt->close();
+                $accountActive = ($accountStmt->get_result()->fetch_assoc() !== null);
+                $accountStmt->close();
+
+                if ($accountActive) {
+                    // 🔒 Atomic claim: the WHERE guard re-checks ownership at
+                    // UPDATE time (not merely at the SELECT above) so two
+                    // concurrent /save calls for the SAME anonymous code cannot
+                    // both "win" the claim - defence in depth alongside the
+                    // per-user advisory lock above, which closes the
+                    // DIFFERENT-qrID race the WHERE guard alone cannot.
+                    $updateStmt = dbQuery(
+                        'UPDATE `tblQRCodes` SET `userID` = ?, `qrLabel` = ?, `isPublic` = ?, `updatedAt` = NOW() '
+                        . 'WHERE `qrID` = ? AND (`userID` IS NULL OR `userID` = ?) AND `deletedAt` IS NULL',
+                        'isiii',
+                        [$currentUserId, $effectiveLabel, $effectiveIsPublic, (int) $row['qrID'], $currentUserId]
+                    );
+                    $updateStmt->close();
+                } else {
+                    $outcome = ['type' => 'conflict'];
+                }
+
+                $db->commit();
             } catch (\Throwable $e) {
+                if ($transactionStarted) {
+                    try {
+                        $db->rollback();
+                    } catch (\Throwable $rollbackError) {
+                        // 🛡️ Best effort; the failure is logged below.
+                    }
+                }
                 if (function_exists('logError')) {
                     logError('error', 'Save QR code failed', 'uuid: ' . $uuid . ' | ' . $e->getMessage());
                 }

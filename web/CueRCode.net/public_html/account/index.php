@@ -215,8 +215,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         if (!accountPagePostCsrfValid()) {
             $profileMessage = ['success' => false, 'text' => 'Your session has expired. Please reload the page and try again.'];
         } else {
-            deleteUserAvatarFiles($currentUserId);
+            // 🔒 The path first; the file only when that was allowed.
             if (setUserAvatarPath($currentUserId, null)) {
+                deleteUserAvatarFiles($currentUserId);
                 $profileMessage = ['success' => true, 'text' => 'Avatar removed.'];
             } else {
                 $profileMessage = ['success' => false, 'text' => 'Your avatar could not be removed. Please try again.'];

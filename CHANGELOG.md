@@ -22,6 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `openapi.json`: the barcode fields of `/formats`, the missing 503 responses, and that XML is optional on every JSON route. The account page's API key dates keep the same form after the list is redrawn.
 - New `tests/integration/api_contract_real_mysql.php` calls every route and checks the real JSON answers it gets for unlisted fields, wrong types and unexpected nulls. It does not report a listed field that is missing unless the description marks it required, cannot see inside objects with no listed fields, and sees only the cases it asks for.
 
+### Fixed - Gaps found by review in saving, erasure and stored pictures (#228, 2026-12-23)
+
+- Saving a code while its account is being erased is now refused, so no live code is left under a deleted account. Erasing no longer locks other people's unsaved codes. A picture that cannot be removed is remembered, logged and retried by the every-minute job. A picture is no longer kept when its record cannot be written. A record only removes its own file. A link from a dynamic code cannot erase another account's code. A name or profile picture is not changed on an account that is not active.
+
 ### Fixed - API keys stop working while their account is not active (#229, 2026-12-23)
 
 - A key is now refused while its account is suspended, waiting for email confirmation, or deleted, the same rule as signing in to the website. The key is not changed, so it works again when the account is active. Keys with no account behave as before.

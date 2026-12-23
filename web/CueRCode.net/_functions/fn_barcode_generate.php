@@ -896,8 +896,9 @@ function generateBarcode(string $symbology, string $data, array $options = []): 
         $saveFile = true;
     }
 
-    // 🗑️ Never keep a picture for an account erased while it was drawn.
-    if ($accountGone) {
+    // 🗑️ No record, no picture: nothing would know the file is there, so
+    //    nothing could ever remove it (an erased account, or a failed write).
+    if ($qrCodeId === null) {
         $saveFile = false;
     }
 
@@ -906,8 +907,8 @@ function generateBarcode(string $symbology, string $data, array $options = []): 
             $filePath = saveQRToFile($output, $uuid, $format);
             $result['filePath'] = $filePath;
 
-            if ($filePath !== null && $qrCodeId !== null) {
-                updateQRCodeFilePath($qrCodeId, $filePath);
+            if ($filePath !== null && !updateQRCodeFilePath($qrCodeId, $filePath)) {
+                $result['filePath'] = null;
             }
         } catch (\Throwable $e) {
             if (function_exists('logError')) {

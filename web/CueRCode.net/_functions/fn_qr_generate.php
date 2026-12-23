@@ -591,8 +591,9 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         $saveFile = true;
     }
 
-    // 🗑️ Never keep a picture for an account erased while it was drawn.
-    if ($accountGone) {
+    // 🗑️ No record, no picture: nothing would know the file is there, so
+    //    nothing could ever remove it (an erased account, or a failed write).
+    if ($qrCodeId === null) {
         $saveFile = false;
     }
 
@@ -602,8 +603,8 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             $result['filePath'] = $filePath;
 
             // 📌 Update the database record with the file path
-            if ($filePath !== null && $qrCodeId !== null) {
-                updateQRCodeFilePath($qrCodeId, $filePath);
+            if ($filePath !== null && !updateQRCodeFilePath($qrCodeId, $filePath)) {
+                $result['filePath'] = null;
             }
         } catch (\Throwable $e) {
             // ⚠️ File save failed - log but don't fail the generation
@@ -1354,14 +1355,16 @@ function saveQRCodeRecord(
  * @param int    $qrCodeId The tblQRCodes record ID
  * @param string $filePath The absolute file path (stored relative to the uploads folder)
  *
- * @return void
+ * @return bool True when the path was recorded; false when it was not, and the
+ *              file has been removed (no record would ever point at it)
  *
  * @see https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
  */
-function updateQRCodeFilePath(int $qrCodeId, string $filePath): void
+function updateQRCodeFilePath(int $qrCodeId, string $filePath): bool
 {
     if (!function_exists('dbQuery')) {
-        return;
+        @unlink($filePath);
+        return false;
     }
 
     // 🖼️ #210 (decision 0080): kept relative to the uploads folder
@@ -1373,7 +1376,8 @@ function updateQRCodeFilePath(int $qrCodeId, string $filePath): void
         if (function_exists('logError')) {
             logError('warning', 'QR code file path not stored: outside the uploads folder', 'ID: ' . $qrCodeId);
         }
-        return;
+        @unlink($filePath);
+        return false;
     }
 
     try {
@@ -1385,8 +1389,8 @@ function updateQRCodeFilePath(int $qrCodeId, string $filePath): void
         $recorded = $stmt->affected_rows;
         $stmt->close();
         // 🧹 Deleted (or the account erased) while the file was written.
-        if ($recorded === 0) {
-            qrRemoveFileIfCodeGone($qrCodeId, $filePath);
+        if ($recorded > 0) {
+            return true;
         }
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
@@ -1397,6 +1401,12 @@ function updateQRCodeFilePath(int $qrCodeId, string $filePath): void
             );
         }
     }
+
+    if (is_file($filePath) && !@unlink($filePath) && function_exists('logError')) {
+        logError('warning', 'A picture with no record of its path could not be removed', 'qrID: ' . $qrCodeId);
+    }
+
+    return false;
 }
 
 // ==============================================================================

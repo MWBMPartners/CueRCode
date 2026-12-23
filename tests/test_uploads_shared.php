@@ -135,7 +135,7 @@ assertContains("uploadsResolve((string) \$filePath, 'qrcodes')", $upRead('_funct
 assertContains("uploadsResolve((string) \$row['qrFilePath'], 'qrcodes')", $upRead('public_html/account/qr-preview/index.php'), 'previews use the resolver');
 assertContains("uploadsResolve(\$avatarPath, 'avatars')", $upRead('public_html/account/avatar/index.php'), 'avatars are read through the resolver');
 assertContains("uploadsFolder('avatars')", $upRead('_functions/fn_api_account.php'), 'avatars are written and deleted in the shared avatars folder');
-assertContains("uploadsResolve((string) \$row['qrFilePath'], 'qrcodes')", $upRead('_functions/fn_api_redirects.php'), 'dynamic-code and account-deletion clean-up use the resolver');
+assertContains("uploadsResolve(\$stored, 'qrcodes', \$root)", $upRead('_functions/fn_api_redirects.php'), 'dynamic-code and account-deletion clean-up use the resolver');
 assertContains('installStorageFolders($siteRoot)', $upRead('public_html/install/index.php'), 'the installer checks the folder the site will use');
 foreach (['_functions/fn_api_download.php', 'public_html/account/qr-preview/index.php', 'public_html/account/avatar/index.php', '_functions/fn_api_redirects.php'] as $upFile) {
     assertFalse(str_contains($upRead($upFile), 'realpath((string) $row[\'qrFilePath\'])') || str_contains($upRead($upFile), 'is_file($filePath)'), $upFile . ' never checks a stored path outside the resolver');

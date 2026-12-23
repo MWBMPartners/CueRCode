@@ -1074,14 +1074,20 @@ function dynamicQrDrawPictureLocked(array $codeRow, array $customization): array
  * 🧹 Remove the stored files of pictures that have been set aside (#190
  *    Low 5: an earlier picture of a code, and a departed owner's pictures),
  *    and forget their paths. Only a picture already set aside (deletedAt) is
- *    touched, and only a file inside the uploads folder's qrcodes/ (on the
- *    server the folder every copy shares, uploadsResolve(), #210): a path
- *    pointing anywhere else is never deleted. Best effort.
+ *    touched, and a record only ever removes its OWN file: the one named
+ *    "qrcodes/<its qrUUID>.<ext>" in the uploads folder (on the server the
+ *    folder every copy shares, uploadsResolve(), #210).
  *
- * @param array<int, int> $pictureIds tblQRCodes.qrID values
+ *    A path is forgotten only when the folder can be reached and the file is
+ *    really gone (or a live record uses that same stored file). Otherwise the
+ *    path stays, so the removal can be tried again, and the record number is
+ *    logged.
+ *
+ * @param array<int, int> $pictureIds  tblQRCodes.qrID values
+ * @param bool            $logFailures False to keep a repeated retry quiet
  * @return int How many files were removed
  */
-function dynamicQrRemovePictureFiles(array $pictureIds): int
+function dynamicQrRemovePictureFiles(array $pictureIds, bool $logFailures = true): int
 {
     $ids = [];
     foreach ($pictureIds as $pictureId) {
@@ -1096,7 +1102,7 @@ function dynamicQrRemovePictureFiles(array $pictureIds): int
 
     try {
         $stmt = dbQuery(
-            'SELECT `qrID`, `qrFilePath` FROM `tblQRCodes` WHERE `deletedAt` IS NOT NULL AND `qrFilePath` IS NOT NULL AND `qrID` IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')',
+            'SELECT `qrID`, `qrUUID`, `qrFilePath` FROM `tblQRCodes` WHERE `deletedAt` IS NOT NULL AND `qrFilePath` IS NOT NULL AND `qrID` IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')',
             str_repeat('i', count($ids)),
             $ids
         );
@@ -1128,28 +1134,109 @@ function dynamicQrRemovePictureFiles(array $pictureIds): int
 
     $removed = 0;
     foreach ($rows as $row) {
-        // 🖼️ #210 (decision 0080): found only inside the uploads folder's
-        //    qrcodes/ (uploadsResolve()); anything else is never touched.
-        $real = uploadsResolve((string) $row['qrFilePath'], 'qrcodes');
-        if (isset($inUse[(string) $row['qrFilePath']])) {
-            $real = null;
+        $state = 'gone';
+        if (!isset($inUse[(string) $row['qrFilePath']])) {
+            $state = dynamicQrRemoveOwnPictureFile((string) $row['qrFilePath'], (string) $row['qrUUID']);
         }
-        if ($real !== null) {
-            if (@unlink($real)) {
-                $removed++;
-            }
+        if ($state === 'removed') {
+            $removed++;
         }
-        if ($real === null || !is_file($real)) {
-            try {
-                $forget = dbQuery('UPDATE `tblQRCodes` SET `qrFilePath` = NULL WHERE `qrID` = ? AND `deletedAt` IS NOT NULL', 'i', [(int) $row['qrID']]);
-                $forget->close();
-            } catch (\Throwable $e) {
-                // 📌 The path only names a file that no longer exists.
+        if ($state === 'kept') {
+            if ($logFailures && function_exists('logError')) {
+                logError('warning', 'A stored picture could not be removed; it will be tried again', 'qrID: ' . (int) $row['qrID']);
             }
+            continue;
+        }
+        try {
+            $forget = dbQuery('UPDATE `tblQRCodes` SET `qrFilePath` = NULL WHERE `qrID` = ? AND `deletedAt` IS NOT NULL', 'i', [(int) $row['qrID']]);
+            $forget->close();
+        } catch (\Throwable $e) {
+            // 📌 The path only names a file that no longer exists.
         }
     }
 
     return $removed;
+}
+
+/**
+ * 🗑️ Remove one record's own picture file.
+ *
+ * @param string $stored The record's qrFilePath
+ * @param string $uuid   The record's qrUUID
+ * @return string "removed", "gone" (there was no file), or "kept" (it is
+ *                there, or that cannot be told: keep the path)
+ */
+function dynamicQrRemoveOwnPictureFile(string $stored, string $uuid): string
+{
+    // 📁 The folder must be reachable, or "no file there" means nothing.
+    $root     = uploadsRoot();
+    $rootReal = realpath($root);
+    $areaReal = realpath(uploadsFolder('qrcodes', $root));
+    if ($rootReal === false || $areaReal === false || !str_starts_with($areaReal, $rootReal . DIRECTORY_SEPARATOR)
+        || !is_dir($areaReal) || !is_readable($areaReal) || !is_executable($areaReal)
+    ) {
+        return 'kept';
+    }
+
+    // 🧭 A stored value that is not a plain file name in qrcodes/ is never
+    //    looked at on disk.
+    $relative = uploadsRelativeFromStored($stored, 'qrcodes', $root);
+    if ($relative === null || substr_count($relative, '/') !== 1) {
+        return 'kept';
+    }
+    $name = substr($relative, strlen('qrcodes/'));
+    $file = $areaReal . DIRECTORY_SEPARATOR . $name;
+
+    clearstatcache(true, $file);
+    if (!file_exists($file) && !is_link($file)) {
+        return 'gone';
+    }
+
+    // 🔐 Only the record's own file: "<qrUUID>.<ext>".
+    if ($uuid === '' || preg_match('/^' . preg_quote($uuid, '/') . '\.[a-z0-9]+$/D', $name) !== 1) {
+        return 'kept';
+    }
+
+    $real = uploadsResolve($stored, 'qrcodes', $root);
+    if ($real === null || !@unlink($real)) {
+        return 'kept';
+    }
+    clearstatcache(true, $file);
+    if (file_exists($file)) {
+        return 'kept';
+    }
+
+    return 'removed';
+}
+
+/**
+ * 🔁 Try again to remove the pictures of erased accounts whose record still
+ *    has a path (the file could not be removed, or the erasure was cut off).
+ *    A record blanked by an erasure is the only kind with an empty payload
+ *    (accountEraseCodeContent()). Run by the every-minute job, on the live
+ *    copy only: it is clean-up of the folder and records every copy shares.
+ *    The records are taken in random order, so ones that stay stuck cannot
+ *    keep the others waiting.
+ *
+ * @param bool $logFailures False to keep a repeated retry quiet
+ * @return array{ok: bool, tried: int, removed: int}
+ */
+function dynamicQrRetryErasedPictureFiles(bool $logFailures = true): array
+{
+    try {
+        $stmt = dbQuery(
+            "SELECT `qrID` FROM `tblQRCodes` WHERE `deletedAt` IS NOT NULL AND `qrFilePath` IS NOT NULL AND `qrPayload` = '' ORDER BY RAND() LIMIT 100"
+        );
+        $ids = array_map('intval', array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'qrID'));
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'Erased accounts\' pictures could not be listed', get_class($e));
+        }
+        return ['ok' => false, 'tried' => 0, 'removed' => 0];
+    }
+
+    return ['ok' => true, 'tried' => count($ids), 'removed' => dynamicQrRemovePictureFiles($ids, $logFailures)];
 }
 
 /**

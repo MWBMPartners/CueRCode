@@ -452,6 +452,33 @@ if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
 }
 
 // ==============================================================================
+// 🖼️ Step 11b: pictures of erased accounts that are still there
+// ==============================================================================
+// An erasure removes the account's picture files at once. A file that could
+// not be removed then (permissions, the folder out of reach) keeps its path,
+// and is tried again here (dynamicQrRetryErasedPictureFiles()). The uploads
+// folder and the records are shared by every copy, so this is shared
+// clean-up: the live copy's alone (#210 P5). It calls nobody. Not on
+// --check. A file that stays stuck is logged once an hour.
+// ==============================================================================
+if ($parsedArguments['check'] !== true && $siteCopyRunsShared) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
+        $pictureStep = dynamicQrRetryErasedPictureFiles(gmdate('i') === '00');
+        if ($pictureStep['removed'] > 0 && $parsedArguments['quiet'] !== true) {
+            fwrite(STDOUT, 'CueRCode deleted accounts: ' . (int) $pictureStep['removed'] . ' leftover picture(s) removed.' . PHP_EOL);
+        }
+        if ($pictureStep['ok'] !== true && $exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    } catch (\Throwable $exception) {
+        if (function_exists('logError')) {
+            logError('error', 'Leftover picture step crashed', get_class($exception));
+        }
+    }
+}
+
+// ==============================================================================
 // ⏳ Step 12 (decisions 0052 and 0053, #185): destinations waiting for their check
 // ==============================================================================
 // A destination that could not be checked at once - today's share of the
