@@ -136,8 +136,8 @@ if (!headers_sent()) {
     if ($fileSize !== false) {
         header('Content-Length: ' . $fileSize);
     }
-    // 📌 Short, PRIVATE caching only - this is one specific user's own
-    // avatar, never a shared/public cache entry.
+    // 📌 Never cached (#226): this is one specific user's own avatar, so no
+    // browser or shared cache may keep a copy.
     header('Cache-Control: private, no-store');
     header('X-Content-Type-Options: nosniff');
 }

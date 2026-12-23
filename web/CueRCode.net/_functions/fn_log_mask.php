@@ -393,3 +393,126 @@ function maskLogSecrets(string $text): string
 {
     return maskEmailAddresses(maskSecretQueryValues(maskSessionTokensInPaths($text)));
 }
+
+// ==============================================================================
+// 🧾 maskLogJson() - mask JSON by its values, so it stays JSON (#227)
+// ==============================================================================
+
+/**
+ * 🧾 Run $mask over every piece of text INSIDE a JSON value (names included).
+ *
+ * Masking the JSON text itself can break it: a one-time value that ends just
+ * before a written-out quote mark takes the backslash with it, and an address
+ * straight after "\n" takes the "n". The database then refuses the row, both
+ * when it is new and when the clean-up changes it.
+ *
+ * Text that is not JSON is masked as plain text. When nothing needed masking
+ * the original comes back untouched.
+ *
+ * @param string                   $json JSON text
+ * @param callable(string): string $mask One of the mask functions above
+ *
+ * @return string '' when the result cannot be written out (never the raw text)
+ */
+function maskLogJson(string $json, callable $mask): string
+{
+    // 📌 Objects stay objects, so {} is not rewritten as [].
+    $decoded = json_decode($json, false, 512, JSON_BIGINT_AS_STRING);
+
+    if (json_last_error() !== JSON_ERROR_NONE) {
+        return $mask($json);
+    }
+
+    $changed = false;
+    $masked  = maskLogJsonValue($decoded, $mask, $changed);
+
+    if (!$changed) {
+        return $json;
+    }
+
+    $encoded = json_encode($masked, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION);
+
+    if (!is_string($encoded)) {
+        return '';
+    }
+
+    return $encoded;
+}
+
+/**
+ * 🔁 One decoded JSON value, masked. Only maskLogJson() calls this.
+ *
+ * @param mixed                    $value   Decoded value
+ * @param callable(string): string $mask    Mask function
+ * @param bool                     $changed Set to true when anything changed
+ *
+ * @return mixed
+ */
+function maskLogJsonValue(mixed $value, callable $mask, bool &$changed): mixed
+{
+    if (is_string($value)) {
+        $masked = $mask($value);
+        if ($masked !== $value) {
+            $changed = true;
+        }
+        return $masked;
+    }
+
+    if (!is_array($value) && !is_object($value)) {
+        return $value;
+    }
+
+    $result = [];
+
+    foreach ((array) $value as $name => $item) {
+        if (is_string($name)) {
+            $name = maskLogJsonValue($name, $mask, $changed);
+            // 📌 Two names can mask to the same text: keep both values.
+            while (array_key_exists($name, $result)) {
+                $name .= '+';
+            }
+        }
+        $result[$name] = maskLogJsonValue($item, $mask, $changed);
+    }
+
+    if (is_object($value)) {
+        return (object) $result;
+    }
+
+    return $result;
+}
+
+// ==============================================================================
+// ✂️ cutToLogColumn() - never longer than the log column holds (#227)
+// ==============================================================================
+
+/**
+ * ✂️ Cut a value to the size of its column in tblActivityLog / tblErrorLog.
+ *
+ * Always call this AFTER masking: "[removed]" and "[address]" can be longer
+ * than what they replace, and the database (strict mode) refuses a row with a
+ * value too long for its column.
+ *
+ * VARCHAR columns count characters; TEXT columns count bytes (65,535), cut on
+ * a character boundary. JSON columns are never cut (that would break them).
+ *
+ * @param string $column Column name
+ * @param string $value  Masked value
+ *
+ * @return string
+ */
+function cutToLogColumn(string $column, string $value): string
+{
+    $characters = ['sessionID' => 128, 'errorTitle' => 500, 'userAgent' => 500, 'requestURL' => 2048];
+    $textColumns = ['activityDetail', 'errorDetail', 'errorBacktrace', 'requestHeaders'];
+
+    if (isset($characters[$column])) {
+        return mb_substr($value, 0, $characters[$column], 'UTF-8');
+    }
+
+    if (in_array($column, $textColumns, true)) {
+        return mb_strcut($value, 0, 65535, 'UTF-8');
+    }
+
+    return $value;
+}

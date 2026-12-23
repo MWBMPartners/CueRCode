@@ -850,3 +850,5 @@ create their own.
 To prove the race checks really test something, they were also run once
 against a scratch copy with the protection switched off (9 failures) and
 with the old lock order (every round deadlocked).
+
+`tests/test_log_scrub_rows.php` (no database) proves the #227 log clean-up: values are cut to their column size after masking (both logs, including a 2,048-character address), older error-log rows are masked like new ones, masked JSON stays valid, and a row the database refuses is emptied or passed over without holding up the rest (stand-in database in a separate PHP). Scenario 12f of `tests/integration/email_queue_real_mysql.php` checks the same on a real server.

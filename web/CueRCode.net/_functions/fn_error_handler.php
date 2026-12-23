@@ -507,10 +507,11 @@ function logError(
     $sanitisedHeaders   = maskLogSecrets($sanitisedHeaders);
     $userAgent          = maskLogSecrets($userAgent);
     if ($backtrace !== null) {
-        $backtrace = maskLogSecrets((string) $backtrace);
+        $backtrace = cutToLogColumn('errorBacktrace', maskLogSecrets((string) $backtrace));
     }
     if ($additionalDataJSON !== null && $additionalDataJSON !== false) {
-        $additionalDataJSON = maskLogSecrets($additionalDataJSON);
+        // 🧾 #227: by its values, so the stored JSON stays valid.
+        $additionalDataJSON = maskLogJson($additionalDataJSON, 'maskLogSecrets');
         if ($additionalDataJSON === '') {
             $additionalDataJSON = null;
         }
@@ -550,14 +551,14 @@ function logError(
                 ...$copyTag['params'],           // siteCopy (upgrade 0042), or nothing
                 $severity,                       // errorSeverity (ENUM)
                 $errorCode,                      // errorCode
-                mb_substr($title, 0, 500),       // errorTitle (VARCHAR 500)
-                $detail,                         // errorDetail (TEXT)
-                $backtrace,                      // errorBacktrace (TEXT)
-                mb_substr($requestURL, 0, 2048), // requestURL (VARCHAR 2048)
+                cutToLogColumn('errorTitle', $title),      // errorTitle (VARCHAR 500)
+                cutToLogColumn('errorDetail', $detail),    // errorDetail (TEXT)
+                $backtrace,                                // errorBacktrace (TEXT, cut above)
+                cutToLogColumn('requestURL', $requestURL), // requestURL (VARCHAR 2048)
                 $requestMethod,                  // requestMethod (VARCHAR 10)
-                $sanitisedHeaders,               // requestHeaders (TEXT)
+                cutToLogColumn('requestHeaders', $sanitisedHeaders), // requestHeaders (TEXT)
                 $requestIP,                      // requestIP (VARCHAR 45)
-                mb_substr($userAgent, 0, 500),   // userAgent (VARCHAR 500)
+                cutToLogColumn('userAgent', $userAgent),   // userAgent (VARCHAR 500)
                 $userID,                         // userID (INT UNSIGNED, nullable)
                 $sessionID,                      // sessionID (VARCHAR 128)
                 $fileName,                       // fileName (VARCHAR 500)

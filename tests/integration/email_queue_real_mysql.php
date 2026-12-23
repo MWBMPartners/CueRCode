@@ -1046,6 +1046,45 @@ itCheck('12f older log rows cleaned (#227)', scrubOldLogSecrets(500) === 0, 'a f
 itExec('DELETE FROM `tblActivityLog` WHERE `activityType` = ?', 's', ['it_227']);
 itExec('DELETE FROM `tblErrorLog` WHERE `errorTitle` = ?', 's', ['it_227']);
 
+// 🚧 A full-length address that masking makes longer, extra data that text
+//    masking would break, a row the database refuses once cleaned, and a row it
+//    will not change at all: none of them may hold up the rows after them.
+$itStart = 'https://x.test/p?q=';
+$itLong  = $itStart . str_repeat('a', 2048 - strlen($itStart) - strlen('&code=x')) . '&code=x';
+$itTrap  = json_encode(['note' => 'see "/r?token=abc" and' . "\n" . 'bob@example.org'], JSON_UNESCAPED_SLASHES);
+foreach (['tblActivityLog' => ['activityType', 'activityDetail'], 'tblErrorLog' => ['errorTitle', 'errorDetail']] as $itTable => [$itName, $itText]) {
+    foreach (['it_227_long', 'it_227_refused', 'it_227_stuck', 'it_227_after'] as $itKind) {
+        itExec(
+            'INSERT INTO `' . $itTable . '` (`' . $itName . '`, `' . $itText . '`, `requestURL`, `additionalData`, `createdAt`) VALUES (?, ?, ?, ?, DATE_SUB(NOW(), INTERVAL 2 DAY))',
+            'ssss',
+            [$itKind, 'sessions/' . $itToken, $itKind === 'it_227_long' ? $itLong : '/r?code=x', $itTrap]
+        );
+    }
+    // 📌 CREATE TRIGGER cannot be a prepared statement; it takes no values.
+    getDB()->query(
+        'CREATE TRIGGER `it_227_' . $itTable . '` BEFORE UPDATE ON `' . $itTable . '` FOR EACH ROW BEGIN '
+        . "IF OLD.`" . $itName . "` = 'it_227_stuck' OR (OLD.`" . $itName . "` = 'it_227_refused' AND NEW.`requestURL` IS NOT NULL) THEN "
+        . "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'IT refuses this row'; END IF; END"
+    );
+}
+for ($itPass = 0; $itPass < 80; $itPass++) {
+    scrubOldLogSecrets(500);
+}
+foreach (['tblActivityLog' => 'activityType', 'tblErrorLog' => 'errorTitle'] as $itTable => $itName) {
+    getDB()->query('DROP TRIGGER `it_227_' . $itTable . '`');
+    $itRows = [];
+    foreach (itSelect('SELECT `' . $itName . '` AS `kind`, `requestURL`, `additionalData` FROM `' . $itTable . '` WHERE `' . $itName . "` LIKE 'it_227_%'") as $itRow) {
+        $itRows[$itRow['kind']] = $itRow;
+    }
+    $itLongNow = (string) $itRows['it_227_long']['requestURL'];
+    itCheck('12f older log rows cleaned (#227)', strlen($itLongNow) === 2048 && !str_ends_with($itLongNow, '&code=x'), $itTable . ': a full-length address is masked and still fits');
+    itCheck('12f older log rows cleaned (#227)', $itRows['it_227_refused']['requestURL'] === null, $itTable . ': a row refused once cleaned loses the column instead');
+    itCheck('12f older log rows cleaned (#227)', $itRows['it_227_stuck']['requestURL'] === '/r?code=x', $itTable . ': set-up: the stuck row could not be changed');
+    itCheck('12f older log rows cleaned (#227)', $itRows['it_227_after']['requestURL'] === '/r?code=[removed]', $itTable . ': the rows after it are still cleaned');
+    itCheck('12f older log rows cleaned (#227)', json_decode((string) $itRows['it_227_after']['additionalData']) !== null, $itTable . ': the extra data is still JSON');
+    itExec('DELETE FROM `' . $itTable . '` WHERE `' . $itName . '` LIKE ?', 's', ['it_227_%']);
+}
+
 // ==============================================================================
 // 📣 12e. Decision 0046: an abuse report dealt with more than 12 months ago
 //    loses the reporter's email, the description and the address hash; the

@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New lines store the first 16 characters of the session id's SHA-256 hash, the same reference the error log already stores.
 - The sign-in token in `.../account/sessions/{token}` is stored as the same kind of 16-character hash, in the activity log and the error log. The activity log's page address also loses token, code, state and email values, as the error log's already did.
 - Older rows of both logs are cleaned by the email queue's clean-up, in batches, on the live copy, for every copy's rows (no database upgrade). This also catches rows written by a copy still running older code, about an hour or less after they are written.
+- Review fixes: the clean-up and new log lines are cut to the column size after masking, so a very long address cannot be refused; one row the database refuses is emptied of the unsafe columns (or reported and passed over) instead of holding up the rest; older error-log rows get the same masking as new ones; extra data is masked value by value so it stays valid JSON. Test: `tests/test_log_scrub_rows.php`.
 - Tests: `tests/test_activity_log_session_reference.php`, `tests/test_email_queue_runner.php`, scenario 12f of `tests/integration/email_queue_real_mysql.php`.
 
 ### Fixed - Downloads: cross-site header and caching (#226, 2026-12-23)

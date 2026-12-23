@@ -4578,7 +4578,7 @@ function scrubOldLogSecrets(int $limit): ?int
     }
 
     $activity = scrubOneLogForSecrets('tblActivityLog', 'activityID', CUERCODE_ACTIVITY_SCRUB_MARK_KEY, ['sessionID', 'activityDetail', 'requestURL', 'additionalData'], $limit);
-    $errors   = scrubOneLogForSecrets('tblErrorLog', 'errorID', CUERCODE_ERROR_SCRUB_MARK_KEY, ['errorTitle', 'errorDetail', 'requestURL', 'requestHeaders', 'additionalData'], $limit);
+    $errors   = scrubOneLogForSecrets('tblErrorLog', 'errorID', CUERCODE_ERROR_SCRUB_MARK_KEY, ['errorTitle', 'errorDetail', 'errorBacktrace', 'requestURL', 'requestHeaders', 'userAgent', 'sessionID', 'additionalData'], $limit);
 
     if ($activity === null || $errors === null) {
         return null;
@@ -4590,11 +4590,17 @@ function scrubOldLogSecrets(int $limit): ?int
 /**
  * 🧽 One value of a log row, cleaned the way new rows are written. PURE.
  *
+ * The activity log keeps its email addresses on purpose (#129 removes them
+ * later). The error log gets maskLogSecrets() on every text column, like
+ * logError(). The result is cut to the column's size AFTER masking, because
+ * masking can make a value longer.
+ *
+ * @param string $table  'tblActivityLog' or 'tblErrorLog'
  * @param string $column Column name
  * @param string $value  Stored value
  * @return string|null The value to store (null = nothing safe to keep)
  */
-function scrubbedLogValue(string $column, string $value): ?string
+function scrubbedLogValue(string $table, string $column, string $value): ?string
 {
     // 🎫 A real PHP session id is at least 22 characters; the reference stored
     //    now is 16, so a second look changes nothing.
@@ -4605,17 +4611,107 @@ function scrubbedLogValue(string $column, string $value): ?string
         return substr(hash('sha256', $value), 0, 16);
     }
 
-    $clean = maskSessionTokensInPaths($value);
-    if ($column === 'requestURL') {
-        $clean = maskSecretQueryValues($clean);
+    if ($table === 'tblErrorLog') {
+        $mask = 'maskLogSecrets';
+    } elseif ($column === 'requestURL') {
+        $mask = static function (string $url): string {
+            return maskSecretQueryValues(maskSessionTokensInPaths($url));
+        };
+    } else {
+        $mask = 'maskSessionTokensInPaths';
     }
 
-    // 🛡️ '' from a failed replace: keep nothing (an empty JSON column is NULL).
-    if ($clean === '' && $column === 'additionalData') {
-        return null;
+    if ($column === 'additionalData') {
+        $clean = maskLogJson($value, $mask);
+        // 🛡️ '' from a failed replace: keep nothing (an empty JSON column is NULL).
+        if ($clean === '') {
+            return null;
+        }
+        return $clean;
     }
 
-    return $clean;
+    return cutToLogColumn($column, $mask($value));
+}
+
+/**
+ * 🚦 Is this database error about the server or our access, rather than about
+ *    the one row being written? Then the row is left as it is and tried again
+ *    on the next run; nothing may be skipped or blanked for it. PURE.
+ *
+ * @param \Throwable $error What the UPDATE threw
+ * @return bool True also when there is no database error number to go by
+ */
+function logScrubShouldWait(\Throwable $error): bool
+{
+    $serverWide = [
+        1021, 1030, 1037, 1038, 1041, 1114,       // disk, table or memory full
+        1044, 1045, 1054, 1142, 1143, 1146,       // no access, missing column or table
+        1205, 1213,                               // locked by another statement
+        1290, 1792, 1836,                         // database is read-only
+        1053, 1317, 1927, 1969, 3024, 4031,       // stopped or timed out
+        2002, 2006, 2013,                         // connection lost
+    ];
+
+    return !($error instanceof \mysqli_sql_exception)
+        || $error->getCode() === 0
+        || in_array($error->getCode(), $serverWide, true);
+}
+
+/**
+ * ✍️ Write one row's cleaned values. One failing row must never block the rest.
+ *
+ * If the database refuses the cleaned row itself, the columns that held
+ * something to remove are emptied instead, so the secret does not stay. If
+ * even that is refused, the row is reported (by number only) and passed over.
+ *
+ * @param string                     $table   Log table
+ * @param string                     $idName  Its number column
+ * @param int                        $rowID   The row
+ * @param array<string, string|null> $changes Column => cleaned value
+ *
+ * @return bool True when the row was changed
+ * @throws \Throwable When the trouble is not this row's (try again next run)
+ */
+function writeScrubbedLogRow(string $table, string $idName, int $rowID, array $changes): bool
+{
+    // 📌 errorTitle may not be NULL; every other cleaned column may.
+    $emptied = [];
+    foreach (array_keys($changes) as $column) {
+        $emptied[$column] = null;
+        if ($column === 'errorTitle') {
+            $emptied[$column] = CUERCODE_LOG_MASK_QUERY_REPLACEMENT;
+        }
+    }
+
+    $refused = 0;
+
+    foreach ([$changes, $emptied] as $attempt => $values) {
+        try {
+            $sql = 'UPDATE `' . $table . '` SET `' . implode('` = ?, `', array_keys($values))
+                . '` = ? WHERE `' . $idName . '` = ?';
+            $params = array_values($values);
+            $params[] = $rowID;
+            $stmt = dbQuery($sql, str_repeat('s', count($values)) . 'i', $params);
+            $stmt->close();
+
+            if ($attempt === 1 && function_exists('logError')) {
+                logError('warning', 'Log clean-up emptied columns it could not rewrite', $table . ' row ' . $rowID . ' | ' . implode(', ', array_keys($values)) . ' | database error ' . $refused);
+            }
+            return true;
+        } catch (\Throwable $e) {
+            if (logScrubShouldWait($e)) {
+                throw $e;
+            }
+            $refused = $e->getCode();
+        }
+    }
+
+    // ⚠️ Only the row number and error number: never the row's own text.
+    if (function_exists('logError')) {
+        logError('error', 'Log clean-up could not change a row; check it by hand', $table . ' row ' . $rowID . ' | database error ' . $refused);
+    }
+
+    return false;
 }
 
 /**
@@ -4658,34 +4754,34 @@ function scrubOneLogForSecrets(string $table, string $idName, string $markKey, a
         $chunk = $chunkStmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $chunkStmt->close();
 
-        $changed   = 0;
-        $newMark   = $mark;
+        $changed    = 0;
+        $newMark    = $mark;
         $allSettled = true;
+        $stopped    = null;
 
         foreach ($chunk as $row) {
-            $sets   = [];
-            $values = [];
+            $changes = [];
 
             foreach ($columns as $column) {
                 if ($row[$column] === null) {
                     continue;
                 }
-                $clean = scrubbedLogValue($column, (string) $row[$column]);
+                $clean = scrubbedLogValue($table, $column, (string) $row[$column]);
                 if ($clean !== (string) $row[$column]) {
-                    $sets[]   = '`' . $column . '` = ?';
-                    $values[] = $clean;
+                    $changes[$column] = $clean;
                 }
             }
 
-            if ($sets !== []) {
-                $values[]   = (int) $row['rowNumber'];
-                $updateStmt = dbQuery(
-                    'UPDATE `' . $table . '` SET ' . implode(', ', $sets) . ' WHERE `' . $idName . '` = ?',
-                    str_repeat('s', count($sets)) . 'i',
-                    $values
-                );
-                $updateStmt->close();
-                $changed++;
+            if ($changes !== []) {
+                try {
+                    if (writeScrubbedLogRow($table, $idName, (int) $row['rowNumber'], $changes)) {
+                        $changed++;
+                    }
+                } catch (\Throwable $e) {
+                    // ⏸️ Keep what is done (saved below), try this row again next run.
+                    $stopped = $e;
+                    break;
+                }
             }
 
             if ((int) $row['isSettled'] !== 1) {
@@ -4705,6 +4801,10 @@ function scrubOneLogForSecrets(string $table, string $idName, string $markKey, a
                 [$markKey, (string) $newMark, (string) $newMark]
             );
             $saveStmt->close();
+        }
+
+        if ($stopped !== null) {
+            throw $stopped;
         }
 
         return $changed;

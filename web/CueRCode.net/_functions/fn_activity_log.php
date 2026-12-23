@@ -253,11 +253,17 @@ function logActivityChecked(
     $detail     = maskSessionTokensInPaths($detail);
     $requestURL = maskSecretQueryValues(maskSessionTokensInPaths($requestURL));
     if (is_string($additionalDataJSON)) {
-        $additionalDataJSON = maskSessionTokensInPaths($additionalDataJSON);
+        $additionalDataJSON = maskLogJson($additionalDataJSON, 'maskSessionTokensInPaths');
         if ($additionalDataJSON === '') {
             $additionalDataJSON = null;
         }
     }
+
+    // ✂️ Cut AFTER masking, so a very long address or browser name can never
+    //    make the database refuse the whole line.
+    $detail     = cutToLogColumn('activityDetail', $detail);
+    $requestURL = cutToLogColumn('requestURL', $requestURL);
+    $userAgent  = cutToLogColumn('userAgent', (string) $userAgent);
 
     // ==================================================================
     // 🗄️ Insert into tblActivityLog
