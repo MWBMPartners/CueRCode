@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Older codes are encrypted, and the content key can be changed (#232, retention plan stage 5, 2026-12-23)
+
+- **Behaviour change, only while the encryption switch is on** (it is off by default): the every-minute job now encrypts codes stored before the switch was turned on, with their pictures, and the saved styles of dynamic codes (decision 0113). At most 200 of each a run. Dates, labels and pictures stay the same. Each new file is read back and opened before the old one is removed, and a code changed at that moment is left for the next run.
+- The same job moves codes to a new content key, so an old key can be retired. The steps are in `docs/INSTALL.md`, "Changing the content key". The site stays in use meanwhile.
+- **Data removed:** what was still held in codes deleted by an earlier version, and in codes of accounts erased by an earlier version, is cleared with their pictures. The old form fields (`qrInputData`, `qrFrameLabel`, `qrLogoPath`), which no program writes, are emptied as a code is encrypted.
+- **Data that will be deleted:** old codes nobody saved and with no known maker get a last day: the usual time for codes without an account, counted from when they were made, but never less than 7 days ahead. An admin shortening that time does not cut the 7 days.
+- Nothing is changed while the switch is off or cannot be read, a key is missing or wrong, the copies of the site write with different keys, the clocks disagree, or the picture folder cannot be reached. A test copy handles only its own codes. A code that cannot be opened is left as it is and reported.
+- New admin page **Code encryption** (`/admin/code-encryption/`): what is still readable, what each key is still needed for, and which keys each copy holds (names only).
+- The privacy page says that code contents and pictures are encrypted only once the job has found nothing readable left (section 8), and describes the last day of old codes only once it applies (section 7).
+- No database upgrade.
+
 ### Fixed - Review of the deletion job (#232, 2026-12-23)
 
 - **Restored backups no longer cost live pictures.** The daily tidy-up of stored pictures now looks every picture up before it removes any. It removes nothing, and warns, when too many have no record: half of them or more; or over 5 that are also over 5% of all pictures, or over 50 in all. It never removes a picture newer than the newest code in the database, and looks each one up again just before removing it. A single leftover still goes, once a newer code has been made. `docs/INSTALL.md` now warns about pictures when restoring a backup.

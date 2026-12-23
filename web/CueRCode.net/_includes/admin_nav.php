@@ -18,7 +18,7 @@
  *
  * Recognised $adminActive values: 'overview', 'settings', 'plans' (every page
  * under /admin/plans/, task 7n Phase 2), 'pricing-preview', 'limits',
- * 'abuse' (#169), 'held' (#209), 'trust' (#185), 'upgrades', 'reauth'. Anything else leaves every link inactive.
+ * 'abuse' (#169), 'held' (#209), 'trust' (#185), 'encryption' (#232), 'upgrades', 'reauth'. Anything else leaves every link inactive.
  *
  * @package     CueRCode
  * @subpackage  Admin
@@ -65,6 +65,8 @@ $adminNavLinks = [
     'trust'    => ['Trusted members',   '/admin/trust/',    'fa-solid fa-handshake'],
     // 🧪 #210 P8: who may open the test sites, and which accounts are test accounts.
     'testers'  => ['Testers and test accounts', '/admin/testers/', 'fa-solid fa-flask'],
+    // 🔐 #232: are stored codes encrypted, and does every copy hold the same keys?
+    'encryption' => ['Code encryption', '/admin/code-encryption/', 'fa-solid fa-lock'],
     'upgrades' => ['Database upgrades', '/admin/upgrades/', 'fa-solid fa-database'],
     'reauth'   => ['Confirm password',  '/admin/reauth/',   'fa-solid fa-key'],
 ];

@@ -107,8 +107,8 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0108](0108-anonymous-codes-are-deleted-after-thirty-days.md) | 2026-12-23 | Owner: anonymous codes are deleted after 30 days; others choose within admin limits | Current; partly built (#232; the account holder's own choice and Save button are stage 6) |
 | [0109](0109-unsaved-codes-of-account-holders-default-to-thirty-days.md) | 2026-12-23 | Owner: unsaved codes of account holders and apps are kept 30 days unless they choose otherwise | Current; partly built (#232; the account holder's own choice and Save button are stage 6) |
 | [0110](0110-dynamic-destination-not-encrypted-yet.md) | 2026-12-23 | Owner: a dynamic code's destination address is not encrypted yet (stated exception to 0106) | Current; not built |
-| [0111](0111-code-contents-have-their-own-encryption-key.md) | 2026-12-23 | Owner: code contents have their own encryption key | Current; not built |
+| [0111](0111-code-contents-have-their-own-encryption-key.md) | 2026-12-23 | Owner: code contents have their own encryption key | Current; built (#232) |
 | [0112](0112-encryption-goes-live-on-every-copy-first.md) | 2026-12-23 | Owner: code encryption is released to every copy, live included, before real personal data | Current; the release itself is still to do |
-| [0113](0113-dynamic-frame-text-is-encrypted-before-launch.md) | 2026-12-23 | Owner: a dynamic code's saved style, including frame text, is encrypted before launch | Current; not built |
+| [0113](0113-dynamic-frame-text-is-encrypted-before-launch.md) | 2026-12-23 | Owner: a dynamic code's saved style, including frame text, is encrypted before launch | Current; built (#232) |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.

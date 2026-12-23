@@ -74,6 +74,8 @@
  * comes (decision 0050, #184, Step 11 below).
  * It also deletes the codes whose keeping time has passed (#232, Step 16
  * below): on the live copy every copy's, on a test copy only its own.
+ * It also encrypts codes stored before encryption was switched on, and moves
+ * codes to a new content key (#232, Step 17 below).
  * It also checks the destinations waiting for their link-safety check
  * (decisions 0052 and 0053, #185, Step 12 below).
  * It also compares a few dynamic codes with Go2My.Link each run (#209,
@@ -656,6 +658,49 @@ if ($parsedArguments['check'] !== true) {
         fwrite(STDERR, 'CueRCode keeping times: the step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
         if (function_exists('logError')) {
             logError('error', 'Keeping-times step crashed', get_class($exception));
+        }
+        if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    }
+}
+
+// ==============================================================================
+// 🔁 Step 17 (#232, decisions 0106, 0111 and 0113): older codes are encrypted
+// ==============================================================================
+// Encrypts readable codes, their pictures and dynamic codes' styles, and moves
+// what an older content key encrypted to the current one: at most 200 of each,
+// for at most 20 seconds (contentResealRun(), fn_content_reseal.php). It
+// changes nothing while the encryption switch is off, a key is missing, the
+// copies use different keys or the clocks disagree; it then only notes which
+// keys this copy holds, for /admin/code-encryption/. On EVERY copy: live
+// handles every copy's codes, a test copy only its own. It calls nobody. Not
+// on --check. What cannot be handled is reported once an hour. A database
+// problem can turn a clean exit into 3; it never hides an email problem.
+// ==============================================================================
+if ($parsedArguments['check'] !== true) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_content_reseal.php';
+        $sealingHourly = (gmdate('i') === '00');
+        $sealingStep   = contentResealRun(null, CUERCODE_CONTENT_RESEAL_BATCH, $sealingHourly);
+        $sealingWords  = contentResealLines($sealingStep);
+        if ($sealingStep['ok'] !== true || $sealingHourly) {
+            foreach ($sealingWords['problems'] as $sealingLine) {
+                fwrite(STDERR, $sealingLine . PHP_EOL);
+            }
+        }
+        if ($parsedArguments['quiet'] !== true) {
+            foreach ($sealingWords['lines'] as $sealingLine) {
+                fwrite(STDOUT, $sealingLine . PHP_EOL);
+            }
+        }
+        if ($sealingStep['ok'] !== true && $exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    } catch (\Throwable $exception) {
+        fwrite(STDERR, 'CueRCode code encryption: the step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
+        if (function_exists('logError')) {
+            logError('error', 'Code encryption step crashed', get_class($exception));
         }
         if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
             $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;

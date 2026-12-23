@@ -34,6 +34,7 @@
  * @since       2026-12-23 (#225)
  * @see         fn_encryption.php - encryptValue(), decryptValue()
  * @see         _includes/sql/migrations/0047_code_contents_and_keeping_time.php
+ * @see         fn_content_reseal.php - the job that encrypts older codes and moves them to a new key
  */
 
 // 🚫 Included by other files only, never requested directly.
@@ -756,6 +757,26 @@ function contentStoreOpenStyle(string $stored, string $uuid, #[\SensitiveParamet
 function contentStorePictureIsSealed(string $path): bool
 {
     return str_ends_with($path, CUERCODE_SEALED_PICTURE_SUFFIX);
+}
+
+/**
+ * 🏷️ The name of the key a stored picture file was encrypted with, read from
+ *    its first line without opening the rest.
+ *
+ * @param string $path The file's full path
+ * @return string|null '' for a readable (plain) picture; null when it cannot be told
+ */
+function contentStorePictureFileKey(string $path): ?string
+{
+    if (!contentStorePictureIsSealed($path)) {
+        return '';
+    }
+    $start = @file_get_contents($path, false, null, 0, 40);
+    if ($start === false || preg_match('/^([A-Za-z0-9_-]{1,32})\n/', $start, $match) !== 1) {
+        return null;
+    }
+
+    return $match[1];
 }
 
 /**

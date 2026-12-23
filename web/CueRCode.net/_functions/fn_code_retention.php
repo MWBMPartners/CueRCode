@@ -32,8 +32,10 @@
  *      is deleted and no date is changed: one of them is wrong, and every
  *      decision here depends on the date (codeRetentionClockGap()).
  *
- * Codes made before this existed have no date (keepRule is empty) and are left
- * alone; stage 5 of the plan deals with them.
+ * Codes made before this existed have no date (keepRule is empty). Those with
+ * no known maker are given one by codeRetentionDateOldCodes(), which the
+ * encryption job calls (fn_content_reseal.php): never less than 7 days ahead.
+ * The others are left alone.
  *
  * @package     CueRCode
  * @subpackage  Core
@@ -101,6 +103,9 @@ const CUERCODE_CODE_RETENTION_GROUP = 50;
 /** 🧮 Most waiting dates brought forward in one run. */
 const CUERCODE_CODE_RETENTION_SHORTEN_BATCH = 1000;
 
+/** 🕊️ Days an old code with no known maker still has, at the least, when it is first given a date. */
+const CUERCODE_CODE_OLD_GRACE_DAYS = 7;
+
 /** 🧹 The daily sweep: how old a file must be (seconds), and files looked up at a time. */
 const CUERCODE_CODE_SWEEP_FILE_AGE = 172800;
 const CUERCODE_CODE_SWEEP_BATCH    = 500;
@@ -127,6 +132,7 @@ const CUERCODE_CODE_RETENTION_LOCK_PREFIX = 'cuercode_code_keep:';
 const CUERCODE_JOB_CODE_RETENTION_RAN_KEY     = 'job:code_retention_ran';
 const CUERCODE_JOB_CODE_RETENTION_DELETED_KEY = 'job:code_retention_deleted';
 const CUERCODE_JOB_CODE_SWEEP_KEY             = 'job:code_sweep_ran';
+const CUERCODE_JOB_CODE_DATED_KEY             = 'job:code_old_dated';
 
 // ==============================================================================
 // 📖 Reading the settings
@@ -573,7 +579,8 @@ function codeRetentionDeleteSaved(int $qrID, int $userID): bool
  *    never touched.
  *
  * Only a value that is really saved, and really read, is used. Otherwise
- * nothing is changed.
+ * nothing is changed. The 7 days promised to old codes that were given a date
+ * late (codeRetentionDateOldCodes()) are never cut short.
  *
  * @param string $copy  The copy acting
  * @param bool   $apply False to count only
@@ -591,11 +598,23 @@ function codeRetentionBringForward(string $copy, bool $apply = true): int
     }
     $days = $setting['value'];
 
+    // 🗓️ The date it would have: so many days after it was made; for a code
+    //    that may have been dated late, not before its 7 days are over.
+    $target       = 'DATE_ADD(`tblQRCodes`.`createdAt`, INTERVAL ? DAY)';
+    $targetTypes  = 'i';
+    $targetValues = [$days];
+    $grace        = codeRetentionOldCodesGrace();
+    if ($grace !== null) {
+        $target       = 'IF(`tblQRCodes`.`createdAt` <= CAST(? AS DATETIME), GREATEST(DATE_ADD(`tblQRCodes`.`createdAt`, INTERVAL ? DAY), CAST(? AS DATETIME)), DATE_ADD(`tblQRCodes`.`createdAt`, INTERVAL ? DAY))';
+        $targetTypes  = 'sisi';
+        $targetValues = [$grace['dated'], $days, $grace['until'], $days];
+    }
+
     $own    = codeRetentionOwnSql($copy);
     $waits  = "`tblQRCodes`.`keepRule` = 'anonymous' AND `tblQRCodes`.`userID` IS NULL AND `tblQRCodes`.`deletedAt` IS NULL "
-        . 'AND `tblQRCodes`.`keepUntil` > NOW() AND `tblQRCodes`.`keepUntil` > DATE_ADD(`tblQRCodes`.`createdAt`, INTERVAL ? DAY)' . $own['sql'];
-    $types  = 'i' . $own['types'];
-    $values = array_merge([$days], $own['params']);
+        . 'AND `tblQRCodes`.`keepUntil` > NOW() AND `tblQRCodes`.`keepUntil` > ' . $target . $own['sql'];
+    $types  = $targetTypes . $own['types'];
+    $values = array_merge($targetValues, $own['params']);
 
     if (!$apply) {
         $stmt = dbQuery('SELECT COUNT(*) AS `total` FROM `tblQRCodes` WHERE ' . $waits, $types, $values);
@@ -613,16 +632,117 @@ function codeRetentionBringForward(string $copy, bool $apply = true): int
     $changed = 0;
     foreach (array_chunk($ids, 100) as $chunk) {
         $stmt = dbQuery(
-            'UPDATE `tblQRCodes` SET `keepUntil` = DATE_ADD(`createdAt`, INTERVAL ? DAY), `updatedAt` = `updatedAt` '
+            'UPDATE `tblQRCodes` SET `keepUntil` = ' . $target . ', `updatedAt` = `updatedAt` '
             . 'WHERE `tblQRCodes`.`qrID` IN (' . implode(', ', array_fill(0, count($chunk), '?')) . ') AND ' . $waits,
-            'i' . str_repeat('i', count($chunk)) . $types,
-            array_merge([$days], $chunk, $values)
+            $targetTypes . str_repeat('i', count($chunk)) . $types,
+            array_merge($targetValues, $chunk, $values)
         );
         $changed += $stmt->affected_rows;
         $stmt->close();
     }
 
     return $changed;
+}
+
+// ==============================================================================
+// 🕊️ A date for old codes that never had one
+// ==============================================================================
+
+/**
+ * 🕊️ When old codes were last given a date, on any copy, and until when none
+ *    of them may be deleted (7 days later). A database problem throws.
+ *
+ * @return array{dated: string, until: string}|null Null when it never happened
+ */
+function codeRetentionOldCodesGrace(): ?array
+{
+    $keys = [];
+    foreach (siteCopyNames() as $copy) {
+        $keys[] = siteCopyScopedName(CUERCODE_JOB_CODE_DATED_KEY, $copy);
+    }
+    $stmt = dbQuery(
+        'SELECT MAX(`checkedAt`) AS `dated`, DATE_ADD(MAX(`checkedAt`), INTERVAL ? DAY) AS `until` FROM `tblHumanCheckState` WHERE `stateKey` IN ('
+        . implode(', ', array_fill(0, count($keys), '?')) . ')',
+        'i' . str_repeat('s', count($keys)),
+        array_merge([CUERCODE_CODE_OLD_GRACE_DAYS], $keys)
+    );
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!is_array($row) || $row['dated'] === null || $row['until'] === null) {
+        return null;
+    }
+
+    return ['dated' => (string) $row['dated'], 'until' => (string) $row['until']];
+}
+
+/**
+ * 🕊️ The condition "an old code with no date, and nobody known to have made
+ *    it". PURE. A saved code, one made by an account or with an API key, and
+ *    anything to do with a dynamic code never match. Needs upgrades 0046 and
+ *    0047.
+ *
+ * @return string SQL for tblQRCodes, with no values to bind
+ */
+function codeRetentionUndatedSql(): string
+{
+    return '`tblQRCodes`.`keepRule` IS NULL AND `tblQRCodes`.`keepUntil` IS NULL AND `tblQRCodes`.`deletedAt` IS NULL '
+        . 'AND `tblQRCodes`.`userID` IS NULL AND `tblQRCodes`.`madeByUserID` IS NULL AND `tblQRCodes`.`apiKeyID` IS NULL '
+        . "AND `tblQRCodes`.`qrTypeID` NOT IN (SELECT `typeID` FROM `tblQRCodeTypes` WHERE `typeName` = 'dynamic_url') "
+        . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)';
+}
+
+/**
+ * 🕊️ Give old codes with no known maker a date: the usual time for codes made
+ *    without an account, counted from when they were made, but never sooner
+ *    than 7 days from now. Nothing is deleted here, and someone can still save
+ *    the code in those days.
+ *
+ * With a setting that cannot be read, or makes no sense, nothing is dated. The
+ * note is written first: without it a shorter time set by an admin could cut
+ * the 7 days short (codeRetentionBringForward()).
+ *
+ * @param string $copy The copy acting
+ * @return int How many were given a date
+ */
+function codeRetentionDateOldCodes(string $copy): int
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+    // 📌 Without upgrade 0046 nobody can tell whether a maker is known.
+    if (!qrMadeByColumnReady()) {
+        return 0;
+    }
+    $settings = codeKeepSettings();
+    if ($settings === null || $settings[CUERCODE_SETTING_CODE_KEEP_ANONYMOUS_DAYS]['value'] === null) {
+        return 0;
+    }
+    $days = $settings[CUERCODE_SETTING_CODE_KEEP_ANONYMOUS_DAYS]['value'];
+
+    $own  = codeRetentionOwnSql($copy);
+    $stmt = dbQuery(
+        'SELECT `tblQRCodes`.`qrID` FROM `tblQRCodes` WHERE ' . codeRetentionUndatedSql() . $own['sql'] . ' LIMIT ' . CUERCODE_CODE_RETENTION_SHORTEN_BATCH,
+        $own['types'],
+        $own['params']
+    );
+    $ids = array_map('intval', array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'qrID'));
+    $stmt->close();
+    if ($ids === [] || !codeRetentionNote(CUERCODE_JOB_CODE_DATED_KEY, (string) count($ids), $copy)) {
+        return 0;
+    }
+
+    $dated = 0;
+    foreach (array_chunk($ids, 100) as $chunk) {
+        $stmt = dbQuery(
+            "UPDATE `tblQRCodes` SET `keepRule` = 'anonymous', "
+            . '`keepUntil` = GREATEST(DATE_ADD(`createdAt`, INTERVAL ? DAY), DATE_ADD(NOW(), INTERVAL ? DAY)), `updatedAt` = `updatedAt` '
+            . 'WHERE `tblQRCodes`.`qrID` IN (' . implode(', ', array_fill(0, count($chunk), '?')) . ') AND ' . codeRetentionUndatedSql() . $own['sql'],
+            'ii' . str_repeat('i', count($chunk)) . $own['types'],
+            array_merge([$days, CUERCODE_CODE_OLD_GRACE_DAYS], $chunk, $own['params'])
+        );
+        $dated += $stmt->affected_rows;
+        $stmt->close();
+    }
+
+    return $dated;
 }
 
 // ==============================================================================

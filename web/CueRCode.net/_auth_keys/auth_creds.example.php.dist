@@ -50,8 +50,8 @@ define('ENCRYPTION_KEY', 'REPLACE_ME_WITH_64_RANDOM_HEX_CHARACTERS');
 //    needs this same line, because the copies share one database.
 //    ⚠️ BACK IT UP SEPARATELY from the database. If it is lost, stored code
 //    contents and pictures are gone for good.
-//    To change the key later, add the new one AFTER the old one on every copy,
-//    then move it to the front on every copy (docs/INSTALL.md, section 2).
+//    To change the key later, never just replace it: follow "Changing the
+//    content key" in docs/INSTALL.md, section 2.
 define('CUERCODE_CONTENT_KEYS', ['main' => 'REPLACE_ME_WITH_64_DIFFERENT_RANDOM_HEX_CHARACTERS']);
 
 // 🏷️ Optional: which copy of the site uses THIS file - 'live', 'alpha', 'beta' or 'rc'
