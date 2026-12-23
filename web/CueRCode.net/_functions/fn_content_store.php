@@ -20,7 +20,8 @@
  * THE KEY (decision 0111): contents have their OWN keys, never ENCRYPTION_KEY,
  * from one line of auth_creds.php:
  *     define('CUERCODE_CONTENT_KEYS', ['main' => '<64 hex characters>']);
- * The first entry is the one new writes use; every entry can read.
+ * The first entry is the one new writes use; every entry can read. Each entry
+ * must be NAMED (a list with no names, or with a number for a name, is refused).
  *
  * NEVER FALL BACK TO PLAIN, AND UNREADABLE IS NOT EMPTY: something that cannot
  * be opened (no key, wrong key, damaged, or moved from another code) throws
@@ -153,9 +154,14 @@ function contentStoreKeyList(#[\SensitiveParameter] ?array $list = null): array
 
 /**
  * 🔑 The usable keys, name => key, in the order written. A name is up to 32
- *    letters, digits, "-" or "_"; a key is 64 hex characters
- *    ("openssl rand -hex 32") and is never ENCRYPTION_KEY (decision 0111).
- *    Anything else (such as the template's placeholder) is left out.
+ *    letters, digits, "-" or "_", and not just a number; a key is 64 hex
+ *    characters ("openssl rand -hex 32") and is never ENCRYPTION_KEY in any
+ *    mix of capitals (decision 0111). Anything else (such as the template's
+ *    placeholder) is left out.
+ *
+ *    A number for a name is refused because PHP gives an entry with no name
+ *    the number 0, 1 and so on: a list written without names would otherwise
+ *    be used, and adding or removing an entry would silently rename the rest.
  *
  * @param array<mixed>|null $list A list to use instead of the constant
  * @return array<string, string>
@@ -164,14 +170,17 @@ function contentStoreKeys(#[\SensitiveParameter] ?array $list = null): array
 {
     $usable = [];
     foreach (contentStoreKeyList($list) as $name => $key) {
-        $name = (string) $name;
+        if (!is_string($name)) {
+            continue;
+        }
         if (preg_match('/^[A-Za-z0-9_-]{1,32}$/D', $name) !== 1) {
             continue;
         }
         if (!is_string($key) || preg_match('/^[0-9a-fA-F]{64}$/D', $key) !== 1) {
             continue;
         }
-        if (defined('ENCRYPTION_KEY') && hash_equals((string) constant('ENCRYPTION_KEY'), $key)) {
+        // 🔡 Hex means the same in capitals or not, so it is compared that way.
+        if (defined('ENCRYPTION_KEY') && hash_equals(strtolower((string) constant('ENCRYPTION_KEY')), strtolower($key))) {
             continue;
         }
         $usable[$name] = $key;
@@ -194,9 +203,9 @@ function contentStoreCurrentKey(#[\SensitiveParameter] ?array $list = null): ?ar
     if ($all === []) {
         return null;
     }
-    $first  = (string) array_key_first($all);
+    $first  = array_key_first($all);
     $usable = contentStoreKeys($list);
-    if (!isset($usable[$first])) {
+    if (!is_string($first) || !isset($usable[$first])) {
         return null;
     }
 
@@ -207,7 +216,14 @@ function contentStoreCurrentKey(#[\SensitiveParameter] ?array $list = null): ?ar
  * 🧪 Before anything is written with a key: can this copy open the check
  *    phrase stored for the key's name? Every copy shares the database, so a
  *    copy holding a different key under the same name would write records the
- *    others cannot read. The first copy to use a name stores the phrase.
+ *    others cannot read. The first copy to use a name stores the phrase - but
+ *    only after showing that its key opens a record already stored under that
+ *    name, when there is one (the phrase may have been lost, for example in a
+ *    partly restored database).
+ *
+ * ⚠️ Call this BEFORE opening a database transaction, never inside one: the
+ *    stored phrase must not be undone by a rollback, and it must not hold
+ *    other requests up until a transaction ends.
  *
  * @param string $name The key's name
  * @param string $key  The key
@@ -220,8 +236,8 @@ function contentStoreKeyReady(string $name, #[\SensitiveParameter] string $key):
     }
 
     try {
-        $read = static function () use ($name): ?string {
-            $stmt = dbQuery('SELECT `checkPhrase` FROM `tblContentKeys` WHERE `keyName` = ? LIMIT 1', 's', [$name]);
+        $read = static function (string $lock = '') use ($name): ?string {
+            $stmt = dbQuery('SELECT `checkPhrase` FROM `tblContentKeys` WHERE `keyName` = ? LIMIT 1' . $lock, 's', [$name]);
             $row  = $stmt->get_result()->fetch_assoc();
             $stmt->close();
             if (!is_array($row)) {
@@ -232,6 +248,10 @@ function contentStoreKeyReady(string $name, #[\SensitiveParameter] string $key):
 
         $stored = $read();
         if ($stored === null) {
+            // 🚫 Records already use this name: this key must open them.
+            if (!contentStoreKeyOpensStored($name, $key)) {
+                return false;
+            }
             // 📌 IGNORE: another request may have stored it a moment ago; the
             //    phrase that is actually stored is read and checked below.
             $insert = dbQuery(
@@ -240,7 +260,7 @@ function contentStoreKeyReady(string $name, #[\SensitiveParameter] string $key):
                 [$name, encryptValue(CUERCODE_CONTENT_KEY_CHECK_PHRASE . $name, $key)]
             );
             $insert->close();
-            $stored = $read();
+            $stored = $read(' LOCK IN SHARE MODE');
         }
         if ($stored === null) {
             return false;
@@ -252,19 +272,82 @@ function contentStoreKeyReady(string $name, #[\SensitiveParameter] string $key):
     }
 }
 
+/**
+ * 🔎 Does this key open what is already stored under its name? True when
+ *    nothing is stored under the name. The five oldest are tried and one that
+ *    opens is enough, so a single damaged record does not stop all new writes.
+ *    A failed read throws (the caller then writes nothing).
+ *
+ * @param string $name The key's name
+ * @param string $key  The key
+ * @return bool
+ */
+function contentStoreKeyOpensStored(string $name, #[\SensitiveParameter] string $key): bool
+{
+    if (!contentStoreReady()) {
+        return true;
+    }
+
+    $stmt = dbQuery(
+        'SELECT `qrID`, `contentSealed`, `contentKeyID` FROM `tblQRCodes` '
+        . 'WHERE `contentKeyID` = ? AND `contentSealed` IS NOT NULL ORDER BY `qrID` ASC LIMIT 5',
+        's',
+        [$name]
+    );
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    if ($rows === []) {
+        return true;
+    }
+    foreach ($rows as $row) {
+        try {
+            contentStoreOpenRow($row, [$name => $key]);
+            return true;
+        } catch (ContentStoreException $e) {
+            // 📌 The next one is tried.
+            continue;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * 🔑 Is the key a sealed record names held by this copy AND shown to be the
+ *    right one (its check phrase opens)? When it is, a record that still will
+ *    not open is damaged on its own; when it is not, the fault is this copy's
+ *    set-up and would affect every record under that name.
+ *
+ * @param array<string, mixed> $row A sealed tblQRCodes row
+ * @return bool True also when the row names no key at all (it is damaged)
+ */
+function contentStoreRowKeyIsProven(array $row): bool
+{
+    if (!isset($row['contentKeyID']) || (string) $row['contentKeyID'] === '') {
+        return true;
+    }
+    $name = (string) $row['contentKeyID'];
+    $keys = contentStoreKeys();
+
+    return isset($keys[$name]) && contentStoreKeyReady($name, $keys[$name]);
+}
+
 // ==============================================================================
 // 🗄️ The record
 // ==============================================================================
 
 /**
- * ❓ Is this record in the sealed form?
+ * ❓ Is this record in the sealed form? Either column being filled says yes, so
+ *    a half-written or damaged record is never read as a plain (empty) one;
+ *    contentStoreOpenRow() then refuses it.
  *
  * @param array<string, mixed> $row A tblQRCodes row
  * @return bool
  */
 function contentStoreRowIsSealed(array $row): bool
 {
-    return isset($row['contentSealed']) && (string) $row['contentSealed'] !== '';
+    return isset($row['contentSealed']) || isset($row['contentKeyID']);
 }
 
 /**
@@ -274,6 +357,8 @@ function contentStoreRowIsSealed(array $row): bool
  * @param int    $qrID        The record it belongs to
  * @param string $payload     What the code contains
  * @param string $optionsJson The style, as the JSON text qrOptions would hold
+ *                            (anything that is not a JSON list or object is
+ *                            refused, such as the false json_encode() returns)
  * @param string $key         The content key
  * @return string For tblQRCodes.contentSealed
  *
@@ -285,6 +370,10 @@ function contentStoreSealRow(
     #[\SensitiveParameter] string $optionsJson,
     #[\SensitiveParameter] string $key
 ): string {
+    if (!is_array(json_decode($optionsJson, true))) {
+        throw new ContentStoreException('The style settings could not be prepared for encryption.');
+    }
+
     $bundle = json_encode(
         ['v' => 1, 'qrID' => $qrID, 'payload' => base64_encode($payload), 'options' => $optionsJson],
         JSON_UNESCAPED_SLASHES
@@ -317,17 +406,26 @@ function contentStoreOpenRow(array $row, #[\SensitiveParameter] ?array $list = n
         return $row;
     }
 
-    $keys = contentStoreKeys($list);
-    $name = '';
+    // ⚖️ The two columns are written together: one without the other is damage.
+    $name   = '';
+    $sealed = '';
     if (isset($row['contentKeyID'])) {
         $name = (string) $row['contentKeyID'];
     }
+    if (isset($row['contentSealed'])) {
+        $sealed = (string) $row['contentSealed'];
+    }
+    if ($name === '' || $sealed === '') {
+        throw new ContentStoreException('The stored record is incomplete.');
+    }
+
+    $keys = contentStoreKeys($list);
     if (!isset($keys[$name])) {
         throw new ContentStoreException('This copy of the site does not hold the key these contents need.');
     }
 
     try {
-        $text = decryptValue((string) $row['contentSealed'], $keys[$name]);
+        $text = decryptValue($sealed, $keys[$name]);
     } catch (\Throwable $e) {
         throw new ContentStoreException('The stored contents could not be decrypted (wrong key, or damaged).');
     }
@@ -495,8 +593,11 @@ function contentStoreWritePicture(
         return null;
     }
     $written = fwrite($handle, $text);
+    // 💽 On the disk before anyone removes the file it replaces, so a power
+    //    cut cannot leave the code with neither.
+    $synced  = fflush($handle) && fsync($handle);
     $closed  = fclose($handle);
-    if ($written !== strlen($text) || !$closed) {
+    if ($written !== strlen($text) || !$synced || !$closed) {
         @unlink($path);
         return null;
     }

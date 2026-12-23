@@ -67,7 +67,7 @@ $csPort   = csEnv('PORT');
 if ($csPort === '') {
     $csPort = '3306';
 }
-$csKeyText     = bin2hex(random_bytes(16));
+$csKeyText     = bin2hex(random_bytes(32));
 $csContentKeys = ['main' => bin2hex(random_bytes(32))];
 define('DB_HOST', csEnv('HOST'));
 define('DB_PORT', (int) $csPort);
@@ -137,6 +137,18 @@ function csRow(mysqli $csDb, string $csUuid): array
 }
 
 /**
+ * 📤 The member's streamed data download as one text ('' when refused).
+ */
+function csExportText(int $csUserId): string
+{
+    $csBuffer = accountExportBuffered($csUserId);
+    if (!is_resource($csBuffer)) {
+        return '';
+    }
+    return (string) preg_replace('/":\s+/', '":', (string) stream_get_contents($csBuffer));
+}
+
+/**
  * 🌐 One request.
  *
  * @param array<int, string> $csHeaders
@@ -168,7 +180,7 @@ function csRequest(string $csMethod, string $csUrl, array $csHeaders, ?string $c
  * @param array<string, string> $csKeys
  * @return array{server: mixed, address: string, log: string}
  */
-function csServer(array $csKeys, string $csDbName, string $csKeyText): array
+function csServer(array $csKeys, string $csDbName, string $csKeyText, string $csCopy = 'live'): array
 {
     $csSocket  = stream_socket_server('tcp://127.0.0.1:0');
     $csAddress = (string) stream_socket_get_name($csSocket, false);
@@ -178,7 +190,7 @@ function csServer(array $csKeys, string $csDbName, string $csKeyText): array
     $csEnv['CUERCODE_IT_HC_DB']          = $csDbName;
     $csEnv['CUERCODE_IT_ENCRYPTION_KEY'] = $csKeyText;
     $csEnv['CUERCODE_IT_CONTENT_KEYS']   = (string) json_encode($csKeys);
-    $csEnv['CUERCODE_DEV_SITE_COPY']     = 'live';
+    $csEnv['CUERCODE_DEV_SITE_COPY']     = $csCopy;
     $csServer = itWebServerStart(['-S', $csAddress, __DIR__ . DIRECTORY_SEPARATOR . 'human_check_http_router.php'], $csLog, $csEnv);
     if ($csServer === null) {
         fwrite(STDERR, 'The web server could not be started.' . PHP_EOL);
@@ -351,7 +363,8 @@ $csOpen = contentStoreOpenRow($csNow);
 csCheck($csNow['qrPayload'] === '' && $csNow['qrOptions'] === '{}', 'the redrawn encrypted record still shows nothing');
 csCheck($csOpen['qrPayload'] === 'https://example.com/' . $csPhraseSealed && str_contains($csOpen['qrOptions'], '#003366') && str_contains($csOpen['qrOptions'], $csPhraseSealed), 'and holds the same contents with the new style');
 csCheck($csNow['qrFilePath'] !== $csFileBefore && str_ends_with($csNow['qrFilePath'], '.png.sealed') && !is_file($csFolder . $csFileBefore) && is_file($csFolder . $csNow['qrFilePath']), 'in a new encrypted file, the old one gone');
-csCheck(!str_contains((string) file_get_contents($csFolder . $csNow['qrFilePath']), 'PNG'), 'which is not a readable picture');
+csCheck(!str_contains((string) file_get_contents($csFolder . $csNow['qrFilePath']), "\x89PNG")
+    && getimagesizefromstring((string) file_get_contents($csFolder . $csNow['qrFilePath'])) === false, 'which is not a readable picture');
 csCheck(csRow($csDb, $csPlainUuid)['contentSealed'] === null && !str_ends_with((string) csRow($csDb, $csPlainUuid)['qrFilePath'], '.sealed'), 'the plain one stays plain');
 csCheck((int) $csDb->query('SELECT COUNT(*) FROM `tblContentKeys`')->fetch_row()[0] === 1, 'the key\'s check phrase was stored once');
 
@@ -391,8 +404,24 @@ foreach (['a damaged bundle' => $csDamaged, 'another code\'s bundle' => $csOther
     $csSet('contentSealed', $csBad, (int) $csGood['qrID']);
     $csAnswer = $csCall('PATCH', 'qrcodes/' . $csSealedUuid, ['customization' => ['fg_color' => '#440000']]);
     csCheck($csAnswer['status'] === 503 && csRow($csDb, $csSealedUuid)['contentSealed'] === $csBad, $csName . ': redraw refused, record unchanged');
-    csCheck(accountExportBuffered($csUserId) === null, $csName . ': "Download my data" is refused, not sent without it');
+    $csExport = csExportText($csUserId);
+    csCheck(str_contains($csExport, $csSecondPhrase) && str_contains($csExport, $csPhraseUnsav), $csName . ': "Download my data" still has every other code');
+    csCheck(substr_count($csExport, '"could_not_be_read":true') === 1 && !str_contains($csExport, $csPhraseSealed), 'and lists that one as not readable');
+    csCheck((int) $csDb->query("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorDetail` LIKE 'qrID: " . (int) $csGood['qrID'] . " |%'")->fetch_row()[0] > 0, 'and logs its record number');
     $csSet('contentSealed', $csGood['contentSealed'], (int) $csGood['qrID']);
+}
+// 🔑 A key this copy does not hold is a set-up fault, not one damaged record.
+$csSet('contentKeyID', 'gone', (int) $csGood['qrID']);
+csCheck(accountExportBuffered($csUserId) === null, 'a key this copy does not hold: the download is refused for now');
+$csSet('contentKeyID', 'main', (int) $csGood['qrID']);
+// ⚖️ Half a sealed record.
+foreach (['contentKeyID' => 'no key name', 'contentSealed' => 'no bundle'] as $csColumn => $csName) {
+    $csDb->query('UPDATE `tblQRCodes` SET `' . $csColumn . '` = NULL WHERE `qrID` = ' . (int) $csGood['qrID']);
+    $csSnapshot = csRow($csDb, $csSealedUuid);
+    $csAnswer   = $csCall('PATCH', 'qrcodes/' . $csSealedUuid, ['customization' => ['fg_color' => '#440000']]);
+    csCheck($csAnswer['status'] === 503 && csRow($csDb, $csSealedUuid) === $csSnapshot, $csName . ': redraw refused, not treated as a plain empty code');
+    csCheck(substr_count(csExportText($csUserId), '"could_not_be_read":true') === 1, $csName . ': listed as not readable');
+    $csSet($csColumn, (string) $csGood[$csColumn], (int) $csGood['qrID']);
 }
 $csSet('qrFilePath', $csOtherR['qrFilePath'], (int) $csGood['qrID']);
 csCheck($csCall('GET', 'download/' . $csSealedUuid)['status'] === 503 && $csPreview($csSealedUuid)['status'] === 503, 'another code\'s picture file: refused');
@@ -402,6 +431,29 @@ file_put_contents($csFolder . $csGood['qrFilePath'], substr($csFileText, 0, -12)
 csCheck($csCall('GET', 'download/' . $csSealedUuid)['status'] === 503, 'a damaged picture file: refused');
 file_put_contents($csFolder . $csGood['qrFilePath'], $csFileText);
 csCheck($csCall('GET', 'download/' . $csSealedUuid)['status'] === 200, 'put right, it downloads again');
+
+// 🧪 A lost check phrase is only replaced by a key that opens what is stored.
+$csDb->query('DELETE FROM `tblContentKeys`');
+csCheck(contentStoreKeyReady('main', bin2hex(random_bytes(32))) === false, 'with the check phrase gone, a different key is still refused');
+csCheck((int) $csDb->query('SELECT COUNT(*) FROM `tblContentKeys`')->fetch_row()[0] === 0, 'and stores nothing');
+csCheck(contentStoreKeyReady('main', $csContentKeys['main']) === true && (int) $csDb->query('SELECT COUNT(*) FROM `tblContentKeys`')->fetch_row()[0] === 1, 'the right key stores it again');
+csCheck(contentStoreKeys(['x' => strtoupper($csKeyText)]) === [], 'ENCRYPTION_KEY in capitals is not a content key either');
+
+// 🏷️ A test copy's codes are recorded as its own.
+// 👤 A test copy takes a member's actions only for a test account (0078).
+$csDb->query('UPDATE `tblUsers` SET `isTestAccount` = 1, `testerSites` = \'alpha\' WHERE `userID` = ' . $csUserId);
+$csDb->query('DELETE FROM `tblAPIRateLog`');
+$csAlpha  = csServer($csContentKeys, $csDbName, $csKeyText, 'alpha');
+$csAnswer = $csCall('POST', 'generate', ['type' => 'url', 'input' => ['url' => 'https://example.com/from-alpha']], $csAlpha);
+$csMadeOn = csRow($csDb, (string) ($csAnswer['json']['data']['uuid'] ?? ''));
+csCheck(($csMadeOn['siteCopy'] ?? '') === 'alpha', 'a code made on the alpha copy is recorded as alpha\'s (' . $csAnswer['status'] . ' ' . ($csAnswer['json']['error_code'] ?? '') . ')');
+csCheck(csRow($csDb, $csSealedUuid)['siteCopy'] === 'live', 'and one made on live as live\'s');
+itWebServerStop($csAlpha['server']);
+unlink($csAlpha['log']);
+$csAlphaId = 0;
+if ($csMadeOn !== []) {
+    $csAlphaId = (int) $csMadeOn['qrID'];
+}
 
 // ------------------------------------------------------------------------
 echo 'E. Deleting, cleaning up and erasing' . PHP_EOL;
@@ -413,7 +465,7 @@ getDB()->begin_transaction();
 $csErased = accountEraseCodeContent($csUserId, false);
 getDB()->commit();
 $csLeft = (int) $csDb->query('SELECT COUNT(*) FROM `tblQRCodes` WHERE `contentSealed` IS NOT NULL OR `contentKeyID` IS NOT NULL OR `qrPayload` <> \'\'')->fetch_row()[0];
-csCheck(count($csErased) === 5 && $csLeft === 0, 'erasing the account clears every code, encrypted too (' . count($csErased) . ' codes, ' . $csLeft . ' left)');
+csCheck(count($csErased) === 6 && $csLeft === 0, 'erasing the account clears every code, encrypted too (' . count($csErased) . ' codes, ' . $csLeft . ' left)');
 dynamicQrRemovePictureFiles($csErased);
 csCheck((array) glob($csFolder . 'qrcodes' . DIRECTORY_SEPARATOR . '*.*') === $csFilesAtStart, 'and removes every picture, encrypted ones included');
 

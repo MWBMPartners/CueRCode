@@ -6504,8 +6504,13 @@
                         "type": "string",
                         "nullable": true
                     },
+                    "could_not_be_read": {
+                        "type": "boolean",
+                        "description": "True when what this one code contains could not be read (its stored record is damaged): payload and customization are then null."
+                    },
                     "payload": {
                         "type": "string",
+                        "nullable": true,
                         "description": "The raw, already-encoded QR payload string - never the rendered image blob."
                     },
                     "input_data": {
@@ -6549,8 +6554,13 @@
                         "type": "string",
                         "nullable": true
                     },
+                    "could_not_be_read": {
+                        "type": "boolean",
+                        "description": "True when what this one code contains could not be read (its stored record is damaged): payload and customization are then null."
+                    },
                     "payload": {
                         "type": "string",
+                        "nullable": true,
                         "description": "The raw, already-encoded QR payload string."
                     },
                     "customization": {

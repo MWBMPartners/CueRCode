@@ -1228,7 +1228,7 @@ function dynamicQrRetryErasedPictureFiles(bool $logFailures = true): array
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
     $notSealed = '';
     if (contentStoreReady()) {
-        $notSealed = 'AND `contentSealed` IS NULL ';
+        $notSealed = 'AND `contentSealed` IS NULL AND `contentKeyID` IS NULL ';
     }
 
     try {

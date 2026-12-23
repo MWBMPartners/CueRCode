@@ -39,6 +39,12 @@ assertEquals(['name' => 'two', 'key' => $csOther], contentStoreCurrentKey(['two'
 assertEquals(null, contentStoreCurrentKey(['new' => 'mistyped', 'one' => $csKey]), 'a mistyped first entry means no writing key, not the older one');
 assertEquals(null, contentStoreCurrentKey([]), 'no list, no writing key');
 
+// 🏷️ Every entry must be named.
+assertEquals([], contentStoreKeys([$csKey, $csOther]), 'a list with no names is refused');
+assertEquals(null, contentStoreCurrentKey([$csKey]), 'and gives no writing key');
+assertEquals([], contentStoreKeys(['5' => $csKey]), 'a number for a name is refused');
+assertEquals(null, contentStoreCurrentKey([$csKey, 'one' => $csOther]), 'an unnamed first entry means no writing key');
+
 // 🗄️ A record.
 $csPayload = "WIFI:S:home;P:\xff\xfe secret;;";
 $csOptions = '{"frame_label":"Héllo"}';
@@ -57,6 +63,24 @@ assertEquals($csOptions, $csOpen['qrOptions'], 'and the style');
 $csPlain = ['qrID' => 1, 'qrPayload' => 'hello', 'qrOptions' => '{}', 'contentSealed' => null];
 assertEquals($csPlain, contentStoreOpenRow($csPlain, []), 'an old plain record needs no key and is unchanged');
 assertEquals(['qrPayload' => 'x'], contentStoreOpenRow(['qrPayload' => 'x'], []), 'as is a row from before upgrade 0047');
+
+// ⚖️ Half a sealed record is still a sealed one, and is refused.
+assertTrue(contentStoreRowIsSealed(['contentSealed' => '', 'contentKeyID' => null]), 'an empty bundle counts as encrypted');
+assertTrue(contentStoreRowIsSealed(['contentSealed' => null, 'contentKeyID' => 'one']), 'a key name alone counts as encrypted');
+assertFalse(contentStoreRowIsSealed(['contentSealed' => null, 'contentKeyID' => null]), 'neither means plain');
+$csHalves = [
+    'a bundle with no key name' => array_merge($csRow, ['contentKeyID' => null]),
+    'a key name with no bundle' => array_merge($csRow, ['contentSealed' => null]),
+    'an empty bundle'           => array_merge($csRow, ['contentSealed' => '']),
+];
+foreach ($csHalves as $csName => $csHalf) {
+    assertThrows(static fn () => contentStoreOpenRow($csHalf, $csList), $csName . ' is refused', ContentStoreException::class);
+}
+
+// 🧾 The style must be a JSON list or object.
+foreach (['' => 'nothing (a failed json_encode)', 'not json' => 'plain text', '"word"' => 'a single word'] as $csBadOptions => $csName) {
+    assertThrows(static fn () => contentStoreSealRow(1, 'x', (string) $csBadOptions, $csKey), 'style settings that are ' . $csName . ' are refused', ContentStoreException::class);
+}
 
 $csDamaged = $csRow;
 $csBytes   = (string) base64_decode($csRow['contentSealed']);

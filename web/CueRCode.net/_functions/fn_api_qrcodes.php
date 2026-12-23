@@ -1839,7 +1839,7 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         $bindTypes   .= 's';
         $bindValues[] = $sealedBefore;
     } elseif ($customizationProvided && contentStoreReady()) {
-        $stillAsRead = ' AND `contentSealed` IS NULL';
+        $stillAsRead = ' AND `contentSealed` IS NULL AND `contentKeyID` IS NULL';
     }
 
     try {

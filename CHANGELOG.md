@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Review of the encryption groundwork (#225, 2026-12-23)
+
+- Codes made on a test site are now recorded as that site's (`tblQRCodes.siteCopy`), not as live's.
+- A half-encrypted record (one of `contentSealed` and `contentKeyID` missing) is refused, never read as an empty code.
+- A lost key check phrase is only stored again for a key that opens what is already stored under that name. A list of content keys without names is refused, the comparison with `ENCRYPTION_KEY` ignores capitals, and style settings that are not valid JSON are never sealed.
+- "Download my data": one damaged record no longer stops the whole download. It is listed with `could_not_be_read: true` and its record number is logged. A missing or wrong key on the server still refuses the download, because every record would look damaged.
+- A new encrypted picture is forced to disk before the old one is removed.
+
 ### Added - Groundwork for encrypting what codes contain (#225, retention plan stage 2, 2026-12-23)
 
 - Upgrade `0047` (only adds columns, indexes and one table, so a test site may apply it). Downloads, previews, redraws and "Download my data" now read both the old plain records and the new encrypted form, with their own key (`CUERCODE_CONTENT_KEYS`, decision 0111; see `docs/INSTALL.md`). Nothing is encrypted yet, and no existing record is changed. A record that cannot be opened is refused (`503 CONTENT_UNREADABLE`), never treated as empty.

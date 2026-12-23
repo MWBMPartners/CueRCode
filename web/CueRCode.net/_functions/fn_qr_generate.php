@@ -1326,6 +1326,16 @@ function saveQRCodeRecord(
             $types   .= 'i';
             $values[] = $actor['userID'];
         }
+        // 🏷️ #210 (upgrade 0047): which copy of the site made the code. Not
+        //    one of siteCopyRowTables(): the jobs on test copies must keep
+        //    running before the column exists.
+        if (qrSiteCopyColumnReady()) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
+            $columns .= ', `siteCopy`';
+            $marks   .= ', ?';
+            $types   .= 's';
+            $values[] = siteCopyRowValue(siteCopyValuesCopy());
+        }
 
         // 🗑️ A code for an account is recorded only while that account is
         //    active, checked by the SAME statement that records it: it reads
@@ -1367,6 +1377,54 @@ function saveQRCodeRecord(
         }
         return null;
     }
+}
+
+// ==============================================================================
+// 🏷️ qrSiteCopyColumnReady() - has upgrade 0047 added tblQRCodes.siteCopy?
+// ==============================================================================
+
+/**
+ * 🏷️ Has upgrade 0047 added the siteCopy column to tblQRCodes?
+ *
+ * If the question itself cannot be answered the column is assumed to be there:
+ * the INSERT then fails and the code is not kept, rather than a test copy's
+ * code being recorded as live's by the column's default. (Not remembered, so it
+ * is asked again next time.)
+ *
+ * @param bool $forget True to ask again (tests, after an upgrade)
+ * @return bool
+ */
+function qrSiteCopyColumnReady(bool $forget = false): bool
+{
+    static $ready = null;
+
+    if ($forget) {
+        $ready = null;
+        return false;
+    }
+    if ($ready !== null) {
+        return $ready;
+    }
+    if (!function_exists('dbQuery')) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT COUNT(*) AS `found` FROM `information_schema`.`COLUMNS` '
+            . 'WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` = ?',
+            'ss',
+            ['tblQRCodes', 'siteCopy']
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return true;
+    }
+
+    $ready = (is_array($row) && isset($row['found']) && (int) $row['found'] === 1);
+
+    return $ready;
 }
 
 // ==============================================================================

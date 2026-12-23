@@ -1622,8 +1622,7 @@ function accountExportParts(int $userID, bool $streamed): array
     // 📚 Saved QR codes (metadata + payload, NEVER the rendered image blob)
     // ------------------------------------------------------------------
     // 🔐 #225: sealed records are decrypted here, for their owner, as the
-    //    download is written. One that cannot be opened is a FAILED read, so
-    //    the whole download is refused rather than leaving it out quietly.
+    //    download is written (accountExportOpenCodeRow()).
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
     try {
         $stmt = dbQuery(
@@ -1640,7 +1639,7 @@ function accountExportParts(int $userID, bool $streamed): array
         $result = $stmt->get_result();
 
         while ($row = $result->fetch_assoc()) {
-            $row       = contentStoreOpenRow($row);
+            $row       = accountExportOpenCodeRow($row);
             $inputData = null;
             if ($row['qrInputData'] !== null) {
                 $decodedInput = json_decode((string) $row['qrInputData'], true);
@@ -1666,7 +1665,7 @@ function accountExportParts(int $userID, bool $streamed): array
                 'uuid'           => (string) $row['qrUUID'],
                 'type'           => $typeName,
                 'label'          => $row['qrLabel'],
-                'payload'        => (string) $row['qrPayload'],
+                'payload'        => $row['qrPayload'],
                 'input_data'     => $inputData,
                 'customization'  => $customization,
                 'format'         => (string) $row['qrOutputFormat'],
@@ -1674,6 +1673,7 @@ function accountExportParts(int $userID, bool $streamed): array
                 'download_count' => (int) $row['downloadCount'],
                 'created_at'     => apiDateTime((string) $row['createdAt']),
                 'updated_at'     => apiDateTime((string) $row['updatedAt']),
+                'could_not_be_read' => $row['couldNotBeRead'],
             ];
         }
         $stmt->close();
@@ -1856,6 +1856,50 @@ function accountExportParts(int $userID, bool $streamed): array
 }
 
 // ------------------------------------------------------------------------
+// 🔓 accountExportOpenCodeRow() - one code's contents for the download (#225)
+// ------------------------------------------------------------------------
+
+/**
+ * 🔓 A code's record opened for "Download my data".
+ *
+ * ONE damaged record must not stop a member getting the rest of their data:
+ * it comes back with qrPayload and qrOptions null and couldNotBeRead true, so
+ * it is listed as unreadable, and its record number is logged. But when this
+ * copy cannot show it holds the key the record names, nothing says the record
+ * is damaged - every record under that key would read as broken - so the
+ * exception goes on to the caller, which refuses the whole download for now.
+ *
+ * @param array<string, mixed> $row A tblQRCodes row with its content columns
+ * @return array<string, mixed> The row, with 'couldNotBeRead' added
+ *
+ * @throws ContentStoreException When the key is missing or wrong on this copy
+ */
+function accountExportOpenCodeRow(array $row): array
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+    try {
+        $row                   = contentStoreOpenRow($row);
+        $row['couldNotBeRead'] = false;
+
+        return $row;
+    } catch (ContentStoreException $e) {
+        $recordOnly = contentStoreRowKeyIsProven($row);
+        if (function_exists('logError')) {
+            logError('error', 'Account export: a stored code could not be decrypted', 'qrID: ' . (int) $row['qrID'] . ' | ' . logErrorKind($e));
+        }
+        if (!$recordOnly) {
+            throw $e;
+        }
+    }
+
+    $row['qrPayload']      = null;
+    $row['qrOptions']      = null;
+    $row['couldNotBeRead'] = true;
+
+    return $row;
+}
+
+// ------------------------------------------------------------------------
 // 👤 accountExportUnsavedCodesEach() - codes made and not saved (#228)
 // ------------------------------------------------------------------------
 
@@ -1921,12 +1965,9 @@ function accountExportUnsavedCodesEach(int $userID): \Generator
         foreach ($rows as $row) {
             $afterId = (int) $row['qrID'];
             try {
-                $row = contentStoreOpenRow($row);
+                $row = accountExportOpenCodeRow($row);
             } catch (ContentStoreException $e) {
                 readFailureNote($e);
-                if (function_exists('logError')) {
-                    logError('error', 'Account export: a stored code could not be decrypted', 'qrID: ' . $afterId . ' | ' . logErrorKind($e));
-                }
                 return;
             }
             $customization = null;
@@ -1940,10 +1981,11 @@ function accountExportUnsavedCodesEach(int $userID): \Generator
             yield [
                 'uuid'          => (string) $row['qrUUID'],
                 'type'          => $row['typeName'],
-                'payload'       => (string) $row['qrPayload'],
+                'payload'       => $row['qrPayload'],
                 'customization' => $customization,
                 'format'        => (string) $row['qrOutputFormat'],
                 'created_at'    => apiDateTime((string) $row['createdAt']),
+                'could_not_be_read' => $row['couldNotBeRead'],
             ];
         }
     } while (count($rows) === 200);

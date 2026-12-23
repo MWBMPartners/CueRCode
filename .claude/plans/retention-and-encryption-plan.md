@@ -44,6 +44,7 @@ Labels: **Read** = seen in the code. **Run** = I ran it and saw the result. **In
 **One new file, `fn_content_store.php`,** is the only code that encrypts or decrypts contents. It calls `encryptValue()` and `decryptValue()` unchanged; they already use a fresh salt per value and detect tampering.
 - **Row:** payload, options and the code's own id go in one encrypted bundle in a new column, `contentSealed`. The payload is base64 inside it, since JSON refuses some byte sequences. The id is checked on opening, so a bundle moved to another row is refused. `qrPayload` becomes empty and `qrOptions` becomes `{}`.
 - **Picture:** the same, in a file named `<uuid>.<8 random characters>.<ext>.sealed`. Every write makes a **new** file, then the row is switched only if it still points at the old one, then the old file goes. This stops a redraw and the key-change job overwriting each other.
+- **Encrypting new codes sits behind a deliberate switch.** A Global Admin setting, "every copy of the site is ready", is **off by default**. While it is off, new codes are stored as before. It may be turned on only when every copy that shares the database runs the stage 3 program (or later), has the content keys and has had upgrade `0047`. It is a "shared" setting, so a test copy cannot turn it on.
 - **Never fall back to plain.** If the key is missing or wrong, the code is still made and returned, but not kept, and the answer says so. Dynamic codes are refused instead, because their picture must be kept.
 - **Unreadable is not empty.** A bundle that will not open gives a clear 503 and an admin warning. It is never redrawn, blanked or left out of an export silently.
 - **Old and new rows both read correctly** throughout.
@@ -94,6 +95,7 @@ Each stage: its own issue, full unit and database tests, an Opus check, then Cod
 - Done when: alpha can apply `0047`; the site works before and after it; plain and encrypted test rows both download, preview, redraw and export correctly; a wrong key, damaged bundle or swapped bundle is refused; test copies' jobs keep running before `0047`.
 
 **Stage 3: new codes are encrypted (M).**
+- Behind the "every copy is ready" switch (section 4). With it on, a redraw of an old plain record is saved encrypted **under a new file name**, and the readable picture is removed; a redraw is refused when there is no usable key.
 - Files: `fn_qr_generate.php`, `fn_barcode_generate.php`, `handlePatchQRCode()`, `accountEraseCodeContent()`, `fn_qr_options.php` (log).
 - Done when: a code made with a unique phrase in its content and frame leaves that phrase in **no table, file or log**, and the stored file is not a readable picture; a missing key means "not kept", never plain; two redraws at once leave one good picture; erasing an account still clears everything.
 
@@ -104,7 +106,8 @@ Each stage: its own issue, full unit and database tests, an Opus check, then Cod
 
 **Stage 5: old rows, and changing keys (M).**
 - Files: `fn_content_store.php`, the job, a small admin status page, `DEV_NOTES.md`.
-- The job encrypts old rows and files in batches, on the same per-copy rule, leaving `updatedAt` as it was. Rows already deleted, or belonging to erased accounts, are **cleared**, not encrypted (this closes the leftover noted in the handoff). Old rows with no known maker go 30 days after they were made, but never sooner than 7 days after the first run.
+- The job encrypts old rows and files in batches, on the same per-copy rule, leaving `updatedAt` as it was. It does nothing while the switch is off.
+- It must **lock the row** (`SELECT ... FOR UPDATE`) and compare the stored contents and style with what it encrypted before switching. The file name is not enough to tell: a plain redraw writes over the same file name, so a change made meanwhile would otherwise be lost. Rows already deleted, or belonging to erased accounts, are **cleared**, not encrypted (this closes the leftover noted in the handoff). Old rows with no known maker go 30 days after they were made, but never sooner than 7 days after the first run.
 - Done when: the page shows 0 plain rows and files; stopping half-way and restarting is safe; a full key change works while codes are being made and redrawn; no upgrade waits at any point.
 
 **Stage 6: account holders and apps choose (M).**
@@ -136,6 +139,6 @@ Lead choices to confirm in passing: labels stay readable; bulk items are no long
 ## 8. Not verified
 - No database or web request was run; database behaviour is from reading. Speeds are from this machine (PHP 8.3), not DreamHost.
 - Whether any real codes exist. `INSTALL.md` describes the first upload as still to come and `main` holds much older code, so stage 5 may find nothing.
-- An older program on another copy would show an encrypted picture as broken. Inferred to be harmless for the same reason, but **`main` must have stage 2 before live and alpha share codes**.
+- An older program on another copy is **not** harmless with encrypted records: it sends out the encrypted file as if it were the picture, redraws from the empty `qrPayload` (an empty code, over the good one's record) and does **not** clear `contentSealed` when an account is erased or a code is blanked. This is why encrypting new codes is behind the switch above, and why **every copy, `main` included, must run the new program before the switch is turned on**. The switch must be turned off before any copy is taken back to an older program; records already encrypted stay encrypted, so going back after that is not safe.
 - The work not yet pushed from the owner's computer may also use upgrade number `0047`. Check before merging.
 - Adjacent gap, not in this plan: old emails and log details are cleaned only by live's job, so during an alpha-only pilot nobody cleans them.
