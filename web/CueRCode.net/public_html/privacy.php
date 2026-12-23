@@ -132,6 +132,15 @@ $privacyChangeHistoryDays = dynamicQrChangeHistoryKeepDays();
 //    available only while they are switched on (dynamic_qr_enabled).
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
 $privacyDynamicOn = dynamicQrMasterSwitchOn();
+// 🗓️ #232 (decisions 0108 and 0109): how long codes are kept, as set now.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_code_retention.php';
+$privacyCodeKeeping = codeKeepPrivacyFacts();
+$privacyDaysText    = static function (int $days): string {
+    if ($days === 1) {
+        return '1&nbsp;day';
+    }
+    return $days . '&nbsp;days';
+};
 
 $pageTitle       = 'Privacy & Data Protection Policy';
 $pageDescription = 'Privacy, Data Protection & Cookies Policy for ' . $siteName
@@ -567,8 +576,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             this policy, after which it is deleted or anonymised:
                         </p>
                         <ul>
-                            <li>QR code content submitted by anonymous users is retained only as long as needed to generate and deliver the requested output;</li>
-                            <li>Saved QR codes and account data are retained for the life of your account and for a limited period afterwards;</li>
+                            <?php if ($privacyCodeKeeping['active'] !== true) { ?>
+                            <li id="retention-codes">QR codes made without an account, and codes made with an account but not saved, are kept with their pictures and are not yet deleted automatically;</li>
+                            <?php } else { ?>
+                            <li id="retention-codes">If you make a code without an account, we delete it and its picture <?php if ($privacyCodeKeeping['anonymousDays'] !== null) { ?><?php echo $privacyDaysText($privacyCodeKeeping['anonymousDays']); ?> after you make it<?php } else { ?>after a set time<?php } ?>, unless someone saves it to an account first;</li>
+                            <li>If you have an account, codes you save are kept until you delete them or erase your account, and codes you make but do not save are <?php if ($privacyCodeKeeping['accountUntilDeleted']) { ?>kept until you erase your account<?php } elseif ($privacyCodeKeeping['accountDays'] !== null) { ?>deleted with their pictures <?php echo $privacyDaysText($privacyCodeKeeping['accountDays']); ?> after you make them<?php } else { ?>deleted with their pictures after a set time<?php } ?>. These times apply to codes made from now on: a code keeps the time that was in force when it was made, except that a shorter time for codes made without an account also applies to codes already waiting. Unsaved codes made before we introduced these times have no set time and are not yet deleted automatically;</li>
+                            <?php } ?>
+                            <li>When you delete a saved code, what was in it, its name and its picture are removed at once. A bare record remains (an identifying number, the type of code, its output format, which API key was used if any, and dates). The picture of a dynamic code is kept for as long as the dynamic code uses it;</li>
+                            <li>Account data is retained for the life of your account and for a limited period afterwards;</li>
                             <li id="retention-logs">Our error log, which can include your internet address, the name of your browser and the address of the page you were on (never your email address, and never the code from a one-time link), is deleted after <?php echo (int) $privacyEmailPeriods['errorLogRetentionDays']; ?>&nbsp;days; the internet address and browser name stored with other entries in our activity log are removed after <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days (the entry itself, saying what happened and when, is kept), by a scheduled clean-up. Our record of changes made by administrators keeps the administrator's internet address;</li>
                             <li id="retention-abuse-reports">The reporter&rsquo;s email address, description and address fingerprints in a report about a dynamic QR code (<a href="#abuse-reports">section 5.3</a>) are removed <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has been dealt with (for a report about a code that does not exist on our service, <?php echo (int) $privacyEmailPeriods['unknownCodeReportRetentionDays']; ?>&nbsp;days after it arrived), by a scheduled clean-up;</li>
                             <li id="retention-link-safety">The record of a dynamic QR code&rsquo;s web address that Google Web Risk listed as harmful (the address, the account and the time, <a href="#link-safety">section 5.2</a>) is deleted after <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days by a scheduled clean-up;</li>

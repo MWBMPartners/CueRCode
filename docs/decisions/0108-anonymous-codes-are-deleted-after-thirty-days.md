@@ -5,5 +5,5 @@
 - **Question:** What keeping time applies to people with no account, who cannot come back to delete their codes? (0106 left this open.)
 - **Answer (owner):** codes made without an account are deleted after 30 days; a Global Admin can change the number. Account holders and apps choose their own keeping time, including "keep until deleted", within limits the Global Admin sets.
 - **Rules out:** keeping anonymous codes for ever; a keeping time fixed in code.
-- **Where implemented:** not yet.
+- **Where implemented:** `_functions/fn_code_retention.php` (#232): the 30 days, the limits and the deletion job, all Global Admin settings. The account holder's own choice: not yet (stage 6 of the plan).
 - **Supersedes:** nothing. Completes 0106.

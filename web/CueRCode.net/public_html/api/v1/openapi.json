@@ -2030,7 +2030,7 @@
                     "Saved Codes"
                 ],
                 "summary": "Save a generated QR code to your account",
-                "description": "Claim a previously-generated QR code (by the `uuid` returned from POST /generate) into the authenticated caller's account, or - if the caller already owns it - update its label/visibility. Enforces the caller's plan `saved_codes` limit (`-1` = unlimited) only for a genuinely new claim; re-saving an already-owned code never consumes a fresh slot. A code already claimed by a different user, or made by a different account (signed in or with its API key) and not yet saved, is reported as `404` (never `403`/`409` at this stage) to avoid disclosing that the UUID belongs to somebody else. Requires a valid CSRF token (website) or API key belonging to an authenticated account. requiredScope: `save` (API-key requests only; session/CSRF requests are never scope-limited).",
+                "description": "Claim a previously-generated QR code (by the `uuid` returned from POST /generate) into the authenticated caller's account, or - if the caller already owns it - update its label/visibility. Enforces the caller's plan `saved_codes` limit (`-1` = unlimited) only for a genuinely new claim; re-saving an already-owned code never consumes a fresh slot. A code that is not saved is deleted when its keeping time has passed (30 days by default, set by the site) and is then reported as `404`; saving it in time keeps it until it is deleted. A code already claimed by a different user, or made by a different account (signed in or with its API key) and not yet saved, is reported as `404` (never `403`/`409` at this stage) to avoid disclosing that the UUID belongs to somebody else. Requires a valid CSRF token (website) or API key belonging to an authenticated account. requiredScope: `save` (API-key requests only; session/CSRF requests are never scope-limited).",
                 "operationId": "saveQRCode",
                 "security": [
                     {
@@ -2512,7 +2512,7 @@
                     "Saved Codes"
                 ],
                 "summary": "Delete a saved QR code you own",
-                "description": "Deletes a saved code the caller owns (the record is retained for audit purposes), freeing one `saved_codes` plan slot. Ownership is checked before any mutation; a non-owned code is reported as `404`. requiredScope: `qrcodes:write` (API-key requests only; session/CSRF requests are never scope-limited).",
+                "description": "Deletes a saved code the caller owns: its contents, label and picture are removed at once and cannot be brought back; a bare record (id, type, format and dates) is retained for audit purposes. Frees one `saved_codes` plan slot. Ownership is checked before any mutation; a non-owned code is reported as `404`. requiredScope: `qrcodes:write` (API-key requests only; session/CSRF requests are never scope-limited).",
                 "operationId": "deleteQRCodeItem",
                 "security": [
                     {

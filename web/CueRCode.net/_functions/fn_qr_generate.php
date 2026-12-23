@@ -1520,6 +1520,17 @@ function saveQRCodeRecord(
             $marks   .= ', ?';
             $types   .= 's';
             $values[] = siteCopyRowValue(siteCopyValuesCopy());
+
+            // 🗓️ #232 (the same upgrade): how long it is kept. The date is
+            //    worked out by the database, on the same clock as createdAt;
+            //    no days gives no date, and the code is kept.
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+            $keep     = codeKeepForNew($typeName, $actor);
+            $columns .= ', `keepRule`, `keepUntil`';
+            $marks   .= ', ?, DATE_ADD(NOW(), INTERVAL ? DAY)';
+            $types   .= 'si';
+            $values[] = $keep['rule'];
+            $values[] = $keep['days'];
         }
 
         // 🗑️ A code for an account is recorded only while that account is
@@ -1743,8 +1754,9 @@ function qrDiscardUnkeptCode(int $qrCodeId): void
 
 /**
  * 🧹 Remove a just-written picture when its code has meanwhile been deleted
- * (by the member, or by their account being erased). Best effort; a failed
- * read removes nothing.
+ * (by the member, by their account being erased, or because its keeping time
+ * passed, when the record itself is gone too). Best effort; a failed read
+ * removes nothing.
  *
  * @param int         $qrCodeId The tblQRCodes record ID
  * @param string|null $filePath The file just written
@@ -1765,7 +1777,9 @@ function qrRemoveFileIfCodeGone(int $qrCodeId, ?string $filePath): void
         return;
     }
 
-    if (is_array($row) && $row['deletedAt'] !== null) {
+    // 📌 No record at all: really deleted (#232). (The read worked, or the
+    //    catch above would have returned.)
+    if (!is_array($row) || $row['deletedAt'] !== null) {
         @unlink($filePath);
     }
 }

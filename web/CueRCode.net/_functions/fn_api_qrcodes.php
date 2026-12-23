@@ -57,13 +57,10 @@
  *     isPublic flag (qrCodeIsWritableBy() ignores isPublic entirely).
  *
  * Soft-delete decision (owner/design decision, see DEV_NOTES.md/SECURITY.md):
- *   - DELETE sets `deletedAt` rather than removing the row, matching this
- *     codebase's existing convention for reversible state (tblUserSessions.
- *     revokedAt, tblEmailVerifications/tblPasswordResets.usedAt) - it
- *     preserves an audit trail and a future recovery/undo path without
- *     re-generating the QR image, at the (accepted) cost of the row/file
- *     living on disk until a later retention-cleanup job (not built this
- *     stage) reaps it. Every query in this file filters `deletedAt IS NULL`,
+ *   - DELETE sets `deletedAt` rather than removing the row, which preserves
+ *     an audit trail. #232: since there is no undo, what the code contained
+ *     and its picture are removed at once (codeRetentionDeleteSaved()); only
+ *     a bare record (number, id, type, format, dates) stays. Every query in this file filters `deletedAt IS NULL`,
  *     so a soft-deleted code is invisible to list/get/patch/delete/download
  *     and does NOT count against the caller's saved_codes plan limit.
  *
@@ -1141,6 +1138,16 @@ function handleSaveQRCode(array $requestBody, array $auth): void
             //    under a deleted account.
             $db                 = null;
             $transactionStarted = false;
+            // 🗓️ #232: a saved code is kept until deleted. Its date is cleared
+            //    by the SAME statement that saves it, so the job that deletes
+            //    unsaved codes sees either neither change or both. A code the
+            //    job has already set aside is not found. (Asked before the
+            //    transaction, so it does not fix what the transaction sees.)
+            $keepSaved = '';
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_generate.php';
+            if (qrSiteCopyColumnReady()) {
+                $keepSaved = "`keepUntil` = NULL, `keepRule` = 'saved', ";
+            }
             try {
                 $db = getDB();
                 $db->begin_transaction();
@@ -1162,7 +1169,7 @@ function handleSaveQRCode(array $requestBody, array $auth): void
                     // per-user advisory lock above, which closes the
                     // DIFFERENT-qrID race the WHERE guard alone cannot.
                     $updateStmt = dbQuery(
-                        'UPDATE `tblQRCodes` SET `userID` = ?, `qrLabel` = ?, `isPublic` = ?, `updatedAt` = NOW() '
+                        'UPDATE `tblQRCodes` SET `userID` = ?, `qrLabel` = ?, `isPublic` = ?, ' . $keepSaved . '`updatedAt` = NOW() '
                         . 'WHERE `qrID` = ? AND (`userID` IS NULL OR `userID` = ?) AND `deletedAt` IS NULL',
                         'isiii',
                         [$currentUserId, $effectiveLabel, $effectiveIsPublic, (int) $row['qrID'], $currentUserId]
@@ -1195,7 +1202,19 @@ function handleSaveQRCode(array $requestBody, array $auth): void
             // read instead.
             $confirmedRow = fetchQrCodeRowByUuid($uuid);
 
-            if ($confirmedRow === null || $confirmedRow['userID'] === null || (int) $confirmedRow['userID'] !== $currentUserId) {
+            // 🗑️ #232: deleted meanwhile (its keeping time passed). Asked on
+            //    its own, because "null" above also means "could not be read".
+            $deletedMeanwhile = false;
+            if ($confirmedRow === null) {
+                $goneStmt = dbQuery('SELECT `deletedAt` FROM `tblQRCodes` WHERE `qrID` = ? LIMIT 1', 'i', [(int) $row['qrID']]);
+                $goneRow  = $goneStmt->get_result()->fetch_assoc();
+                $goneStmt->close();
+                $deletedMeanwhile = (!is_array($goneRow) || $goneRow['deletedAt'] !== null);
+            }
+
+            if ($deletedMeanwhile) {
+                $outcome = ['type' => 'not_found'];
+            } elseif ($confirmedRow === null || $confirmedRow['userID'] === null || (int) $confirmedRow['userID'] !== $currentUserId) {
                 $outcome = ['type' => 'conflict'];
             } else {
                 $outcome = ['type' => 'success', 'row' => $confirmedRow];
@@ -1242,6 +1261,11 @@ function handleSaveQRCode(array $requestBody, array $auth): void
 
     if ($outcome['type'] === 'save_failed') {
         errorResponse('This QR code could not be saved. Please try again.', 500, 'SAVE_FAILED');
+        return; // @codeCoverageIgnore - errorResponse() exits
+    }
+
+    if ($outcome['type'] === 'not_found') {
+        errorResponse('QR code not found.', 404, 'NOT_FOUND');
         return; // @codeCoverageIgnore - errorResponse() exits
     }
 
@@ -2103,8 +2127,8 @@ function qrPatchTidyAfterError(int $qrID, ?string $new, ?string $old): void
 /**
  * 🗑️ Handle DELETE /api/v1/qrcodes/{uuid}
  *
- * Soft-deletes a code the caller OWNS (sets `deletedAt`; see the file header
- * for the soft-vs-hard-delete rationale). Ownership is checked before any
+ * Deletes a code the caller OWNS: its contents and picture are removed and a
+ * bare record stays (see the file header). Ownership is checked before any
  * mutation; not owned -> 404.
  *
  * @param string $uuid The QR code's UUID v4.
@@ -2150,16 +2174,13 @@ function handleDeleteQRCode(string $uuid, array $auth): void
     //    cannot be drawn again, so deleting it needs the "dynamic" scope too.
     qrCodeRequireDynamicScopeFor($row, $auth);
 
+    // 🗑️ #232: contents and picture go at once; a bare record stays.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
     try {
-        $deleteStmt = dbQuery(
-            'UPDATE `tblQRCodes` SET `deletedAt` = NOW() WHERE `qrID` = ? AND `userID` = ? AND `deletedAt` IS NULL',
-            'ii',
-            [(int) $row['qrID'], $currentUserId]
-        );
-        $deleteStmt->close();
+        codeRetentionDeleteSaved((int) $row['qrID'], $currentUserId);
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
-            logError('error', 'Delete saved QR code failed', 'uuid: ' . $uuid . ' | ' . $e->getMessage());
+            logError('error', 'Delete saved QR code failed', 'uuid: ' . $uuid . ' | ' . logErrorKind($e));
         }
         errorResponse('The QR code could not be deleted. Please try again.', 500, 'DELETE_FAILED');
         return;

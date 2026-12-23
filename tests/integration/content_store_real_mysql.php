@@ -464,13 +464,20 @@ if ($csMadeOn !== []) {
 echo 'E. Deleting, cleaning up and erasing' . PHP_EOL;
 $csAnswer = $csCall('DELETE', 'qrcodes/' . $csSecond, null, $csNone);
 csCheck($csAnswer['status'] === 200 && csRow($csDb, $csSecond)['deletedAt'] !== null, 'an encrypted code is deleted without any key');
+$csGone = csRow($csDb, $csSecond);
+csCheck(!is_file($csFolder . $csOtherR['qrFilePath']) && $csGone['contentSealed'] === null && $csGone['contentKeyID'] === null && $csGone['qrFilePath'] === null, 'its contents and picture go at once (#232)');
+// 📌 One set aside by a copy still running an older program keeps both, and
+//    the clean-up must not take it for an erased one.
+$csAside = $csMake('csaside' . bin2hex(random_bytes(6)));
+$csSeal($csAside);
+$csDb->query("UPDATE `tblQRCodes` SET `deletedAt` = NOW() WHERE `qrUUID` = '" . $csAside . "'");
 dynamicQrRetryErasedPictureFiles();
-csCheck(is_file($csFolder . $csOtherR['qrFilePath']), 'the clean-up does not take it for an erased record');
+csCheck(is_file($csFolder . csRow($csDb, $csAside)['qrFilePath']), 'the clean-up does not take an encrypted record for an erased one');
 getDB()->begin_transaction();
 $csErased = accountEraseCodeContent($csUserId, false);
 getDB()->commit();
 $csLeft = (int) $csDb->query('SELECT COUNT(*) FROM `tblQRCodes` WHERE `contentSealed` IS NOT NULL OR `contentKeyID` IS NOT NULL OR `qrPayload` <> \'\'')->fetch_row()[0];
-csCheck(count($csErased) === 6 && $csLeft === 0, 'erasing the account clears every code, encrypted too (' . count($csErased) . ' codes, ' . $csLeft . ' left)');
+csCheck(count($csErased) === 7 && $csLeft === 0, 'erasing the account clears every code, encrypted too (' . count($csErased) . ' codes, ' . $csLeft . ' left)');
 dynamicQrRemovePictureFiles($csErased);
 csCheck((array) glob($csFolder . 'qrcodes' . DIRECTORY_SEPARATOR . '*.*') === $csFilesAtStart, 'and removes every picture, encrypted ones included');
 

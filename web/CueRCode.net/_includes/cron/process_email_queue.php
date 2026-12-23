@@ -72,6 +72,8 @@
  *
  * It also switches off the dynamic codes of deleted accounts when their time
  * comes (decision 0050, #184, Step 11 below).
+ * It also deletes the codes whose keeping time has passed (#232, Step 16
+ * below): on the live copy every copy's, on a test copy only its own.
  * It also checks the destinations waiting for their link-safety check
  * (decisions 0052 and 0053, #185, Step 12 below).
  * It also compares a few dynamic codes with Go2My.Link each run (#209,
@@ -603,6 +605,59 @@ if ($parsedArguments['check'] !== true && $siteCopyRunsShared) {
     } catch (\Throwable $exception) {
         if (function_exists('logError')) {
             logError('error', 'The watch on the test copies\' jobs crashed', get_class($exception));
+        }
+    }
+}
+
+// ==============================================================================
+// 🗓️ Step 16 (#232, decisions 0108 and 0109): codes whose keeping time has passed
+// ==============================================================================
+// Deletes at most 200 codes, for at most 20 seconds, each with its picture
+// (codeRetentionRun(), fn_code_retention.php). Only a date written on the code
+// itself can delete it. On EVERY copy: live handles every copy's codes, a
+// test copy only those made on it. Once a day the live copy also removes
+// picture files that no record knows. It calls nobody. Not on --check. A
+// picture that stays stuck is reported once an hour. A database problem can
+// turn a clean exit into 3; it never hides an email problem.
+// ==============================================================================
+if ($parsedArguments['check'] !== true) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_code_retention.php';
+        $keepingStep  = codeRetentionRun();
+        $keepingWords = codeRetentionLines($keepingStep);
+        if ($keepingStep['ok'] !== true || gmdate('i') === '00') {
+            foreach ($keepingWords['problems'] as $keepingLine) {
+                fwrite(STDERR, $keepingLine . PHP_EOL);
+            }
+        }
+        if ($parsedArguments['quiet'] !== true) {
+            foreach ($keepingWords['lines'] as $keepingLine) {
+                fwrite(STDOUT, $keepingLine . PHP_EOL);
+            }
+        }
+        $keepingOk = $keepingStep['ok'];
+        if ($siteCopyRunsShared && codeRetentionSweepIsDue()) {
+            $sweepStep = codeRetentionSweepStrayFiles();
+            if ($sweepStep['warning'] !== '') {
+                fwrite(STDERR, 'CueRCode stray pictures: ' . $sweepStep['warning'] . PHP_EOL);
+            }
+            if ($sweepStep['removed'] > 0 && $parsedArguments['quiet'] !== true) {
+                fwrite(STDOUT, 'CueRCode stray pictures: ' . (int) $sweepStep['removed'] . ' picture file(s) with no record removed.' . PHP_EOL);
+            }
+            if ($sweepStep['ok'] !== true) {
+                $keepingOk = false;
+            }
+        }
+        if ($keepingOk !== true && $exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    } catch (\Throwable $exception) {
+        fwrite(STDERR, 'CueRCode keeping times: the step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
+        if (function_exists('logError')) {
+            logError('error', 'Keeping-times step crashed', get_class($exception));
+        }
+        if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
         }
     }
 }

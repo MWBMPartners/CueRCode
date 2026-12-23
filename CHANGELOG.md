@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Codes nobody saved are deleted when their time has passed (#232, retention plan stage 4, 2026-12-23)
+
+- **Behaviour change:** a code made without an account, or made by an account or its API key and not saved, now gets a last day when it is made: 30 days by default for both (decisions 0108 and 0109). The every-minute job then deletes its record and every picture file of it. Saving a code in time keeps it until it is deleted; a save that comes too late answers `404`.
+- **Never deleted by this:** saved codes, anything linked to a dynamic code, codes with no date (including every code made before this version), and anything when a setting cannot be read or makes no sense. A test copy deletes only codes made on it. A picture that cannot be removed is tried again.
+- **Behaviour change:** deleting a saved code (website or API) removes its contents, label and pictures at once. A bare record stays. There was no undo before either.
+- New Global Admin settings (live site only), **"How long QR codes are kept"**: days for codes without an account, days for an account's unsaved codes (`-1` = until deleted), and the shortest, longest and "until deleted" limits that will apply once accounts can choose their own time (a later stage). Shortening the time for codes without an account also shortens it for codes already waiting, and asks for a tick first; making it longer affects new codes only.
+- The admin home page shows the last run, the last deletions and how many codes are overdue. `php _includes/cli/code_retention.php --dry-run` counts what would go.
+- Once a day the live copy removes picture files over 2 days old that no record knows. It stops and warns if none of a batch has a record.
+- The privacy page (section 7) now states these times, read from the settings.
+- No new database upgrade: it uses the columns of `0047`, and does nothing until that is applied.
+
 ### Fixed - Redraws, picture files and erasure leftovers (#225, #232, 2026-12-23)
 
 - Every redraw now makes a new picture file, encrypted or not. Two redraws of one code at the same moment can no longer leave it without a picture, or with a picture that does not match its saved style, and a failed redraw no longer spoils the good picture. The one that finishes second gets `409 CODE_CHANGED`.

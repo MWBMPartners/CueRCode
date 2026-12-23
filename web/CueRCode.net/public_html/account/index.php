@@ -311,13 +311,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     // 🔐 Not found/not owned -> identical message, no disclosure.
                     $qrMessage = ['success' => false, 'text' => 'That QR code could not be found.'];
                 } else {
+                    // 🗑️ #232: contents and picture go at once.
+                    require_once CUERCODE_FUNCTIONS_DIR . 'fn_code_retention.php';
                     try {
-                        $deleteStmt = dbQuery(
-                            'UPDATE `tblQRCodes` SET `deletedAt` = NOW() WHERE `qrID` = ? AND `userID` = ? AND `deletedAt` IS NULL',
-                            'ii',
-                            [(int) $qrRow['qrID'], $currentUserId]
-                        );
-                        $deleteStmt->close();
+                        codeRetentionDeleteSaved((int) $qrRow['qrID'], $currentUserId);
                         $qrMessage = ['success' => true, 'text' => 'QR code deleted.'];
                         if (function_exists('logActivity')) {
                             logActivity('qr_deleted', 'Deleted saved QR code (no-JS form): ' . $targetUuid, 'qr_code', (int) $qrRow['qrID'], []);

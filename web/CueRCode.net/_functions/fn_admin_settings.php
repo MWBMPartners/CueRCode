@@ -86,6 +86,8 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
 // 🔐 #225: the "encrypt stored codes" switch and its switch-on check.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+// 🗓️ #232: how long codes are kept (pure on loading).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
 
 // 📏 The sizes of the "emailed link" limits live in ONE place (fn_auth.php), so
 //    this editor and the code that enforces them cannot disagree. The site's
@@ -310,7 +312,7 @@ function adminSettingsChargingSwitches(): array
 // ==============================================================================
 
 /**
- * 📑 The nine sections, in page order.
+ * 📑 The sections, in page order.
  *
  * @return array<string, array{saveLabel: string, title: string, icon: string, intro: string}> saveLabel = the words on the section's own Save button
  */
@@ -382,6 +384,12 @@ function adminSettingsSections(): array
             'title' => 'QR code generator',
             'icon'  => 'fa-solid fa-qrcode',
             'intro' => 'Limits on what visitors may put into a QR code and get out of it (decisions 0068 and 0070), and whether what codes contain is stored encrypted (decision 0106).',
+        ],
+        'code-keeping' => [
+            'saveLabel' => 'Save keeping times',
+            'title' => 'How long QR codes are kept',
+            'icon'  => 'fa-solid fa-calendar-days',
+            'intro' => 'Codes that nobody saved are deleted, with their pictures, when their time has passed (decisions 0108 and 0109). The scheduled email queue job does it every minute; the admin home page shows how it is going. Deleting cannot be undone. A saved code is kept until its owner deletes it, and the picture of a dynamic code is never deleted by this. A new code gets its last day when it is made, so these numbers affect new codes, with one exception given below. Codes made before this was added have no last day and are left alone for now. The privacy page shows the first two numbers.',
         ],
         'admin-security' => [
             'saveLabel' => 'Save admin security settings',
@@ -475,6 +483,44 @@ function adminSettingsRegistry(): array
         'default' => '0', 'rowOptional' => true,
         'confirmText' => 'I have checked that every copy of the site runs the current program and holds the same content key.',
         'description' => 'Store new code contents and pictures encrypted (every copy is ready)',
+    ]);
+
+    // ------------------------------------ 0c. Keeping codes (#232, 0108, 0109)
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_CODE_KEEP_ANONYMOUS_DAYS, 'section' => 'code-keeping', 'kind' => 'int', 'group' => 'retention', 'type' => 'integer',
+        'label' => 'Keep a code made without an account for (days)',
+        'help' => 'Whole days, ' . CUERCODE_CODE_KEEP_MIN_DAYS . ' to ' . CUERCODE_CODE_KEEP_MAX_DAYS . '. The default is ' . CUERCODE_CODE_KEEP_ANONYMOUS_DAYS_DEFAULT . ' (decision 0108). Making this SHORTER also shortens the time of codes already made, so codes older than the new number are deleted within minutes and cannot be brought back. Making it longer affects new codes only.',
+        'min' => CUERCODE_CODE_KEEP_MIN_DAYS, 'max' => CUERCODE_CODE_KEEP_MAX_DAYS, 'rowOptional' => true, 'default' => CUERCODE_CODE_KEEP_ANONYMOUS_DAYS_DEFAULT,
+        'confirmText' => 'I understand that codes already older than a shorter time are deleted for good within minutes.',
+        'description' => 'Days a code made without an account is kept (decision 0108)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_CODE_KEEP_ACCOUNT_DAYS, 'section' => 'code-keeping', 'kind' => 'keep_days', 'group' => 'retention', 'type' => 'integer',
+        'label' => 'Keep an account\'s unsaved code for (days)',
+        'help' => 'Whole days, ' . CUERCODE_CODE_KEEP_MIN_DAYS . ' to ' . CUERCODE_CODE_KEEP_MAX_DAYS . ', or -1 to keep them until deleted. The default is ' . CUERCODE_CODE_KEEP_ACCOUNT_DAYS_DEFAULT . ' (decision 0109). For codes made while signed in or with an API key and not saved, when the account has not chosen its own time. Changing it affects new codes only.',
+        'min' => CUERCODE_CODE_KEEP_MIN_DAYS, 'max' => CUERCODE_CODE_KEEP_MAX_DAYS, 'rowOptional' => true, 'default' => CUERCODE_CODE_KEEP_ACCOUNT_DAYS_DEFAULT,
+        'description' => 'Days an account\'s unsaved code is kept, -1 = until deleted (decision 0109)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_CODE_KEEP_SHORTEST_DAYS, 'section' => 'code-keeping', 'kind' => 'int', 'group' => 'retention', 'type' => 'integer',
+        'label' => 'Shortest time an account may choose (days)',
+        'help' => 'Whole days, ' . CUERCODE_CODE_KEEP_MIN_DAYS . ' to ' . CUERCODE_CODE_KEEP_MAX_DAYS . '. The default is ' . CUERCODE_CODE_KEEP_SHORTEST_DAYS_DEFAULT . '. Accounts cannot choose their own time yet: that screen comes in a later step, and this limit will apply to it.',
+        'min' => CUERCODE_CODE_KEEP_MIN_DAYS, 'max' => CUERCODE_CODE_KEEP_MAX_DAYS, 'rowOptional' => true, 'default' => CUERCODE_CODE_KEEP_SHORTEST_DAYS_DEFAULT,
+        'description' => 'Shortest keeping time an account may choose for unsaved codes, in days (decision 0108)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_CODE_KEEP_LONGEST_DAYS, 'section' => 'code-keeping', 'kind' => 'int', 'group' => 'retention', 'type' => 'integer',
+        'label' => 'Longest time an account may choose (days)',
+        'help' => 'Whole days, ' . CUERCODE_CODE_KEEP_MIN_DAYS . ' to ' . CUERCODE_CODE_KEEP_MAX_DAYS . '. The default is ' . CUERCODE_CODE_KEEP_LONGEST_DAYS_DEFAULT . '. Like the shortest time, it will apply once accounts can choose.',
+        'min' => CUERCODE_CODE_KEEP_MIN_DAYS, 'max' => CUERCODE_CODE_KEEP_MAX_DAYS, 'rowOptional' => true, 'default' => CUERCODE_CODE_KEEP_LONGEST_DAYS_DEFAULT,
+        'description' => 'Longest keeping time an account may choose for unsaved codes, in days (decision 0108)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_CODE_KEEP_UNTIL_DELETED, 'section' => 'code-keeping', 'kind' => 'bool', 'group' => 'retention', 'type' => 'boolean',
+        'label' => 'Accounts may choose to keep unsaved codes until deleted',
+        'help' => 'On by default (decision 0108). It will apply once accounts can choose.',
+        'default' => (string) CUERCODE_CODE_KEEP_UNTIL_DELETED_DEFAULT, 'rowOptional' => true,
+        'description' => 'Accounts may keep unsaved codes until deleted (decision 0108)',
     ]);
 
     // ---------------------------------------------------------------- 1. Email
@@ -1675,6 +1721,17 @@ function adminSettingsValidateValue(array $field, #[\SensitiveParameter] string 
         return ['ok' => false, 'value' => '', 'error' => 'Choose on or off.'];
     }
 
+    if ($kind === 'keep_days') {
+        // 🗓️ #232: whole days, or -1 for "until deleted".
+        if ($text === (string) CUERCODE_CODE_KEEP_UNTIL_DELETED) {
+            return ['ok' => true, 'value' => $text, 'error' => ''];
+        }
+        if (!adminSettingsNumberTextIsCanonical('int', $text) || (int) $text < (int) $field['min'] || (int) $text > (int) $field['max']) {
+            return ['ok' => false, 'value' => '', 'error' => 'Type a whole number from ' . (int) $field['min'] . ' to ' . (int) $field['max'] . ', or -1 for "until deleted".'];
+        }
+        return ['ok' => true, 'value' => $text, 'error' => ''];
+    }
+
     if ($kind === 'int') {
         // 🔢 Digits only: no sign, no decimal point, no "1e3" - and no leading
         //    zero ("01" and "000030" are refused the same way, so a number is
@@ -1881,6 +1938,10 @@ function adminSettingsNumberTextIsCanonical(string $kind, string $text): bool
         return preg_match('/^(?:0|[1-9][0-9]{0,5})$/', $text) === 1;
     }
 
+    if ($kind === 'keep_days') {
+        return $text === '-1' || preg_match('/^(?:0|[1-9][0-9]{0,5})$/', $text) === 1;
+    }
+
     if ($kind === 'decimal') {
         return preg_match('/^(?:0|[1-9][0-9]{0,2})(?:\.[0-9]{1,2})?$/', $text) === 1;
     }
@@ -2064,6 +2125,11 @@ function adminSettingsProcessSection(string $sectionId, #[\SensitiveParameter] a
         }
 
         $currentCanonical = adminSettingsCanonicalCurrent($field, $state['value']);
+        // 📌 #232: a switch that is ON while nothing is saved, or it could
+        //    never be turned off (off would look like "no change").
+        if ($field['kind'] === 'bool' && $state['exists'] !== true && $field['default'] === '1') {
+            $currentCanonical = '1';
+        }
         $newCanonical[$key] = $currentCanonical;
 
         // ➖ Same as what is stored: nothing to check, nothing to save. A
@@ -2091,7 +2157,7 @@ function adminSettingsProcessSection(string $sectionId, #[\SensitiveParameter] a
         }
 
         $writtenProperly = true;
-        if ($field['kind'] === 'int' || $field['kind'] === 'decimal') {
+        if ($field['kind'] === 'int' || $field['kind'] === 'decimal' || $field['kind'] === 'keep_days') {
             $writtenProperly = adminSettingsNumberTextIsCanonical((string) $field['kind'], $postedTrimmed);
         }
         if ($writtenProperly && adminSettingsCanonicalCurrent($field, $posted[$key]) === $currentCanonical) {
@@ -2111,7 +2177,18 @@ function adminSettingsProcessSection(string $sectionId, #[\SensitiveParameter] a
         }
 
         // ✋ "Are you sure?" ticks that the server checks itself (works with JavaScript off).
-        if ($field['confirmText'] !== '' && $checked['value'] === '1') {
+        //    A switch asks when it is turned on; the keeping time of codes made
+        //    without an account asks when it is made shorter, because that
+        //    deletes codes already made (#232).
+        $needsConfirm = ($field['kind'] === 'bool' && $checked['value'] === '1');
+        if ($key === CUERCODE_SETTING_CODE_KEEP_ANONYMOUS_DAYS) {
+            $daysNow = codeKeepParseDays($currentCanonical);
+            if ($state['exists'] !== true) {
+                $daysNow = (int) $field['default'];
+            }
+            $needsConfirm = ($daysNow === null || (int) $checked['value'] < $daysNow);
+        }
+        if ($field['confirmText'] !== '' && $needsConfirm) {
             if (!isset($confirmTicks[$key]) || $confirmTicks[$key] !== '1') {
                 $outcome['errors'][$key] = 'Tick the box to confirm: ' . $field['confirmText'];
                 continue;
@@ -2172,6 +2249,34 @@ function adminSettingsProcessSection(string $sectionId, #[\SensitiveParameter] a
         }
         if (!isset($outcome['errors']['admin_reauth_max_minutes']) && !isset($outcome['errors']['admin_reauth_idle_minutes']) && $maxRaw < $idleRaw) {
             $outcome['errors']['admin_reauth_max_minutes'] = 'This cannot be shorter than the "without a change" time above (' . $idleRaw . ' minutes).';
+        }
+    }
+
+    // 🗓️ #232: the keeping times must make sense together, counting the saved
+    //    value (or the default) for a box that was not in the request.
+    if ($sectionId === 'code-keeping') {
+        $keepNow = [];
+        foreach ($fields as $keepKey => $keepField) {
+            $keepNow[$keepKey] = (string) $keepField['default'];
+            if (isset($newCanonical[$keepKey]) && $newCanonical[$keepKey] !== '') {
+                $keepNow[$keepKey] = $newCanonical[$keepKey];
+            } elseif (isset($current[$keepKey]['exists'], $current[$keepKey]['value']) && $current[$keepKey]['exists'] === true) {
+                $keepNow[$keepKey] = adminSettingsCanonicalCurrent($keepField, (string) $current[$keepKey]['value']);
+            }
+        }
+        $keepShortest = (int) $keepNow[CUERCODE_SETTING_CODE_KEEP_SHORTEST_DAYS];
+        $keepLongest  = (int) $keepNow[CUERCODE_SETTING_CODE_KEEP_LONGEST_DAYS];
+        $keepAccount  = (int) $keepNow[CUERCODE_SETTING_CODE_KEEP_ACCOUNT_DAYS];
+        if ($outcome['errors'] === [] && $outcome['changes'] !== []) {
+            if ($keepLongest < $keepShortest) {
+                $outcome['errors'][CUERCODE_SETTING_CODE_KEEP_LONGEST_DAYS] = 'This cannot be shorter than the shortest time above (' . $keepShortest . ' days).';
+            } elseif ($keepAccount === CUERCODE_CODE_KEEP_UNTIL_DELETED) {
+                if ($keepNow[CUERCODE_SETTING_CODE_KEEP_UNTIL_DELETED] !== '1') {
+                    $outcome['errors'][CUERCODE_SETTING_CODE_KEEP_ACCOUNT_DAYS] = 'This cannot be -1 (until deleted) while the switch below does not allow it.';
+                }
+            } elseif ($keepAccount < $keepShortest || $keepAccount > $keepLongest) {
+                $outcome['errors'][CUERCODE_SETTING_CODE_KEEP_ACCOUNT_DAYS] = 'This must be between the shortest and longest times below (' . $keepShortest . ' to ' . $keepLongest . ' days).';
+            }
         }
     }
 
@@ -3104,6 +3209,10 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
     $oldCanonical = '';
     if (!$isSecret) {
         $oldCanonical = adminSettingsCanonicalCurrent($field, $state['value']);
+        // 📌 #232: as adminSettingsProcessSection(), so the audit entry says on -> off.
+        if ($field['kind'] === 'bool' && $state['exists'] !== true && $field['default'] === '1') {
+            $oldCanonical = '1';
+        }
         if ($state['exists'] && $oldCanonical === $value) {
             return $leave(['ok' => true, 'outcome' => 'unchanged', 'message' => '', 'afterSave' => '', 'auditAction' => '']);
         }
@@ -3949,7 +4058,7 @@ function adminSettingsFieldIsRequired(array $field, ?array $state = null): bool
         return false;
     }
 
-    if (in_array($kind, ['int', 'decimal', 'choice', 'timezone', 'plan_key', 'https_url', 'site_url', 'scopes', 'currency_list', 'host_list'], true)) {
+    if (in_array($kind, ['int', 'keep_days', 'decimal', 'choice', 'timezone', 'plan_key', 'https_url', 'site_url', 'scopes', 'currency_list', 'host_list'], true)) {
         return true;
     }
 
@@ -4228,6 +4337,9 @@ function adminSettingsRenderFieldBox(array $field, array $view): string
             }
         } elseif (adminSettingsCanonicalCurrent($field, $state['value']) === '1') {
             $checked = ' checked';
+        } elseif ($usingDefault && $field['default'] === '1') {
+            // 📌 Nothing is saved and the code treats it as on.
+            $checked = ' checked';
         }
 
         $confirmHtml = '';
@@ -4343,11 +4455,26 @@ function adminSettingsRenderFieldBox(array $field, array $view): string
         $placeholder = ' placeholder="' . adminEscape((string) $field['default'] . ' (the default)') . '"';
     }
 
+    // ✋ #232: a number that asks for a tick when it is made shorter.
+    $confirmHtml = '';
+    if ($field['confirmText'] !== '') {
+        $confirmId      = 'confirm-' . $key;
+        $confirmChecked = '';
+        if (isset($view['confirmed']) && $view['confirmed'] === true) {
+            $confirmChecked = ' checked';
+        }
+        $confirmHtml = '<div class="form-check mt-2">'
+            . '<input class="form-check-input" type="checkbox" id="' . adminEscape($confirmId) . '" name="confirm[' . adminEscape($key) . ']" value="1"' . $confirmChecked . '>'
+            . '<label class="form-check-label" for="' . adminEscape($confirmId) . '">' . adminEscape($field['confirmText']) . ' (needed only when making it shorter)</label>'
+            . '</div>';
+    }
+
     return '<div class="mb-4">'
         . $labelHtml
         . '<input type="' . $inputType . '" class="form-control' . $invalidClass . '" id="' . adminEscape($id) . '" name="' . adminEscape($name) . '" value="' . adminEscape($shown) . '"'
         . ' maxlength="' . (int) $field['maxLength'] . '"' . $extra . $placeholder . $invalidAttributes . $requiredAttribute . ' aria-describedby="' . adminEscape($describedBy) . '">'
         . $helpHtml
         . $errorHtml
+        . $confirmHtml
         . '</div>';
 }

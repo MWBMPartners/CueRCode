@@ -334,6 +334,8 @@ assertEquals(
         'logo_max_side_px',
         'picture_max_size_px',
         'content_encryption_every_copy_ready',
+        // 🗓️ #232 (decisions 0108 and 0109): how long codes are kept.
+        'code_keep_anonymous_days', 'code_keep_account_days', 'code_keep_shortest_days', 'code_keep_longest_days', 'code_keep_until_deleted_allowed',
         'error_log_retention_days', 'activity_visitor_details_retention_days', 'abuse_report_retention_days',
         'abuse_report_unknown_code_retention_days',
         'link_safety_hits_retention_days', 'link_check_queue_keep_days',
@@ -355,9 +357,9 @@ assertEquals(
         'password_reset_request_min_gap_seconds', 'password_reset_request_daily_cap', 'password_reset_request_ip_per_hour',
     ],
     $asOptionalKeys,
-    'only the logo picture size limit (decision 0068), the picture-format size cap (decision 0070), the encryption switch (#225), the two #179 log periods, the two abuse-report periods (decisions 0046 and 0051), the link-safety record period and waiting time (#168), the waiting list\'s keeping period (#193 L4), the daily link-check cap and its re-check share and the three trust settings (#185) and the extra go-live-first links a day (decision 0067), the queue\'s kept room, the per-person allowances (decision 0057), the hourly picture limit (#195 L3) and the per-code change limits and cooling-off (decision 0059), the four abuse-report limits (#169, #183), the Go2My.Link pacing and comparison numbers (#209, and the calls kept for takedowns, the daily number, the longest wait of a takedown and the hold-up email, #212), the hourly scan totals (#212), trusted_proxy_ips, the no-JavaScript route\'s per-account password checks (third-round review, Medium 1) and the six emailed-link limits may lack a seeded row'
+    'only the logo picture size limit (decision 0068), the picture-format size cap (decision 0070), the encryption switch (#225), the five keeping times (#232), the two #179 log periods, the two abuse-report periods (decisions 0046 and 0051), the link-safety record period and waiting time (#168), the waiting list\'s keeping period (#193 L4), the daily link-check cap and its re-check share and the three trust settings (#185) and the extra go-live-first links a day (decision 0067), the queue\'s kept room, the per-person allowances (decision 0057), the hourly picture limit (#195 L3) and the per-code change limits and cooling-off (decision 0059), the four abuse-report limits (#169, #183), the Go2My.Link pacing and comparison numbers (#209, and the calls kept for takedowns, the daily number, the longest wait of a takedown and the hold-up email, #212), the hourly scan totals (#212), trusted_proxy_ips, the no-JavaScript route\'s per-account password checks (third-round review, Medium 1) and the six emailed-link limits may lack a seeded row'
 );
-assertEquals(12, count(adminSettingsSections()), 'there are twelve sections (plan §7.2, plus the website address section, #113 B9, dynamic QR codes, #165, abuse reports, #169, and the QR code generator, decision 0068)');
+assertEquals(13, count(adminSettingsSections()), 'there are thirteen sections (plan §7.2, plus the website address section, #113 B9, dynamic QR codes, #165, abuse reports, #169, the QR code generator, decision 0068, and how long codes are kept, #232)');
 
 // 📣 Decision 0046: the abuse-report keeping period is a Global Admin setting, 365 days (12 months) by default.
 assertTrue(isset($asRegistry['abuse_report_retention_days']) && $asRegistry['abuse_report_retention_days']['section'] === 'email-records' && $asRegistry['abuse_report_retention_days']['default'] === 365 && $asRegistry['abuse_report_retention_days']['max'] === 3650, 'decision 0046: "keep abuse-report details for (days)" is on the Email records section, 365 by default, 1 to 3650');
@@ -1056,7 +1058,7 @@ foreach ($asRegistry as $asKey => $asField) {
     $asBox = adminSettingsRenderField($asField, ['state' => ['exists' => true, 'hasValue' => false, 'value' => '', 'updatedAt' => null], 'error' => '', 'planChoices' => ['pro']]);
     // 💱 'currency_list' (billing_currencies, task 7n Phase 2) is required too.
     //    🔗 Decision 0049 (#183): 'host_list' (dynamic_refused_link_hosts) too.
-    $asKindIsRequired = in_array($asField['kind'], ['int', 'decimal', 'choice', 'timezone', 'plan_key', 'https_url', 'site_url', 'scopes', 'currency_list', 'host_list'], true);
+    $asKindIsRequired = in_array($asField['kind'], ['int', 'keep_days', 'decimal', 'choice', 'timezone', 'plan_key', 'https_url', 'site_url', 'scopes', 'currency_list', 'host_list'], true);
     // 📣 #169: a text or email box that may not be emptied (the abuse mailbox
     //    and the takedown promise) is required too.
     if (in_array($asField['kind'], ['text', 'email', 'ip_ranges'], true) && $asField['allowEmpty'] === false) {

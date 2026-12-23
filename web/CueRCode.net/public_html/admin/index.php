@@ -113,6 +113,10 @@ if (function_exists('countOverdueEmailQueueRows')) {
     $adminOverdueCount = countOverdueEmailQueueRows(CUERCODE_ADMIN_EMAIL_OVERDUE_MINUTES);
 }
 
+// 🗓️ #232: how deleting old codes is going on this copy (null = could not be read).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_code_retention.php';
+$adminCodeKeeping = codeRetentionStatus();
+
 // ==============================================================================
 // 🔐 Sign-in providers (never shows a secret - only "ready" or not)
 // ==============================================================================
@@ -310,6 +314,52 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php } ?>
                             <p class="small text-body-secondary mt-3 mb-0">
                                 The email details are entered on the <a href="/admin/settings/#section-email">settings screen</a>.
+                            </p>
+                        </div>
+                    </div>
+
+                    <?php /* 🗓️ Deleting old codes (#232) */ ?>
+                    <div class="card shadow-sm mb-4" id="code-keeping">
+                        <div class="card-header bg-transparent">
+                            <h2 class="h5 mb-0"><i class="fa-solid fa-calendar-days me-2" aria-hidden="true"></i>Deleting old QR codes</h2>
+                        </div>
+                        <div class="card-body">
+                            <?php if ($adminCodeKeeping === null) { ?>
+                                <p class="mb-0"><?php echo adminStatusHtml('warning', 'Could not be read'); ?></p>
+                            <?php } elseif ($adminCodeKeeping['ready'] !== true) { ?>
+                                <p class="mb-0"><?php echo adminStatusHtml('warning', 'Not running: database upgrade 0047 has not been applied'); ?></p>
+                            <?php } else { ?>
+                                <dl class="row mb-0">
+                                    <dt class="col-sm-5">Last run</dt>
+                                    <dd class="col-sm-7">
+                                        <?php if ($adminCodeKeeping['lastRun'] === null) { ?>
+                                            <?php echo adminStatusHtml('warning', 'Never'); ?>
+                                        <?php } elseif ($adminCodeKeeping['lastRun']['ago'] > CUERCODE_ADMIN_EMAIL_OVERDUE_MINUTES * 60) { ?>
+                                            <?php echo adminStatusHtml('warning', $adminCodeKeeping['lastRun']['at'] . ' UTC - the scheduled job may not be running'); ?>
+                                        <?php } else { ?>
+                                            <?php echo adminStatusHtml('good', $adminCodeKeeping['lastRun']['at'] . ' UTC'); ?>
+                                        <?php } ?>
+                                    </dd>
+                                    <dt class="col-sm-5">Last time any were deleted</dt>
+                                    <dd class="col-sm-7">
+                                        <?php if ($adminCodeKeeping['lastDeleted'] === null) { ?>
+                                            None yet
+                                        <?php } else { ?>
+                                            <?php echo (int) $adminCodeKeeping['lastDeleted']['value']; ?> code(s), <?php echo adminEscape($adminCodeKeeping['lastDeleted']['at']); ?> UTC
+                                        <?php } ?>
+                                    </dd>
+                                    <dt class="col-sm-5">Overdue by more than an hour</dt>
+                                    <dd class="col-sm-7">
+                                        <?php if ($adminCodeKeeping['overdue'] > 0) { ?>
+                                            <?php echo adminStatusHtml('warning', $adminCodeKeeping['overdue'] . ' code(s)'); ?>
+                                        <?php } else { ?>
+                                            <?php echo adminStatusHtml('good', 'None'); ?>
+                                        <?php } ?>
+                                    </dd>
+                                </dl>
+                            <?php } ?>
+                            <p class="small text-body-secondary mt-3 mb-0">
+                                The keeping times are on the <a href="/admin/settings/#section-code-keeping">settings screen</a>.
                             </p>
                         </div>
                     </div>

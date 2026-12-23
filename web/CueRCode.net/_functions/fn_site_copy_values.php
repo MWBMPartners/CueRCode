@@ -151,6 +151,9 @@ function siteCopySettingSharedKeys(): array
         'email_queue_retention_days', 'email_queue_failed_retention_days', 'error_log_retention_days',
         'activity_visitor_details_retention_days', 'abuse_report_retention_days', 'abuse_report_unknown_code_retention_days',
         'link_safety_hits_retention_days', 'link_check_queue_keep_days',
+        // 🗓️ #232: how long codes are kept (decisions 0108 and 0109)
+        'code_keep_anonymous_days', 'code_keep_account_days', 'code_keep_shortest_days',
+        'code_keep_longest_days', 'code_keep_until_deleted_allowed',
         // 📒 Bookkeeping written by the live jobs and the installer
         'activity_visitor_details_cleared_to', 'activity_log_scrubbed_to', 'error_log_scrubbed_to', 'seed_data_loaded',
         // 🚫 #210 round 25 M2: what decides that a REAL code is suspended or

@@ -2458,6 +2458,12 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
     if (contentStoreReady()) {
         $clearSealed = '`contentSealed` = NULL, `contentKeyID` = NULL, ';
     }
+    // 🗓️ #232: no date either, so the bare record is not one the job that
+    //    deletes unsaved codes looks at.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_generate.php';
+    if (qrSiteCopyColumnReady()) {
+        $clearSealed .= '`keepUntil` = NULL, ';
+    }
     foreach (array_chunk($ids, 100) as $chunk) {
         $stmt = dbQuery(
             "UPDATE `tblQRCodes` SET `deletedAt` = COALESCE(`deletedAt`, NOW()), `qrPayload` = '', `qrInputData` = NULL, " . $clearSealed
