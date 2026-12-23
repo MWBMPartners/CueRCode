@@ -179,7 +179,7 @@ if (!headers_sent()) {
         header('Content-Disposition: attachment; filename="' . $downloadName . '"');
     } else {
         header('Content-Disposition: inline');
-        header('Cache-Control: private, max-age=300');
+        header('Cache-Control: private, no-store');
 
         // 🛡️ Defence-in-depth (Epic E3, #52, SECURITY.md F-024): image/svg+xml
         // served INLINE is rendered by the browser (unlike an attachment

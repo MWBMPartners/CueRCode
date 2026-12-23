@@ -138,7 +138,7 @@ if (!headers_sent()) {
     }
     // 📌 Short, PRIVATE caching only - this is one specific user's own
     // avatar, never a shared/public cache entry.
-    header('Cache-Control: private, max-age=300');
+    header('Cache-Control: private, no-store');
     header('X-Content-Type-Options: nosniff');
 }
 
