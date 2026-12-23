@@ -28,6 +28,7 @@
 - #230 (API description matches code, contract test) `d7b6d1a`; API dates are now RFC 3339; a wrong key on `/bulk-generate`, `/types`, `/formats` is 401. Opus check next.
 - #230 review findings (4 Medium, 4 Low) fixed `fc3b91e` (cherry-picked); unit suite 14,926/14,931. Not yet re-checked; account page not seen in a browser.
 - Combined code at `f2f4c52`: unit 14,926/14,931 (5 known on PHP 8.3); all database scripts pass on MariaDB 10.11 (`dynamic_qr` with its PHP 8.4 call swapped in a temporary edit, 307 checks). `round_thirteen_fixes` passes on a clean server. Not run: MySQL 8.4, MariaDB 10.6, PHP 8.4+. Opus re-check of the last two fix commits in flight.
+- Re-check result fixed `0528790` (refused keys counted separately). Low leftovers: #231. Next: plan item 1.2 (encrypt code contents, keeping time, delete anonymous after 30 days; decisions 0106, 0108): Opus plan first.
 - Accounts erased before `ca60b73` still hold code contents (one-off clean-up only if real ones exist).
 - Decisions 0105-0108 (app sign-in, encryption and keeping time, key expiry, anonymous 30 days). Next build: keep less data (plan item 1.2).
 - Owner to delete `dependabot/github_actions/release-candidate/github-actions-all-62ac324e47`. Self check-in set for billing (trigger `trig_01Y96zR3cWv3mMZKCc8adfiJ`).
