@@ -105,5 +105,8 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0106](0106-code-contents-always-encrypted-with-configurable-keeping-time.md) | 2026-12-23 | Owner: code contents are always encrypted, and how long they are kept is configurable | Current; not built |
 | [0107](0107-api-keys-expire-after-twelve-months-unused-with-reminders.md) | 2026-12-23 | Owner: aPI keys expire 12 months after last use, with a 7-day overlap on replacement and email reminders | Current; not built |
 | [0108](0108-anonymous-codes-are-deleted-after-thirty-days.md) | 2026-12-23 | Owner: anonymous codes are deleted after 30 days; others choose within admin limits | Current; not built |
+| [0109](0109-unsaved-codes-of-account-holders-default-to-thirty-days.md) | 2026-12-23 | Owner: unsaved codes of account holders and apps are kept 30 days unless they choose otherwise | Current; not built |
+| [0110](0110-dynamic-destination-not-encrypted-yet.md) | 2026-12-23 | Owner: a dynamic code's destination address is not encrypted yet (stated exception to 0106) | Current; not built |
+| [0111](0111-code-contents-have-their-own-encryption-key.md) | 2026-12-23 | Owner: code contents have their own encryption key | Current; not built |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.
