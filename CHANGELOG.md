@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Downloads: cross-site header and caching (#226, 2026-12-23)
+
+- `GET /api/v1/download/{uuid}` no longer replaces the cross-site (CORS) header with the raw setting (blank, or a whole list that browsers refuse). An allowed website can now download; others are refused.
+- Downloads were marked "public, keep for a day". They are now `private, no-store` with an `Expires` date in the past, so neither a shared cache nor the browser keeps one (a picture can change after an edit, and who may download it can change). Test: `tests/test_api_download_headers.php`.
+
 ### Changed - Owner standing rules and pointers for every AI tool (#221, 2026-12-23)
 
 - The standing rules of 2026-12-23 are in `.claude/CLAUDE.md`; `HANDOFF.md`, `GEMINI.md` and `QWEN.md` in the top folder point any AI tool to the one handoff file.

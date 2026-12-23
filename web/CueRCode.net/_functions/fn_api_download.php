@@ -43,6 +43,40 @@ if (basename($scriptFilename) === basename(__FILE__)) {
 }
 
 // ==============================================================================
+// 🔒 apiDownloadCacheHeaders() - No copy of a download is kept (#226)
+// ==============================================================================
+
+/**
+ * 🔒 The cache headers sent with every downloaded file.
+ *
+ * Every download needs a signed-in caller or an API key, and most files are
+ * private, so a shared cache (a proxy or a content delivery network) must
+ * never keep one: it could hand it to someone else. The browser must not keep
+ * one either ("no-store"), because:
+ *   - the picture of a code can change after an edit, at the same address;
+ *   - who may download it can change (made private again, deleted,
+ *     suspended), and a kept copy would skip that check.
+ * One rule for public and private codes alike, so no mistake in telling them
+ * apart can ever let a private file be kept.
+ *
+ * "Expires" in the past matters on Apache: without one, the site's
+ * "keep images for a month" rule (mod_expires, public_html/.htaccess) adds its
+ * own "max-age" to an image sent by PHP.
+ *
+ * @return array<int, string> Complete header lines
+ *
+ * @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cache-Control
+ * @see https://httpd.apache.org/docs/2.4/mod/mod_expires.html
+ */
+function apiDownloadCacheHeaders(): array
+{
+    return [
+        'Cache-Control: private, no-store, max-age=0',
+        'Expires: Thu, 01 Jan 1970 00:00:00 GMT',
+    ];
+}
+
+// ==============================================================================
 // 📥 handleDownload() - Handle QR code download by UUID
 // ==============================================================================
 
@@ -372,20 +406,21 @@ function handleDownload(string $uuid, array $auth = []): void
             header('Content-Length: ' . $fileSize);
         }
 
-        // 📌 Cache control: allow caching for downloads (they're immutable)
-        // @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Cache-Control
-        header('Cache-Control: public, max-age=86400');
-
         // 📌 Prevent MIME type sniffing
         // @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/X-Content-Type-Options
         header('X-Content-Type-Options: nosniff');
 
-        // 📌 CORS headers
-        $allowedOrigins = '*';
-        if (function_exists('getConfig')) {
-            $allowedOrigins = getConfig('api_cors_allowed_origins', '*');
+        // 🔒 Never keep a copy of a download (#226), see apiDownloadCacheHeaders()
+        foreach (apiDownloadCacheHeaders() as $cacheHeader) {
+            header($cacheHeader);
         }
-        header('Access-Control-Allow-Origin: ' . $allowedOrigins);
+
+        // 🌐 #226: NO Access-Control-Allow-Origin here. The API router has
+        //    already sent the right one (or none) with emitCorsHeaders()
+        //    (fn_response.php), which answers only an allowed website. Sending
+        //    the raw setting here replaced that answer: nothing when the
+        //    setting was blank, or a whole comma-separated list, which every
+        //    browser refuses.
     }
 
     // 📌 Flush any output buffers before streaming the file
