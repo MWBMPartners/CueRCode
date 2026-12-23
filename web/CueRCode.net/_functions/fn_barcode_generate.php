@@ -887,12 +887,18 @@ function generateBarcode(string $symbology, string $data, array $options = []): 
     $customizationForStorage['symbology'] = $symbologyKey;
     $customizationForStorage['format']    = $format;
 
-    $qrCodeId = saveQRCodeRecord($uuid, $symbologyDef['typeName'], $normalizedData, $customizationForStorage, $format);
+    $accountGone = false;
+    $qrCodeId    = saveQRCodeRecord($uuid, $symbologyDef['typeName'], $normalizedData, $customizationForStorage, $format, $accountGone);
 
     if (isset($options['save_file'])) {
         $saveFile = (bool) $options['save_file'];
     } else {
         $saveFile = true;
+    }
+
+    // 🗑️ Never keep a picture for an account erased while it was drawn.
+    if ($accountGone) {
+        $saveFile = false;
     }
 
     if ($saveFile) {

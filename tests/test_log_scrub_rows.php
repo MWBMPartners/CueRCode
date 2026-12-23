@@ -11,8 +11,9 @@
  *   2. Older error-log rows get the same masking as new ones.
  *   3. JSON is masked by its values, so it stays valid JSON.
  *   4. In a child PHP process with a stand-in database: a row the database
- *      refuses is emptied or passed over and later rows are still cleaned; a
- *      passing database fault stops the run but keeps what was done.
+ *      refuses the value of is emptied or passed over and later rows are still
+ *      cleaned; any other database error changes nothing and stops the run,
+ *      keeping what was done.
  * The same is checked against a real database by
  * tests/integration/email_queue_real_mysql.php (scenario 12f).
  *
@@ -94,7 +95,11 @@ function dbQuery(string $sql, string $types = '', array $params = []): object
             throw new mysqli_sql_exception('refused', 1406);
         }
         if ($rule === 'always') {
-            throw new mysqli_sql_exception('refused', 1644);
+            throw new mysqli_sql_exception('refused', 4025);
+        }
+        // "other": an error that says nothing about the value.
+        if ($rule === 'other') {
+            throw new mysqli_sql_exception('unexpected', 1644);
         }
         if ($rule === 'wait') {
             throw new mysqli_sql_exception('locked', 1205);
@@ -137,7 +142,7 @@ $run = static function (array $fault): array {
     $result = scrubOneLogForSecrets('tblErrorLog', 'errorID', 'k', ['requestURL'], 10);
     return ['result' => $result, 'writes' => $GLOBALS['writes'], 'mark' => $GLOBALS['mark'], 'logs' => $GLOBALS['logs']];
 };
-echo json_encode(['data' => $run([2 => 'data']), 'always' => $run([2 => 'always']), 'wait' => $run([3 => 'wait'])]);
+echo json_encode(['data' => $run([2 => 'data']), 'always' => $run([2 => 'always']), 'wait' => $run([3 => 'wait']), 'other' => $run([2 => 'other'])]);
 PHP;
 
 $lsrFile = testTempPath('cuercode_lsr_', '.php');
@@ -155,6 +160,9 @@ if (is_array($lsrResult)) {
     assertTrue($lsrRun['result'] === 3 && $lsrRun['mark'] === '4' && isset($lsrRun['writes'][4]), '#227: a row that cannot be changed at all is passed over');
     assertContains('tblErrorLog row 2', implode("\n", $lsrRun['logs']), '#227: ...and reported by number');
     assertFalse(str_contains(implode("\n", $lsrRun['logs']), 'secret'), '#227: ...without its text');
+
+    $lsrRun = $lsrResult['other'];
+    assertTrue($lsrRun['result'] === null && $lsrRun['mark'] === '1' && !isset($lsrRun['writes'][2]), '#227: any other error changes nothing: no column is emptied, and the run stops');
 
     $lsrRun = $lsrResult['wait'];
     assertTrue($lsrRun['result'] === null && $lsrRun['mark'] === '2' && !isset($lsrRun['writes'][3]), '#227: a locked row stops the run, keeping the progress before it');

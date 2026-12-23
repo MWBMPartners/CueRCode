@@ -346,7 +346,8 @@ assertContains('deleteUserAvatarFiles($userID)', $eraseFnBody, 'eraseUserAccount
 assertContains('`tblUserSessions` SET `revokedAt` = NOW()', $eraseFnBody, 'eraseUserAccount() regression guard: revokes ALL sessions');
 assertContains('`tblAPIKeys` SET `isActive` = 0', $eraseFnBody, 'eraseUserAccount() regression guard: deactivates ALL API keys (soft, not a hard delete - matches revokeApiKeyForUser()\'s own convention)');
 assertContains('DELETE FROM `tblUserOAuth`', $eraseFnBody, 'eraseUserAccount() regression guard: unlinks ALL SSO providers');
-assertContains('`tblQRCodes` SET `deletedAt` = NOW()', $eraseFnBody, 'eraseUserAccount() regression guard: soft-deletes ALL saved QR codes (same mechanism as DELETE /api/v1/qrcodes/{uuid})');
+assertContains('accountEraseCodeContent($userID', $eraseFnBody, 'eraseUserAccount() regression guard: sets aside and blanks ALL their codes inside the erasure');
+assertContains('dynamicQrRemovePictureFiles($idChunk)', $eraseFnBody, 'eraseUserAccount() regression guard: and removes their picture files');
 
 assertFalse(str_contains($eraseFnBody, 'tblSubscriptions` SET'), 'eraseUserAccount() regression guard: NEVER mutates tblSubscriptions - financial/audit rows are retained, not touched');
 assertFalse(str_contains($eraseFnBody, 'tblPayments` SET'), 'eraseUserAccount() regression guard: NEVER mutates tblPayments - financial/audit rows are retained, not touched');

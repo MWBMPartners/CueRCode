@@ -4634,35 +4634,37 @@ function scrubbedLogValue(string $table, string $column, string $value): ?string
 }
 
 /**
- * 🚦 Is this database error about the server or our access, rather than about
- *    the one row being written? Then the row is left as it is and tried again
- *    on the next run; nothing may be skipped or blanked for it. PURE.
+ * 🚦 Did the database refuse the VALUE being written to one row? Only then may
+ *    columns be emptied, or the row passed over. PURE.
+ *
+ * Any other error (a lock, a lost connection, no access, a full disk, or one
+ * nobody expected) says nothing about the row, so nothing is changed and the
+ * next run tries again.
  *
  * @param \Throwable $error What the UPDATE threw
- * @return bool True also when there is no database error number to go by
+ * @return bool
  */
-function logScrubShouldWait(\Throwable $error): bool
+function logScrubValueRefused(\Throwable $error): bool
 {
-    $serverWide = [
-        1021, 1030, 1037, 1038, 1041, 1114,       // disk, table or memory full
-        1044, 1045, 1054, 1142, 1143, 1146,       // no access, missing column or table
-        1205, 1213,                               // locked by another statement
-        1290, 1792, 1836,                         // database is read-only
-        1053, 1317, 1927, 1969, 3024, 4031,       // stopped or timed out
-        2002, 2006, 2013,                         // connection lost
+    $valueRefused = [
+        1264, 1265, 1406,             // out of range, cut short, too long
+        1292, 1366, 1367,             // wrong or impossible value
+        1300,                         // not valid in the column's character set
+        3140, 3141, 3144,             // not valid JSON (MySQL)
+        3819, 4025,                   // a check rule refused it (MySQL, MariaDB)
     ];
 
-    return !($error instanceof \mysqli_sql_exception)
-        || $error->getCode() === 0
-        || in_array($error->getCode(), $serverWide, true);
+    return $error instanceof \mysqli_sql_exception
+        && in_array($error->getCode(), $valueRefused, true);
 }
 
 /**
  * ✍️ Write one row's cleaned values. One failing row must never block the rest.
  *
- * If the database refuses the cleaned row itself, the columns that held
- * something to remove are emptied instead, so the secret does not stay. If
- * even that is refused, the row is reported (by number only) and passed over.
+ * If the database refuses the cleaned value (logScrubValueRefused()), the
+ * columns that held something to remove are emptied instead, so the secret
+ * does not stay. If that is refused too, the row is reported (by number only)
+ * and passed over. Any other error changes nothing.
  *
  * @param string                     $table   Log table
  * @param string                     $idName  Its number column
@@ -4670,7 +4672,7 @@ function logScrubShouldWait(\Throwable $error): bool
  * @param array<string, string|null> $changes Column => cleaned value
  *
  * @return bool True when the row was changed
- * @throws \Throwable When the trouble is not this row's (try again next run)
+ * @throws \Throwable Any other database error (try again next run)
  */
 function writeScrubbedLogRow(string $table, string $idName, int $rowID, array $changes): bool
 {
@@ -4699,7 +4701,7 @@ function writeScrubbedLogRow(string $table, string $idName, int $rowID, array $c
             }
             return true;
         } catch (\Throwable $e) {
-            if (logScrubShouldWait($e)) {
+            if (!logScrubValueRefused($e)) {
                 throw $e;
             }
             $refused = $e->getCode();
@@ -5600,6 +5602,11 @@ function maybeProcessEmailQueueOnShutdown(): void
             if (function_exists('fastcgi_finish_request')) {
                 fastcgi_finish_request();
             }
+
+            // 👤 #228: this is the site's own work, not the visitor's or the
+            //    API key's: what it logs is recorded against nobody.
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+            requestActorSetNobody();
 
             processEmailQueue(CUERCODE_EMAIL_QUEUE_SHUTDOWN_BATCH);
         } catch (\Throwable $e) {

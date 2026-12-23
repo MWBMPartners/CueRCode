@@ -182,7 +182,7 @@ function handleDownload(string $uuid, array $auth = []): void
         $stmt = dbQuery(
             "SELECT `q`.`qrID`, `q`.`qrUUID`, `t`.`typeName`, "
             . "`q`.`qrOutputFormat`, `q`.`qrFilePath`, "
-            . $makerColumn . "`q`.`userID`, `q`.`isPublic`, `q`.`deletedAt`, "
+            . $makerColumn . "`q`.`apiKeyID`, `q`.`userID`, `q`.`isPublic`, `q`.`deletedAt`, "
             . "(SELECT COUNT(*) FROM `tblQRRedirects` AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` "
             . "FROM `tblQRCodes` AS `q` "
             . "LEFT JOIN `tblQRCodeTypes` AS `t` ON `q`.`qrTypeID` = `t`.`typeID` "
@@ -241,8 +241,9 @@ function handleDownload(string $uuid, array $auth = []): void
         // 👤 #228: a dynamic code's picture is judged by the code's OWNER
         //    (step 2b below), not by who drew it.
         $downloadMakerId = null;
-        if (isset($row['madeByUserID']) && !dynamicQrPictureNeedsGate($row)) {
-            $downloadMakerId = (int) $row['madeByUserID'];
+        if ($downloadOwnerId === null && !dynamicQrPictureNeedsGate($row)) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+            $downloadMakerId = qrCodeMakerUserId($row);
         }
 
         if (!qrCodeIsDownloadableBy($downloadOwnerId, $downloadIsPublic, $currentDownloaderId, $downloadMakerId)) {

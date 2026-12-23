@@ -57,6 +57,17 @@ function requestActorApiAuth(?array $auth = null, bool $forget = false): ?array
         $recorded = null;
     } elseif ($auth !== null) {
         $recorded = $auth;
+        // 👤 A page-token request: note who is signed in NOW, before the
+        //    slow work of drawing a code. If that account is erased while
+        //    the request runs, the code is still attributed to it, and so is
+        //    refused a record (saveQRCodeRecord()) instead of being kept as
+        //    an anonymous one.
+        if (!empty($auth['authenticated']) && isset($auth['method']) && $auth['method'] === 'csrf' && function_exists('currentUser')) {
+            $user = currentUser(false);
+            if ($user !== null && isset($user['userID'])) {
+                $recorded['signedInUserID'] = (int) $user['userID'];
+            }
+        }
     }
 
     return $recorded;
@@ -111,7 +122,79 @@ function requestActor(): array
         }
     }
 
+    if ($actor['userID'] === null && isset($auth['signedInUserID'])) {
+        $actor['userID'] = (int) $auth['signedInUserID'];
+    }
+
     return $actor;
+}
+
+/**
+ * 🙅 From here on, this run records NOBODY: not the API key's account and not
+ * whoever is signed in. For work that is the site's own, done at the end of
+ * somebody's request (the optional email job).
+ *
+ * @return void
+ */
+function requestActorSetNobody(): void
+{
+    requestActorApiAuth(['authenticated' => false, 'method' => 'anonymous']);
+}
+
+/**
+ * 🔑 The ids of an account's API keys (working or revoked). A failed read
+ * throws, so a caller never mistakes it for "no keys".
+ *
+ * @param int $userID The account
+ * @return array<int, int>
+ */
+function qrAccountApiKeyIds(int $userID): array
+{
+    $stmt = dbQuery('SELECT `apiKeyID` FROM `tblAPIKeys` WHERE `userID` = ?', 'i', [$userID]);
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    $ids = [];
+    foreach ($rows as $row) {
+        $ids[] = (int) $row['apiKeyID'];
+    }
+
+    return $ids;
+}
+
+/**
+ * 👤 Who made a code that is not saved yet.
+ *
+ * Its recorded maker; failing that (a code made with a key before upgrade
+ * 0046 was applied), the key's account.
+ *
+ * @param array<string, mixed> $row A tblQRCodes row (madeByUserID, apiKeyID)
+ * @return int|null The account; null = nobody recorded (anonymous code);
+ *                  0 = made with a key whose account cannot be found, so
+ *                  nobody may have it
+ */
+function qrCodeMakerUserId(array $row): ?int
+{
+    if (isset($row['madeByUserID'])) {
+        return (int) $row['madeByUserID'];
+    }
+    if (!isset($row['apiKeyID'])) {
+        return null;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `userID` FROM `tblAPIKeys` WHERE `apiKeyID` = ? LIMIT 1', 'i', [(int) $row['apiKeyID']]);
+        $key  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return 0;
+    }
+
+    if (is_array($key) && isset($key['userID'])) {
+        return (int) $key['userID'];
+    }
+
+    return 0;
 }
 
 /**

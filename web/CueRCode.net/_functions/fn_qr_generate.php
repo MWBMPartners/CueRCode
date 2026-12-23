@@ -578,7 +578,8 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     // 📌 Step 9: Save record to tblQRCodes
     // @see https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
     // ==================================================================
-    $qrCodeId = saveQRCodeRecord($uuid, $typeName, $payload, $customization, $format);
+    $accountGone = false;
+    $qrCodeId    = saveQRCodeRecord($uuid, $typeName, $payload, $customization, $format, $accountGone);
 
     // ==================================================================
     // 📌 Step 10: Optionally save file to _uploads/qrcodes/
@@ -588,6 +589,11 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         $saveFile = (bool) $customization['save_file'];
     } else {
         $saveFile = true;
+    }
+
+    // 🗑️ Never keep a picture for an account erased while it was drawn.
+    if ($accountGone) {
+        $saveFile = false;
     }
 
     if ($saveFile) {
@@ -1209,6 +1215,9 @@ function qrOptionsForStorage(array $customization): array
  * @param string $payload       The encoded payload data
  * @param array  $customization The customization options used
  * @param string $format        The output format
+ * @param bool   $accountGone   Set to true when nothing was recorded because
+ *                              the maker's account is no longer active: the
+ *                              caller must not keep the picture either
  *
  * @return int|null The inserted record ID, or null on failure
  *
@@ -1220,8 +1229,11 @@ function saveQRCodeRecord(
     string $typeName,
     string $payload,
     array  $customization,
-    string $format
+    string $format,
+    bool   &$accountGone = false
 ): ?int {
+    $accountGone = false;
+
     // ✅ Verify database function is available
     if (!function_exists('dbQuery')) {
         return null;
@@ -1287,11 +1299,25 @@ function saveQRCodeRecord(
             $values[] = $actor['userID'];
         }
 
-        $stmt = dbQuery(
-            'INSERT INTO `tblQRCodes` (' . $columns . ') VALUES (' . $marks . ')',
-            $types,
-            $values
-        );
+        // 🗑️ A code for an account is recorded only while that account is
+        //    active, checked by the SAME statement that records it: it reads
+        //    the account row with a shared lock, so an erasure either sees
+        //    the new row or has finished first and nothing is added.
+        $sql = 'INSERT INTO `tblQRCodes` (' . $columns . ') VALUES (' . $marks . ')';
+        if ($actor['userID'] !== null) {
+            $sql = 'INSERT INTO `tblQRCodes` (' . $columns . ') SELECT ' . $marks
+                . " FROM `tblUsers` WHERE `userID` = ? AND `status` = 'active' LOCK IN SHARE MODE";
+            $types   .= 'i';
+            $values[] = $actor['userID'];
+        }
+
+        $stmt = dbQuery($sql, $types, $values);
+
+        if ($actor['userID'] !== null && $stmt->affected_rows === 0) {
+            $accountGone = true;
+            $stmt->close();
+            return null;
+        }
 
         // 📌 Get the inserted record ID
         // @see https://www.php.net/manual/en/mysqli.insert-id.php
@@ -1352,11 +1378,16 @@ function updateQRCodeFilePath(int $qrCodeId, string $filePath): void
 
     try {
         $stmt = dbQuery(
-            "UPDATE `tblQRCodes` SET `qrFilePath` = ? WHERE `qrID` = ?",
+            "UPDATE `tblQRCodes` SET `qrFilePath` = ? WHERE `qrID` = ? AND `deletedAt` IS NULL",
             'si',
             [$storedPath, $qrCodeId]
         );
+        $recorded = $stmt->affected_rows;
         $stmt->close();
+        // 🧹 Deleted (or the account erased) while the file was written.
+        if ($recorded === 0) {
+            qrRemoveFileIfCodeGone($qrCodeId, $filePath);
+        }
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError(
@@ -1365,5 +1396,38 @@ function updateQRCodeFilePath(int $qrCodeId, string $filePath): void
                 'ID: ' . $qrCodeId . ' | ' . $e->getMessage()
             );
         }
+    }
+}
+
+// ==============================================================================
+// 🧹 qrRemoveFileIfCodeGone() - A picture written after its code was deleted
+// ==============================================================================
+
+/**
+ * 🧹 Remove a just-written picture when its code has meanwhile been deleted
+ * (by the member, or by their account being erased). Best effort; a failed
+ * read removes nothing.
+ *
+ * @param int         $qrCodeId The tblQRCodes record ID
+ * @param string|null $filePath The file just written
+ *
+ * @return void
+ */
+function qrRemoveFileIfCodeGone(int $qrCodeId, ?string $filePath): void
+{
+    if ($filePath === null || !is_file($filePath)) {
+        return;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `deletedAt` FROM `tblQRCodes` WHERE `qrID` = ? LIMIT 1', 'i', [$qrCodeId]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return;
+    }
+
+    if (is_array($row) && $row['deletedAt'] !== null) {
+        @unlink($filePath);
     }
 }

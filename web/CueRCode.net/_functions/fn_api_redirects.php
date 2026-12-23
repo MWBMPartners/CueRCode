@@ -1092,11 +1092,34 @@ function dynamicQrRemovePictureFiles(array $pictureIds): int
         return 0;
     }
 
+    // 🔗 A stored file that a live record also uses is kept (only the
+    //    set-aside record forgets it). A failed read removes nothing.
+    $inUse = [];
+    if ($rows !== []) {
+        $paths = array_column($rows, 'qrFilePath');
+        try {
+            $stmt = dbQuery(
+                'SELECT `qrFilePath` FROM `tblQRCodes` WHERE `deletedAt` IS NULL AND `qrFilePath` IN (' . implode(', ', array_fill(0, count($paths), '?')) . ')',
+                str_repeat('s', count($paths)),
+                $paths
+            );
+            foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $live) {
+                $inUse[(string) $live['qrFilePath']] = true;
+            }
+            $stmt->close();
+        } catch (\Throwable $e) {
+            return 0;
+        }
+    }
+
     $removed = 0;
     foreach ($rows as $row) {
         // 🖼️ #210 (decision 0080): found only inside the uploads folder's
         //    qrcodes/ (uploadsResolve()); anything else is never touched.
         $real = uploadsResolve((string) $row['qrFilePath'], 'qrcodes');
+        if (isset($inUse[(string) $row['qrFilePath']])) {
+            $real = null;
+        }
         if ($real !== null) {
             if (@unlink($real)) {
                 $removed++;

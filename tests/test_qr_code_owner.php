@@ -44,3 +44,15 @@ assertEquals(['userID' => null, 'apiKeyID' => null], requestActor(), '#228: no c
 
 requestActorApiAuth(null, true);
 assertEquals(['userID' => null, 'apiKeyID' => null], requestActor(), '#228: a page with nobody signed in: nobody');
+
+// 🙅 The end-of-request email job records nobody, even during a key's request.
+requestActorApiAuth($qcoWorkingKey);
+requestActorSetNobody();
+assertEquals(['userID' => null, 'apiKeyID' => null], requestActor(), '#228: the site\'s own work: not the key\'s account');
+requestActorApiAuth(null, true);
+$qcoEmail = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_email.php');
+assertTrue(preg_match('/requestActorSetNobody\(\);\s+processEmailQueue\(CUERCODE_EMAIL_QUEUE_SHUTDOWN_BATCH\);/', $qcoEmail) === 1, '#228: the end-of-request email job does that before sending');
+
+// 👤 The maker: recorded, else the key's account (needs a database), else none.
+assertEquals(5, qrCodeMakerUserId(['madeByUserID' => '5', 'apiKeyID' => 9]), '#228: the recorded maker');
+assertEquals(null, qrCodeMakerUserId(['madeByUserID' => null, 'apiKeyID' => null]), '#228: anonymous: no maker');

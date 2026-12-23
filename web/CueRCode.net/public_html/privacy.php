@@ -267,6 +267,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             signed in, or with one of your API keys, is recorded against your account
                             (with the key used) even if you do not save it, so that nobody else can
                             download or claim it; these records are included when you download your data.
+                            When you erase your account, what these codes contain is removed
+                            (<a href="#retention-erasure">section 7.1</a>).
                         </p>
 
                         <h3 class="h6 mt-3 mb-2">2.5 Sensitive / Special-Category Data</h3>
@@ -582,9 +584,16 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             When you erase your account (Section&nbsp;11.1 below), we remove your personal
                             identifiers immediately &mdash; your email address and display name are replaced
                             with a non-reversible placeholder, your password is cleared so the account can
-                            never be signed back into, and your saved QR codes, active sessions, API keys and
-                            linked sign-in providers are all revoked or removed, and your email address is
-                            also removed from our email records and activity log entries. We do <strong>not</strong>,
+                            never be signed back into, your active sessions, API keys and linked sign-in
+                            providers are all revoked or removed, and your email address is
+                            also removed from our email records and activity log entries. For every code
+                            recorded against your account, saved or not (including ones you had already
+                            deleted), we remove what was in it: the content and the details you typed to
+                            make it, its name, its design choices and its stored picture file. A bare
+                            record remains (an identifying number, the type of code, its output format,
+                            which API key was used if any, and dates), linked only to the anonymized
+                            account. Dynamic codes you choose to keep working are covered in
+                            <a href="#dynamic-codes-deleted">section 7.2</a>. We do <strong>not</strong>,
                             however, delete the underlying account record outright at that moment. Instead it
                             is <strong>anonymized in place</strong>, so that:
                         </p>
@@ -748,9 +757,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 current password and typing a literal confirmation phrase, because it is
                                 irreversible. On confirmation we immediately anonymize your email address and
                                 display name, permanently clear your password, sign you out of every device,
-                                deactivate every API key, unlink every SSO sign-in provider, and remove every
-                                saved QR code from your library &mdash; see Section&nbsp;7.1 above for what is
-                                retained (anonymized) afterwards and why. If you have dynamic QR codes, you also
+                                deactivate every API key, unlink every SSO sign-in provider, remove every
+                                saved QR code from your library, and remove the content and stored picture
+                                of every code recorded against your account, saved or not &mdash; see
+                                Section&nbsp;7.1 above for what is retained (anonymized) afterwards and why. If you have dynamic QR codes, you also
                                 choose what happens to them (Section&nbsp;7.2). Available to API/developer callers
                                 as <code>POST /api/v1/account/erase</code> (requires your current password and
                                 an explicit confirmation flag in the request; the dynamic-code choice is the

@@ -1064,7 +1064,7 @@ foreach (['tblActivityLog' => ['activityType', 'activityDetail'], 'tblErrorLog' 
     getDB()->query(
         'CREATE TRIGGER `it_227_' . $itTable . '` BEFORE UPDATE ON `' . $itTable . '` FOR EACH ROW BEGIN '
         . "IF OLD.`" . $itName . "` = 'it_227_stuck' OR (OLD.`" . $itName . "` = 'it_227_refused' AND NEW.`requestURL` IS NOT NULL) THEN "
-        . "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'IT refuses this row'; END IF; END"
+        . "SIGNAL SQLSTATE '22001' SET MYSQL_ERRNO = 1406, MESSAGE_TEXT = 'IT refuses this row'; END IF; END"
     );
 }
 for ($itPass = 0; $itPass < 80; $itPass++) {

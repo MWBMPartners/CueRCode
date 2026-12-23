@@ -1799,6 +1799,24 @@ function accountExportUnsavedCodesEach(int $userID): \Generator
         return;
     }
 
+    // 🔑 Codes made with a key before upgrade 0046 have no recorded maker:
+    //    they are the key's account's.
+    $madeBy       = 'q.`madeByUserID` = ?';
+    $madeByTypes  = 'i';
+    $madeByValues = [$userID];
+    try {
+        $keyIds = qrAccountApiKeyIds($userID);
+    } catch (\Throwable $e) {
+        readFailureNote($e);
+        return;
+    }
+    if ($keyIds !== []) {
+        $madeBy       = '(q.`madeByUserID` = ? OR (q.`madeByUserID` IS NULL AND q.`apiKeyID` IN ('
+            . implode(', ', array_fill(0, count($keyIds), '?')) . ')))';
+        $madeByTypes .= str_repeat('i', count($keyIds));
+        $madeByValues = array_merge($madeByValues, $keyIds);
+    }
+
     $afterId = 0;
     do {
         try {
@@ -1806,10 +1824,13 @@ function accountExportUnsavedCodesEach(int $userID): \Generator
                 'SELECT q.`qrID`, q.`qrUUID`, t.`typeName`, q.`qrPayload`, q.`qrOptions`, q.`qrOutputFormat`, q.`createdAt` '
                 . 'FROM `tblQRCodes` q '
                 . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
-                . 'WHERE q.`madeByUserID` = ? AND q.`userID` IS NULL AND q.`deletedAt` IS NULL AND q.`qrID` > ? '
+                . 'WHERE ' . $madeBy . ' AND q.`userID` IS NULL AND q.`deletedAt` IS NULL AND q.`qrID` > ? '
+                // 🔗 A dynamic code's pictures are not "codes you made and
+                //    did not save": dynamic codes have their own section.
+                . "AND (t.`typeName` IS NULL OR t.`typeName` <> 'dynamic_url') "
                 . 'ORDER BY q.`qrID` ASC LIMIT 200',
-                'ii',
-                [$userID, $afterId]
+                $madeByTypes . 'i',
+                array_merge($madeByValues, [$afterId])
             );
             $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
             $stmt->close();
@@ -2176,6 +2197,70 @@ function buildErasedAccountEmail(int $userID): string
 }
 
 /**
+ * 🧽 Set aside every code of an account and blank what was put in it: the
+ * saved ones, those made and not saved, those made with its keys before
+ * upgrade 0046, and ones the member had already deleted. What stays is the
+ * bare record (number, id, type, dates). Dynamic codes keep working from
+ * tblQRRedirects, which this does not touch (decision 0050).
+ *
+ * Call inside the erasure's transaction, after the account row is locked.
+ * A database error throws, so the whole erasure is undone.
+ *
+ * @param int  $userID       The account being erased
+ * @param bool $dynamicReady Whether dynamic codes can be read (upgrade 0011)
+ * @return array<int, int> The qrIDs blanked (for removing their files)
+ */
+function accountEraseCodeContent(int $userID, bool $dynamicReady): array
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+    $madeByReady = qrMadeByColumnReady();
+
+    $lookups = [['SELECT `qrID` FROM `tblQRCodes` WHERE `userID` = ? FOR UPDATE', [$userID]]];
+    if ($madeByReady) {
+        $lookups[] = ['SELECT `qrID` FROM `tblQRCodes` WHERE `madeByUserID` = ? AND `userID` IS NULL FOR UPDATE', [$userID]];
+    }
+    $keyIds = qrAccountApiKeyIds($userID);
+    if ($keyIds !== []) {
+        // 📌 No index on apiKeyID, so no FOR UPDATE: it would lock every row
+        //    looked at. These are old rows nothing else is writing to.
+        $sql = 'SELECT `qrID` FROM `tblQRCodes` WHERE `userID` IS NULL AND `apiKeyID` IN ('
+            . implode(', ', array_fill(0, count($keyIds), '?')) . ')';
+        if ($madeByReady) {
+            $sql .= ' AND `madeByUserID` IS NULL';
+        }
+        $lookups[] = [$sql, $keyIds];
+    }
+    if ($dynamicReady) {
+        // 🖼️ Pictures of their dynamic codes drawn before makers were kept.
+        $lookups[] = ['SELECT `qrID` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `qrID` IS NOT NULL', [$userID]];
+    }
+
+    $ids = [];
+    foreach ($lookups as [$sql, $values]) {
+        $stmt = dbQuery($sql, str_repeat('i', count($values)), $values);
+        foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+            $ids[(int) $row['qrID']] = (int) $row['qrID'];
+        }
+        $stmt->close();
+    }
+    $ids = array_values($ids);
+
+    foreach (array_chunk($ids, 500) as $chunk) {
+        $stmt = dbQuery(
+            "UPDATE `tblQRCodes` SET `deletedAt` = COALESCE(`deletedAt`, NOW()), `qrPayload` = '', `qrInputData` = NULL, "
+            . "`qrOptions` = '{}', `qrLabel` = NULL, `qrFrameLabel` = NULL, `qrLogoPath` = NULL, `isPublic` = 0, "
+            . '`requestIP` = NULL, `userAgent` = NULL '
+            . 'WHERE `qrID` IN (' . implode(', ', array_fill(0, count($chunk), '?')) . ')',
+            str_repeat('i', count($chunk)),
+            $chunk
+        );
+        $stmt->close();
+    }
+
+    return $ids;
+}
+
+/**
  * 🗑️ Erase the caller's OWN account by ANONYMIZATION (#37, epic #52).
  *
  * **ANONYMIZE, NOT HARD-DELETE** (owner/design decision - see DEV_NOTES.md
@@ -2193,9 +2278,9 @@ function buildErasedAccountEmail(int $userID): string
  *   - ALL linked SSO identities are removed (`DELETE FROM tblUserOAuth`) -
  *     these rows carry no independent audit value once the local account
  *     they point at is anonymized.
- *   - ALL saved QR codes are soft-deleted (tblQRCodes.deletedAt = NOW()) -
- *     the SAME reversible mechanism DELETE /api/v1/qrcodes/{uuid} already
- *     uses elsewhere in this codebase, not a hard delete.
+ *   - ALL their QR codes, saved or not, are set aside (deletedAt) and their
+ *     content blanked, and the picture files removed
+ *     (accountEraseCodeContent()). Only the bare record stays.
  *   - #129: the address is replaced in tblEmailQueue records (all but one
  *     being sent at that moment) and in the activity log's email entries.
  *   - tblSubscriptions/tblPayments rows are DELIBERATELY left untouched:
@@ -2477,6 +2562,7 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     $erasedAtTime = time();
 
     $db                  = getDB();
+    $erasedCodeIds       = [];
     $transactionStarted  = false;
     $conflictDuringErase = false;
     $adminRefusedDuringErase = false;
@@ -2633,26 +2719,10 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_activity_log.php';
         activityLogEraseEmailAddress($erasedEmailAddress);
 
-        // 📚 Soft-delete ALL saved QR codes (same mechanism as
-        // DELETE /api/v1/qrcodes/{uuid} - tblQRCodes.deletedAt).
-        $qrCodesStmt = dbQuery(
-            'UPDATE `tblQRCodes` SET `deletedAt` = NOW() WHERE `userID` = ? AND `deletedAt` IS NULL',
-            'i',
-            [$userID]
-        );
-        $qrCodesStmt->close();
-
-        // 👤 #228: ...and the codes this account made but never saved, which
-        //    are now known to be theirs.
-        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
-        if (qrMadeByColumnReady()) {
-            $madeCodesStmt = dbQuery(
-                'UPDATE `tblQRCodes` SET `deletedAt` = NOW() WHERE `madeByUserID` = ? AND `userID` IS NULL AND `deletedAt` IS NULL',
-                'i',
-                [$userID]
-            );
-            $madeCodesStmt->close();
-        }
+        // 📚 Every code of this account, saved or not, is set aside and its
+        //    CONTENT blanked here, in the same transaction. The picture
+        //    files are removed after the commit.
+        $erasedCodeIds = accountEraseCodeContent($userID, $dynamicReady);
 
         // 🔗 Decision 0050: every dynamic code records the deletion and the
         // member's choice (and loses its earlier destination copy and its
@@ -2744,6 +2814,13 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     // every other avatar-removal call site in this file).
     // ------------------------------------------------------------------
     deleteUserAvatarFiles($userID);
+
+    // 🧹 The picture files of their codes (best effort). The function also
+    //    keeps a file that another, live record uses.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
+    foreach (array_chunk($erasedCodeIds, 500) as $idChunk) {
+        dynamicQrRemovePictureFiles($idChunk);
+    }
 
     // 🧹 Round-eleven review, Low 5 (#190): and the files of their dynamic
     //    codes' pictures, set aside in the transaction (best effort).

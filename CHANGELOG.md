@@ -12,6 +12,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A key is now refused while its account is suspended, waiting for email confirmation, or deleted, the same rule as signing in to the website. The key is not changed, so it works again when the account is active. Keys with no account behave as before.
 - Tests: `tests/test_api_key_account_status.php`, part B2 of `tests/integration/qr_code_owner_real_mysql.php`.
 
+### Fixed - Erasing an account now removes what its codes contained (#228 review, 2026-12-23)
+
+- Erasing an account used to only hide its codes: the content (which can include Wi-Fi passwords and contact cards), the typed details, the design choices, the picture files and the link to the account stayed. For every code of the account, saved or not and including ones already deleted, the content, typed details, name, design choices and picture file are now removed. A bare record remains (number, type, format, key used, dates) with its link to the anonymized account. Dynamic codes the member keeps still forward.
+- A stored picture that another, live record also uses is kept.
+- This does not clean up accounts erased before this change.
+- A code being made while its account is erased is no longer recorded or kept.
+- A code made with a key before upgrade 0046 counts as made by the key's account (download, save, "Download my data", erasure). If the key has no account, it is refused.
+- The log clean-up now empties columns only when the database refuses the value itself; any other error changes nothing and the next run tries again.
+- The optional end-of-request email job records nobody in the activity log.
+- "Download my data" no longer lists dynamic codes' pictures under `unsaved_qr_codes`.
+
 ### Fixed - Codes made while signed in or with an API key now have a recorded maker (#228, 2026-12-23)
 
 - Every code made with an API key records the key and its account; every code made signed in on the website records the account. Before, nothing did (the program read a session value that was never set).

@@ -379,6 +379,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST)) {
             if ($noScriptPrepared['error'] !== null) {
                 $generatedResult = ['success' => false, 'error' => $noScriptPrepared['error']];
             } elseif (function_exists('generateQRCode')) {
+                // 👤 #228: note who is signed in NOW, before the code is
+                //    drawn, so a code whose account is erased meanwhile is
+                //    refused a record rather than kept as an anonymous one.
+                require_once CUERCODE_FUNCTIONS_DIR . 'fn_request_actor.php';
+                requestActorApiAuth(['authenticated' => true, 'method' => 'csrf']);
                 // 🎯 Generate the QR code
                 $generatedResult = generateQRCode($postType, $inputData, $noScriptPrepared['customization']);
                 if (is_array($noScriptPrepared['accessibleMeta']) && isset($noScriptPrepared['accessibleMeta']['contrast_ratio'])) {

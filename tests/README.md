@@ -72,7 +72,7 @@ each script and how to run one on its own.
 
 ## Who owns a code (#228)
 
-`tests/test_qr_code_owner.php` (no database) proves the download rule and who an API request is recorded as. `tests/integration/qr_code_owner_real_mysql.php` (a throwaway database and PHP's built-in web server) proves over real HTTP that a key's or a signed-in member's code records its maker, takes no saved-codes place and is "not found" for another account, that anonymous codes behave as before, that "Download my data" and erasing cover unsaved codes, and that codes are still made on a database without upgrade 0046.
+`tests/test_qr_code_owner.php` (no database) proves the download rule and who an API request is recorded as. `tests/integration/qr_code_owner_real_mysql.php` (a throwaway database and PHP's built-in web server) proves over real HTTP that a key's or a signed-in member's code records its maker, takes no saved-codes place and is "not found" for another account, that anonymous codes behave as before, that "Download my data" and erasing cover unsaved codes, that a key-made code with no recorded maker belongs to the key's account, that erasing blanks content and removes pictures (keeping shared files and kept dynamic codes), that a code made during an erasure is not recorded, and that codes are still made on a database without upgrade 0046.
 
 ## Separate copies of the site (#210 P0-P2)
 

@@ -450,7 +450,7 @@ function fetchQrCodeRowByUuid(string $uuid): ?array
             // 🔤 Round-nine review, Info 8: every name back-quoted, aliases too.
             'SELECT `q`.`qrID`, `q`.`qrUUID`, `q`.`qrTypeID`, `t`.`typeName`, `q`.`qrPayload`, '
             . '`q`.`qrOptions`, `q`.`qrOutputFormat`, `q`.`qrFilePath`, `q`.`qrFileSize`, '
-            . $makerColumn . '`q`.`userID`, `q`.`isPublic`, `q`.`qrLabel`, `q`.`downloadCount`, '
+            . $makerColumn . '`q`.`apiKeyID`, `q`.`userID`, `q`.`isPublic`, `q`.`qrLabel`, `q`.`downloadCount`, '
             . '`q`.`createdAt`, `q`.`updatedAt`, '
             . '(SELECT COUNT(*) FROM `tblQRRedirects` AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` '
             . 'FROM `tblQRCodes` AS `q` '
@@ -1011,10 +1011,11 @@ function handleSaveQRCode(array $requestBody, array $auth): void
     //    nobody can take a code by knowing its id. Who made a code never
     //    changes, so this one check before the save is enough.
     $makerUserId = null;
-    if (isset($row['madeByUserID'])) {
-        $makerUserId = (int) $row['madeByUserID'];
+    if ($existingOwnerId === null) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+        $makerUserId = qrCodeMakerUserId($row);
     }
-    if ($existingOwnerId === null && $makerUserId !== null && $makerUserId !== $currentUserId) {
+    if ($makerUserId !== null && $makerUserId !== $currentUserId) {
         errorResponse('QR code not found.', 404, 'NOT_FOUND');
         return;
     }
@@ -1730,6 +1731,10 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             $bindValues
         );
         $updateStmt->close();
+        // 🧹 Deleted (or the account erased) while the picture was redrawn.
+        if ($customizationProvided) {
+            qrRemoveFileIfCodeGone((int) $row['qrID'], $savedPath);
+        }
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'Update saved QR code failed', 'uuid: ' . $uuid . ' | ' . $e->getMessage());

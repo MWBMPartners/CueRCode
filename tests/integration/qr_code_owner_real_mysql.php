@@ -16,6 +16,10 @@
  *   - an anonymous visitor's code has no owner and behaves as before;
  *   - the activity log says who acted;
  *   - "Download my data" lists unsaved codes, and erasing removes them;
+ *   - a key-made code with no recorded maker belongs to the key's account;
+ *   - erasing blanks every code's content and removes its picture, keeping a
+ *     shared file, another account's code and a kept dynamic code;
+ *   - a code being made while the account is erased is not recorded;
  *   - on a database without upgrade 0046 codes are still made and recorded;
  *   - a key works only while its account is active, is not changed by being
  *     refused, and works again afterwards; a key with no account is unaffected
@@ -178,7 +182,7 @@ function qoRequest(string $qoMethod, string $qoUrl, array $qoHeaders, ?string $q
 // 👥 Two accounts; the first has two keys, the second one. All scopes.
 $qoPassword = 'Correct-Horse-' . bin2hex(random_bytes(6));
 $qoUsers    = [];
-foreach (['maker', 'other'] as $qoWho) {
+foreach (['maker', 'other', 'other2', 'spare'] as $qoWho) {
     $qoHash  = password_hash($qoPassword, PASSWORD_ARGON2ID);
     $qoEmail = $qoWho . '@example.test';
     $qoStmt  = $qoDb->prepare("INSERT INTO `tblUsers` (`email`, `passwordHash`, `status`, `emailVerifiedAt`) VALUES (?, ?, 'active', NOW())");
@@ -187,7 +191,7 @@ foreach (['maker', 'other'] as $qoWho) {
     $qoUsers[$qoWho] = (int) $qoStmt->insert_id;
 }
 $qoKeys = [];
-foreach (['makerA' => 'maker', 'makerB' => 'maker', 'other' => 'other'] as $qoName => $qoWho) {
+foreach (['makerA' => 'maker', 'makerB' => 'maker', 'other' => 'other', 'other2' => 'other2', 'spare' => 'spare'] as $qoName => $qoWho) {
     $qoRaw    = 'cuercode_' . bin2hex(random_bytes(20));
     $qoHash   = hashAPIKey($qoRaw);
     $qoPrefix = substr($qoRaw, 0, 12);
@@ -327,13 +331,107 @@ qoCheck($qoErase['status'] === 200, 'erase (answered ' . $qoErase['status'] . ' 
 $qoRecord = qoRow($qoDb, "SELECT `deletedAt` FROM `tblQRCodes` WHERE `qrUUID` = '" . $qoDb->real_escape_string($qoMine) . "'");
 qoCheck(($qoRecord['deletedAt'] ?? null) !== null, 'the unsaved code is deleted with the account');
 
+echo 'E. A code made with a key before upgrade 0046 (no recorded maker)' . PHP_EOL;
+$qoSql = static function (string $qoQuery) use ($qoDb): void {
+    $qoDb->query($qoQuery);
+};
+$qoLegacy = $qoGenerate($qoWithKey('makerA'), $qoNone);
+$qoSql("UPDATE `tblQRCodes` SET `madeByUserID` = NULL WHERE `qrUUID` = '" . $qoDb->real_escape_string($qoLegacy) . "'");
+qoCheck($qoDownload('other2', $qoLegacy) === 404, "another account: download is not found");
+qoCheck($qoSave($qoWithKey('other2'), $qoLegacy, $qoNone) === 404, 'another account: save is not found');
+qoCheck(qoRequest('GET', $qoBaseUrl . '/api/v1/download/' . $qoLegacy, $qoAnonHeaders, null, $qoAnonJar)['status'] === 404, 'an anonymous visitor: not found');
+qoCheck($qoDownload('makerB', $qoLegacy) === 200, "the key's account downloads it");
+$qoSql('UPDATE `tblAPIKeys` SET `userID` = NULL WHERE `apiKeyID` = ' . $qoKeys['makerA']['id']);
+qoCheck($qoDownload('makerB', $qoLegacy) === 404, 'a key with no account: refused');
+qoCheck($qoSave($qoWithKey('makerB'), $qoLegacy, $qoNone) === 404, 'and cannot be saved');
+$qoSql('UPDATE `tblAPIKeys` SET `userID` = ' . $qoUsers['maker'] . ' WHERE `apiKeyID` = ' . $qoKeys['makerA']['id']);
+qoCheck($qoSave($qoWithKey('makerB'), $qoLegacy, $qoNone) === 201, "the key's account saves it");
+
+echo 'F. Erasing blanks content and removes pictures' . PHP_EOL;
+$qoRowOf = static function (string $qoCode) use ($qoDb): array {
+    return qoRow($qoDb, "SELECT * FROM `tblQRCodes` WHERE `qrUUID` = '" . $qoDb->real_escape_string($qoCode) . "'");
+};
+$qoFileOf = static function (string $qoCode) use ($qoSiteRoot): array {
+    return (array) glob($qoSiteRoot . '_uploads' . DIRECTORY_SEPARATOR . 'qrcodes' . DIRECTORY_SEPARATOR . $qoCode . '.*');
+};
+$qoMadeByMaker = [];
+foreach (['saved', 'unsaved', 'legacy', 'deleted', 'shared', 'dynamic'] as $qoKind) {
+    $qoMadeByMaker[$qoKind] = $qoGenerate($qoWithKey('makerA'), $qoNone);
+}
+$qoSql("UPDATE `tblQRCodes` SET `qrInputData` = '{\"password\":\"hunter2\"}', `qrPayload` = 'WIFI:P:hunter2;;' WHERE `apiKeyID` = " . $qoKeys['makerA']['id']);
+qoCheck($qoSave($qoWithKey('makerA'), $qoMadeByMaker['saved'], $qoNone) === 201, 'set-up: one is saved');
+$qoSql("UPDATE `tblQRCodes` SET `madeByUserID` = NULL WHERE `qrUUID` = '" . $qoMadeByMaker['legacy'] . "'");
+$qoSql("UPDATE `tblQRCodes` SET `deletedAt` = NOW() WHERE `qrUUID` = '" . $qoMadeByMaker['deleted'] . "'");
+// 🔗 Another account's live record using the same stored picture.
+$qoTheirs = $qoGenerate($qoWithKey('other2'), $qoNone);
+$qoSql("UPDATE `tblQRCodes` SET `qrFilePath` = '" . $qoDb->real_escape_string((string) $qoRowOf($qoMadeByMaker['shared'])['qrFilePath']) . "' WHERE `qrUUID` = '" . $qoTheirs . "'");
+// 🔗 A dynamic code the member keeps working.
+$qoPicture = $qoRowOf($qoMadeByMaker['dynamic']);
+$qoSql("UPDATE `tblQRCodes` SET `qrTypeID` = (SELECT `typeID` FROM `tblQRCodeTypes` WHERE `typeName` = 'dynamic_url' LIMIT 1) WHERE `qrID` = " . (int) $qoPicture['qrID']);
+$qoSql("INSERT INTO `tblQRRedirects` (`redirectUUID`, `ownerUserID`, `qrID`, `destinationURL`, `shortCode`, `syncState`, `isActive`) VALUES (UUID(), " . $qoUsers['maker'] . ', ' . (int) $qoPicture['qrID'] . ", 'https://example.com/kept', 'kept1', 'active', 1)");
+$qoExportText = '';
+accountExportWrite($qoUsers['maker'], static function (string $qoPiece) use (&$qoExportText): void {
+    $qoExportText .= $qoPiece;
+});
+$qoUnsaved = array_column(((array) json_decode($qoExportText, true))['unsaved_qr_codes'] ?? [], 'uuid');
+qoCheck(in_array($qoMadeByMaker['unsaved'], $qoUnsaved, true) && in_array($qoMadeByMaker['legacy'], $qoUnsaved, true), 'the data download lists unsaved codes, older key-made ones too');
+qoCheck(!in_array($qoMadeByMaker['dynamic'], $qoUnsaved, true), "a dynamic code's picture is not listed there");
+foreach (['saved', 'unsaved', 'legacy'] as $qoKind) {
+    qoCheck($qoFileOf($qoMadeByMaker[$qoKind]) !== [], 'set-up: the ' . $qoKind . ' picture file is there');
+}
+$qoErased = eraseUserAccount($qoUsers['maker'], $qoPassword, true, 'keep_forever');
+qoCheck($qoErased['success'] === true, 'erase (' . $qoErased['message'] . ')');
+foreach ($qoMadeByMaker as $qoKind => $qoCode) {
+    $qoRecord = $qoRowOf($qoCode);
+    qoCheck(
+        $qoRecord['deletedAt'] !== null && $qoRecord['qrPayload'] === '' && $qoRecord['qrInputData'] === null
+            && $qoRecord['qrOptions'] === '{}' && $qoRecord['qrLabel'] === null && $qoRecord['qrFilePath'] === null,
+        $qoKind . ': set aside and blank'
+    );
+    if ($qoKind === 'shared') {
+        qoCheck($qoFileOf($qoCode) !== [], 'shared: the file another live record uses is kept');
+    } else {
+        qoCheck($qoFileOf($qoCode) === [], $qoKind . ': the picture file is gone');
+    }
+}
+$qoRecord = qoRow($qoDb, "SELECT `destinationURL`, `isActive` FROM `tblQRRedirects` WHERE `shortCode` = 'kept1'");
+qoCheck(($qoRecord['destinationURL'] ?? '') === 'https://example.com/kept' && (int) $qoRecord['isActive'] === 1, 'the kept dynamic code still has its destination');
+$qoRecord = $qoRowOf($qoTheirs);
+qoCheck($qoRecord['deletedAt'] === null && $qoRecord['qrPayload'] !== '', "another account's code is untouched");
+
+echo 'G. A code being made while the account is erased' . PHP_EOL;
+$qoCount = static function () use ($qoDb): int {
+    return (int) qoRow($qoDb, 'SELECT COUNT(*) AS `n` FROM `tblQRCodes`')['n'];
+};
+$qoFilesNow = static function () use ($qoSiteRoot): int {
+    return count((array) glob($qoSiteRoot . '_uploads' . DIRECTORY_SEPARATOR . 'qrcodes' . DIRECTORY_SEPARATOR . '*.*'));
+};
+$qoBefore = $qoCount();
+$qoBeforeFiles = $qoFilesNow();
+// 🔒 Hold the account row as an erasure does, send a request, then finish.
+$qoDb->begin_transaction();
+$qoSql("UPDATE `tblUsers` SET `status` = 'deleted' WHERE `userID` = " . $qoUsers['other2']);
+$qoBody = '{"type":"url","input":{"url":"https://example.com/"}}';
+$qoClient = stream_socket_client('tcp://' . $qoAddress);
+fwrite($qoClient, "POST /api/v1/generate HTTP/1.1\r\nHost: " . $qoAddress . "\r\nX-API-Key: " . $qoKeys['other2']['raw']
+    . "\r\nContent-Type: application/json\r\nContent-Length: " . strlen($qoBody) . "\r\nConnection: close\r\n\r\n" . $qoBody);
+sleep(3);
+qoCheck($qoCount() === $qoBefore, 'the request is waiting for the erasure');
+$qoDb->commit();
+stream_set_timeout($qoClient, 60);
+$qoAnswer = (string) stream_get_contents($qoClient);
+fclose($qoClient);
+qoCheck(str_contains(substr($qoAnswer, 0, 20), ' 20'), 'the request is answered (' . substr($qoAnswer, 0, 20) . ')');
+qoCheck($qoCount() === $qoBefore, 'no code is recorded for the erased account');
+qoCheck($qoFilesNow() === $qoBeforeFiles, 'and no picture is kept');
+
 echo 'D. Upgrade 0046 not applied yet' . PHP_EOL;
 $qoDb->query('ALTER TABLE `tblQRCodes` DROP INDEX `idx_qr_made_by`, DROP COLUMN `madeByUserID`');
-$qoOld = $qoGenerate($qoWithKey('makerA'), $qoNone);
+$qoOld = $qoGenerate($qoWithKey('spare'), $qoNone);
 $qoRecord = qoRow($qoDb, "SELECT `apiKeyID` FROM `tblQRCodes` WHERE `qrUUID` = '" . $qoDb->real_escape_string($qoOld) . "'");
-qoCheck((int) ($qoRecord['apiKeyID'] ?? 0) === $qoKeys['makerA']['id'], 'the code is still made and records the key');
-qoCheck($qoDownload('makerA', $qoOld) === 200, 'and downloads');
-qoCheck($qoSave($qoWithKey('makerA'), $qoOld, $qoNone) === 201, 'and saves');
+qoCheck((int) ($qoRecord['apiKeyID'] ?? 0) === $qoKeys['spare']['id'], 'the code is still made and records the key');
+qoCheck($qoDownload('spare', $qoOld) === 200, 'and downloads');
+qoCheck($qoSave($qoWithKey('spare'), $qoOld, $qoNone) === 201, 'and saves');
 
 // 🧹 Stop the server, remove the pictures made and the database.
 itWebServerStop($qoServer);
