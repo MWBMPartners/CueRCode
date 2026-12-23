@@ -824,6 +824,27 @@ $badKeyRefused = isset($matchedRoute['refuseBadKey'])
     && $auth['method'] === 'api_key';
 
 if (($matchedRoute['auth'] === true || $badKeyRefused) && $auth['authenticated'] === false) {
+    // 🛠️ #230: the key could not be checked (database outage). Not the same as
+    //    a wrong key: answer 503, so the caller keeps the key and tries later.
+    if (!empty($auth['unavailable'])) {
+        errorResponse(
+            'The API key could not be checked just now. Please try again shortly.',
+            503,
+            'SERVICE_UNAVAILABLE'
+        );
+    }
+
+    // 🚦 #230: a refused key still counts against the caller's address (429
+    //    once that is used up), on every route.
+    if ($auth['method'] === 'api_key' && $matchedRoute['rateLimit'] === true) {
+        if (isset($segments[0])) {
+            $refusedSegment = $segments[0];
+        } else {
+            $refusedSegment = 'unknown';
+        }
+        apiEnforceRateLimit(null, $auth['rateLimits'], $refusedSegment);
+    }
+
     // 📌 Determine the appropriate error message based on auth method
     if ($auth['method'] === 'api_key') {
         $authErrorMsg  = 'Invalid or inactive API key.';
@@ -946,69 +967,18 @@ if (isset($matchedRoute['requiredFeature']) && $matchedRoute['requiredFeature'] 
 // ==============================================================================
 // Check and enforce rate limits if the route requires it. The health
 // endpoint is exempt from rate limiting.
-// @see fn_api_auth.php - checkRateLimit(), recordAPIRequest(); fn_client_ip.php - getClientIP()
+// @see fn_api_auth.php - apiEnforceRateLimit(); fn_client_ip.php - getClientIP()
 // ==============================================================================
 
 if ($matchedRoute['rateLimit'] === true) {
-    if (function_exists('getClientIP')) {
-        $clientIP = getClientIP();
+    if (isset($segments[0])) {
+        $routeSegment = $segments[0];
     } else {
-        if (isset($_SERVER['REMOTE_ADDR'])) {
-            $clientIP = $_SERVER['REMOTE_ADDR'];
-        } else {
-            $clientIP = 'unknown';
-        }
+        $routeSegment = 'unknown';
     }
 
-    // 📌 Check rate limits
-    if (function_exists('checkRateLimit')) {
-        $rateCheck = checkRateLimit($auth['apiKeyId'], $clientIP, $auth['rateLimits']);
-
-        // 🔐 F-011: compute the reset time (Unix epoch seconds) at which the
-        // limited window frees up. retryAfter is seconds-from-now; 0 means the
-        // window is not currently blocking, in which case the next minute
-        // window boundary is a sensible reset hint.
-        if (isset($rateCheck['retryAfter']) && (int) $rateCheck['retryAfter'] > 0) {
-            $rateLimitReset = time() + (int) $rateCheck['retryAfter'];
-        } else {
-            $rateLimitReset = time() + 60;
-        }
-
-        if (!$rateCheck['allowed']) {
-            // 📌 Set rate limit headers per RFC conventions
-            // @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Retry-After
-            if (!headers_sent()) {
-                header('Retry-After: ' . (int) $rateCheck['retryAfter']);
-                header('X-RateLimit-Limit: ' . (int) $rateCheck['limitPerMin']);
-                header('X-RateLimit-Remaining: ' . (int) $rateCheck['remainingMin']);
-                // 🔐 F-011: surface when the limit resets so clients can back off.
-                header('X-RateLimit-Reset: ' . $rateLimitReset);
-            }
-
-            errorResponse(
-                'Rate limit exceeded. Please wait before making another request.',
-                429,
-                'RATE_LIMIT_EXCEEDED'
-            );
-        }
-
-        // 📌 Set rate limit headers for successful requests (🔐 F-011)
-        if (!headers_sent()) {
-            header('X-RateLimit-Limit: ' . (int) $rateCheck['limitPerMin']);
-            header('X-RateLimit-Remaining: ' . (int) $rateCheck['remainingMin']);
-            header('X-RateLimit-Reset: ' . $rateLimitReset);
-        }
-    }
-
-    // 📌 Record the API request in the rate log
-    if (function_exists('recordAPIRequest')) {
-        if (isset($segments[0])) {
-            $routeSegment = $segments[0];
-        } else {
-            $routeSegment = 'unknown';
-        }
-        recordAPIRequest($auth['apiKeyId'], $clientIP, $routeSegment);
-    }
+    // 📌 Check, set the X-RateLimit-* headers and record (fn_api_auth.php).
+    apiEnforceRateLimit($auth['apiKeyId'], $auth['rateLimits'], $routeSegment);
 }
 
 // ==============================================================================

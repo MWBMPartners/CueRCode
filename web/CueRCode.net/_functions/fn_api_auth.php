@@ -119,6 +119,8 @@ if (!defined('CUERCODE_API_ANON_RATE_PER_DAY')) {
  *   - 'method'        (string)     Authentication method: 'api_key', 'csrf', or 'anonymous'
  *   - 'apiKeyId'      (int|null)   The tblAPIKeys.apiKeyID if API key auth, null otherwise
  *   - 'apiKeyUserId'  (int|null)   That key's account (only present for a working key; #228)
+ *   - 'unavailable'   (bool)       Only present, and true, when a key was sent but
+ *                                  could not be checked (database outage; #230)
  *   - 'rateLimits'    (array)      Applicable rate limits ['perMin' => int, 'perDay' => int]
  *
  * @return array Authentication result array
@@ -197,6 +199,11 @@ function authenticateAPIRequest(): array
         // falling through to CSRF or anonymous.
         $result['authenticated'] = false;
         $result['method']        = 'api_key';
+        // 🛠️ #230: "could not check" is not "wrong key"; the router answers
+        //    503 for it, so an app does not throw a good key away.
+        if (!empty($keyValidation['unavailable'])) {
+            $result['unavailable'] = true;
+        }
 
         return $result;
     }
@@ -356,6 +363,10 @@ function isInteractiveSessionAuth(array $auth): bool
  *   - 'scopes'          (array) The key's decoded tblAPIKeys.permissions scope
  *                                list (Epic E7 stage 1, #54) - always an array,
  *                                empty when invalid/malformed/absent
+ *   - 'unavailable'     (bool)  True when the key could NOT BE CHECKED (the
+ *                                database did not answer; #230). 'valid' is
+ *                                false too, but the key may well be a good one:
+ *                                callers answer 503, never "wrong key"
  *
  * @see fn_encryption.php - hashAPIKey()
  * @see https://www.php.net/manual/en/function.preg-match.php
@@ -377,6 +388,7 @@ function validateAPIKey(string $apiKey): array
         'rateLimitPerMin' => CUERCODE_API_ANON_RATE_PER_MIN,
         'rateLimitPerDay' => CUERCODE_API_ANON_RATE_PER_DAY,
         'scopes'          => [],
+        'unavailable'     => false,
     ];
 
     // ==================================================================
@@ -406,6 +418,7 @@ function validateAPIKey(string $apiKey): array
                 'hashAPIKey() function not available. Ensure fn_encryption.php is loaded.'
             );
         }
+        $result['unavailable'] = true;
         return $result;
     }
 
@@ -416,6 +429,7 @@ function validateAPIKey(string $apiKey): array
     // @see https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
     // ==================================================================
     if (!function_exists('dbQuery')) {
+        $result['unavailable'] = true;
         return $result;
     }
 
@@ -447,6 +461,8 @@ function validateAPIKey(string $apiKey): array
                 $e->getMessage()
             );
         }
+        // 🛠️ #230: we do not know whether this key is good.
+        $result['unavailable'] = true;
         return $result;
     }
 
@@ -824,6 +840,58 @@ function checkRateLimit(?int $apiKeyId, string $ipAddress, array $limits): array
     }
 
     return $result;
+}
+
+// ==============================================================================
+// 🚦 apiEnforceRateLimit() - count one API request against its limit
+// ==============================================================================
+
+/**
+ * 🚦 Check the limit for one API request, send the X-RateLimit-* headers, and
+ *    write the request to the rate log. Answers 429 and stops when the limit
+ *    is used up.
+ *
+ * The router calls this for every route with a limit. It also calls it just
+ * before refusing a bad API key (#230): without that, anyone could try keys,
+ * or keep the database busy, as fast as they liked.
+ *
+ * @param int|null $apiKeyId The working key's id; null counts by address
+ * @param array    $limits   ['perMin' => int, 'perDay' => int]
+ * @param string   $endpoint The first part of the route, for the log
+ * @return void
+ */
+function apiEnforceRateLimit(?int $apiKeyId, array $limits, string $endpoint): void
+{
+    $clientIP  = getClientIP();
+    $rateCheck = checkRateLimit($apiKeyId, $clientIP, $limits);
+
+    // 🔐 F-011: when the limited window frees up (Unix seconds). retryAfter is
+    //    0 when nothing is blocking; the next minute is then a sensible hint.
+    if (isset($rateCheck['retryAfter']) && (int) $rateCheck['retryAfter'] > 0) {
+        $rateLimitReset = time() + (int) $rateCheck['retryAfter'];
+    } else {
+        $rateLimitReset = time() + 60;
+    }
+
+    if (!headers_sent()) {
+        if (!$rateCheck['allowed']) {
+            // @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Retry-After
+            header('Retry-After: ' . (int) $rateCheck['retryAfter']);
+        }
+        header('X-RateLimit-Limit: ' . (int) $rateCheck['limitPerMin']);
+        header('X-RateLimit-Remaining: ' . (int) $rateCheck['remainingMin']);
+        header('X-RateLimit-Reset: ' . $rateLimitReset);
+    }
+
+    if (!$rateCheck['allowed']) {
+        errorResponse(
+            'Rate limit exceeded. Please wait before making another request.',
+            429,
+            'RATE_LIMIT_EXCEEDED'
+        );
+    }
+
+    recordAPIRequest($apiKeyId, $clientIP, $endpoint);
 }
 
 // ==============================================================================

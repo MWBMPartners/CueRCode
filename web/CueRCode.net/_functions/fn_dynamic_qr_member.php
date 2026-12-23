@@ -185,12 +185,8 @@ function dynamicQrMemberListCodes(int $userId, int $limit, int $offset): ?array
     } else {
         $scanColumns .= ', NULL AS `scanTotalSince`';
     }
-    // 🔍 #209 L6: what the last comparison with Go2My.Link found.
-    if (dynamicQrUpgrade0024Ready()) {
-        $scanColumns .= ', `r`.`monitorDifference`';
-    } else {
-        $scanColumns .= ', NULL AS `monitorDifference`';
-    }
+    // 🔍 #209 L6: what the last comparison with Go2My.Link found comes with
+    //    dynamicQrRowColumns() below (#230).
     // 🎨 Decision 0054: whether the code keeps a chosen style (upgrade 0015).
     if (dynamicQrUpgrade0015Ready()) {
         $scanColumns .= ', (`r`.`styleJSON` IS NOT NULL) AS `styled`';

@@ -305,6 +305,8 @@ $qoAuthRoute = static function (string $qoWho) use ($qoBaseUrl, $qoWithKey, &$qo
 };
 foreach (['suspended', 'pending', 'deleted'] as $qoStatus) {
     $qoDb->query("UPDATE `tblUsers` SET `status` = '" . $qoStatus . "' WHERE `userID` = " . $qoUsers['maker']);
+    // ⏱️ #230: refused keys count against this address; start each round clean.
+    $qoDb->query('DELETE FROM `tblAPIRateLog`');
     $qoAnswer = qoRequest('GET', $qoBaseUrl . '/api/v1/download/' . $qoUuid, $qoWithKey('makerA'), null, $qoNone);
     qoCheck($qoAnswer['status'] === 401 && ($qoAnswer['json']['error_code'] ?? '') === 'INVALID_API_KEY', $qoStatus . ': the key is refused');
     qoCheck($qoDownload('makerB', $qoUuid) === 401, $qoStatus . ": so is the account's other key");

@@ -120,6 +120,10 @@ function requireCsrfOrApiKey(): void
         if ($keyValidation['valid']) {
             return;
         }
+        // 🛠️ #230: a key that could not be checked is not a wrong key.
+        if (!empty($keyValidation['unavailable'])) {
+            errorResponse('The API key could not be checked just now. Please try again shortly.', 503, 'SERVICE_UNAVAILABLE');
+        }
         errorResponse('Invalid or inactive API key.', 403, 'CSRF_INVALID');
     }
 

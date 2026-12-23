@@ -1403,7 +1403,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
             apiKeysLimit: <?php echo json_encode($apiKeysLimit); ?>,
             apiKeysCount: <?php echo json_encode($apiKeysActiveCount); ?>,
             apiKeyScopeAllowlist: <?php echo json_encode(CUERCODE_API_KEY_SCOPE_ALLOWLIST); ?>,
-            upgradeUrl: <?php echo json_encode($upgradeUrl); ?>
+            upgradeUrl: <?php echo json_encode($upgradeUrl); ?>,
+            timeZone: <?php echo json_encode(date_default_timezone_get()); ?>
         };
     </script>
 

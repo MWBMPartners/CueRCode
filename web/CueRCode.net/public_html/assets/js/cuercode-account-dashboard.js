@@ -62,6 +62,44 @@
         return String(value || '').replace('T', ' ').replace(/\+00:00$/, '');
     }
 
+    // 📅 The API-key list shows dates the way account/index.php does: "j M Y"
+    //    (and "H:i" for "Last used"), in the site's own time zone. The month
+    //    names are written out because browsers say "Sept" in British English
+    //    where the page says "Sep".
+    var MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+    function keyDate(value, withTime) {
+        var moment = new Date(value || '');
+        if (isNaN(moment.getTime())) {
+            return '';
+        }
+
+        var options = {
+            year: 'numeric', month: 'numeric', day: 'numeric',
+            hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+            timeZone: (typeof CueRCodeAccountConfig !== 'undefined' && CueRCodeAccountConfig.timeZone) || 'UTC'
+        };
+        var formatter;
+        try {
+            formatter = new Intl.DateTimeFormat('en-GB', options);
+        } catch (e) {
+            /* 🌍 A zone this browser does not know: UTC, as the server does */
+            options.timeZone = 'UTC';
+            formatter = new Intl.DateTimeFormat('en-GB', options);
+        }
+
+        var parts = {};
+        formatter.formatToParts(moment).forEach(function (part) {
+            parts[part.type] = part.value;
+        });
+
+        var text = Number(parts.day) + ' ' + MONTHS[Number(parts.month) - 1] + ' ' + parts.year;
+        if (withTime) {
+            text += ' ' + parts.hour + ':' + parts.minute;
+        }
+        return text;
+    }
+
     function errorMessageFrom(xhr, fallback) {
         if (xhr && xhr.responseJSON && xhr.responseJSON.message) {
             return xhr.responseJSON.message;
@@ -582,10 +620,10 @@
             }
 
             var $meta = $('<div class="small text-body-secondary"></div>');
-            var lastUsedText = key.last_used_at ? shownTime(key.last_used_at) : 'never';
+            var lastUsedText = key.last_used_at ? keyDate(key.last_used_at, true) : 'never';
             $meta.append($('<code></code>').text(key.prefix + '…'));
             $meta.append(document.createTextNode(
-                ' · Created ' + shownTime(key.created_at)
+                ' · Created ' + keyDate(key.created_at, false)
                 + ' · Last used ' + lastUsedText
                 + ' · ' + key.rate_limits.per_min + '/min, ' + key.rate_limits.per_day + '/day'
             ));

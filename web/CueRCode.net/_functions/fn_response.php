@@ -439,7 +439,9 @@ function errorResponse(string $message, int $httpCode = 400, string $errorCode =
  *       "timestamp": "..."
  *   }
  *
- * @param array  $data     The response data payload
+ * @param array  $data     The response data payload. Its keys are names; an empty
+ *                          array is sent as an empty object, never "[]" (#230:
+ *                          openapi.json says "data" is an object)
  * @param string $message  Human-readable success message (default: 'Success')
  * @param int    $httpCode HTTP status code for a successful response (default: 200).
  *                          Additive parameter (Epic E3) - e.g. 201 for a resource-creating
@@ -460,6 +462,12 @@ function errorResponse(string $message, int $httpCode = 400, string $errorCode =
  */
 function successResponse(array $data, string $message = 'Success', int $httpCode = 200): void
 {
+    // 📦 #230: PHP cannot tell an empty list from an empty object, and would
+    //    send "[]". An app expecting an object may refuse to read that.
+    if ($data === []) {
+        $data = new \stdClass();
+    }
+
     // 📋 Build the success response payload
     $payload = [
         'success' => true,

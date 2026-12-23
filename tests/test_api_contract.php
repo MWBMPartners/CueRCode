@@ -19,7 +19,8 @@
  *
  * WHAT IT CANNOT SEE: a status held in a variable or a constant, a field
  * added to an answer this file does not list, and anything only a real
- * database can show. tests/integration/ covers the last.
+ * database can show. tests/integration/api_contract_real_mysql.php calls the
+ * routes and checks the real answers.
  *
  * ⚠️ Lives under repo-root tests/ - never deployed.
  *
@@ -275,6 +276,11 @@ foreach ($ctRoutes as $ctRoute) {
         $ctRefusesKey = $ctRoute['auth'] === true || ($ctRoute['refuseBadKey'] ?? false) === true;
         if ($ctRefusesKey) {
             $ctNeeded[] = 401;
+        }
+        // 🛠️ A key that is sent is checked, and one that cannot be checked
+        //    (database outage) answers 503.
+        if ($ctRefusesKey || str_starts_with($ctRoute['pattern'], 'auth/')) {
+            $ctNeeded[] = 503;
         }
         if ($ctScope !== null) {
             $ctNeeded[] = 403;

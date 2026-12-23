@@ -12,7 +12,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Behaviour change:** API answers now send dates as RFC 3339 UTC (`2026-12-23T10:00:00+00:00`), including "Download my data". Before, they sent `2026-12-23 10:00:00`. The website's pages look the same.
 - **Behaviour change:** a wrong API key on `/bulk-generate` is now `401 INVALID_API_KEY` (was 403), and `/types` and `/formats` answer 401 too (they ignored it). `/health` still ignores it, so it can report a database outage.
 - `openapi.json`: added the state `stopped_by_link_service`, the missing 400, 401, 413 and 415 responses and the live site's full address; removed internal decision and issue numbers.
-- New `tests/test_api_contract.php` fails when routes, error statuses, answer fields, dates or dynamic-code states in the code and `openapi.json` differ.
+- New `tests/test_api_contract.php` reads the source and fails when routes, the error statuses written in it, the fields of the answers it lists, dates or dynamic-code states differ from `openapi.json`. It does not see everything a real answer holds (see the next entry).
+
+### Fixed - API answers after review of the change above (#230, 2026-12-23)
+
+- A dynamic code switched off on Go2My.Link now reads `stopped_by_link_service`; the API always said `active`.
+- **Behaviour change:** while a sent API key cannot be checked (database outage) the answer is `503 SERVICE_UNAVAILABLE`, not `401 INVALID_API_KEY`.
+- **Behaviour change:** refused API keys now count against the caller's address, so repeated ones answer 429. An empty `data` is now `{}`, not `[]`.
+- `openapi.json`: the barcode fields of `/formats`, the missing 503 responses, and that XML is optional on every JSON route. The account page's API key dates keep the same form after the list is redrawn.
+- New `tests/integration/api_contract_real_mysql.php` calls every route and checks the real JSON answers it gets for unlisted fields, wrong types and unexpected nulls. It does not report a listed field that is missing unless the description marks it required, cannot see inside objects with no listed fields, and sees only the cases it asks for.
 
 ### Fixed - API keys stop working while their account is not active (#229, 2026-12-23)
 

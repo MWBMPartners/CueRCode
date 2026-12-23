@@ -204,6 +204,10 @@ if (!defined('CUERCODE_DYNAMIC_ROW_COLUMNS')) {
  *    short-link address it was made with - stand-ins ('live', none) before
  *    the upgrade, when every code was live's.
  *
+ *    And (#230, upgrade 0024) monitorDifference: what the last comparison
+ *    with Go2My.Link found. Without it dynamicQrPublicView() can never say
+ *    "stopped_by_link_service". NULL stands in before the upgrade.
+ *
  * @param string $alias Table alias ('' = none)
  * @return string
  */
@@ -217,6 +221,14 @@ function dynamicQrRowColumns(string $alias = ''): string
     $columns = [];
     foreach (explode(',', CUERCODE_DYNAMIC_ROW_COLUMNS) as $column) {
         $columns[] = $prefix . trim($column);
+    }
+
+    // 🔍 Only once upgrade 0024 is applied: naming a column that is not
+    //    there yet would make every read of a code fail.
+    if (dynamicQrUpgrade0024Ready()) {
+        $columns[] = $prefix . '`monitorDifference`';
+    } else {
+        $columns[] = 'NULL AS `monitorDifference`';
     }
 
     return implode(', ', $columns) . ', ' . siteCopyRowRedirectColumns($alias);
