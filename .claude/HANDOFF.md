@@ -16,6 +16,9 @@
 - `508939c` (sign-in length note) is on `work-in-progress`. #201 closed (#224 contains it); deleting its branch was refused to the session.
 - Standing rules of 2026-12-23 in CLAUDE.md; `HANDOFF.md`, `GEMINI.md`, `QWEN.md` pointers added.
 - Integration plan: `.claude/plans/first-party-integration-plan.md`. Issues: #225 (umbrella), #226 (download headers), #227 (session ids).
+- #226 fixed `6755713`; #227 fixed `dc0a66e` (**upgrade 0045**: renumber if the unpushed local work also uses 0045; it changes rows, so test sites cannot apply it, decision 0074; deploy the new program to every copy before applying). Opus check in flight; Codex owed. Not verified on PHP 8.4-8.6 or the CI databases.
+- Decisions 0105-0108 (app sign-in, encryption and keeping time, key expiry, anonymous 30 days). Next build: ownership of codes (plan item 1.1).
+- Owner to delete `dependabot/github_actions/release-candidate/github-actions-all-62ac324e47`. Self check-in set for billing (trigger `trig_01Y96zR3cWv3mMZKCc8adfiJ`).
 - Not readable from the cloud session: code-scanning and secret-scanning alert lists (ask the owner to paste any).
 
 ### Older notes (2026-12-01 to 2026-12-14, partly out of date)
