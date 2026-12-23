@@ -104,5 +104,6 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0105](0105-our-apps-connect-server-to-server-with-their-own-account.md) | 2026-12-23 | Owner: our own apps connect from their own server, each with its own CueRCode account | Current; not built |
 | [0106](0106-code-contents-always-encrypted-with-configurable-keeping-time.md) | 2026-12-23 | Owner: code contents are always encrypted, and how long they are kept is configurable | Current; not built |
 | [0107](0107-api-keys-expire-after-twelve-months-unused-with-reminders.md) | 2026-12-23 | Owner: aPI keys expire 12 months after last use, with a 7-day overlap on replacement and email reminders | Current; not built |
+| [0108](0108-anonymous-codes-are-deleted-after-thirty-days.md) | 2026-12-23 | Owner: anonymous codes are deleted after 30 days; others choose within admin limits | Current; not built |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.
