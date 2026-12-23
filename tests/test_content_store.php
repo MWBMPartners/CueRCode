@@ -140,3 +140,53 @@ $csRun = testRunPhpChild($csChild, '128M', $csTmp);
 assertEquals(['switch' => null, 'mode' => 'none', 'id' => null, 'inserted' => false], $csRun['result'], 'an unreadable switch writes nothing at all');
 array_map('unlink', (array) glob($csTmp . DIRECTORY_SEPARATOR . '*'));
 rmdir($csTmp);
+
+// 🎨 Decision 0113: a dynamic code's saved style.
+$csStyle       = '{"frame_label":"Héllo secret"}';
+$csSealedStyle = contentStoreSealStyle($csStyle, $csUuid, 'one', $csKey);
+assertTrue(str_starts_with($csSealedStyle, 'cs1:one:') && !str_contains($csSealedStyle, 'secret'), 'a sealed style names its key and shows nothing');
+assertEquals($csStyle, contentStoreOpenStyle($csSealedStyle, $csUuid, $csList), 'and opens again');
+assertEquals($csStyle, contentStoreOpenStyle($csStyle, $csUuid, []), 'a plain style needs no key and is unchanged');
+$csBadStyles = [
+    'the wrong key'  => [$csSealedStyle, $csUuid, ['one' => $csOther]],
+    'no key'         => [$csSealedStyle, $csUuid, []],
+    'another code'   => [$csSealedStyle, '99999999-2222-4333-8444-555555555555', $csList],
+    'a damaged value' => [substr($csSealedStyle, 0, -8), $csUuid, $csList],
+    'half a value'   => ['cs1:one', $csUuid, $csList],
+];
+foreach ($csBadStyles as $csName => $csCase) {
+    assertThrows(static fn () => contentStoreOpenStyle($csCase[0], $csCase[1], $csCase[2]), $csName . ' is refused, never read as no style', ContentStoreException::class);
+}
+
+// 🧹 Which picture goes after a redraw whose update failed, or may have.
+requireFn('fn_api_qrcodes.php');
+assertEquals(['/p/old'], qrPatchFilesToRemoveAfterError(false, '/p/new', '/p/new', '/p/old'), 'the update happened: the old picture is spare');
+assertEquals(['/p/new'], qrPatchFilesToRemoveAfterError(false, '/p/old', '/p/new', '/p/old'), 'it did not: the new one is spare');
+assertEquals([], qrPatchFilesToRemoveAfterError(false, '/p/old', '/p/old', '/p/old'), 'written over the old file: nothing goes');
+assertEquals(['/p/new'], qrPatchFilesToRemoveAfterError(false, '/p/other', '/p/new', '/p/old'), 'the record points elsewhere: only ours goes');
+assertEquals(['/p/new'], qrPatchFilesToRemoveAfterError(true, null, '/p/new', '/p/old'), 'the code was deleted: the new picture goes');
+
+// 📦 "Download my data" never puts readable text in its temporary file.
+requireFn('fn_api_account.php');
+if (!in_array('cuercode.export-cipher', stream_get_filters(), true)) {
+    stream_filter_register('cuercode.export-cipher', CuercodeExportCipherFilter::class);
+}
+$csSecret = ['key' => random_bytes(32), 'nonce' => random_bytes(8)];
+$csStream = fopen('php://temp/maxmemory:1024', 'w+b');
+$csFilter = stream_filter_append($csStream, 'cuercode.export-cipher', STREAM_FILTER_WRITE, $csSecret);
+$csText   = str_repeat('readable-contents ', 700);
+foreach (str_split($csText, 37) as $csPiece) {
+    fwrite($csStream, $csPiece);
+}
+stream_filter_remove($csFilter);
+rewind($csStream);
+$csHeld = (string) stream_get_contents($csStream);
+assertTrue(strlen($csHeld) === strlen($csText) && !str_contains($csHeld, 'readable-contents'), 'the buffer holds only encrypted bytes, of the same length');
+rewind($csStream);
+stream_filter_append($csStream, 'cuercode.export-cipher', STREAM_FILTER_READ, $csSecret);
+assertEquals($csText, (string) stream_get_contents($csStream), 'and reads back exactly');
+fclose($csStream);
+
+$csAccountSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php');
+assertContains("stream_filter_append(\$buffer, 'cuercode.export-cipher', STREAM_FILTER_WRITE", $csAccountSource, 'the download\'s buffer is protected');
+assertContains('dynamicQrRemoveNamedPictureFiles($idChunk)', $csAccountSource, 'erasing an account also removes files no record names');

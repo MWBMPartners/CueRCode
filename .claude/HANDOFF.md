@@ -5,6 +5,8 @@
 
 ## 0. ⚡ LATEST — 2026-12-23
 
+**Verified review of `3772947` fixed** (#225/#232): unstored pictures no longer reported as kept; failed redraws keep the good file; erasure removes unrecorded files; export buffer encrypted; dynamic styles encrypted when the switch is on (decision 0113, no upgrade); switch refused for unheld key names. Unit suite 15,085/15,090 (5 known on PHP 8.3); all database scripts pass on MariaDB 10.11 (`dynamic_qr` with its PHP 8.4 call swapped in a temporary copy). Not run: MySQL 8.x, MariaDB 10.6, PHP 8.4+. Committed, not pushed. Owed: GitHub issue update, Opus check, Codex. Plain styles saved earlier are not converted (stage 5).
+
 **Stage 2 review fixes (`a9b2692`) and plan 1.2 stage 3 built** (new codes and pictures encrypted, behind the Global Admin switch `content_encryption_every_copy_ready`, shared, off by default). Committed, not pushed. **Do not turn the switch on** until every copy, `main` included, runs this program with the same content key. It can only be set on live. Owed: GitHub issue update, Opus check, Codex. Stages 4+ not built.
 
 **Plan 1.2 stage 2 built** (groundwork: upgrade `0047`, `_functions/fn_content_store.php`, plain and encrypted records both read; nothing new is encrypted yet). Contents use only `CUERCODE_CONTENT_KEYS` (decision 0111): the plan's "no list, use ENCRYPTION_KEY" fallback is not built. Committed, not pushed. Owed: GitHub issue update, Opus check, then Codex (stages 1 and 2). Next: stage 3. `0047` must be renumbered if the owner's unpushed local work also uses it.

@@ -21,7 +21,9 @@
  * Sections C to E encrypt records themselves. Section F (stage 3) turns the
  * "every copy is ready" switch on and lets the site encrypt: a unique phrase
  * in a code's contents and frame must then be in no table, file or log, and
- * with a missing or wrong key nothing may be kept at all.
+ * with a missing or wrong key nothing may be kept at all. Section G checks the
+ * review findings of #232: unwritten pictures, failed updates, stray files,
+ * styles of dynamic codes (decision 0113) and keys in use.
  *
  * ⚠️ SAFETY: it creates and DROPS a whole database and refuses to run (exit 2)
  *    unless the database name starts with "cuercode_it_".
@@ -663,6 +665,168 @@ $csLeft = (int) $csDb->query('SELECT COUNT(*) FROM `tblQRCodes` WHERE `contentSe
 csCheck(count($csErased) === 5 && $csLeft === 0 && csRow($csDb, $csLaterUuid)['deletedAt'] !== null, 'erasing the account clears all of them (' . count($csErased) . ' codes, ' . $csLeft . ' left)');
 csCheck((array) glob($csFolder . 'qrcodes' . DIRECTORY_SEPARATOR . '*.*') === $csFilesAtStart, 'and removes every picture');
 csCheck($csSwitch('0')['outcome'] === 'saved' && contentStoreEncryptNew() === false, 'the switch can be turned off again');
+
+// ------------------------------------------------------------------------
+echo 'G. Review findings: nothing is reported as kept that was not, and nothing good is removed (#232)' . PHP_EOL;
+
+loadQRGenerationFunctions();
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_barcode_generate.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_style.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_qrcodes.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_redirects.php';
+
+$csDb->query('DELETE FROM `tblAPIRateLog`');
+$csQr      = $csFolder . 'qrcodes';
+$csBlock   = static function () use ($csQr): void {
+    // 🚧 A file where the folder should be: nothing can be written there.
+    rename($csQr, $csQr . '.aside');
+    file_put_contents($csQr, 'x');
+};
+$csUnblock = static function () use ($csQr): void {
+    unlink($csQr);
+    rename($csQr . '.aside', $csQr);
+};
+$csCodes = static function () use ($csDb): int {
+    return (int) $csDb->query('SELECT COUNT(*) FROM `tblQRCodes`')->fetch_row()[0];
+};
+
+// 🔗 A dynamic code's picture, then a redraw that cannot be written.
+$csStmt = $csDb->prepare("INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) VALUES (?, 'csShort1', 'active', ?, 'https://example.com/dyn', 1)");
+$csDynUuid = generateUUIDv4();
+$csStmt->bind_param('si', $csDynUuid, $csUserId);
+$csStmt->execute();
+$csDynId = (int) $csStmt->insert_id;
+$csDrawn = dynamicQrDrawPictureLocked(fetchRedirectRowById($csDynId), buildCustomizationFromRequest(['format' => 'png']));
+$csFirst = (int) fetchRedirectRowById($csDynId)['qrID'];
+csCheck($csDrawn['success'] === true && $csFirst > 0, 'a dynamic code\'s picture is drawn and linked');
+$csFirstFile = (string) csRow($csDb, (string) $csDrawn['uuid'])['qrFilePath'];
+$csHeld      = $csCodes();
+$csBlock();
+$csAgain = dynamicQrDrawPictureLocked(fetchRedirectRowById($csDynId), buildCustomizationFromRequest(['format' => 'png']));
+$csPlainAnswer = generateQRCode('url', ['url' => 'https://example.com/unwritten'], buildCustomizationFromRequest(['format' => 'png']));
+$csBarAnswer   = generateBarcode('code128', 'UNWRITTEN1', []);
+$csUnblock();
+csCheck($csAgain['success'] === false, 'a redraw whose picture cannot be written is a failure');
+csCheck((int) fetchRedirectRowById($csDynId)['qrID'] === $csFirst && is_file($csFolder . $csFirstFile)
+    && (int) $csDb->query('SELECT COUNT(*) FROM `tblQRCodes` WHERE `qrID` = ' . $csFirst . ' AND `deletedAt` IS NULL')->fetch_row()[0] === 1, 'the earlier picture stays linked, on disk and not set aside');
+csCheck(dynamicQrLinkImage($csDynId, generateUUIDv4()) === false && (int) fetchRedirectRowById($csDynId)['qrID'] === $csFirst, 'an unknown picture id is refused and the link left alone');
+foreach (['a QR code' => $csPlainAnswer, 'a barcode' => $csBarAnswer] as $csName => $csAnswerNow) {
+    csCheck($csAnswerNow['success'] === true && ($csAnswerNow['stored'] ?? null) === false && $csAnswerNow['uuid'] === '' && in_array(CUERCODE_CONTENT_NOT_KEPT_NOTE, $csAnswerNow['notes'], true), $csName . ' whose picture was not written is not reported as kept');
+}
+csCheck($csCodes() === $csHeld, 'and no record is left for any of them');
+
+// 🧯 A redraw whose update fails keeps the picture the record points at.
+$csFailUuid = $csMake('csfail' . bin2hex(random_bytes(6)), false);
+$csCall('POST', 'save', ['uuid' => $csFailUuid]);
+$csFailBefore = csRow($csDb, $csFailUuid);
+$csDb->query("CREATE TRIGGER `cs_refuse_update` BEFORE UPDATE ON `tblQRCodes` FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused by the test'");
+foreach (['plain' => '0', 'encrypted' => '1'] as $csName => $csState) {
+    $csSwitch($csState);
+    $csAnswer = $csCall('PATCH', 'qrcodes/' . $csFailUuid, ['customization' => ['format' => 'svg']]);
+    csCheck($csAnswer['status'] === 500 && (array) glob($csQr . DIRECTORY_SEPARATOR . $csFailUuid . '.*') === [$csFolder . $csFailBefore['qrFilePath']], $csName . ': the update failed, the old picture is kept and the new one removed (' . $csAnswer['status'] . ')');
+}
+$csDb->query('DROP TRIGGER `cs_refuse_update`');
+// ✅ When the update DID happen, the old picture is the spare one.
+$csNewPath = (string) saveQRToFile('new', $csFailUuid, 'svg');
+$csDb->query("UPDATE `tblQRCodes` SET `qrFilePath` = 'qrcodes/" . $csDb->real_escape_string($csFailUuid) . ".svg' WHERE `qrID` = " . (int) $csFailBefore['qrID']);
+qrPatchTidyAfterError((int) $csFailBefore['qrID'], (string) realpath($csNewPath), (string) realpath($csFolder . $csFailBefore['qrFilePath']));
+csCheck(is_file($csNewPath) && !is_file($csFolder . $csFailBefore['qrFilePath']), 'an update that happened keeps the new picture and removes the old one');
+unlink($csNewPath);
+
+// 📍 No stored path: the old picture is found where downloads look for it.
+$csSwitch('0');
+$csDb->query('DELETE FROM `tblAPIRateLog`');
+$csNoPath = $csMake('csnopath' . bin2hex(random_bytes(6)), false);
+$csCall('POST', 'save', ['uuid' => $csNoPath]);
+$csSwitch('1');
+$csDb->query("UPDATE `tblQRCodes` SET `qrFilePath` = NULL WHERE `qrUUID` = '" . $csDb->real_escape_string($csNoPath) . "'");
+$csAnswer = $csCall('PATCH', 'qrcodes/' . $csNoPath, ['customization' => ['fg_color' => '#002200']]);
+csCheck($csAnswer['status'] === 200 && !is_file($csQr . DIRECTORY_SEPARATOR . $csNoPath . '.png'), 'a record with no stored path: its readable picture is removed too (' . $csAnswer['status'] . ')');
+
+// 🏁 A plain redraw finishing while another copy switches the same record.
+$csSwitch('0');
+$csDb->query('DELETE FROM `tblAPIRateLog`');
+$csStyleRace = $csMake('cssrace' . bin2hex(random_bytes(6)), false);
+$csCall('POST', 'save', ['uuid' => $csStyleRace]);
+$csSwitch('1');
+$csOther2 = new mysqli(csEnv('HOST'), csEnv('USER'), csEnv('PASS'), $csDbName, (int) $csPort);
+$csOther2->begin_transaction();
+$csOther2->query("UPDATE `tblQRCodes` SET `qrOptions` = JSON_SET(`qrOptions`, '$.fg_color', '#123456') WHERE `qrUUID` = '" . $csOther2->real_escape_string($csStyleRace) . "'");
+$csHandle = curl_init('http://' . $csMain['address'] . '/api/v1/qrcodes/' . $csStyleRace);
+curl_setopt_array($csHandle, [CURLOPT_CUSTOMREQUEST => 'PATCH', CURLOPT_HTTPHEADER => $csHeaders, CURLOPT_POSTFIELDS => (string) json_encode(['customization' => ['bg_color' => '#fefefe']]), CURLOPT_RETURNTRANSFER => true, CURLOPT_PROXY => '']);
+$csMulti = curl_multi_init();
+curl_multi_add_handle($csMulti, $csHandle);
+$csWaitUntil = microtime(true) + 3;
+do {
+    curl_multi_exec($csMulti, $csRunning);
+    curl_multi_select($csMulti, 0.05);
+} while ($csRunning > 0 && microtime(true) < $csWaitUntil);
+$csOther2->commit();
+do {
+    curl_multi_exec($csMulti, $csRunning);
+    curl_multi_select($csMulti, 0.05);
+} while ($csRunning > 0);
+$csStatus = (int) curl_getinfo($csHandle, CURLINFO_RESPONSE_CODE);
+curl_multi_remove_handle($csMulti, $csHandle);
+curl_multi_close($csMulti);
+$csRaced = csRow($csDb, $csStyleRace);
+csCheck($csStatus === 409 && $csRaced['contentSealed'] === null && str_contains((string) $csRaced['qrOptions'], '#123456'), 'the style changed meanwhile: nothing is switched and the other change stays (' . $csStatus . ')');
+
+// 🧹 Erasure removes every picture named for a code, recorded or not.
+$csStray = csRow($csDb, $csStyleRace);
+$csDb->query('UPDATE `tblQRCodes` SET `deletedAt` = NOW() WHERE `qrID` = ' . (int) $csStray['qrID']);
+$csNamed = [$csQr . DIRECTORY_SEPARATOR . $csStyleRace . '.svg', $csQr . DIRECTORY_SEPARATOR . $csStyleRace . '.0a1b2c3d.png.sealed'];
+$csNotNamed = $csQr . DIRECTORY_SEPARATOR . $csStyleRace . '.png.bak';
+foreach (array_merge($csNamed, [$csNotNamed]) as $csFile) {
+    file_put_contents($csFile, 'stray');
+}
+dynamicQrRemoveNamedPictureFiles([(int) $csStray['qrID']]);
+csCheck(!is_file($csNamed[0]) && !is_file($csNamed[1]) && is_file($csNotNamed), 'exactly-named files are removed, others are left');
+unlink($csNotNamed);
+
+// 🎨 Decision 0113: a dynamic code's saved style is encrypted.
+$csDb->query("UPDATE `tblSubscriptionPlans` SET `featuresJSON` = JSON_SET(`featuresJSON`, '$.dynamic_qr', TRUE), `limitsJSON` = JSON_SET(`limitsJSON`, '$.dynamic_codes', 20)");
+$csStyleWord = 'csstyle' . bin2hex(random_bytes(6));
+$csStyle     = json_encode(['frame_style' => 'banner-bottom', 'frame_label' => $csStyleWord]);
+$csSwitch('0');
+$csPlainCode = dynamicQrReserveRow($csUserId, 'https://example.com/style-plain', null, (string) $csStyle);
+$csSwitch('1');
+$csMadeCode  = dynamicQrReserveRow($csUserId, 'https://example.com/style-sealed', null, (string) $csStyle);
+$csStyleOf   = static function (int $csId) use ($csDb): string {
+    return (string) $csDb->query('SELECT `styleJSON` FROM `tblQRRedirects` WHERE `redirectID` = ' . $csId)->fetch_row()[0];
+};
+csCheck($csPlainCode['ok'] === true && $csMadeCode['ok'] === true, 'two dynamic codes are recorded (' . ($csMadeCode['errorCode'] ?? '') . ($csPlainCode['errorCode'] ?? '') . ')');
+$csPlainId = (int) $csPlainCode['row']['redirectID'];
+$csSealId  = (int) $csMadeCode['row']['redirectID'];
+csCheck($csStyleOf($csPlainId) === $csStyle && str_starts_with($csStyleOf($csSealId), 'cs1:main:') && !str_contains($csStyleOf($csSealId), $csStyleWord), 'with the switch on the style is stored encrypted');
+csCheck(dynamicQrStyleTextOf($csPlainId) === $csStyle && dynamicQrStyleTextOf($csSealId) === $csStyle, 'and both forms read back');
+$csExport = csExportText($csUserId);
+csCheck(substr_count($csExport, $csStyleWord) === 2, '"Download my data" shows both');
+$csSealedText = $csStyleOf($csSealId);
+$csDb->query("UPDATE `tblQRRedirects` SET `styleJSON` = CONCAT(LEFT(`styleJSON`, 60), 'AAAA', SUBSTRING(`styleJSON`, 65)) WHERE `redirectID` = " . $csSealId);
+$csThrew = false;
+try {
+    dynamicQrStyleTextOf($csSealId);
+} catch (ContentStoreException $e) {
+    $csThrew = true;
+}
+csCheck($csThrew && substr_count(csExportText($csUserId), '"style_could_not_be_read":true') === 1, 'a damaged style is refused, and marked in the download, not read as no style');
+$csStmt = $csDb->prepare('UPDATE `tblQRRedirects` SET `styleJSON` = ? WHERE `redirectID` = ?');
+$csMoved = str_replace('cs1:main:', 'cs1:gone:', $csSealedText);
+$csStmt->bind_param('si', $csMoved, $csSealId);
+$csStmt->execute();
+csCheck(accountExportBuffered($csUserId) === null, 'a key this copy does not hold: the download is refused');
+
+// 🚦 A key name in use that this copy does not hold keeps the switch off.
+csCheck(str_contains(contentStoreSwitchOnProblem(), '"gone"'), 'a style\'s unknown key name refuses the switch');
+$csStmt->bind_param('si', $csSealedText, $csSealId);
+$csStmt->execute();
+csCheck(contentStoreSwitchOnProblem() === '', 'put right, the switch may be turned on');
+$csDb->query("UPDATE `tblQRCodes` SET `contentKeyID` = 'other' WHERE `qrUUID` = '" . $csDb->real_escape_string($csNoPath) . "'");
+csCheck(str_contains(contentStoreSwitchOnProblem(), '"other"'), 'a record\'s unknown key name refuses it too');
+$csDb->query("UPDATE `tblQRCodes` SET `contentKeyID` = 'main' WHERE `qrUUID` = '" . $csDb->real_escape_string($csNoPath) . "'");
+$csSwitch('0');
 
 foreach ([$csMain, $csWrong, $csNone] as $csUsed) {
     itWebServerStop($csUsed['server']);

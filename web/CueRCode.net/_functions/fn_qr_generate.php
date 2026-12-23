@@ -639,6 +639,12 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     } else {
         $saveFile = true;
     }
+    // 🔗 A dynamic code's picture always has to be kept.
+    $isDynamic = (strtolower(trim($typeName)) === 'dynamic_url');
+    if ($isDynamic) {
+        $saveFile = true;
+    }
+    $fileWanted = $saveFile;
 
     // 🗑️ No record, no picture: nothing would know the file is there, so
     //    nothing could ever remove it (store = false, an erased account, or
@@ -662,6 +668,28 @@ function generateQRCode(string $typeName, array $inputData, array $customization
                 logError('warning', 'QR code file save failed', logErrorKind($e));
             }
         }
+    }
+
+    // 🛡️ A picture that was not written is never reported as kept: the record
+    //    just made is removed and the answer says so. A dynamic code's picture
+    //    is then a failure.
+    if ($store && $fileWanted && $result['filePath'] === null && function_exists('dbQuery')) {
+        if ($qrCodeId !== null) {
+            qrDiscardUnkeptCode($qrCodeId);
+        }
+        if ($isDynamic) {
+            $result['uuid']         = '';
+            $result['data']         = '';
+            $result['error']        = 'The picture could not be stored, so it was not made. Please try again later.';
+            $result['visitorError'] = $result['error'];
+            return $result;
+        }
+        $store            = false;
+        $qrCodeId         = null;
+        $uuid             = '';
+        $result['uuid']   = '';
+        $result['stored'] = false;
+        $result['notes'][] = CUERCODE_CONTENT_NOT_KEPT_NOTE;
     }
 
     // ==================================================================
@@ -1615,6 +1643,30 @@ function updateQRCodeFilePath(int $qrCodeId, string $filePath): bool
     }
 
     return false;
+}
+
+// ==============================================================================
+// 🗑️ qrDiscardUnkeptCode() - a record whose picture was never written
+// ==============================================================================
+
+/**
+ * 🗑️ Remove a record made moments ago whose picture could not be written, so
+ *    nothing is kept that the caller was told was not. A record already set
+ *    aside (the account was erased meanwhile) is left to the erasure.
+ *
+ * @param int $qrCodeId The tblQRCodes record ID
+ * @return void
+ */
+function qrDiscardUnkeptCode(int $qrCodeId): void
+{
+    try {
+        $stmt = dbQuery('DELETE FROM `tblQRCodes` WHERE `qrID` = ? AND `deletedAt` IS NULL', 'i', [$qrCodeId]);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'A record with no picture could not be removed', 'qrID: ' . $qrCodeId);
+        }
+    }
 }
 
 // ==============================================================================

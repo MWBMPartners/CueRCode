@@ -923,15 +923,24 @@ function dynamicQrNoteSyncError(int $redirectId, string $reason): void
  *
  * @param int    $redirectId
  * @param string $qrUuid The picture's tblQRCodes.qrUUID
- * @return bool
+ * @return bool False when there is no such picture (the code's link is then
+ *              left as it was) or the change failed
  */
 function dynamicQrLinkImage(int $redirectId, string $qrUuid): bool
 {
     try {
+        // 🚫 An unknown id must never empty the link the code already has.
+        $find = dbQuery('SELECT `qrID` FROM `tblQRCodes` WHERE `qrUUID` = ? AND `deletedAt` IS NULL LIMIT 1', 's', [$qrUuid]);
+        $found = $find->get_result()->fetch_assoc();
+        $find->close();
+        if (!is_array($found)) {
+            return false;
+        }
+
         $stmt = dbQuery(
-            'UPDATE `tblQRRedirects` SET `qrID` = (SELECT `q`.`qrID` FROM `tblQRCodes` AS `q` WHERE `q`.`qrUUID` = ? LIMIT 1) WHERE `redirectID` = ?',
-            'si',
-            [$qrUuid, $redirectId]
+            'UPDATE `tblQRRedirects` SET `qrID` = ? WHERE `redirectID` = ?',
+            'ii',
+            [(int) $found['qrID'], $redirectId]
         );
         $stmt->close();
     } catch (\Throwable $e) {
@@ -1049,7 +1058,17 @@ function dynamicQrDrawPictureLocked(array $codeRow, array $customization): array
         $oldPictureId = (int) $codeRow['qrID'];
     }
 
-    if (dynamicQrLinkImage((int) $codeRow['redirectID'], (string) $result['uuid']) && $oldPictureId !== null) {
+    // 🛡️ Success only when the new picture's record AND file were stored and
+    //    the code now points at it. Otherwise the earlier picture stays. (An
+    //    unlinked new record is left alone: the download gate gives it to
+    //    nobody.)
+    if (!isset($result['uuid']) || (string) $result['uuid'] === '' || !isset($result['filePath'])
+        || !dynamicQrLinkImage((int) $codeRow['redirectID'], (string) $result['uuid'])
+    ) {
+        return ['success' => false, 'error' => 'The picture could not be stored, so it was not made. Please try again later.'];
+    }
+
+    if ($oldPictureId !== null) {
         // 🧹 The earlier picture is no longer linked; set it aside.
         try {
             $retire = dbQuery(
@@ -1152,6 +1171,80 @@ function dynamicQrRemovePictureFiles(array $pictureIds, bool $logFailures = true
             $forget->close();
         } catch (\Throwable $e) {
             // 📌 The path only names a file that no longer exists.
+        }
+    }
+
+    return $removed;
+}
+
+/**
+ * 🧹 Remove EVERY picture file named for these erased codes, recorded or not:
+ *    exactly "<qrUUID>.<ext>" and "<qrUUID>.<8 characters>.<ext>.sealed" in
+ *    qrcodes/. A redraw that failed half-way can leave one that no record
+ *    points at. Only records already set aside (deletedAt) are looked at, and
+ *    a file a live record uses is kept. One that cannot be removed is put back
+ *    on its record, so the every-minute job tries again.
+ *
+ * @param array<int, int> $pictureIds tblQRCodes.qrID values
+ * @return int How many files were removed
+ */
+function dynamicQrRemoveNamedPictureFiles(array $pictureIds): int
+{
+    $ids = [];
+    foreach ($pictureIds as $pictureId) {
+        if (is_int($pictureId) && $pictureId > 0) {
+            $ids[] = $pictureId;
+        }
+    }
+    if ($ids === [] || !function_exists('dbQuery')) {
+        return 0;
+    }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+    $folder = uploadsFolder('qrcodes');
+    $names  = @scandir($folder);
+    if ($names === false) {
+        return 0;
+    }
+
+    $removed = 0;
+    try {
+        $stmt = dbQuery(
+            'SELECT `qrID`, `qrUUID` FROM `tblQRCodes` WHERE `deletedAt` IS NOT NULL AND `qrID` IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')',
+            str_repeat('i', count($ids)),
+            $ids
+        );
+        $owners = [];
+        foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+            $owners[(string) $row['qrUUID']] = (int) $row['qrID'];
+        }
+        $stmt->close();
+
+        foreach ($names as $name) {
+            if (preg_match('/^([0-9a-fA-F-]{36})(\.(png|jpg|jpeg|gif|webp|svg|pdf)|\.[a-f0-9]{8}\.(png|jpg|jpeg|gif|webp|svg|pdf)\.sealed)$/D', $name, $match) !== 1
+                || !isset($owners[$match[1]])
+            ) {
+                continue;
+            }
+            $relative = 'qrcodes/' . $name;
+            $live     = dbQuery('SELECT `qrID` FROM `tblQRCodes` WHERE `deletedAt` IS NULL AND `qrFilePath` = ? LIMIT 1', 's', [$relative]);
+            $used     = $live->get_result()->fetch_assoc();
+            $live->close();
+            if (is_array($used)) {
+                continue;
+            }
+            if (@unlink($folder . $name)) {
+                $removed++;
+                continue;
+            }
+            $keep = dbQuery('UPDATE `tblQRCodes` SET `qrFilePath` = ? WHERE `qrID` = ? AND `qrFilePath` IS NULL', 'si', [$relative, $owners[$match[1]]]);
+            $keep->close();
+            if (function_exists('logError')) {
+                logError('warning', 'A stored picture could not be removed; it will be tried again', 'qrID: ' . $owners[$match[1]]);
+            }
+        }
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'Pictures of erased codes could not all be checked', get_class($e));
         }
     }
 
@@ -2414,6 +2507,16 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, ?string $def
         $baseTypes  = 's';
         $baseParams = [$storedBase];
     }
+    // 🔐 Decision 0113: with encryption on, the style (frame wording and any
+    //    uploaded logo) is stored encrypted. Asked before any transaction.
+    $styleWrite = null;
+    if ($styleText !== null) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+        $styleWrite = contentStorePrepareWrite();
+        if ($styleWrite['mode'] === 'none') {
+            return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => 'Dynamic codes cannot be made just now, because their settings could not be stored safely. No dynamic code was made. Please try again later.']);
+        }
+    }
     for ($attempt = 0; $attempt < 3; $attempt++) {
         $uuid      = dynamicQrNewUuid();
         $shortCode = go2mylinkGenerateShortCode();
@@ -2434,11 +2537,15 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, ?string $def
             }
 
             if ($styleText !== null) {
+                $storedStyle = $styleText;
+                if ($styleWrite['mode'] === 'sealed') {
+                    $storedStyle = contentStoreSealStyle($styleText, $uuid, $styleWrite['name'], $styleWrite['key']);
+                }
                 $insert = dbQuery(
                     "INSERT INTO `tblQRRedirects` (" . $copyTag['column'] . $baseColumn . "`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) "
                     . "VALUES (" . $copyTag['mark'] . $baseMark . "?, ?, '" . $state . "', ?, ?, 1, ?)",
                     $copyTag['types'] . $baseTypes . 'ssiss',
-                    array_merge($copyTag['params'], $baseParams, [$uuid, $shortCode, $ownerUserId, $destination, $styleText])
+                    array_merge($copyTag['params'], $baseParams, [$uuid, $shortCode, $ownerUserId, $destination, $storedStyle])
                 );
             } else {
                 $insert = dbQuery(

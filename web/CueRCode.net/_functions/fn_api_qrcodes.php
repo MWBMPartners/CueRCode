@@ -1593,6 +1593,8 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
     $newSealed        = null;
     $writeKey         = null;
     $oldReal          = null;
+    $newReal          = null;
+    $optionsAsRead    = null;
     // 🗣️ #197: plain-English notes for the caller (empty when there is nothing to say).
     $patchNotes       = [];
 
@@ -1610,6 +1612,9 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         //    be redrawn. It must be redrawn SEALED (never back to plain), so
         //    the key to write with is checked before any work is done.
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+        // 📌 The stored style text exactly as read (for the check before a
+        //    plain record is switched to the encrypted form).
+        $optionsAsRead = (string) $row['qrOptions'];
         if (contentStoreRowIsSealed($row)) {
             $sealedBefore = (string) $row['contentSealed'];
             try {
@@ -1768,9 +1773,17 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             $oldStored = $row['qrFilePath'];
         }
         $oldReal = uploadsResolve($oldStored, 'qrcodes');
+        // 📌 With no stored path the picture is where downloads look for it.
+        if ($oldStored === null || $oldStored === '') {
+            $oldFormat = 'png';
+            if (isset($row['qrOutputFormat'])) {
+                $oldFormat = strtolower(trim((string) $row['qrOutputFormat']));
+            }
+            $oldReal = uploadsResolve('qrcodes/' . (string) $row['qrUUID'] . '.' . $oldFormat, 'qrcodes');
+        }
         $newReal = realpath($savedPath);
-        if (!$sealing && $oldReal !== null && $oldReal !== $newReal) {
-            @unlink($oldReal);
+        if ($newReal === false) {
+            $newReal = null;
         }
 
         // 🖼️ #195 M1: kept without an uploaded logo's picture.
@@ -1866,9 +1879,13 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
     } elseif ($customizationProvided && $sealing) {
         // 📌 The file name too: a redraw meanwhile may have changed the format,
         //    and its readable picture must not be left behind unrecorded.
-        $stillAsRead  = ' AND `contentSealed` IS NULL AND `contentKeyID` IS NULL AND `qrFilePath` <=> ?';
-        $bindTypes   .= 's';
+        //    The style text too: a plain redraw writes over the same file
+        //    name, so only the style shows that it happened. (Compared as
+        //    bytes: MySQL's JSON type does not equal a plain string.)
+        $stillAsRead  = ' AND `contentSealed` IS NULL AND `contentKeyID` IS NULL AND `qrFilePath` <=> ? AND CAST(`qrOptions` AS BINARY) = ?';
+        $bindTypes   .= 'ss';
         $bindValues[] = $oldStored;
+        $bindValues[] = $optionsAsRead;
     } elseif ($customizationProvided && contentStoreReady()) {
         $stillAsRead = ' AND `contentSealed` IS NULL AND `contentKeyID` IS NULL';
     }
@@ -1902,8 +1919,9 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             }
         }
 
-        // 🔐 #225: the record now points at the new file, so the old one goes.
-        if ($customizationProvided && $sealing && $oldReal !== null
+        // 🧹 The record now points at the new file, so the old one goes (only
+        //    now: had the update failed, it would still be the code's picture).
+        if ($customizationProvided && $oldReal !== null && $oldReal !== $newReal
             && !@unlink($oldReal) && is_file($oldReal) && function_exists('logError')
         ) {
             logError('warning', 'A replaced picture could not be removed', 'qrID: ' . (int) $row['qrID']);
@@ -1913,9 +1931,11 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             qrRemoveFileIfCodeGone((int) $row['qrID'], $savedPath);
         }
     } catch (\Throwable $e) {
-        // 🧹 An encrypted picture always has its own name, so it can go.
-        if ($sealing && $savedPath !== null) {
-            @unlink($savedPath);
+        // 🧹 The update may have happened before the error (a lost
+        //    connection), so the record is read again on a new connection and
+        //    only a file it does not point at is removed.
+        if ($customizationProvided && $savedPath !== null) {
+            qrPatchTidyAfterError((int) $row['qrID'], $newReal, $oldReal);
         }
         if (function_exists('logError')) {
             logError('error', 'Update saved QR code failed', 'uuid: ' . $uuid . ' | ' . logErrorKind($e));
@@ -1953,6 +1973,122 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         ],
         'QR code updated successfully.'
     );
+}
+
+// ==============================================================================
+// 🧹 Tidying up after a redraw whose update failed, or may have failed
+// ==============================================================================
+
+/**
+ * 🔎 Where a record's picture is NOW, read on a NEW connection (the usual one
+ *    may be the thing that broke). The read takes a shared lock, so an update
+ *    still finishing on the old connection is waited for.
+ *
+ * @param int $qrID
+ * @return array{deleted: bool, path: string|null}|null Null when it cannot be read
+ */
+function qrPatchReadStoredAfresh(int $qrID): ?array
+{
+    try {
+        $port = 3306;
+        if (defined('DB_PORT')) {
+            $port = (int) DB_PORT;
+        }
+        $db = new \mysqli(DB_HOST, DB_USER, DB_PASS, DB_NAME, $port);
+        if ($db->connect_errno !== 0) {
+            return null;
+        }
+        $db->set_charset('utf8mb4');
+        $stmt = $db->prepare('SELECT `qrFilePath`, `deletedAt` FROM `tblQRCodes` WHERE `qrID` = ? LIMIT 1 LOCK IN SHARE MODE');
+        if ($stmt === false) {
+            $db->close();
+            return null;
+        }
+        $stmt->bind_param('i', $qrID);
+        if (!$stmt->execute()) {
+            $db->close();
+            return null;
+        }
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        $db->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    if (!is_array($row)) {
+        return ['deleted' => true, 'path' => null];
+    }
+
+    return ['deleted' => ($row['deletedAt'] !== null), 'path' => $row['qrFilePath']];
+}
+
+/**
+ * 🧮 Which of the two pictures may be removed after a failed redraw. PURE.
+ *    The one the record points at is always kept.
+ *
+ * @param bool        $deleted The code has been deleted
+ * @param string|null $pointed The full path the record points at (null: none)
+ * @param string|null $new     The picture just written
+ * @param string|null $old     The picture from before
+ * @return array<int, string>
+ */
+function qrPatchFilesToRemoveAfterError(bool $deleted, ?string $pointed, ?string $new, ?string $old): array
+{
+    if ($deleted) {
+        if ($new === null) {
+            return [];
+        }
+        return [$new];
+    }
+    // ✅ The update did happen: the old picture is the spare one.
+    if ($new !== null && $pointed === $new) {
+        if ($old !== null && $old !== $new) {
+            return [$old];
+        }
+        return [];
+    }
+    // ↩️ It did not: the new picture is the spare one (unless it was written
+    //    over the old file).
+    if ($new !== null && $new !== $old) {
+        return [$new];
+    }
+
+    return [];
+}
+
+/**
+ * 🧹 After an error following a redraw: keep whatever the record points at,
+ *    remove the spare. If that cannot be told, keep both and log it.
+ *
+ * @param int         $qrID
+ * @param string|null $new
+ * @param string|null $old
+ * @return void
+ */
+function qrPatchTidyAfterError(int $qrID, ?string $new, ?string $old): void
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+    $found   = qrPatchReadStoredAfresh($qrID);
+    $pointed = null;
+    $known   = ($found !== null);
+    if ($found !== null && $found['path'] !== null && $found['path'] !== '') {
+        $pointed = uploadsResolve((string) $found['path'], 'qrcodes');
+        // ⚠️ A path that cannot be followed tells nothing.
+        $known = ($pointed !== null);
+    }
+    if (!$known) {
+        if (function_exists('logError')) {
+            logError('warning', 'A redraw failed and its record could not be checked; both pictures were kept', 'qrID: ' . $qrID);
+        }
+        return;
+    }
+
+    foreach (qrPatchFilesToRemoveAfterError($found['deleted'], $pointed, $new, $old) as $spare) {
+        if (is_file($spare) && !@unlink($spare) && function_exists('logError')) {
+            logError('warning', 'A spare picture could not be removed', 'qrID: ' . $qrID);
+        }
+    }
 }
 
 // ==============================================================================

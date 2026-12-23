@@ -53,6 +53,8 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
  */
 class ContentStoreException extends \RuntimeException
 {
+    /** 🏷️ The key name the unreadable value asked for ('' when it names none). */
+    public string $keyName = '';
 }
 
 /** 🧪 The text a key's check phrase holds, followed by the key's name. */
@@ -60,6 +62,12 @@ const CUERCODE_CONTENT_KEY_CHECK_PHRASE = 'CueRCode content key check:';
 
 /** 🏷️ The first line of a sealed picture's decrypted text. */
 const CUERCODE_SEALED_PICTURE_MARK = 'CUERCODE-PICTURE-1';
+
+/** 🎨 How a sealed dynamic-code style begins: "cs1:<key name>:<encrypted>" (decision 0113). A plain style is JSON, so it never starts like this. */
+const CUERCODE_SEALED_STYLE_PREFIX = 'cs1:';
+
+/** 🏷️ The first line of a sealed style's decrypted text. */
+const CUERCODE_SEALED_STYLE_MARK = 'CUERCODE-STYLE-1';
 
 /** 📄 The ending of a sealed picture's file name. */
 const CUERCODE_SEALED_PICTURE_SUFFIX = '.sealed';
@@ -240,7 +248,74 @@ function contentStoreSwitchOnProblem(): string
         return 'The content key "' . $current['name'] . '" on this copy does not match the one already in use under that name, or could not be checked. Put the same key on every copy first.';
     }
 
+    // 🔑 Every key already used by something stored must be held here too, or
+    //    this copy could not read what other copies wrote.
+    try {
+        $inUse = contentStoreKeyNamesInUse();
+    } catch (\Throwable $e) {
+        return 'Which content keys are already in use could not be read. Try again.';
+    }
+    $held = contentStoreKeys();
+    foreach ($inUse as $name) {
+        if (!isset($held[$name]) || !contentStoreKeyReady($name, $held[$name], false)) {
+            return 'Stored codes use a content key named "' . preg_replace('/[^A-Za-z0-9_-]/', '', $name) . '" that this copy does not hold (or holds differently). Add the same key to auth_creds.php first.';
+        }
+    }
+
     return '';
+}
+
+/**
+ * 🧱 Has tblQRRedirects the style column (upgrade 0015)? A failed question
+ *    throws, so no caller takes "cannot tell" for "no styles".
+ *
+ * @return bool
+ */
+function contentStoreStyleColumnReady(): bool
+{
+    $stmt = dbQuery(
+        'SELECT COUNT(*) AS `found` FROM `information_schema`.`COLUMNS` '
+        . 'WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` = ?',
+        'ss',
+        ['tblQRRedirects', 'styleJSON']
+    );
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+
+    return is_array($row) && (int) $row['found'] === 1;
+}
+
+/**
+ * 🔑 The names of every content key that something in the database was
+ *    encrypted with: code records and dynamic-code styles. Throws when it
+ *    cannot be read.
+ *
+ * @return array<int, string>
+ */
+function contentStoreKeyNamesInUse(): array
+{
+    $names = [];
+    if (contentStoreReady()) {
+        $stmt = dbQuery('SELECT DISTINCT `contentKeyID` AS `keyName` FROM `tblQRCodes` WHERE `contentKeyID` IS NOT NULL');
+        foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+            $names[(string) $row['keyName']] = true;
+        }
+        $stmt->close();
+    }
+    if (contentStoreStyleColumnReady()) {
+        $stmt = dbQuery(
+            "SELECT DISTINCT SUBSTRING_INDEX(SUBSTRING(`styleJSON`, 5), ':', 1) AS `keyName` "
+            . 'FROM `tblQRRedirects` WHERE `styleJSON` LIKE ?',
+            's',
+            [CUERCODE_SEALED_STYLE_PREFIX . '%']
+        );
+        foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+            $names[(string) $row['keyName']] = true;
+        }
+        $stmt->close();
+    }
+
+    return array_map('strval', array_keys($names));
 }
 
 // ==============================================================================
@@ -414,12 +489,34 @@ function contentStoreKeyOpensStored(string $name, #[\SensitiveParameter] string 
     $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $stmt->close();
 
-    if ($rows === []) {
+    // 🎨 Dynamic-code styles sealed under the name count too (decision 0113).
+    $styles = [];
+    if (contentStoreStyleColumnReady()) {
+        $stmt = dbQuery(
+            'SELECT `redirectUUID`, `styleJSON` FROM `tblQRRedirects` WHERE `styleJSON` LIKE ? ORDER BY `redirectID` ASC LIMIT 5',
+            's',
+            // 📌 "_" is a wildcard in LIKE and is allowed in a key name.
+            [CUERCODE_SEALED_STYLE_PREFIX . str_replace('_', '\\_', $name) . ':%']
+        );
+        $styles = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    }
+
+    if ($rows === [] && $styles === []) {
         return true;
     }
     foreach ($rows as $row) {
         try {
             contentStoreOpenRow($row, [$name => $key]);
+            return true;
+        } catch (ContentStoreException $e) {
+            // 📌 The next one is tried.
+            continue;
+        }
+    }
+    foreach ($styles as $style) {
+        try {
+            contentStoreOpenStyle((string) $style['styleJSON'], (string) $style['redirectUUID'], [$name => $key]);
             return true;
         } catch (ContentStoreException $e) {
             // 📌 The next one is tried.
@@ -566,6 +663,84 @@ function contentStoreOpenRow(array $row, #[\SensitiveParameter] ?array $list = n
     $row['qrOptions'] = $bundle['options'];
 
     return $row;
+}
+
+// ==============================================================================
+// 🎨 A dynamic code's saved style (decision 0113)
+// ==============================================================================
+
+/**
+ * 🔒 The style of a dynamic code (frame wording, uploaded logo and all) as the
+ *    text kept in tblQRRedirects.styleJSON when it is encrypted. The code's
+ *    redirectUUID is encrypted with it, so a value moved to another code is
+ *    refused.
+ *
+ * @param string $styleText The plain style (JSON text)
+ * @param string $uuid      The code's redirectUUID
+ * @param string $keyName   The key's name
+ * @param string $key       The key
+ * @return string
+ *
+ * @throws ContentStoreException
+ */
+function contentStoreSealStyle(
+    #[\SensitiveParameter] string $styleText,
+    string $uuid,
+    string $keyName,
+    #[\SensitiveParameter] string $key
+): string {
+    try {
+        $sealed = encryptValue(CUERCODE_SEALED_STYLE_MARK . "\n" . $uuid . "\n" . $styleText, $key);
+    } catch (\Throwable $e) {
+        throw new ContentStoreException('The style settings could not be encrypted.');
+    }
+
+    return CUERCODE_SEALED_STYLE_PREFIX . $keyName . ':' . $sealed;
+}
+
+/**
+ * 🔓 The plain style from the stored value. A value stored before encryption
+ *    was on is returned unchanged.
+ *
+ * @param string            $stored The stored value
+ * @param string            $uuid   The redirectUUID of the code it was read from
+ * @param array<mixed>|null $list   Keys to use instead of the constant
+ * @return string
+ *
+ * @throws ContentStoreException When a sealed value cannot be opened
+ */
+function contentStoreOpenStyle(string $stored, string $uuid, #[\SensitiveParameter] ?array $list = null): string
+{
+    if (!str_starts_with($stored, CUERCODE_SEALED_STYLE_PREFIX)) {
+        return $stored;
+    }
+
+    $parts = explode(':', $stored, 3);
+    $name  = '';
+    if (count($parts) === 3) {
+        $name = $parts[1];
+    }
+    $refuse = static function (string $message) use ($name): ContentStoreException {
+        $problem          = new ContentStoreException($message);
+        $problem->keyName = $name;
+        return $problem;
+    };
+
+    $keys = contentStoreKeys($list);
+    if ($name === '' || !isset($keys[$name])) {
+        throw $refuse('This copy of the site does not hold the key this saved style needs, or it is damaged.');
+    }
+    try {
+        $text = decryptValue($parts[2], $keys[$name]);
+    } catch (\Throwable $e) {
+        throw $refuse('The saved style could not be decrypted (wrong key, or damaged).');
+    }
+    $inside = explode("\n", $text, 3);
+    if (count($inside) !== 3 || $inside[0] !== CUERCODE_SEALED_STYLE_MARK || $inside[1] !== $uuid) {
+        throw $refuse('The saved style belongs to another code.');
+    }
+
+    return $inside[2];
 }
 
 // ==============================================================================

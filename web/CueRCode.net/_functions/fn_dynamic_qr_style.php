@@ -466,11 +466,15 @@ function dynamicQrStyleEncode(?array $style): ?string
 }
 
 /**
- * 🔎 The stored style of one code (null for none, before upgrade 0015, or
- *    when it cannot be read).
+ * 🔎 The stored style of one code, as plain text (null for none, before
+ *    upgrade 0015, or when the database cannot be read). Both forms are read:
+ *    plain, and encrypted (decision 0113).
  *
  * @param int $redirectId
  * @return string|null
+ *
+ * @throws ContentStoreException When an encrypted style cannot be opened: it
+ *                               is never treated as "no style".
  */
 function dynamicQrStyleTextOf(int $redirectId): ?string
 {
@@ -479,7 +483,7 @@ function dynamicQrStyleTextOf(int $redirectId): ?string
     }
 
     try {
-        $stmt = dbQuery('SELECT `styleJSON` FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
+        $stmt = dbQuery('SELECT `styleJSON`, `redirectUUID` FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {
@@ -491,7 +495,13 @@ function dynamicQrStyleTextOf(int $redirectId): ?string
         return null;
     }
 
-    return $row['styleJSON'];
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+    $uuid = '';
+    if (isset($row['redirectUUID'])) {
+        $uuid = (string) $row['redirectUUID'];
+    }
+
+    return contentStoreOpenStyle($row['styleJSON'], $uuid);
 }
 
 /**

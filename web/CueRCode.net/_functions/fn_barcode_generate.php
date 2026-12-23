@@ -931,6 +931,7 @@ function generateBarcode(string $symbology, string $data, array $options = [], b
     // 🗑️ No record, no picture: nothing would know the file is there, so
     //    nothing could ever remove it (store = false, an erased account, or
     //    a failed write).
+    $fileWanted = $saveFile;
     if ($qrCodeId === null) {
         $saveFile = false;
     }
@@ -948,6 +949,20 @@ function generateBarcode(string $symbology, string $data, array $options = [], b
                 logError('warning', 'Barcode file save failed', logErrorKind($e));
             }
         }
+    }
+
+    // 🛡️ A picture that was not written is never reported as kept.
+    if ($store && $fileWanted && $result['filePath'] === null && function_exists('dbQuery')) {
+        if ($qrCodeId !== null) {
+            qrDiscardUnkeptCode($qrCodeId);
+        }
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+        $store            = false;
+        $qrCodeId         = null;
+        $uuid             = '';
+        $result['uuid']   = '';
+        $result['stored'] = false;
+        $result['notes']  = [CUERCODE_CONTENT_NOT_KEPT_NOTE];
     }
 
     // ==================================================================

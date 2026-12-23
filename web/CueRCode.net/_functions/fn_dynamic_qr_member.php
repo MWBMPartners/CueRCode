@@ -345,7 +345,20 @@ function dynamicQrMemberExportCodesEach(int $userId, \ArrayObject $logos): \Gene
         //    #195 M2: read for this one code only.
         $view['style'] = null;
         if ((int) $row['styled'] === 1) {
-            $view['style'] = dynamicQrStyleForExport(dynamicQrStyleTextOf((int) $row['redirectID']));
+            try {
+                $view['style'] = dynamicQrStyleForExport(dynamicQrStyleTextOf((int) $row['redirectID']));
+            } catch (ContentStoreException $e) {
+                // 🔐 Decision 0113: never left out without saying. One damaged
+                //    value is marked; a key this copy lacks fails the download.
+                if (function_exists('logError')) {
+                    logError('error', 'A saved style could not be decrypted', 'redirectID: ' . (int) $row['redirectID']);
+                }
+                if (contentStoreRowKeyIsProven(['contentKeyID' => $e->keyName])) {
+                    $view['style_could_not_be_read'] = true;
+                } else {
+                    readFailureNote($e);
+                }
+            }
         }
         // 🖼️ #197 M2: an uploaded logo is written once, in uploaded_logos.
         if (is_array($view['style']) && isset($view['style']['logo_data']) && is_string($view['style']['logo_data'])) {
@@ -372,7 +385,13 @@ function dynamicQrMemberExportCodesEach(int $userId, \ArrayObject $logos): \Gene
 function dynamicQrMemberExportLogosEach(\ArrayObject $logos): \Generator
 {
     foreach ($logos as $logoRef => $redirectId) {
-        $style = dynamicQrStyleForExport(dynamicQrStyleTextOf((int) $redirectId));
+        try {
+            $style = dynamicQrStyleForExport(dynamicQrStyleTextOf((int) $redirectId));
+        } catch (ContentStoreException $e) {
+            // 📌 It opened a moment ago: the download must not look complete.
+            readFailureNote($e);
+            continue;
+        }
         if (!is_array($style) || !isset($style['logo_data']) || !is_string($style['logo_data'])) {
             continue;
         }
@@ -887,7 +906,16 @@ function dynamicQrDrawPictureForOwner(int $callerUserId, string $uuid, string $f
     //    again now (a style that no longer passes is replaced by the plain
     //    style, and the member is told).
     loadQRGenerationFunctions();
-    $styled        = dynamicQrStyleCustomization(dynamicQrStyleTextOf((int) $row['redirectID']), $format);
+    // 🔐 Decision 0113: a style that cannot be decrypted draws nothing (never
+    //    the plain style in its place).
+    try {
+        $styled = dynamicQrStyleCustomization(dynamicQrStyleTextOf((int) $row['redirectID']), $format);
+    } catch (ContentStoreException $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A saved style could not be decrypted', 'redirectID: ' . (int) $row['redirectID']);
+        }
+        return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'CONTENT_UNREADABLE', 'message' => 'The style saved with this code cannot be read at the moment, so no picture was made. Please try again later.'], [], 0, $row);
+    }
     $customization = $styled['customization'];
     $problem       = validateCustomization($customization);
     if ($problem !== null) {

@@ -7,10 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Review of stored-code encryption (#225, #232, 2026-12-23)
+
+- A dynamic code's picture that could not be stored is now reported as a failure: the earlier picture stays linked and on disk. An unknown picture id can no longer empty a code's link.
+- A code or barcode whose picture was not written is no longer reported as kept: nothing is left behind and the answer has `stored: false`, `uuid: null` and a note.
+- When saving a redraw fails, the record is read again and only a picture it does not point at is removed. An older picture is no longer deleted before the change is saved.
+- A redraw of a record with no stored file path now removes the old readable picture, and a plain redraw finishing at the same moment as the switch to the encrypted form is no longer lost.
+- Erasing an account also removes picture files named for its codes that no record points at.
+- "Download my data" keeps only encrypted bytes in its temporary file.
+- With encryption on, the saved style of a new dynamic code (frame wording and uploaded logo included) is stored encrypted (decision 0113); older plain styles are still read, and are not converted. A style that cannot be opened draws no picture and is marked `style_could_not_be_read` in the download (a key missing from the server refuses the download). No database upgrade is needed.
+- The encryption switch cannot be turned on while anything stored uses a key name that the copy does not hold.
+
 ### Added - New codes can be stored encrypted (#225, retention plan stage 3, 2026-12-23)
 
 - A new Global Admin setting, **"Encrypt stored codes (every copy of the site is ready)"** (Settings, QR code generator; live site only), **off by default**. While it is off nothing changes. It can only be turned on from a copy that has upgrade `0047` and a working content key. See `docs/INSTALL.md` before turning it on.
-- While it is on, a new QR code or barcode keeps its contents, style and picture encrypted, and redrawing an older code saves it encrypted under a new file name and removes the readable picture.
+- While it is on, a new QR code or barcode keeps its contents, style and picture encrypted (and a new dynamic code its saved style, including frame wording; decision 0113), and redrawing an older code saves it encrypted under a new file name and removes the readable picture.
 - If the key is missing or wrong, nothing is ever stored readable: the code is made and returned with `stored: false`, `uuid: null` and a note; a redraw is refused (`503 CONTENT_KEY_UNAVAILABLE`); dynamic codes are refused (`503 DYNAMIC_QR_UNAVAILABLE`).
 - Codes made before the switch was turned on are not encrypted by it (that is a later stage). The destination addresses of dynamic codes and code labels are not encrypted (decision 0110 and the plan).
 

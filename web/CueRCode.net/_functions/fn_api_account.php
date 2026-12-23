@@ -2119,12 +2119,57 @@ function accountExportWrite(int $userID, callable $write, ?string $message = nul
 }
 
 // ------------------------------------------------------------------------
+// 🔐 CuercodeExportCipherFilter - keeps the export's temporary file unreadable
+// ------------------------------------------------------------------------
+
+/**
+ * 🔐 A stream filter that encrypts or decrypts (the same operation) with
+ *    AES-256 in counter mode: the output is as long as the input, so the
+ *    download's length is still the file's length.
+ *
+ * @see https://www.php.net/manual/en/class.php-user-filter.php
+ */
+class CuercodeExportCipherFilter extends \php_user_filter
+{
+    /** @var int Bytes already passed through, so the counter carries on. */
+    private int $position = 0;
+
+    public function filter($in, $out, &$consumed, bool $closing): int
+    {
+        while ($bucket = stream_bucket_make_writeable($in)) {
+            $length = strlen($bucket->data);
+            $skip   = $this->position % 16;
+            $result = openssl_encrypt(
+                str_repeat("\0", $skip) . $bucket->data,
+                'aes-256-ctr',
+                $this->params['key'],
+                OPENSSL_RAW_DATA,
+                $this->params['nonce'] . pack('J', intdiv($this->position, 16))
+            );
+            if ($result === false) {
+                return PSFS_ERR_FATAL;
+            }
+            $bucket->data     = substr($result, $skip);
+            $this->position  += $length;
+            $consumed        += $length;
+            stream_bucket_append($out, $bucket);
+        }
+
+        return PSFS_PASS_ON;
+    }
+}
+
+// ------------------------------------------------------------------------
 // 📦 accountExportBuffered() - the whole download, or nothing (#206 L1)
 // ------------------------------------------------------------------------
 
 /**
  * 📦 Write a member's data download into a temporary buffer first, and hand
  *    it back only when it is complete (#206 L1).
+ *
+ * The pieces are encrypted as they are written and decrypted as they are
+ * read (CuercodeExportCipherFilter), with a key that lives only in this
+ * request, so nothing readable reaches the temporary file.
  *
  * Before, the download was written straight to the visitor: if anything
  * failed part-way (a database error, a part that could not be written) the
@@ -2152,11 +2197,30 @@ function accountExportBuffered(int $userID, ?string $message = null)
     }
 
     try {
+        // 🔐 #225: the temporary file holds only encrypted bytes.
+        $secret = ['key' => random_bytes(32), 'nonce' => random_bytes(8)];
+        if (!in_array('cuercode.export-cipher', stream_get_filters(), true)
+            && !stream_filter_register('cuercode.export-cipher', CuercodeExportCipherFilter::class)
+        ) {
+            throw new \RuntimeException('Account export: the buffer could not be protected');
+        }
+        $writing = stream_filter_append($buffer, 'cuercode.export-cipher', STREAM_FILTER_WRITE, $secret);
+        if ($writing === false) {
+            throw new \RuntimeException('Account export: the buffer could not be protected');
+        }
+
         accountExportWrite($userID, static function (string $piece) use ($buffer): void {
             if (fwrite($buffer, $piece) !== strlen($piece)) {
                 throw new \RuntimeException('Account export: the temporary buffer could not be written');
             }
         }, $message);
+
+        // 📖 From here on the same bytes are only read, and decrypted.
+        if (!stream_filter_remove($writing) || !rewind($buffer)
+            || stream_filter_append($buffer, 'cuercode.export-cipher', STREAM_FILTER_READ, $secret) === false
+        ) {
+            throw new \RuntimeException('Account export: the buffer could not be read back');
+        }
     } catch (\Throwable $e) {
         fclose($buffer);
         if (function_exists('logError')) {
@@ -2164,8 +2228,6 @@ function accountExportBuffered(int $userID, ?string $message = null)
         }
         return null;
     }
-
-    rewind($buffer);
 
     return $buffer;
 }
@@ -2956,6 +3018,8 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
     foreach (array_chunk($erasedCodeIds, 500) as $idChunk) {
         dynamicQrRemovePictureFiles($idChunk);
+        // 🧹 And any other file named for these codes, recorded or not.
+        dynamicQrRemoveNamedPictureFiles($idChunk);
     }
 
     // 🧹 Round-eleven review, Low 5 (#190): and the files of their dynamic

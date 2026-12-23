@@ -6812,6 +6812,10 @@
                                                     "nullable": true,
                                                     "additionalProperties": true,
                                                     "description": "The picture style kept with the code (the customization fields listed on POST /generate, for example fg_color, logo and frame_style; an uploaded logo is named by logo_data_ref, and the picture itself is in uploaded_logos, written once however many codes use it). Null for the plain style, and removed when the account is deleted."
+                                                },
+                                                "style_could_not_be_read": {
+                                                    "type": "boolean",
+                                                    "description": "Present (true) only when the saved style of this code is encrypted and could not be opened; style is then null."
                                                 }
                                             }
                                         }
