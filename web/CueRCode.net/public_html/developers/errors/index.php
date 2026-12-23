@@ -285,6 +285,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 (set when the key is issued - see
                                 <a href="/developers/authentication/">Authentication</a>), independent of the
                                 anonymous/CSRF defaults above.</li>
+                            <li><strong>Refused API keys</strong> (by IP address): counted on their own, with the
+                                same limits as anonymous requests. A wrong or expired key answers
+                                <code>401</code> (<code>403</code> on <code>/auth/*</code>) until that is used up,
+                                then <code>429</code>. It never uses up the allowance of anyone else.</li>
                         </ul>
 
                     </div>

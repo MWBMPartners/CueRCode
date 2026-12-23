@@ -18,7 +18,7 @@
  *     - a dynamic code switched off on Go2My.Link reads
  *       "stopped_by_link_service" (and in "Download my data");
  *     - an empty "data" is sent as {} and not [];
- *     - a refused key counts against the caller's address (429);
+ *     - a refused key is limited by address (429), in a count of its own;
  *     - while the database cannot be reached, a key is answered 503, not 401.
  *
  * WHAT IT CANNOT SEE: only the answers it asks for. A field sent only in a
@@ -529,7 +529,7 @@ $acHeaders = $acVisit($acJar);
 $acCall('POST /auth/login', '/auth/login', 200, $acHeaders, ['email' => 'owner@example.test', 'password' => $acPassword], $acJar);
 $acCsrf = $acVisit($acJar);
 
-echo 'H. A refused key counts against the caller\'s address' . PHP_EOL;
+echo 'H. A refused key has a limit of its own, by address' . PHP_EOL;
 foreach (['GET /types' => ['/types', null], 'POST /generate' => ['/generate', (string) json_encode($acUrlCode)]] as $acOperation => [$acAddress, $acBody]) {
     [$acMethod] = explode(' ', $acOperation);
     $acDb->query('DELETE FROM `tblAPIRateLog`');
@@ -543,6 +543,39 @@ foreach (['GET /types' => ['/types', null], 'POST /generate' => ['/generate', (s
     $acGoodStatus = acRequest($acMethod, $acUrl . '/api/v1' . $acAddress, array_merge($acKey, ['Content-Type: application/json']), $acBody, $acNone)['status'];
     acCheck($acGoodStatus === 200, $acOperation . ': a working key from the same address is not held back (' . $acGoodStatus . ')');
 }
+
+// 🚫 The refused entries above must not count against anybody else.
+$acDb->query('DELETE FROM `tblAPIRateLog`');
+$acNone = [];
+for ($acTry = 0; $acTry < 10; $acTry++) {
+    acRequest('GET', $acUrl . '/api/v1/types', $acWrongKey, null, $acNone);
+}
+$acLogged = $acDb->query("SELECT COUNT(*) FROM `tblAPIRateLog` WHERE `apiKeyID` IS NULL AND `endpoint` = 'api/refused-key'")->fetch_row();
+acCheck((int) $acLogged[0] === 10, 'refused keys are logged under their own name (' . $acLogged[0] . ')');
+$acAnswer = acRequest('GET', $acUrl . '/api/v1/types', [], null, $acNone);
+acCheck($acAnswer['status'] === 200, 'after ten refused keys an anonymous visitor is still answered (' . $acAnswer['status'] . ')');
+$acStatus = acRequest('POST', $acUrl . '/api/v1/generate', array_merge($acCsrf, ['Content-Type: application/json']), (string) json_encode($acUrlCode), $acJar)['status'];
+acCheck($acStatus === 200, 'so is the website (' . $acStatus . ')');
+
+// 🔑 And the other way round: a used-up anonymous allowance does not turn
+//    "your key is wrong" into "too many requests".
+$acDb->query('DELETE FROM `tblAPIRateLog`');
+$acDb->query("INSERT INTO `tblAPIRateLog` (`apiKeyID`, `requestIP`, `endpoint`, `requestedAt`) SELECT NULL, '127.0.0.1', 'types', NOW() FROM `tblSettings` LIMIT 10");
+acCheck(acRequest('GET', $acUrl . '/api/v1/types', [], null, $acNone)['status'] === 429, 'the anonymous allowance is used up');
+$acStatus = acRequest('GET', $acUrl . '/api/v1/types', $acWrongKey, null, $acNone)['status'];
+acCheck($acStatus === 401, 'a refused key from the same address is still told it is wrong (' . $acStatus . ')');
+
+// 🚪 The /auth/* routes refuse the key themselves (403): counted apart too.
+$acDb->query('DELETE FROM `tblAPIRateLog`');
+$acHeaders = array_merge($acWrongKey, ['Content-Type: application/json']);
+$acStatuses = [];
+for ($acTry = 0; $acTry < 11; $acTry++) {
+    $acStatuses[] = acRequest('POST', $acUrl . '/api/v1/auth/logout', $acHeaders, '{}', $acNone)['status'];
+}
+acCheck($acStatuses === array_merge(array_fill(0, 10, 403), [429]), 'POST /auth/logout: ten refused keys answer 403, the next 429 (' . implode(' ', $acStatuses) . ')');
+$acStatus = acRequest('GET', $acUrl . '/api/v1/types', [], null, $acNone)['status'];
+acCheck($acStatus === 200, 'and they use up none of the anonymous allowance (' . $acStatus . ')');
+$acDb->query('DELETE FROM `tblAPIRateLog`');
 
 echo 'I. The database cannot be reached' . PHP_EOL;
 $acDownEnv = $acServerEnv;

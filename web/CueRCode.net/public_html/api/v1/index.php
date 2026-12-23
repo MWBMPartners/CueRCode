@@ -834,15 +834,10 @@ if (($matchedRoute['auth'] === true || $badKeyRefused) && $auth['authenticated']
         );
     }
 
-    // 🚦 #230: a refused key still counts against the caller's address (429
-    //    once that is used up), on every route.
+    // 🚦 #230: a refused key is still limited by address (429 once used up),
+    //    in a count of its own (see apiEnforceRateLimit()).
     if ($auth['method'] === 'api_key' && $matchedRoute['rateLimit'] === true) {
-        if (isset($segments[0])) {
-            $refusedSegment = $segments[0];
-        } else {
-            $refusedSegment = 'unknown';
-        }
-        apiEnforceRateLimit(null, $auth['rateLimits'], $refusedSegment);
+        apiEnforceRateLimit(null, $auth['rateLimits'], CUERCODE_API_REFUSED_KEY_ENDPOINT);
     }
 
     // 📌 Determine the appropriate error message based on auth method
@@ -975,6 +970,17 @@ if ($matchedRoute['rateLimit'] === true) {
         $routeSegment = $segments[0];
     } else {
         $routeSegment = 'unknown';
+    }
+
+    // 🚫 #230: the /auth/* routes refuse a wrong key themselves, later (403),
+    //    so it is counted with the other refused keys here. /health is the one
+    //    route that ignores the key, so there it counts as anonymous.
+    if ($auth['method'] === 'api_key'
+        && $auth['authenticated'] === false
+        && empty($auth['unavailable'])
+        && $matchedRoute['pattern'] !== 'health'
+    ) {
+        $routeSegment = CUERCODE_API_REFUSED_KEY_ENDPOINT;
     }
 
     // 📌 Check, set the X-RateLimit-* headers and record (fn_api_auth.php).

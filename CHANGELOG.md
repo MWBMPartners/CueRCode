@@ -18,13 +18,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - A dynamic code switched off on Go2My.Link now reads `stopped_by_link_service`; the API always said `active`.
 - **Behaviour change:** while a sent API key cannot be checked (database outage) the answer is `503 SERVICE_UNAVAILABLE`, not `401 INVALID_API_KEY`.
-- **Behaviour change:** refused API keys now count against the caller's address, so repeated ones answer 429. An empty `data` is now `{}`, not `[]`.
+- **Behaviour change:** refused API keys are now limited by address, so repeated ones answer 429. They have a count of their own: a wrong key is told it is wrong even when the address has used up its ordinary allowance, and it never uses up the allowance of anonymous visitors, the website or a working key. An empty `data` is now `{}`, not `[]`.
 - `openapi.json`: the barcode fields of `/formats`, the missing 503 responses, and that XML is optional on every JSON route. The account page's API key dates keep the same form after the list is redrawn.
 - New `tests/integration/api_contract_real_mysql.php` calls every route and checks the real JSON answers it gets for unlisted fields, wrong types and unexpected nulls. It does not report a listed field that is missing unless the description marks it required, cannot see inside objects with no listed fields, and sees only the cases it asks for.
 
 ### Fixed - Gaps found by review in saving, erasure and stored pictures (#228, 2026-12-23)
 
-- Saving a code while its account is being erased is now refused, so no live code is left under a deleted account. Erasing no longer locks other people's unsaved codes. A picture that cannot be removed is remembered, logged and retried by the every-minute job. A picture is no longer kept when its record cannot be written. A record only removes its own file. A link from a dynamic code cannot erase another account's code. A name or profile picture is not changed on an account that is not active.
+- Saving a code while its account is being erased is now refused, so no live code is left under a deleted account. Erasing now locks far less of other people's work: in the ordinary case their unsaved codes stay free. It is not so in every case. While the table of codes is small (tried with up to 200 codes) and the member being erased owns most of it, the database reads the whole table, so other people making or changing a code wait until the erasure's database work is finished. A picture that cannot be removed is remembered, logged and retried by the every-minute job. A picture is no longer kept when its record cannot be written. A record only removes its own file. A link from a dynamic code cannot erase another account's code. A name or profile picture is not changed on an account that is not active.
 
 ### Fixed - API keys stop working while their account is not active (#229, 2026-12-23)
 

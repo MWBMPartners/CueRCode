@@ -2330,7 +2330,9 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
 
     // 📌 In small batches: given a long list that is a large part of the table,
     //    MariaDB reads the whole table for this change and so locks every row,
-    //    including other people's codes.
+    //    including other people's codes. Batches do not help while the table is
+    //    small and this member owns most of it: every row is then locked until
+    //    the transaction ends.
     foreach (array_chunk($ids, 100) as $chunk) {
         $stmt = dbQuery(
             "UPDATE `tblQRCodes` SET `deletedAt` = COALESCE(`deletedAt`, NOW()), `qrPayload` = '', `qrInputData` = NULL, "

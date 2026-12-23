@@ -667,6 +667,17 @@ function generatorFormRateCheck(string $clientIP): array
     ];
 }
 
+/**
+ * 🚫 The name refused API keys are written under in the request log (#230).
+ *
+ * Refused keys are counted apart from everything else, by address. A route
+ * name is one path segment without a slash, so no real request is ever logged
+ * under this name.
+ */
+if (!defined('CUERCODE_API_REFUSED_KEY_ENDPOINT')) {
+    define('CUERCODE_API_REFUSED_KEY_ENDPOINT', 'api/refused-key');
+}
+
 // ==============================================================================
 // ⏱️ checkRateLimit() - Check rate limits for an API request
 // ==============================================================================
@@ -703,8 +714,17 @@ function generatorFormRateCheck(string $clientIP): array
  *       errorResponse('Rate limit exceeded.', 429, 'RATE_LIMIT_EXCEEDED');
  *   }
  */
-function checkRateLimit(?int $apiKeyId, string $ipAddress, array $limits): array
+function checkRateLimit(?int $apiKeyId, string $ipAddress, array $limits, bool $refusedKeys = false): array
 {
+    // 🚫 #230: by address, a count covers EITHER the refused keys OR everything
+    //    else, never both, so neither uses up the other's allowance. The
+    //    operator is one of two fixed strings, never anything sent to us.
+    if ($refusedKeys) {
+        $endpointMatch = '=';
+    } else {
+        $endpointMatch = '<>';
+    }
+
     // 📌 Default result: allowed
     if (isset($limits['perMin'])) {
         $limitsPerMin = $limits['perMin'];
@@ -756,9 +776,10 @@ function checkRateLimit(?int $apiKeyId, string $ipAddress, array $limits): array
                 . "FROM `tblAPIRateLog` "
                 . "WHERE `apiKeyID` IS NULL "
                 . "AND `requestIP` = ? "
+                . "AND `endpoint` " . $endpointMatch . " ? "
                 . "AND `requestedAt` >= DATE_SUB(NOW(), INTERVAL 1 MINUTE)",
-                's',
-                [clientAddressCountingKey($ipAddress)]
+                'ss',
+                [clientAddressCountingKey($ipAddress), CUERCODE_API_REFUSED_KEY_ENDPOINT]
             );
         }
 
@@ -809,9 +830,10 @@ function checkRateLimit(?int $apiKeyId, string $ipAddress, array $limits): array
                 . "FROM `tblAPIRateLog` "
                 . "WHERE `apiKeyID` IS NULL "
                 . "AND `requestIP` = ? "
+                . "AND `endpoint` " . $endpointMatch . " ? "
                 . "AND `requestedAt` >= DATE_SUB(NOW(), INTERVAL 24 HOUR)",
-                's',
-                [clientAddressCountingKey($ipAddress)]
+                'ss',
+                [clientAddressCountingKey($ipAddress), CUERCODE_API_REFUSED_KEY_ENDPOINT]
             );
         }
 
@@ -851,9 +873,14 @@ function checkRateLimit(?int $apiKeyId, string $ipAddress, array $limits): array
  *    write the request to the rate log. Answers 429 and stops when the limit
  *    is used up.
  *
- * The router calls this for every route with a limit. It also calls it just
- * before refusing a bad API key (#230): without that, anyone could try keys,
- * or keep the database busy, as fast as they liked.
+ * The router calls this for every route with a limit, and for a refused API
+ * key (#230) with the name CUERCODE_API_REFUSED_KEY_ENDPOINT, which has its
+ * own count: a mistyped or expired key is told it is wrong (401) even when
+ * the address has used up its ordinary allowance, and a program that keeps
+ * retrying a dead key uses up nobody else's.
+ *
+ * This limits how many refusals an address is answered and logged; it does
+ * not stop a key being checked, so a working key is never held back.
  *
  * @param int|null $apiKeyId The working key's id; null counts by address
  * @param array    $limits   ['perMin' => int, 'perDay' => int]
@@ -863,7 +890,7 @@ function checkRateLimit(?int $apiKeyId, string $ipAddress, array $limits): array
 function apiEnforceRateLimit(?int $apiKeyId, array $limits, string $endpoint): void
 {
     $clientIP  = getClientIP();
-    $rateCheck = checkRateLimit($apiKeyId, $clientIP, $limits);
+    $rateCheck = checkRateLimit($apiKeyId, $clientIP, $limits, $endpoint === CUERCODE_API_REFUSED_KEY_ENDPOINT);
 
     // 🔐 F-011: when the limited window frees up (Unix seconds). retryAfter is
     //    0 when nothing is blocking; the next minute is then a sensible hint.
