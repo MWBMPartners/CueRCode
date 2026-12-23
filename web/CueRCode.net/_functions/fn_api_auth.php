@@ -339,7 +339,10 @@ function isInteractiveSessionAuth(array $auth): bool
  *   1. Format check: must be 'cuercode_' + 40 hex characters (49 total)
  *   2. Hash the key with HMAC-SHA256 using hashAPIKey()
  *   3. Look up the hash in tblAPIKeys
- *   4. Check that isActive = 1
+ *   4. Check that isActive = 1 and the key has not expired
+ *   4c. #229: check that the owning account (if the key has one) is 'active',
+ *       the same test website sign-in uses. Nothing is changed on the key, so
+ *       making the account active again brings its keys back
  *   5. Update lastUsedAt timestamp on successful validation
  *
  * @param string $apiKey The raw API key from the X-API-Key header
@@ -418,12 +421,16 @@ function validateAPIKey(string $apiKey): array
 
     try {
         $stmt = dbQuery(
-            "SELECT `apiKeyID`, `apiKeyHash`, `userID`, `rateLimitPerMin`, `rateLimitPerDay`, `isActive`, "
-            . "`permissions`, `expiresAt`, "
+            "SELECT `k`.`apiKeyID`, `k`.`apiKeyHash`, `k`.`userID`, `k`.`rateLimitPerMin`, `k`.`rateLimitPerDay`, `k`.`isActive`, "
+            . "`k`.`permissions`, `k`.`expiresAt`, "
             // ⏱️ #158: the database (UTC) says whether the key has ended.
-            . "(`expiresAt` IS NOT NULL AND `expiresAt` <= NOW()) AS `isExpired` "
-            . "FROM `tblAPIKeys` "
-            . "WHERE `apiKeyHash` = ? "
+            . "(`expiresAt` IS NOT NULL AND `expiresAt` <= NOW()) AS `isExpired`, "
+            // 👤 #229: the owning account's status. LEFT JOIN, so a key with
+            //    no account is still found.
+            . "`u`.`status` AS `accountStatus` "
+            . "FROM `tblAPIKeys` AS `k` "
+            . "LEFT JOIN `tblUsers` AS `u` ON `u`.`userID` = `k`.`userID` "
+            . "WHERE `k`.`apiKeyHash` = ? "
             . "LIMIT 1",
             's',
             [$keyHash]
@@ -477,6 +484,28 @@ function validateAPIKey(string $apiKey): array
                 'warning',
                 'Expired API key used',
                 'API Key ID: ' . $row['apiKeyID'] . ' expired at ' . $row['expiresAt'] . ' UTC.'
+            );
+        }
+        return $result;
+    }
+
+    // ==================================================================
+    // 📌 Step 4c (#229): a key acts for its account, so it works only while
+    // that account could sign in to the website: status 'active' (the test in
+    // loginUser() and currentUser(), fn_auth.php). Suspended, waiting
+    // ('pending') and deleted accounts are refused, and so is a key naming an
+    // account that does not exist. A temporary sign-in lock (lockedUntil) is
+    // deliberately NOT checked: it does not end an existing sign-in either,
+    // and anyone could cause it by guessing passwords. Nothing is written, so
+    // the key works again as soon as the account is active. A key with no
+    // account (userID NULL) is unaffected.
+    // ==================================================================
+    if ($row['userID'] !== null && (!isset($row['accountStatus']) || (string) $row['accountStatus'] !== 'active')) {
+        if (function_exists('logError')) {
+            logError(
+                'warning',
+                'API key of an account that is not active used',
+                'API Key ID: ' . $row['apiKeyID'] . ', account ID: ' . $row['userID'] . '.'
             );
         }
         return $result;

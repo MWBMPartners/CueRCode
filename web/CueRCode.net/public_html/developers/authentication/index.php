@@ -110,6 +110,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             not expose usable keys, and a lost key cannot be recovered (only reissued).
                             An invalid or inactive key is rejected with <code>401 INVALID_API_KEY</code>
                             immediately - it does <strong>not</strong> silently fall back to anonymous access.
+                            A key also stops working while its account is not active (for example,
+                            suspended), and works again once the account is active.
                         </p>
                         <p>
                             Each key carries its own per-minute and per-day rate limits (independent of the

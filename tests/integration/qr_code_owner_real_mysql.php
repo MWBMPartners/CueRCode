@@ -16,7 +16,10 @@
  *   - an anonymous visitor's code has no owner and behaves as before;
  *   - the activity log says who acted;
  *   - "Download my data" lists unsaved codes, and erasing removes them;
- *   - on a database without upgrade 0046 codes are still made and recorded.
+ *   - on a database without upgrade 0046 codes are still made and recorded;
+ *   - a key works only while its account is active, is not changed by being
+ *     refused, and works again afterwards; a key with no account is unaffected
+ *     (#229).
  * Nothing is sent anywhere. The picture files it makes are removed.
  *
  * ⚠️ SAFETY: it creates and DROPS a whole database and refuses to run (exit 2)
@@ -287,6 +290,29 @@ qoCheck((int) ($qoRecord['madeByUserID'] ?? 0) === $qoUsers['other'] && $qoRecor
 qoCheck(qoRequest('GET', $qoBaseUrl . '/api/v1/download/' . $qoMine, $qoHeaders, null, $qoJar)['status'] === 200, 'signed in: they download it');
 qoCheck($qoDownload('makerA', $qoMine) === 404, 'signed in: another account cannot');
 qoCheck($qoSave($qoWithKey('makerA'), $qoAnonUuid, $qoNone) === 201, 'an anonymous code can still be saved by whoever has its id (as before)');
+
+echo 'B2. A key follows its account (#229)' . PHP_EOL;
+$qoKeyRow = 'SELECT `isActive`, `lastUsedAt`, `apiKeyHash` FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $qoKeys['makerA']['id'];
+$qoDb->query('UPDATE `tblAPIKeys` SET `lastUsedAt` = NULL WHERE `apiKeyID` = ' . $qoKeys['makerA']['id']);
+$qoBefore = qoRow($qoDb, $qoKeyRow);
+$qoAuthRoute = static function (string $qoWho) use ($qoBaseUrl, $qoWithKey, &$qoNone): int {
+    $qoHeaders = array_merge($qoWithKey($qoWho), ['Content-Type: application/json']);
+    return qoRequest('POST', $qoBaseUrl . '/api/v1/auth/logout', $qoHeaders, '{}', $qoNone)['status'];
+};
+foreach (['suspended', 'pending', 'deleted'] as $qoStatus) {
+    $qoDb->query("UPDATE `tblUsers` SET `status` = '" . $qoStatus . "' WHERE `userID` = " . $qoUsers['maker']);
+    $qoAnswer = qoRequest('GET', $qoBaseUrl . '/api/v1/download/' . $qoUuid, $qoWithKey('makerA'), null, $qoNone);
+    qoCheck($qoAnswer['status'] === 401 && ($qoAnswer['json']['error_code'] ?? '') === 'INVALID_API_KEY', $qoStatus . ': the key is refused');
+    qoCheck($qoDownload('makerB', $qoUuid) === 401, $qoStatus . ": so is the account's other key");
+    qoCheck($qoAuthRoute('makerA') === 403, $qoStatus . ': refused on the sign-in routes too');
+}
+qoCheck(qoRow($qoDb, $qoKeyRow) === $qoBefore, 'the refused key is not changed');
+qoCheck($qoDownload('other', $qoMine) === 200, "another account's key still works");
+$qoDb->query("UPDATE `tblUsers` SET `status` = 'active' WHERE `userID` = " . $qoUsers['maker']);
+qoCheck($qoDownload('makerA', $qoUuid) === 200, 'active again: the same key works');
+$qoDb->query('UPDATE `tblAPIKeys` SET `userID` = NULL WHERE `apiKeyID` = ' . $qoKeys['makerB']['id']);
+qoCheck($qoAuthRoute('makerB') === 200, 'a key with no account still works');
+$qoDb->query('UPDATE `tblAPIKeys` SET `userID` = ' . $qoUsers['maker'] . ' WHERE `apiKeyID` = ' . $qoKeys['makerB']['id']);
 
 echo 'C. Download my data, and erasing' . PHP_EOL;
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php';

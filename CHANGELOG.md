@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - API keys stop working while their account is not active (#229, 2026-12-23)
+
+- A key is now refused while its account is suspended, waiting for email confirmation, or deleted, the same rule as signing in to the website. The key is not changed, so it works again when the account is active. Keys with no account behave as before.
+- Tests: `tests/test_api_key_account_status.php`, part B2 of `tests/integration/qr_code_owner_real_mysql.php`.
+
 ### Fixed - Codes made while signed in or with an API key now have a recorded maker (#228, 2026-12-23)
 
 - Every code made with an API key records the key and its account; every code made signed in on the website records the account. Before, nothing did (the program read a session value that was never set).
