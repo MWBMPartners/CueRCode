@@ -803,6 +803,11 @@ if (function_exists('authenticateAPIRequest')) {
     $auth = authenticateAPIRequest();
 }
 
+// 👤 #228: from here on, codes made and activity logged in this request are
+//    recorded against what it proved (fn_request_actor.php) - nothing else.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_request_actor.php';
+requestActorApiAuth($auth);
+
 // 📌 Enforce authentication for protected endpoints
 if ($matchedRoute['auth'] === true && $auth['authenticated'] === false) {
     // 📌 Determine the appropriate error message based on auth method

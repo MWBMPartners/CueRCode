@@ -170,14 +170,10 @@ function logActivityChecked(
     // @see https://www.php.net/manual/en/reserved.variables.server.php
     // ==================================================================
 
-    // 👤 User ID from session (if available)
-    // In Phase 1, this will typically be null (anonymous users).
-    // In Phase 2+, this will be set after authentication.
-    if (isset($_SESSION['userID'])) {
-        $userID = $_SESSION['userID'];
-    } else {
-        $userID = null;
-    }
+    // 👤 #228: who did it - the signed-in person, or on the API the account
+    //    whose key or page token the request proved (fn_request_actor.php).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+    $userID = requestActor()['userID'];
 
     // 🎫 A REFERENCE to the session, never the session id itself (#227).
     //    Whoever holds a live session id can take that session over, so a copy

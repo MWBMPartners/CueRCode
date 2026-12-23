@@ -250,22 +250,28 @@ function qrCodeIsWritableBy(?int $ownerUserId, ?int $callerUserId): bool
 /**
  * 🔐 Is a QR code record downloadable (GET /download/{uuid}) by the given caller?
  *
- * An UNCLAIMED code (ownerUserId === null - never passed through POST /save)
- * has no owner whose privacy could be violated, so it remains downloadable by
- * any AUTHENTICATED caller - this preserves the pre-existing generate -> download
- * flow that predates this stage (see fn_api_download.php's docblock amendment).
+ * A code that is not saved but records who made it (#228) is downloadable by
+ * that account only. An UNCLAIMED, anonymously made code (both null - or one
+ * made before upgrade 0046) has no owner whose privacy could be violated, so
+ * it remains downloadable by any AUTHENTICATED caller - this preserves the
+ * pre-existing generate -> download flow (see fn_api_download.php's docblock).
  * Once a code IS claimed (ownerUserId !== null), the normal
  * owner-or-public rule applies.
  *
  * @param int|null $ownerUserId  The row's userID.
  * @param bool     $isPublic     The row's isPublic flag.
  * @param int|null $callerUserId The resolved caller identity.
+ * @param int|null $makerUserId  The row's madeByUserID (null = made anonymously).
  *
  * @return bool True if downloadable.
  */
-function qrCodeIsDownloadableBy(?int $ownerUserId, bool $isPublic, ?int $callerUserId): bool
+function qrCodeIsDownloadableBy(?int $ownerUserId, bool $isPublic, ?int $callerUserId, ?int $makerUserId = null): bool
 {
     if ($ownerUserId === null) {
+        // 👤 #228: not saved yet, but made by an account: that account only.
+        if ($makerUserId !== null && !$isPublic) {
+            return $callerUserId !== null && $callerUserId === $makerUserId;
+        }
         return true;
     }
 
@@ -432,12 +438,19 @@ function fetchQrCodeRowByUuid(string $uuid): ?array
         return null;
     }
 
+    // 👤 #228: the maker, once upgrade 0046 has added the column.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+    $makerColumn = '';
+    if (qrMadeByColumnReady()) {
+        $makerColumn = '`q`.`madeByUserID`, ';
+    }
+
     try {
         $stmt = dbQuery(
             // 🔤 Round-nine review, Info 8: every name back-quoted, aliases too.
             'SELECT `q`.`qrID`, `q`.`qrUUID`, `q`.`qrTypeID`, `t`.`typeName`, `q`.`qrPayload`, '
             . '`q`.`qrOptions`, `q`.`qrOutputFormat`, `q`.`qrFilePath`, `q`.`qrFileSize`, '
-            . '`q`.`userID`, `q`.`isPublic`, `q`.`qrLabel`, `q`.`downloadCount`, '
+            . $makerColumn . '`q`.`userID`, `q`.`isPublic`, `q`.`qrLabel`, `q`.`downloadCount`, '
             . '`q`.`createdAt`, `q`.`updatedAt`, '
             . '(SELECT COUNT(*) FROM `tblQRRedirects` AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` '
             . 'FROM `tblQRCodes` AS `q` '
@@ -992,6 +1005,18 @@ function handleSaveQRCode(array $requestBody, array $auth): void
             'DYNAMIC_CODE_NOT_SAVEABLE'
         );
         return; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    // 👤 #228: not saved yet, but another account made it: the same 404, so
+    //    nobody can take a code by knowing its id. Who made a code never
+    //    changes, so this one check before the save is enough.
+    $makerUserId = null;
+    if (isset($row['madeByUserID'])) {
+        $makerUserId = (int) $row['madeByUserID'];
+    }
+    if ($existingOwnerId === null && $makerUserId !== null && $makerUserId !== $currentUserId) {
+        errorResponse('QR code not found.', 404, 'NOT_FOUND');
+        return;
     }
 
     $isNewClaim = ($existingOwnerId === null);

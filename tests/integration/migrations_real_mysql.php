@@ -615,6 +615,10 @@ function itLaterUpgrades(): array
         '0044_link_check_test_sites_share'    => ['steps' => 1, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
             'tblLinkCheckUsage' => ['testChecks'],
         ]],
+        // 👤 #228: the account that made each code, and its index.
+        '0046_qr_code_maker'                  => ['steps' => 2, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
+            'tblQRCodes' => ['madeByUserID', 'idx_qr_made_by'],
+        ]],
     ];
 }
 

@@ -104,7 +104,8 @@ function apiDownloadCacheHeaders(): array
  * been claimed by a specific user is only downloadable by that owner or by
  * anyone (when it is marked isPublic=1) - see qrCodeIsDownloadableBy()
  * (fn_api_qrcodes.php) for the exact rule, including why an UNCLAIMED code
- * (userID IS NULL - the pre-existing anonymous generate -> download flow)
+ * (userID IS NULL) made by an account is downloadable by that account only
+ * (#228), while one made anonymously (the anonymous generate -> download flow)
  * deliberately remains downloadable by any authenticated caller: nobody's
  * saved-library privacy is at stake for a code nobody has claimed yet. A
  * non-public, claimed code requested by a non-owner is reported as 404 (the
@@ -164,6 +165,13 @@ function handleDownload(string $uuid, array $auth = []): void
         return;
     }
 
+    // 👤 #228: the maker, once upgrade 0046 has added the column.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+    $makerColumn = '';
+    if (qrMadeByColumnReady()) {
+        $makerColumn = '`q`.`madeByUserID`, ';
+    }
+
     try {
         // 📌 typeName lives in tblQRCodeTypes; tblQRCodes only holds the
         //    qrTypeID FK, so we JOIN to retrieve the human/machine type name.
@@ -174,7 +182,7 @@ function handleDownload(string $uuid, array $auth = []): void
         $stmt = dbQuery(
             "SELECT `q`.`qrID`, `q`.`qrUUID`, `t`.`typeName`, "
             . "`q`.`qrOutputFormat`, `q`.`qrFilePath`, "
-            . "`q`.`userID`, `q`.`isPublic`, `q`.`deletedAt`, "
+            . $makerColumn . "`q`.`userID`, `q`.`isPublic`, `q`.`deletedAt`, "
             . "(SELECT COUNT(*) FROM `tblQRRedirects` AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` "
             . "FROM `tblQRCodes` AS `q` "
             . "LEFT JOIN `tblQRCodeTypes` AS `t` ON `q`.`qrTypeID` = `t`.`typeID` "
@@ -230,7 +238,14 @@ function handleDownload(string $uuid, array $auth = []): void
     if (function_exists('qrCodeIsDownloadableBy')) {
         $currentDownloaderId = function_exists('resolveUserIdFromAuth') ? resolveUserIdFromAuth($auth) : null;
 
-        if (!qrCodeIsDownloadableBy($downloadOwnerId, $downloadIsPublic, $currentDownloaderId)) {
+        // 👤 #228: a dynamic code's picture is judged by the code's OWNER
+        //    (step 2b below), not by who drew it.
+        $downloadMakerId = null;
+        if (isset($row['madeByUserID']) && !dynamicQrPictureNeedsGate($row)) {
+            $downloadMakerId = (int) $row['madeByUserID'];
+        }
+
+        if (!qrCodeIsDownloadableBy($downloadOwnerId, $downloadIsPublic, $currentDownloaderId, $downloadMakerId)) {
             errorResponse(
                 'QR code not found. The identifier may be invalid or the code may have been deleted.',
                 404,

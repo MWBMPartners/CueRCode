@@ -263,7 +263,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             If you create an account or use the API, we process the credentials and
                             identifiers needed to authenticate you (such as your email address, a hashed
                             password and API keys), together with records of your saved QR codes and your
-                            API usage for billing, abuse-prevention and support.
+                            API usage for billing, abuse-prevention and support. A code you make while
+                            signed in, or with one of your API keys, is recorded against your account
+                            (with the key used) even if you do not save it, so that nobody else can
+                            download or claim it; these records are included when you download your data.
                         </p>
 
                         <h3 class="h6 mt-3 mb-2">2.5 Sensitive / Special-Category Data</h3>

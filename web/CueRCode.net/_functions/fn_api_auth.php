@@ -118,6 +118,7 @@ if (!defined('CUERCODE_API_ANON_RATE_PER_DAY')) {
  *   - 'authenticated' (bool)       Whether the request is authenticated
  *   - 'method'        (string)     Authentication method: 'api_key', 'csrf', or 'anonymous'
  *   - 'apiKeyId'      (int|null)   The tblAPIKeys.apiKeyID if API key auth, null otherwise
+ *   - 'apiKeyUserId'  (int|null)   That key's account (only present for a working key; #228)
  *   - 'rateLimits'    (array)      Applicable rate limits ['perMin' => int, 'perDay' => int]
  *
  * @return array Authentication result array
@@ -179,6 +180,7 @@ function authenticateAPIRequest(): array
             $result['authenticated'] = true;
             $result['method']        = 'api_key';
             $result['apiKeyId']      = $keyValidation['apiKeyId'];
+            $result['apiKeyUserId']  = $keyValidation['userId'];
             $result['rateLimits']    = [
                 'perMin' => $keyValidation['rateLimitPerMin'],
                 'perDay' => $keyValidation['rateLimitPerDay'],
@@ -345,6 +347,7 @@ function isInteractiveSessionAuth(array $auth): bool
  * @return array Validation result:
  *   - 'valid'           (bool)  Whether the key is valid, active, and unexpired
  *   - 'apiKeyId'        (int)   The tblAPIKeys.apiKeyID (0 if invalid)
+ *   - 'userId'          (int|null) The account the key belongs to (#228)
  *   - 'rateLimitPerMin' (int)   Per-minute rate limit for this key
  *   - 'rateLimitPerDay' (int)   Per-day rate limit for this key
  *   - 'scopes'          (array) The key's decoded tblAPIKeys.permissions scope
@@ -367,6 +370,7 @@ function validateAPIKey(string $apiKey): array
     $result = [
         'valid'           => false,
         'apiKeyId'        => 0,
+        'userId'          => null,
         'rateLimitPerMin' => CUERCODE_API_ANON_RATE_PER_MIN,
         'rateLimitPerDay' => CUERCODE_API_ANON_RATE_PER_DAY,
         'scopes'          => [],
@@ -511,6 +515,10 @@ function validateAPIKey(string $apiKey): array
     // ==================================================================
     $result['valid']           = true;
     $result['apiKeyId']        = (int) $row['apiKeyID'];
+    // 👤 #228: the key's account, recorded on whatever this request makes.
+    if (isset($row['userID'])) {
+        $result['userId'] = (int) $row['userID'];
+    }
     $result['rateLimitPerMin'] = (int) $row['rateLimitPerMin'];
     $result['rateLimitPerDay'] = (int) $row['rateLimitPerDay'];
     // 🔑 Round 27 L2: on a test copy the stricter of the key's stored

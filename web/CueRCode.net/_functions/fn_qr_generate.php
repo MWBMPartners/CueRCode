@@ -1237,12 +1237,10 @@ function saveQRCodeRecord(
             JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES
         );
 
-        // 📌 Get the user ID from session (if available)
-        if (isset($_SESSION['userID'])) {
-            $userId = $_SESSION['userID'];
-        } else {
-            $userId = null;
-        }
+        // 👤 #228: who is making this code (account and API key, or neither).
+        //    userID stays NULL: it means "saved", set only by POST /save.
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+        $actor = requestActor();
 
         // 📌 Get the QR code type ID from tblQRCodeTypes
         $typeId = null;
@@ -1265,31 +1263,34 @@ function saveQRCodeRecord(
 
         // 📌 Insert the QR code record
         // @see https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
-        if ($userId !== null) {
-            $userIdType = 'i';
-        } else {
-            $userIdType = 's';
+        // 📌 Column names aligned to the canonical install.sql schema:
+        //    qrUUID, qrTypeID (FK), qrPayload, qrOptions (JSON), qrOutputFormat, apiKeyID,
+        //    and madeByUserID once upgrade 0046 is applied. There is no
+        //    typeName/qrFormat/customizationJSON column on tblQRCodes - the type
+        //    name resolves to qrTypeID above and the customisation snapshot is
+        //    stored in the qrOptions JSON column. A NULL number is stored as NULL.
+        $columns = '`qrUUID`, `qrTypeID`, `qrPayload`, `qrOptions`, `qrOutputFormat`, `apiKeyID`';
+        $marks   = '?, ?, ?, ?, ?, ?';
+        $types   = 'sisssi';
+        $values  = [
+            $uuid,
+            $typeId,
+            $payload,
+            $customizationJson,
+            $format,
+            $actor['apiKeyID'],
+        ];
+        if (qrMadeByColumnReady()) {
+            $columns .= ', `madeByUserID`';
+            $marks   .= ', ?';
+            $types   .= 'i';
+            $values[] = $actor['userID'];
         }
 
-        // 📌 Column names aligned to the canonical install.sql schema:
-        //    qrUUID, qrTypeID (FK), qrPayload, qrOptions (JSON), qrOutputFormat, userID.
-        //    There is no typeName/qrFormat/customizationJSON column on tblQRCodes -
-        //    the type name resolves to qrTypeID above and the customisation snapshot
-        //    is stored in the qrOptions JSON column.
         $stmt = dbQuery(
-            "INSERT INTO `tblQRCodes` ("
-            . "`qrUUID`, `qrTypeID`, `qrPayload`, `qrOptions`, `qrOutputFormat`, "
-            . "`userID`"
-            . ") VALUES (?, ?, ?, ?, ?, ?)",
-            'sisss' . $userIdType,
-            [
-                $uuid,
-                $typeId,
-                $payload,
-                $customizationJson,
-                $format,
-                $userId,
-            ]
+            'INSERT INTO `tblQRCodes` (' . $columns . ') VALUES (' . $marks . ')',
+            $types,
+            $values
         );
 
         // 📌 Get the inserted record ID

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Codes made while signed in or with an API key now have a recorded maker (#228, 2026-12-23)
+
+- Every code made with an API key records the key and its account; every code made signed in on the website records the account. Before, nothing did (the program read a session value that was never set).
+- Until it is saved, only that account can download or save such a code; anyone else gets "not found". Anonymous codes, and codes made before this change, behave as before.
+- Making a code does not add it to saved codes and uses none of the plan's saved-code places.
+- The activity log now says who acted. It never counts a sign-in cookie alone on the API.
+- "Download my data" includes codes made and not saved (`unsaved_qr_codes`), and erasing an account removes them.
+- **Needs database upgrade `0046_qr_code_maker`** (adds one empty column and an index). Apply it straight after the upload; until then no maker is recorded.
+- Tests: `tests/test_qr_code_owner.php`, `tests/integration/qr_code_owner_real_mysql.php`.
+
 ### Fixed - The activity log no longer stores real session ids (#227, 2026-12-23)
 
 - New lines store the first 16 characters of the session id's SHA-256 hash, the same reference the error log already stores.

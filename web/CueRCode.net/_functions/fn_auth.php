@@ -2469,6 +2469,9 @@ function logoutCurrentUser(): array
  * opportunistically bumps tblUserSessions.lastSeenAt (best-effort, failure
  * is non-fatal).
  *
+ * @param bool $touch False to only ask who is signed in, without moving
+ *        "last seen" (#228: the activity log and the maker of a code)
+ *
  * @return array{userID: int, email: string, displayName: string|null, avatarPath: string|null, roleID: int|null, sessionsValidFrom: string|null}|null
  *         The current user, or null if there is no valid authenticated session
  *         (sessionsValidFrom: the account's mark - review finding 1; NULL when
@@ -2484,7 +2487,7 @@ function logoutCurrentUser(): array
  * @see resolveAvatarUrl() - turns 'avatarPath' (added Epic E3 stage 2b, #23)
  *      into a displayable <img src> per the ProjectBrief §11.4 priority chain
  */
-function currentUser(): ?array
+function currentUser(bool $touch = true): ?array
 {
     if (session_status() !== PHP_SESSION_ACTIVE) {
         return null;
@@ -2552,11 +2555,13 @@ function currentUser(): ?array
 
     // 📌 Best-effort activity touch - a failure here must never break
     // currentUser() itself.
-    try {
-        $touchStmt = dbQuery('UPDATE `tblUserSessions` SET `lastSeenAt` = NOW() WHERE `sessionID` = ?', 's', [$sessionID]);
-        $touchStmt->close();
-    } catch (\Throwable $e) {
-        // non-fatal
+    if ($touch) {
+        try {
+            $touchStmt = dbQuery('UPDATE `tblUserSessions` SET `lastSeenAt` = NOW() WHERE `sessionID` = ?', 's', [$sessionID]);
+            $touchStmt->close();
+        } catch (\Throwable $e) {
+            // non-fatal
+        }
     }
 
     // 🎭 NULL stays NULL (an ordinary account); anything else becomes a whole number.

@@ -1496,6 +1496,8 @@ function accountExportParts(int $userID, bool $streamed): array
         'exported_at'          => gmdate('Y-m-d\TH:i:s+00:00'),
         'profile'              => null,
         'saved_qr_codes'       => [],
+        // 👤 #228: codes this account made and did not save.
+        'unsaved_qr_codes'     => [],
         'sessions'             => [],
         'subscriptions'        => [],
         'linked_sso_providers' => [],
@@ -1609,6 +1611,16 @@ function accountExportParts(int $userID, bool $streamed): array
         if (function_exists('logError')) {
             logError('error', 'Account export: saved QR codes lookup failed', 'userID: ' . $userID . ' | ' . $e->getMessage());
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 👤 #228: codes made by this account but never saved. No plan limits
+    //    how many there are, so the streamed download writes them in batches.
+    // ------------------------------------------------------------------
+    if ($streamed) {
+        $export['unsaved_qr_codes'] = null;
+    } else {
+        $export['unsaved_qr_codes'] = iterator_to_array(accountExportUnsavedCodesEach($userID), false);
     }
 
     // ------------------------------------------------------------------
@@ -1769,6 +1781,69 @@ function accountExportParts(int $userID, bool $streamed): array
 }
 
 // ------------------------------------------------------------------------
+// 👤 accountExportUnsavedCodesEach() - codes made and not saved (#228)
+// ------------------------------------------------------------------------
+
+/**
+ * 👤 The codes a member made and did not save, oldest first, read 200 at a
+ *    time. Deleted ones are left out, as for saved codes. A read failure is
+ *    noted, so the download is refused rather than looking complete.
+ *
+ * @param int $userID The member (resolved server-side)
+ * @return \Generator<int, array<string, mixed>>
+ */
+function accountExportUnsavedCodesEach(int $userID): \Generator
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+    if (!function_exists('dbQuery') || !qrMadeByColumnReady()) {
+        return;
+    }
+
+    $afterId = 0;
+    do {
+        try {
+            $stmt = dbQuery(
+                'SELECT q.`qrID`, q.`qrUUID`, t.`typeName`, q.`qrPayload`, q.`qrOptions`, q.`qrOutputFormat`, q.`createdAt` '
+                . 'FROM `tblQRCodes` q '
+                . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
+                . 'WHERE q.`madeByUserID` = ? AND q.`userID` IS NULL AND q.`deletedAt` IS NULL AND q.`qrID` > ? '
+                . 'ORDER BY q.`qrID` ASC LIMIT 200',
+                'ii',
+                [$userID, $afterId]
+            );
+            $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+            $stmt->close();
+        } catch (\Throwable $e) {
+            readFailureNote($e);
+            if (function_exists('logError')) {
+                logError('error', 'Account export: unsaved QR codes lookup failed', 'userID: ' . $userID . ' | ' . $e->getMessage());
+            }
+            return;
+        }
+
+        foreach ($rows as $row) {
+            $afterId       = (int) $row['qrID'];
+            $customization = null;
+            if ($row['qrOptions'] !== null) {
+                $decodedOptions = json_decode((string) $row['qrOptions'], true);
+                if (is_array($decodedOptions)) {
+                    $customization = $decodedOptions;
+                }
+            }
+
+            yield [
+                'uuid'          => (string) $row['qrUUID'],
+                'type'          => $row['typeName'],
+                'payload'       => (string) $row['qrPayload'],
+                'customization' => $customization,
+                'format'        => (string) $row['qrOutputFormat'],
+                'created_at'    => (string) $row['createdAt'],
+            ];
+        }
+    } while (count($rows) === 200);
+}
+
+// ------------------------------------------------------------------------
 // 📤 accountExportWrite() - write "Download my data" a piece at a time
 // ------------------------------------------------------------------------
 
@@ -1835,7 +1910,20 @@ function accountExportWrite(int $userID, callable $write, ?string $message = nul
         $write($separator . PHP_EOL . $encode((string) $key) . ':');
         $first = false;
 
-        if ($key === 'dynamic_qr_codes' && $value === null) {
+        if ($key === 'unsaved_qr_codes' && $value === null) {
+            // 👤 #228: one at a time.
+            $write('[');
+            $firstCode = true;
+            foreach (accountExportUnsavedCodesEach($userID) as $code) {
+                $separator = ',';
+                if ($firstCode) {
+                    $separator = '';
+                }
+                $write($separator . PHP_EOL . $encode($code));
+                $firstCode = false;
+            }
+            $write(']');
+        } elseif ($key === 'dynamic_qr_codes' && $value === null) {
             // 🔗 One code at a time.
             $write('[');
             $firstCode = true;
@@ -2553,6 +2641,18 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
             [$userID]
         );
         $qrCodesStmt->close();
+
+        // 👤 #228: ...and the codes this account made but never saved, which
+        //    are now known to be theirs.
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+        if (qrMadeByColumnReady()) {
+            $madeCodesStmt = dbQuery(
+                'UPDATE `tblQRCodes` SET `deletedAt` = NOW() WHERE `madeByUserID` = ? AND `userID` IS NULL AND `deletedAt` IS NULL',
+                'i',
+                [$userID]
+            );
+            $madeCodesStmt->close();
+        }
 
         // 🔗 Decision 0050: every dynamic code records the deletion and the
         // member's choice (and loses its earlier destination copy and its
