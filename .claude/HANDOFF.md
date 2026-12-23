@@ -24,6 +24,8 @@
 - Log clean-up fault (one long address stopped it) fixed `f1fa7a9`. #228 (code ownership) built `e8afa83` (**upgrade 0046**, apply straight after upload). Opus check of both in flight; Codex owed. New #229: suspended accounts' API keys still work; fix in flight.
 - To confirm with the owner (#228, cautious defaults): erasing an account also deletes codes it made but never saved; data download includes them; the new privacy 2.4 sentence.
 - #229 (inactive accounts' keys) `aeda983`; #228 erasure follow-up `ca60b73`. Unit suite 14,789/14,794 (5 known PHP 8.3 failures). MySQL not run on these two; no CI runs on `work-in-progress`. Opus check in flight; Codex owed.
+- Opus check of `aeda983`/`ca60b73`: 3 Medium, 4 Low on erasure; fix in flight.
+- #230 (API description matches code, contract test) `d7b6d1a`; API dates are now RFC 3339; a wrong key on `/bulk-generate`, `/types`, `/formats` is 401. Opus check next.
 - Accounts erased before `ca60b73` still hold code contents (one-off clean-up only if real ones exist).
 - Decisions 0105-0108 (app sign-in, encryption and keeping time, key expiry, anonymous 30 days). Next build: keep less data (plan item 1.2).
 - Owner to delete `dependabot/github_actions/release-candidate/github-actions-all-62ac324e47`. Self check-in set for billing (trigger `trig_01Y96zR3cWv3mMZKCc8adfiJ`).
