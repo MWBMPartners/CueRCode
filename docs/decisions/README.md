@@ -101,3 +101,8 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0089](0089-test-site-takedowns-by-their-own-jobs-are-enough.md) | 2026-12-01 | Owner: takedowns on test sites by their own jobs are enough | Current; built in 63d4b91 |
 | [0090](0090-a-test-site-may-settle-codes-made-on-it.md) | 2026-12-01 | Owner: a test site may act on codes made on it, even a real member's | Current; built in 5178fe0 |
 | [0091](0091-first-global-admin-made-by-a-server-command.md) | 2026-12-01 | Lead (owner may overrule): the first Global Admin is made by a server command | Current (unapproved); built in bdab506, df840b0 |
+| [0105](0105-our-apps-connect-server-to-server-with-their-own-account.md) | 2026-12-23 | Owner: our own apps connect from their own server, each with its own CueRCode account | Current; not built |
+| [0106](0106-code-contents-always-encrypted-with-configurable-keeping-time.md) | 2026-12-23 | Owner: code contents are always encrypted, and how long they are kept is configurable | Current; not built |
+| [0107](0107-api-keys-expire-after-twelve-months-unused-with-reminders.md) | 2026-12-23 | Owner: aPI keys expire 12 months after last use, with a 7-day overlap on replacement and email reminders | Current; not built |
+
+Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.
