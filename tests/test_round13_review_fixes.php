@@ -223,7 +223,7 @@ $r13LinkChecks = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_link_ch
 assertEquals(2, substr_count($r13LinkChecks, "dynamicQrForgetStyleOfFailedCode((int) \$row['redirectID']);"), 'M2: both places the link-check queue marks a waiting code "not made" forget its style');
 assertEquals(substr_count($r13LinkChecks, "SET `syncState` = 'failed'"), substr_count($r13LinkChecks, "dynamicQrForgetStyleOfFailedCode((int) \$row['redirectID']);"), 'M2: ... and there is no other');
 $r13Member = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php');
-$r13Export = substr($r13Member, (int) strpos($r13Member, 'function dynamicQrMemberExportCodes('), 5000);
+$r13Export = substr($r13Member, (int) strpos($r13Member, 'function dynamicQrMemberExportCodes('), 6000);
 assertTrue(!str_contains($r13Export, "'`styleJSON`'") && str_contains($r13Export, 'dynamicQrStyleTextOf((int) $row[\'redirectID\'])'), 'M2: "Download my data" reads each kept style on its own, never all at once');
 assertContains('dynamicQrForgetStylesOfFailedCodes(null, $userId, PHP_INT_MAX);', $r13Export, 'M2: ... after forgetting the member\'s never-made codes\' styles');
 

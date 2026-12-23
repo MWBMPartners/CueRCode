@@ -132,6 +132,8 @@ if (basename($scriptFilename) === basename(__FILE__)) {
 // 🧾 #208 M3: readers here note a failed database read (fn_read_failures.php),
 //    so "Download my data" can tell a complete download from a partial one.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
+// 🕰️ Dates in API answers (RFC 3339): apiDateTime(), apiDateFields().
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_dates.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -1274,7 +1276,14 @@ function handleAccountSessionsList(array $auth): void
 
     $sessions = listUserSessions($currentUserId, $currentSessionId);
 
-    successResponse(['sessions' => $sessions], 'Sessions retrieved successfully.');
+    // 🕰️ Converted here, not in listUserSessions(): the account page reads
+    //    that function too, in the database's own shape.
+    $apiSessions = [];
+    foreach ($sessions as $session) {
+        $apiSessions[] = apiDateFields($session, ['created_at', 'last_seen_at']);
+    }
+
+    successResponse(['sessions' => $apiSessions], 'Sessions retrieved successfully.');
 }
 
 // ------------------------------------------------------------------------
@@ -1531,7 +1540,7 @@ function accountExportParts(int $userID, bool $streamed): array
 
             $export['profile'] = [
                 'email'             => (string) $row['email'],
-                'email_verified_at' => $row['emailVerifiedAt'],
+                'email_verified_at' => apiDateTime($row['emailVerifiedAt']),
                 'display_name'      => $row['displayName'],
                 'first_name'        => $row['firstName'],
                 'last_name'         => $row['lastName'],
@@ -1540,9 +1549,9 @@ function accountExportParts(int $userID, bool $streamed): array
                 // session-gated /account/avatar/ endpoint if wanted.
                 'has_custom_avatar' => $hasAvatar,
                 'status'            => (string) $row['status'],
-                'last_login_at'     => $row['lastLoginAt'],
-                'created_at'        => (string) $row['createdAt'],
-                'updated_at'        => (string) $row['updatedAt'],
+                'last_login_at'     => apiDateTime($row['lastLoginAt']),
+                'created_at'        => apiDateTime((string) $row['createdAt']),
+                'updated_at'        => apiDateTime((string) $row['updatedAt']),
             ];
         }
     } catch (\Throwable $e) {
@@ -1601,8 +1610,8 @@ function accountExportParts(int $userID, bool $streamed): array
                 'format'         => (string) $row['qrOutputFormat'],
                 'is_public'      => (bool) $row['isPublic'],
                 'download_count' => (int) $row['downloadCount'],
-                'created_at'     => (string) $row['createdAt'],
-                'updated_at'     => (string) $row['updatedAt'],
+                'created_at'     => apiDateTime((string) $row['createdAt']),
+                'updated_at'     => apiDateTime((string) $row['updatedAt']),
             ];
         }
         $stmt->close();
@@ -1635,8 +1644,8 @@ function accountExportParts(int $userID, bool $streamed): array
                 'masked_id'    => $sessionRow['masked_id'],
                 'ip'           => $sessionRow['ip'],
                 'user_agent'   => $sessionRow['user_agent'],
-                'created_at'   => $sessionRow['created_at'],
-                'last_seen_at' => $sessionRow['last_seen_at'],
+                'created_at'   => apiDateTime($sessionRow['created_at']),
+                'last_seen_at' => apiDateTime($sessionRow['last_seen_at']),
             ];
         }
     }
@@ -1687,7 +1696,7 @@ function accountExportParts(int $userID, bool $streamed): array
                         'amount'           => moneyStoredDecimalForOutput((string) $payRow['amount'], (string) $payRow['currency']),
                         'currency'         => (string) $payRow['currency'],
                         'status'           => (string) $payRow['status'],
-                        'created_at'       => (string) $payRow['createdAt'],
+                        'created_at'       => apiDateTime((string) $payRow['createdAt']),
                     ];
                 }
                 $payStmt->close();
@@ -1702,12 +1711,12 @@ function accountExportParts(int $userID, bool $streamed): array
                 'plan_key'                  => $subRow['planKey'],
                 'plan_name'                 => $subRow['planName'],
                 'status'                    => (string) $subRow['status'],
-                'current_period_start'      => $subRow['currentPeriodStart'],
-                'current_period_end'        => $subRow['currentPeriodEnd'],
+                'current_period_start'      => apiDateTime($subRow['currentPeriodStart']),
+                'current_period_end'        => apiDateTime($subRow['currentPeriodEnd']),
                 'provider'                  => $subRow['provider'],
                 'provider_subscription_ref' => $subRow['providerSubscriptionRef'],
-                'created_at'                => (string) $subRow['createdAt'],
-                'updated_at'                => (string) $subRow['updatedAt'],
+                'created_at'                => apiDateTime((string) $subRow['createdAt']),
+                'updated_at'                => apiDateTime((string) $subRow['updatedAt']),
                 'payments'                  => $payments,
             ];
         }
@@ -1734,7 +1743,7 @@ function accountExportParts(int $userID, bool $streamed): array
                 'provider'       => $linkedProvider['provider'],
                 'display_name'   => $linkedProvider['display_name'],
                 'masked_subject' => $linkedProvider['masked_subject'],
-                'linked_at'      => $linkedProvider['linked_at'],
+                'linked_at'      => apiDateTime($linkedProvider['linked_at']),
             ];
         }
     }
@@ -1744,7 +1753,9 @@ function accountExportParts(int $userID, bool $streamed): array
     // never SELECTs apiKeyHash and never returns the raw secret.
     // ------------------------------------------------------------------
     if (function_exists('listApiKeysForUser')) {
-        $export['api_keys'] = listApiKeysForUser($userID);
+        foreach (listApiKeysForUser($userID) as $apiKeyRow) {
+            $export['api_keys'][] = apiDateFields($apiKeyRow, ['last_used_at', 'created_at', 'expires_at']);
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1768,7 +1779,9 @@ function accountExportParts(int $userID, bool $streamed): array
     if (!function_exists('linkReviewFlagsForExport')) {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
     }
-    $export['dynamic_qr_review_flags'] = linkReviewFlagsForExport($userID);
+    foreach (linkReviewFlagsForExport($userID) as $reviewFlag) {
+        $export['dynamic_qr_review_flags'][] = apiDateFields($reviewFlag, ['raised_at', 'reviewed_at']);
+    }
 
     // 🖼️ #197 M2: each uploaded logo once, last.
     if ($streamed) {
@@ -1858,7 +1871,7 @@ function accountExportUnsavedCodesEach(int $userID): \Generator
                 'payload'       => (string) $row['qrPayload'],
                 'customization' => $customization,
                 'format'        => (string) $row['qrOutputFormat'],
-                'created_at'    => (string) $row['createdAt'],
+                'created_at'    => apiDateTime((string) $row['createdAt']),
             ];
         }
     } while (count($rows) === 200);
@@ -2847,11 +2860,11 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         'errorCode' => null,
         'message'   => 'Your account has been erased. You have been signed out.',
         'data'      => [
-            'erased_at'     => gmdate('Y-m-d H:i:s', $erasedAtTime),
+            'erased_at'     => apiDateTime(gmdate('Y-m-d H:i:s', $erasedAtTime)),
             'dynamic_codes' => [
                 'count'         => $dynamicCodesHeld,
                 'choice'        => $dynamicCodesChoice,
-                'switch_off_at' => $dynamicSwitchOffAt,
+                'switch_off_at' => apiDateTime($dynamicSwitchOffAt),
             ],
         ],
     ];

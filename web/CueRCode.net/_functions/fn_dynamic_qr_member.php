@@ -63,6 +63,8 @@ if (basename($dynamicMemberScriptFilename) === basename(__FILE__)) {
 // 🧾 #208 M3: readers here note a failed database read (fn_read_failures.php),
 //    so "Download my data" can tell a complete download from a partial one.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
+// 🕰️ Dates in API answers (RFC 3339): apiDateTime(), apiDateFields().
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_dates.php';
 unset($dynamicMemberScriptFilename);
 
 // ==============================================================================
@@ -332,16 +334,16 @@ function dynamicQrMemberExportCodesEach(int $userId, \ArrayObject $logos): \Gene
         if ($row['scanTotal'] !== null) {
             $scanTotal = (int) $row['scanTotal'];
         }
-        $view['suspended_at']                 = $row['suspendedAt'];
+        $view['suspended_at']                 = apiDateTime($row['suspendedAt']);
         $view['scan_total']                   = $scanTotal;
-        $view['scan_total_at']                = $row['scanTotalAt'];
+        $view['scan_total_at']                = apiDateTime($row['scanTotalAt']);
         // 📊 #209 M2: null = the total counts every scan; otherwise the first day (UTC) it counts from.
         $view['scan_total_since']             = null;
         if (isset($row['scanTotalSince'])) {
-            $view['scan_total_since'] = $row['scanTotalSince'];
+            $view['scan_total_since'] = apiDateTime($row['scanTotalSince']);
         }
         $view['account_deletion_choice']      = $row['erasureChoice'];
-        $view['account_deletion_switch_off_at'] = $row['erasureSwitchOffDueAt'];
+        $view['account_deletion_switch_off_at'] = apiDateTime($row['erasureSwitchOffDueAt']);
         // 🎨 Decision 0054: the style kept with the code (an uploaded logo
         //    included, as the member's own picture); null = the plain style.
         //    #195 M2: read for this one code only.

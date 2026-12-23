@@ -115,7 +115,7 @@ $lcView = dynamicQrPublicView($lcRow());
 assertTrue(array_key_exists('pending_check', $lcView) && $lcView['pending_check'] === null && $lcView['state'] === 'active', 'nothing waiting: pending_check is null');
 $lcWaitChange = ['queueID' => 3, 'destinationURL' => 'https://example.com/new', 'occasion' => 'change', 'wantActive' => null, 'queuedAt' => '2026-11-29 11:00:00'];
 $lcView = dynamicQrPublicView($lcRow(), $lcWaitChange);
-assertTrue($lcView['state'] === 'active' && $lcView['destination_url'] === 'https://example.com/menu' && $lcView['pending_check'] === ['destination_url' => 'https://example.com/new', 'change' => 'change', 'switch_on' => null, 'queued_at' => '2026-11-29 11:00:00'], 'a waiting change: the code is still active on its OLD destination, and pending_check says what waits');
+assertTrue($lcView['state'] === 'active' && $lcView['destination_url'] === 'https://example.com/menu' && $lcView['pending_check'] === ['destination_url' => 'https://example.com/new', 'change' => 'change', 'switch_on' => null, 'queued_at' => '2026-11-29T11:00:00+00:00'], 'a waiting change: the code is still active on its OLD destination, and pending_check says what waits');
 $lcView = dynamicQrPublicView($lcRow(['isActive' => 0, 'disabledReason' => 'owner']), ['queueID' => 4, 'destinationURL' => 'https://example.com/menu', 'occasion' => 'switch_on', 'wantActive' => 1, 'queuedAt' => '2026-11-29 11:00:00']);
 assertTrue($lcView['state'] === 'switched_off' && $lcView['pending_check']['switch_on'] === true, 'a waiting switch-on: still switched off, switch_on true');
 $lcWaitCreate = ['queueID' => 5, 'destinationURL' => 'https://example.com/menu', 'occasion' => 'create', 'wantActive' => null, 'queuedAt' => '2026-11-29 11:00:00'];

@@ -890,7 +890,7 @@ foreach ($fxExport as $fxItem) {
         $fxSinceOut = (string) $fxItem['scan_total_since'];
     }
 }
-fxCheck($fxSinceOut === '2026-11-01 00:00:00', 'M2: "Download my data" says which days the total counts');
+fxCheck($fxSinceOut === '2026-11-01T00:00:00+00:00', 'M2: "Download my data" says which days the total counts');
 
 // 🔌 L6: the comparison finds the link switched off ON Go2My.Link: not "Working".
 $GLOBALS['fxFake']['links'][strtolower($fxIvyShort)]['active'] = false;

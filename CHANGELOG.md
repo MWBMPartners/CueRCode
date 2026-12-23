@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - The API description now matches the API (#230, plan item 1.8, 2026-12-23)
+
+- **Behaviour change:** API answers now send dates as RFC 3339 UTC (`2026-12-23T10:00:00+00:00`), including "Download my data". Before, they sent `2026-12-23 10:00:00`. The website's pages look the same.
+- **Behaviour change:** a wrong API key on `/bulk-generate` is now `401 INVALID_API_KEY` (was 403), and `/types` and `/formats` answer 401 too (they ignored it). `/health` still ignores it, so it can report a database outage.
+- `openapi.json`: added the state `stopped_by_link_service`, the missing 400, 401, 413 and 415 responses and the live site's full address; removed internal decision and issue numbers.
+- New `tests/test_api_contract.php` fails when routes, error statuses, answer fields, dates or dynamic-code states in the code and `openapi.json` differ.
+
 ### Fixed - API keys stop working while their account is not active (#229, 2026-12-23)
 
 - A key is now refused while its account is suspended, waiting for email confirmation, or deleted, the same rule as signing in to the website. The key is not changed, so it works again when the account is active. Keys with no account behave as before.

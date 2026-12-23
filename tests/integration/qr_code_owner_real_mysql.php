@@ -433,6 +433,29 @@ qoCheck((int) ($qoRecord['apiKeyID'] ?? 0) === $qoKeys['spare']['id'], 'the code
 qoCheck($qoDownload('spare', $qoOld) === 200, 'and downloads');
 qoCheck($qoSave($qoWithKey('spare'), $qoOld, $qoNone) === 201, 'and saves');
 
+echo 'H. A wrong key, and dates as the API sends them (#230)' . PHP_EOL;
+$qoBadKey = ['X-API-Key: cuercode_' . str_repeat('0', 40)];
+// ⏱️ Earlier sections used up the anonymous allowance for this address.
+$qoDb->query('DELETE FROM `tblAPIRateLog`');
+foreach (['/api/v1/types', '/api/v1/formats'] as $qoPath) {
+    $qoAnswer = qoRequest('GET', $qoBaseUrl . $qoPath, $qoBadKey, null, $qoNone);
+    qoCheck($qoAnswer['status'] === 401 && ($qoAnswer['json']['error_code'] ?? '') === 'INVALID_API_KEY', 'a wrong key on ' . $qoPath . ' is 401 (answered ' . $qoAnswer['status'] . ')');
+    qoCheck(qoRequest('GET', $qoBaseUrl . $qoPath, [], null, $qoNone)['status'] === 200, 'no key on ' . $qoPath . ' is still answered');
+}
+$qoAnswer = qoRequest('POST', $qoBaseUrl . '/api/v1/bulk-generate', array_merge($qoBadKey, ['Content-Type: application/json']), '{"items":[{"type":"url","input":{"url":"https://example.com/"}}]}', $qoNone);
+qoCheck($qoAnswer['status'] === 401 && ($qoAnswer['json']['error_code'] ?? '') === 'INVALID_API_KEY', 'a wrong key on /bulk-generate is 401 (answered ' . $qoAnswer['status'] . ')');
+qoCheck(qoRequest('GET', $qoBaseUrl . '/api/v1/health', $qoBadKey, null, $qoNone)['status'] === 200, '/health ignores a wrong key');
+// 📌 A code is made and saved for the date check.
+$qoDatedCode = $qoGenerate($qoWithKey('spare'), $qoNone);
+qoCheck($qoSave($qoWithKey('spare'), $qoDatedCode, $qoNone) === 201, 'a code to read the date of is saved');
+$qoAnswer = qoRequest('GET', $qoBaseUrl . '/api/v1/qrcodes', $qoWithKey('spare'), null, $qoNone);
+$qoCreated = (string) ($qoAnswer['json']['data']['items'][0]['created_at'] ?? '');
+$qoStored = (string) (qoRow($qoDb, "SELECT `createdAt` FROM `tblQRCodes` WHERE `qrUUID` = '" . $qoDb->real_escape_string($qoDatedCode) . "'")['createdAt'] ?? '');
+qoCheck($qoStored !== '' && $qoCreated === str_replace(' ', 'T', $qoStored) . '+00:00', 'a saved code\'s date is the stored UTC time as RFC 3339 (' . $qoCreated . ')');
+// 🕰️ The test's own connection may not be in UTC, so the website's is asked.
+$qoUtcNow = new DateTimeImmutable('now', new DateTimeZone('UTC'));
+qoCheck(abs($qoUtcNow->getTimestamp() - (int) strtotime($qoCreated)) < 600, '...and it is the time now, in UTC');
+
 // 🧹 Stop the server, remove the pictures made and the database.
 itWebServerStop($qoServer);
 foreach ($qoMade as $qoCode) {

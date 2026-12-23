@@ -178,4 +178,4 @@ $pcScript = (string) file_get_contents($pcPublic . 'assets' . DIRECTORY_SEPARATO
 assertContains("applySizeLimitForFormat(format);\n\n        triggerPreview();", $pcScript, 'the slider\'s top follows the chosen format');
 $pcOpenApi = (string) file_get_contents($pcPublic . 'api' . DIRECTORY_SEPARATOR . 'v1' . DIRECTORY_SEPARATOR . 'openapi.json');
 assertTrue(is_array(json_decode($pcOpenApi, true)), 'openapi.json is valid JSON');
-assertContains('**PNG, JPEG, GIF and WebP are made at most 3000 pixels by default** (decision 0070', $pcOpenApi, 'decision 0070: the API description of size says the cap and the note');
+assertContains('**PNG, JPEG, GIF and WebP are made at most 3000 pixels by default** (a Global Admin setting of up to 4000', $pcOpenApi, 'decision 0070: the API description of size says the cap and the note');

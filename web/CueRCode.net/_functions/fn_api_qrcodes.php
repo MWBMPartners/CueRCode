@@ -131,6 +131,9 @@ if (basename($scriptFilename) === basename(__FILE__)) {
  * @var string UUID v4 format regex - IDENTICAL pattern to fn_api_download.php's
  * inline check (kept in sync deliberately; see isValidQrUuid()).
  */
+// 🕰️ Dates in API answers (RFC 3339): apiDateTime(), apiDateFields().
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_dates.php';
+
 if (!defined('CUERCODE_QR_UUID_REGEX')) {
     define('CUERCODE_QR_UUID_REGEX', '/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i');
 }
@@ -1366,8 +1369,8 @@ function handleListQRCodes(array $auth): void
             'is_public'      => (bool) $row['isPublic'],
             'download_count' => (int) $row['downloadCount'],
             'download_url'   => '/api/v1/download/' . $row['qrUUID'],
-            'created_at'     => (string) $row['createdAt'],
-            'updated_at'     => (string) $row['updatedAt'],
+            'created_at'     => apiDateTime((string) $row['createdAt']),
+            'updated_at'     => apiDateTime((string) $row['updatedAt']),
         ];
     }
 
@@ -1447,8 +1450,8 @@ function handleGetQRCode(string $uuid, array $auth): void
             'is_public'      => $isPublic,
             'download_count' => (int) $row['downloadCount'],
             'download_url'   => '/api/v1/download/' . $row['qrUUID'],
-            'created_at'     => (string) $row['createdAt'],
-            'updated_at'     => (string) $row['updatedAt'],
+            'created_at'     => apiDateTime((string) $row['createdAt']),
+            'updated_at'     => apiDateTime((string) $row['updatedAt']),
         ],
         'QR code retrieved successfully.'
     );
@@ -1766,7 +1769,7 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             'label'      => $refreshed['qrLabel'] ?? null,
             'is_public'  => (bool) ($refreshed['isPublic'] ?? 0),
             'format'     => $refreshed['qrOutputFormat'] ?? null,
-            'updated_at' => $refreshed['updatedAt'] ?? null,
+            'updated_at' => apiDateTime($refreshed['updatedAt'] ?? null),
             // 🗣️ #197: what the change could not do as asked (an empty list when nothing).
             'notes'      => $patchNotes,
         ],

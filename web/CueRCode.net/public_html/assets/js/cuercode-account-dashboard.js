@@ -55,6 +55,13 @@
             .attr('role', type === 'success' ? 'status' : 'alert');
     }
 
+    // 🕰️ The API sends times as "2026-12-23T10:00:00+00:00". Show them as the
+    //    page itself does ("2026-12-23 10:00:00"), so a list drawn again by
+    //    this script looks the same as the one the server drew.
+    function shownTime(value) {
+        return String(value || '').replace('T', ' ').replace(/\+00:00$/, '');
+    }
+
     function errorMessageFrom(xhr, fallback) {
         if (xhr && xhr.responseJSON && xhr.responseJSON.message) {
             return xhr.responseJSON.message;
@@ -298,7 +305,7 @@
             }
             $line1.append($('<code></code>').text(session.masked_id));
             var $line2 = $('<small class="text-body-secondary"></small>')
-                .text((session.ip || 'Unknown IP') + ' · ' + (session.user_agent || 'Unknown device') + ' · Last seen ' + session.last_seen_at);
+                .text((session.ip || 'Unknown IP') + ' · ' + (session.user_agent || 'Unknown device') + ' · Last seen ' + shownTime(session.last_seen_at));
 
             $info.append($line1).append($line2);
 
@@ -575,10 +582,10 @@
             }
 
             var $meta = $('<div class="small text-body-secondary"></div>');
-            var lastUsedText = key.last_used_at ? key.last_used_at : 'never';
+            var lastUsedText = key.last_used_at ? shownTime(key.last_used_at) : 'never';
             $meta.append($('<code></code>').text(key.prefix + '…'));
             $meta.append(document.createTextNode(
-                ' · Created ' + (key.created_at || '')
+                ' · Created ' + shownTime(key.created_at)
                 + ' · Last used ' + lastUsedText
                 + ' · ' + key.rate_limits.per_min + '/min, ' + key.rate_limits.per_day + '/day'
             ));

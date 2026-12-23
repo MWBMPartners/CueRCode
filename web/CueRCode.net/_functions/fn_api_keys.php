@@ -104,6 +104,8 @@ if (basename($scriptFilename) === basename(__FILE__)) {
 // 🧾 #208 M3: readers here note a failed database read (fn_read_failures.php),
 //    so "Download my data" can tell a complete download from a partial one.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
+// 🕰️ Dates in API answers (RFC 3339): apiDateTime(), apiDateFields().
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_dates.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -126,6 +128,11 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
  * before it existed do not have it (a key keeps exactly the scopes it was
  * made with). A signed-in website session is never scope-limited.
  */
+// 🕰️ The date fields of a key in an API answer (apiDateFields()).
+if (!defined('CUERCODE_API_KEY_DATE_FIELDS')) {
+    define('CUERCODE_API_KEY_DATE_FIELDS', ['last_used_at', 'created_at', 'expires_at']);
+}
+
 if (!defined('CUERCODE_API_KEY_DYNAMIC_SCOPE')) {
     define('CUERCODE_API_KEY_DYNAMIC_SCOPE', 'dynamic');
 }
@@ -1019,7 +1026,7 @@ function handleCreateApiKey(array $requestBody, array $auth): void
         return;
     }
 
-    successResponse($result['data'], $result['message'], $result['httpCode']);
+    successResponse(apiDateFields($result['data'], CUERCODE_API_KEY_DATE_FIELDS), $result['message'], $result['httpCode']);
 }
 
 // ------------------------------------------------------------------------
@@ -1058,7 +1065,14 @@ function handleListApiKeys(array $auth): void
 
     $keys = listApiKeysForUser($currentUserId);
 
-    successResponse(['keys' => $keys], 'API keys retrieved successfully.');
+    // 🕰️ Converted here, not in listApiKeysForUser(): the account page reads
+    //    that function too, in the database's own shape.
+    $apiKeys = [];
+    foreach ($keys as $key) {
+        $apiKeys[] = apiDateFields($key, CUERCODE_API_KEY_DATE_FIELDS);
+    }
+
+    successResponse(['keys' => $apiKeys], 'API keys retrieved successfully.');
 }
 
 // ------------------------------------------------------------------------
@@ -1144,7 +1158,7 @@ function handleRotateApiKey(string $id, array $auth): void
         return;
     }
 
-    successResponse($result['data'], $result['message'], $result['httpCode']);
+    successResponse(apiDateFields($result['data'], CUERCODE_API_KEY_DATE_FIELDS), $result['message'], $result['httpCode']);
 }
 
 // ------------------------------------------------------------------------

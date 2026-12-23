@@ -1312,7 +1312,7 @@ $lcUntil = (string) lcRows('SELECT `lockedUntil` FROM `tblDynamicCodeCoolingOff`
 lcCheck((int) lcRows('SELECT TIMESTAMPDIFF(HOUR, UTC_TIMESTAMP(), ?) AS `h`', 's', [$lcUntil])[0]['h'] >= 167, 'the cooling-off lasts 7 days (until ' . $lcUntil . ' UTC)');
 $lcOut = $lcChange(['destination_url' => 'https://example.com/u-new']);
 lcCheck(!$lcOut['ok'] && (int) $lcOut['httpCode'] === 409 && $lcOut['errorCode'] === 'CODE_COOLING_OFF' && str_contains($lcOut['message'], dynamicQrCoolingOffText($lcUntil)) && lcRemote($lcU1Row) === 'https://example.com/u-b', 'in the cooling-off a new destination is refused (409 CODE_COOLING_OFF, saying until when); the code keeps working as it is');
-lcCheck(dynamicQrPublicViewWithQueue(fetchRedirectRowById($lcU1))['changes_locked_until'] === $lcUntil, '...the API shows changes_locked_until');
+lcCheck(dynamicQrPublicViewWithQueue(fetchRedirectRowById($lcU1))['changes_locked_until'] === apiDateTime($lcUntil), '...the API shows changes_locked_until, as RFC 3339');
 $lcOut = $lcChange(['active' => false]);
 lcCheck($lcOut['ok'] && (int) lcCode($lcU1)['isActive'] === 0, '...switching it OFF still works (the safe direction)');
 $lcOut = $lcChange(['active' => true]);

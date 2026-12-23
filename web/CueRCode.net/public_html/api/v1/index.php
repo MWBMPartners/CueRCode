@@ -226,6 +226,9 @@ if ($route !== '') {
 //   - 'handler'         (string)      Handler function name
 //   - 'auth'            (bool)        Whether authentication is required
 //   - 'rateLimit'       (bool)        Whether rate limiting applies
+//   - 'refuseBadKey'    (bool)        On a route anyone may use ('auth' false):
+//     answer 401 when an X-API-Key IS sent but is not a working key, rather
+//     than carrying on as if none had been sent.
 //   - 'requiredFeature' (string|null) Epic E4/#53 - a tblSubscriptionPlans
 //     featuresJSON key (e.g. 'webhooks') that must be enabled on the caller's
 //     plan for this route to proceed, or null for no feature gate. The
@@ -327,6 +330,7 @@ $routes = [
         'methods'   => ['POST'],
         'handler'   => 'handleBulkGenerate',
         'auth'      => false,
+        'refuseBadKey' => true,
         'rateLimit' => true,
         'requiredFeature' => null,
         'requiredScope'   => 'bulk',
@@ -352,6 +356,7 @@ $routes = [
         'methods'   => ['GET'],
         'handler'   => 'handleGetTypes',
         'auth'      => false,
+        'refuseBadKey' => true,
         'rateLimit' => true,
         'requiredFeature' => null,
         'requiredScope'   => null,
@@ -363,6 +368,7 @@ $routes = [
         'methods'   => ['GET'],
         'handler'   => 'handleGetFormats',
         'auth'      => false,
+        'refuseBadKey' => true,
         'rateLimit' => true,
         'requiredFeature' => null,
         'requiredScope'   => null,
@@ -809,7 +815,15 @@ require_once CUERCODE_FUNCTIONS_DIR . 'fn_request_actor.php';
 requestActorApiAuth($auth);
 
 // 📌 Enforce authentication for protected endpoints
-if ($matchedRoute['auth'] === true && $auth['authenticated'] === false) {
+// 🔑 A wrong key is 401 on the open routes marked 'refuseBadKey' too: an app
+//    with a mistyped or revoked key must be told, not quietly treated as a
+//    stranger with smaller limits. /health is deliberately not marked: it has
+//    to report a database outage, and a key cannot be checked during one.
+$badKeyRefused = isset($matchedRoute['refuseBadKey'])
+    && $matchedRoute['refuseBadKey'] === true
+    && $auth['method'] === 'api_key';
+
+if (($matchedRoute['auth'] === true || $badKeyRefused) && $auth['authenticated'] === false) {
     // 📌 Determine the appropriate error message based on auth method
     if ($auth['method'] === 'api_key') {
         $authErrorMsg  = 'Invalid or inactive API key.';

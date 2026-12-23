@@ -113,6 +113,8 @@ if (basename($apiRedirectsScriptFilename) === basename(__FILE__)) {
 // 🧾 #208 M3: readers here note a failed database read (fn_read_failures.php),
 //    so "Download my data" can tell a complete download from a partial one.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
+// 🕰️ Dates in API answers (RFC 3339): apiDateTime(), apiDateFields().
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_dates.php';
 unset($apiRedirectsScriptFilename);
 
 // ==============================================================================
@@ -1628,7 +1630,10 @@ function dynamicQrTakedownAfterOwnerRace(int $redirectId, #[\SensitiveParameter]
  *
  *   pending_check (#185): null, or what is waiting for its link-safety check
  *   and has NOT gone live - {destination_url, change: create | change |
- *   switch_on, switch_on (true, false or null = as it is), queued_at (UTC)}.
+ *   switch_on, switch_on (true, false or null = as it is), queued_at (RFC 3339 UTC)}.
+ *
+ *   Every date in the view is RFC 3339 UTC (apiDateTime()). The member's
+ *   dynamic-codes page uses the view but shows none of its dates.
  *   Until it passes, the code keeps its current destination (or stays off).
  *
  * @param array<string, mixed>      $row
@@ -1652,7 +1657,7 @@ function dynamicQrPublicView(array $row, ?array $waiting = null, ?string $locked
             'destination_url' => (string) $waiting['destinationURL'],
             'change'          => (string) $waiting['occasion'],
             'switch_on'       => $switchOn,
-            'queued_at'       => (string) $waiting['queuedAt'],
+            'queued_at'       => apiDateTime((string) $waiting['queuedAt']),
         ];
     }
 
@@ -1696,14 +1701,14 @@ function dynamicQrPublicView(array $row, ?array $waiting = null, ?string $locked
         'short_url'                => $shortUrl,
         'destination_url'          => (string) $row['destinationURL'],
         'previous_destination_url' => $row['previousDestinationURL'],
-        'destination_updated_at'   => $row['destinationUpdatedAt'],
+        'destination_updated_at'   => apiDateTime($row['destinationUpdatedAt']),
         'is_active'                => ((int) $row['isActive'] === 1),
         'disabled_reason'          => $row['disabledReason'],
-        'created_at'               => (string) $row['createdAt'],
-        'updated_at'               => (string) $row['updatedAt'],
+        'created_at'               => apiDateTime((string) $row['createdAt']),
+        'updated_at'               => apiDateTime((string) $row['updatedAt']),
         'pending_check'            => $pendingCheck,
         // 🧊 Decision 0059: until when (UTC) the code is in a cooling-off, or null.
-        'changes_locked_until'     => $lockedUntil,
+        'changes_locked_until'     => apiDateTime($lockedUntil),
     ];
 }
 
