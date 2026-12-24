@@ -103,6 +103,70 @@ if (!defined('CUERCODE_API_ANON_RATE_PER_DAY')) {
     define('CUERCODE_API_ANON_RATE_PER_DAY', 100);
 }
 
+/**
+ * 📋 The API limits a Global Admin sets on /admin/settings/ (section "API"),
+ *    for calls WITHOUT a working key; a key's limits come from its account's
+ *    plan. In pairs: calls a minute, calls a day. A test site uses the
+ *    stricter of live's value and its own (siteCopySettingStricterKeys()).
+ *
+ * The one list the settings screen, the API and the developer pages use.
+ * PURE.
+ *
+ * @return array<string, array{default: int, max: int}> Setting key => facts
+ */
+function apiLimitSettings(): array
+{
+    return [
+        'api_rate_limit_anonymous_per_min'   => ['default' => CUERCODE_API_ANON_RATE_PER_MIN, 'max' => 1000],
+        'api_rate_limit_anonymous_per_day'   => ['default' => CUERCODE_API_ANON_RATE_PER_DAY, 'max' => 100000],
+        'api_rate_limit_csrf_per_min'        => ['default' => 30, 'max' => 1000],
+        'api_rate_limit_csrf_per_day'        => ['default' => 1000, 'max' => 100000],
+        'api_rate_limit_refused_key_per_min' => ['default' => 10, 'max' => 1000],
+        'api_rate_limit_refused_key_per_day' => ['default' => 100, 'max' => 100000],
+    ];
+}
+
+/**
+ * 🔢 One of those limits as it applies now. A stored value that is not a
+ *    whole number from 1 to the most allowed counts as the default, so a
+ *    damaged setting can neither open the API nor shut everyone out.
+ *
+ * @param string $key A key of apiLimitSettings()
+ * @return int
+ */
+function apiLimitSetting(string $key): int
+{
+    $facts = apiLimitSettings()[$key];
+    if (!function_exists('getConfig')) {
+        return $facts['default'];
+    }
+
+    $number = filter_var(
+        getConfig($key, $facts['default']),
+        FILTER_VALIDATE_INT,
+        ['options' => ['min_range' => 1, 'max_range' => $facts['max']]]
+    );
+    if (!is_int($number)) {
+        return $facts['default'];
+    }
+
+    return $number;
+}
+
+/**
+ * 🚫 The limits for calls with a key that does not work, by address, in a
+ *    count of their own (CUERCODE_API_REFUSED_KEY_ENDPOINT).
+ *
+ * @return array{perMin: int, perDay: int}
+ */
+function apiRefusedKeyRateLimits(): array
+{
+    return [
+        'perMin' => apiLimitSetting('api_rate_limit_refused_key_per_min'),
+        'perDay' => apiLimitSetting('api_rate_limit_refused_key_per_day'),
+    ];
+}
+
 // ==============================================================================
 // 🔑 authenticateAPIRequest() - Authenticate an incoming API request
 // ==============================================================================
@@ -138,16 +202,8 @@ if (!defined('CUERCODE_API_ANON_RATE_PER_DAY')) {
 function authenticateAPIRequest(): array
 {
     // 📌 Default result: unauthenticated anonymous request
-    if (function_exists('getConfig')) {
-        $anonPerMin = (int) getConfig('api_rate_limit_anonymous_per_min', CUERCODE_API_ANON_RATE_PER_MIN);
-    } else {
-        $anonPerMin = CUERCODE_API_ANON_RATE_PER_MIN;
-    }
-    if (function_exists('getConfig')) {
-        $anonPerDay = (int) getConfig('api_rate_limit_anonymous_per_day', CUERCODE_API_ANON_RATE_PER_DAY);
-    } else {
-        $anonPerDay = CUERCODE_API_ANON_RATE_PER_DAY;
-    }
+    $anonPerMin = apiLimitSetting('api_rate_limit_anonymous_per_min');
+    $anonPerDay = apiLimitSetting('api_rate_limit_anonymous_per_day');
     $result = [
         'authenticated' => false,
         'method'        => 'anonymous',
@@ -204,6 +260,8 @@ function authenticateAPIRequest(): array
         //    503 for it, so an app does not throw a good key away.
         if (!empty($keyValidation['unavailable'])) {
             $result['unavailable'] = true;
+        } else {
+            $result['rateLimits'] = apiRefusedKeyRateLimits();
         }
 
         return $result;
@@ -476,13 +534,8 @@ function validateAPIKey(string $apiKey): array
     // 📌 Step 4: Check that the key is active
     // ==================================================================
     if ((int) $row['isActive'] !== 1) {
-        if (function_exists('logError')) {
-            logError(
-                'warning',
-                'Inactive API key used',
-                'API Key ID: ' . $row['apiKeyID'] . ' is inactive.'
-            );
-        }
+        // 📝 Refused keys are counted in the request log, not written to the
+        //    error log (plan 1.6: a program retrying a dead key filled it).
         return $result;
     }
 
@@ -496,13 +549,6 @@ function validateAPIKey(string $apiKey): array
     // #158: never compare the stored UTC text with PHP's clock, which follows
     // the site's time zone. A missing answer counts as expired.
     if ($row['expiresAt'] !== null && (!isset($row['isExpired']) || (int) $row['isExpired'] !== 0)) {
-        if (function_exists('logError')) {
-            logError(
-                'warning',
-                'Expired API key used',
-                'API Key ID: ' . $row['apiKeyID'] . ' expired at ' . $row['expiresAt'] . ' UTC.'
-            );
-        }
         return $result;
     }
 
@@ -518,13 +564,6 @@ function validateAPIKey(string $apiKey): array
     // account (userID NULL) is unaffected.
     // ==================================================================
     if ($row['userID'] !== null && (!isset($row['accountStatus']) || (string) $row['accountStatus'] !== 'active')) {
-        if (function_exists('logError')) {
-            logError(
-                'warning',
-                'API key of an account that is not active used',
-                'API Key ID: ' . $row['apiKeyID'] . ', account ID: ' . $row['userID'] . '.'
-            );
-        }
         return $result;
     }
 
@@ -609,24 +648,15 @@ function validateAPIKey(string $apiKey): array
  *    so a visitor gets the same allowance with or without JavaScript.
  *
  * Settings api_rate_limit_csrf_per_min (30) and api_rate_limit_csrf_per_day
- * (1000). Like the anonymous limits they are stored settings with these
- * defaults, not yet on the /admin/settings/ screen.
+ * (1000), on the /admin/settings/ screen (section "API").
  *
  * @return array{perMin: int, perDay: int}
  */
 function apiCsrfRateLimits(): array
 {
-    if (function_exists('getConfig')) {
-        $perMin = (int) getConfig('api_rate_limit_csrf_per_min', 30);
-        $perDay = (int) getConfig('api_rate_limit_csrf_per_day', 1000);
-    } else {
-        $perMin = 30;
-        $perDay = 1000;
-    }
-
     return [
-        'perMin' => $perMin,
-        'perDay' => $perDay,
+        'perMin' => apiLimitSetting('api_rate_limit_csrf_per_min'),
+        'perDay' => apiLimitSetting('api_rate_limit_csrf_per_day'),
     ];
 }
 

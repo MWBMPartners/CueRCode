@@ -33,6 +33,8 @@
 // 🚀 Load Application Bootstrap
 // ==============================================================================
 require_once __DIR__ . '/../../../_includes/bootstrap.php';
+// 🚦 The anonymous limits shown below, as they are set now.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_auth.php';
 
 // ==============================================================================
 // ⚙️ Page Variables
@@ -114,6 +116,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             suspended), and works again once the account is active.
                         </p>
                         <p>
+                            <strong>Always call the API over <code>https://</code>.</strong> A key sent over
+                            plain HTTP is refused on every endpoint with <code>403 HTTPS_REQUIRED</code>,
+                            because anyone on the way could have read it. If that happens, treat the key as
+                            exposed and replace it in your account.
+                        </p>
+                        <p>
                             Each key has its own per-minute and per-day allowance, set by your plan and
                             separate from the anonymous and website ones (see
                             <a href="/developers/errors/">Errors &amp; Rate Limits</a>). When your plan
@@ -177,8 +185,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </p>
                         <p class="mb-0">
                             Anonymous requests are rate limited by IP address, more strictly than
-                            authenticated requests (defaults: 10 requests/minute and 100 requests/day per IP,
-                            configurable server-side). See the live per-endpoint auth requirement on the
+                            authenticated requests (at the moment
+                            <?php echo number_format(apiLimitSetting('api_rate_limit_anonymous_per_min')); ?> requests/minute and
+                            <?php echo number_format(apiLimitSetting('api_rate_limit_anonymous_per_day')); ?> requests/day per IP). See the live per-endpoint auth requirement on the
                             <a href="/developers/reference/">Endpoint Reference</a> page, and the full rate
                             limit picture on <a href="/developers/errors/">Errors &amp; Rate Limits</a>.
                         </p>

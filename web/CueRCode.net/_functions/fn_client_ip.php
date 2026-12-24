@@ -1098,3 +1098,92 @@ function clientAddressCheck(array $server, array $trustedSetting, array $cloudfl
 
     return ['resolved' => $resolved, 'rows' => $rows, 'warnings' => $warnings];
 }
+
+// ==============================================================================
+// 🔒 Did this request reach us over HTTPS? (plan 1.6, #236)
+// ==============================================================================
+
+/**
+ * 🔒 Did the request reach THIS web server over HTTPS? Only the web server's
+ *    own flag counts. "X-Forwarded-Proto: https" does not, not even from a
+ *    trusted forwarder: with Cloudflare on "Flexible" it says https while the
+ *    request (and the key in it) travelled from Cloudflare to us in the open.
+ *    PURE.
+ *
+ * @param array $server Normally $_SERVER
+ * @return bool
+ */
+function requestIsHttps(array $server): bool
+{
+    if (!isset($server['HTTPS']) || !is_string($server['HTTPS'])) {
+        return false;
+    }
+
+    return $server['HTTPS'] !== '' && strtolower($server['HTTPS']) !== 'off';
+}
+
+/**
+ * 🔑 Was an API key sent over plain HTTP? Then it must be refused BEFORE it
+ *    is looked up, on every copy (they all share the same keys): whoever can
+ *    read the connection has the key now. PURE.
+ *
+ * PHP's own test web server ("cli-server") cannot do HTTPS, so it is exempt,
+ * unless $strict says otherwise. No real site runs on it.
+ *
+ * @param array  $server Normally $_SERVER
+ * @param string $sapi   Normally PHP_SAPI
+ * @param bool   $strict Tests only: no exemption for PHP's own web server
+ * @return bool
+ */
+function apiKeySentOverPlainHttp(array $server, string $sapi, bool $strict = false): bool
+{
+    if (!isset($server['HTTP_X_API_KEY']) || $server['HTTP_X_API_KEY'] === '') {
+        return false;
+    }
+    if ($sapi === 'cli-server' && !$strict) {
+        return false;
+    }
+
+    return !requestIsHttps($server);
+}
+
+/**
+ * 🚫 Must THIS request be refused because its API key came over plain HTTP?
+ *    (The environment variable CUERCODE_DEV_REQUIRE_HTTPS=1 only ever makes
+ *    PHP's own test web server stricter; no other server looks at it.)
+ *
+ * @return bool
+ */
+function apiKeyMustBeRefusedForPlainHttp(): bool
+{
+    return apiKeySentOverPlainHttp($_SERVER, PHP_SAPI, getenv('CUERCODE_DEV_REQUIRE_HTTPS') === '1');
+}
+
+/**
+ * 💬 What somebody who sent a key over plain HTTP is told (403 HTTPS_REQUIRED).
+ *
+ * @return string
+ */
+function apiKeyPlainHttpMessage(): string
+{
+    return 'API keys are only accepted over HTTPS, and this request reached the server over plain HTTP. Treat this key as exposed: replace it in your account, and use an address that starts with https://.';
+}
+
+/**
+ * 🩺 The HTTPS line of the "Visitor address check" on the admin overview.
+ *    PURE.
+ *
+ * @param array $server Normally $_SERVER
+ * @return array{row: array{label: string, value: string}, warning: string|null}
+ */
+function requestHttpsCheck(array $server): array
+{
+    if (requestIsHttps($server)) {
+        return ['row' => ['label' => 'This visit reached our server over HTTPS', 'value' => 'Yes'], 'warning' => null];
+    }
+
+    return [
+        'row'     => ['label' => 'This visit reached our server over HTTPS', 'value' => 'No'],
+        'warning' => 'This visit reached our server over plain HTTP, so API keys sent the same way are refused. If you opened the site with https://, whatever sits in front of the server passes visits on over plain HTTP: with Cloudflare, set SSL/TLS to "Full" or "Full (strict)", not "Flexible" (docs/INSTALL.md, section 8).',
+    ];
+}

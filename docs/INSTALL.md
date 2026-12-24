@@ -454,6 +454,13 @@ A dynamic code is **held** when Go2My.Link has a link under its short code that 
 
 ## 8. HTTPS redirect (switch on only when HTTPS is proven)
 
+**First check that visits reach our own server over HTTPS (every copy, before launch).** The site refuses any API key that arrives over plain HTTP (`403 HTTPS_REQUIRED`), and it believes only its own web server about that. So something in front of the site that passes visits on over plain HTTP makes **every** API key fail.
+
+- [ ] **If the site is behind Cloudflare:** in the Cloudflare dashboard, for this domain, open **SSL/TLS**, then **Overview**. The encryption mode must be **Full** or, better, **Full (strict)**. **"Flexible" must not be used**: visitors see `https://`, but Cloudflare talks to our server in the open, API keys included. (Menu names may change: verify live.)
+- [ ] **Also behind Cloudflare:** in **SSL/TLS**, **Edge Certificates**, switch **Always Use HTTPS** on. Our server cannot see that a visitor reached Cloudflare over plain HTTP, so only Cloudflare can stop that.
+- [ ] **On every copy** open `/admin/` over `https://`: under **Visitor address check**, "This visit reached our server over HTTPS" must say **Yes**.
+- [ ] **On every copy** call the API with a key: `curl -H "X-API-Key: YOUR-KEY" https://your-domain/api/v1/types` must answer with the list, not `HTTPS_REQUIRED`. (Never try a real key over `http://`: you would have to replace it.)
+
 **What is there now.** In `public_html/.htaccess` (inside the "Force HTTPS" block) these two lines are commented out with `#`:
 
 ```apache
@@ -461,7 +468,7 @@ A dynamic code is **held** when Go2My.Link has a link under its short code that 
 # RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=301]
 ```
 
-Together they say: if the visit is not over HTTPS, send the visitor to the same address on `https://`, with a **permanent (301)** redirect (browsers and search engines remember a 301). They are off so local plain-HTTP testing keeps working. The HSTS header further down the file is already active, but is only sent on HTTPS replies, so it does nothing until the site is on HTTPS.
+Together they say: if the visit is not over HTTPS, send the visitor to the same address on `https://`, with a **permanent (301)** redirect (browsers and search engines remember a 301). They are off so local plain-HTTP testing keeps working. They do not cover `/api/v1/`, which has its own `.htaccess`: there, a call with an API key over plain HTTP gets `403 HTTPS_REQUIRED` instead of being sent on, so the owner of the key learns that it was exposed. The HSTS header further down the file is already active, but is only sent on HTTPS replies, so it does nothing until the site is on HTTPS.
 
 **Switch on when:** the domain has a **valid TLS certificate** (DreamHost issues a free Let's Encrypt one: verify on your panel) and `https://your-domain/` loads with no browser warning, **and** you have signed in and used the site over HTTPS. Do it at go-live, not before. The alpha and beta sites have their own `.htaccess`; this change is for the live `public_html/` only.
 
@@ -559,6 +566,7 @@ Together they say: if the visit is not over HTTPS, send the visitor to the same 
 | `This link has already been used or has been replaced by a newer one. Please use the newest email we sent you, or ask for a new link.` | Verify page | Either the link was already used, or you asked for a newer link (that retires the older ones). Open the newest email, or use **Send me a new verification link**. |
 | Verification or reset emails link to the wrong website | Inbox | The **Website address** setting holds a different address from the one you expect. Check it in `/admin/settings/` (step 6.4); remember all copies sharing one database share one value. Emails already queued keep the address they were made with; ask for a new link. |
 | An API key gives `403 INSUFFICIENT_SCOPE` on every call | API client | The key was created with no scopes ticked, so it can do nothing. A key's scopes cannot be changed later. **Revoke** it and create a new one with at least one scope ticked (for example **Generate**). The free plan allows one active key, so revoke first. Rotating a key keeps its (empty) scopes and does not help. |
+| Every API key gives `403 HTTPS_REQUIRED` | API client | The call was made to an `http://` address: use `https://`, and replace the key, because it travelled in the open. If the address was already `https://`, something in front of the site passes visits on over plain HTTP (Cloudflare on "Flexible"): step 8, first check. |
 | `/admin-recovery/` shows "page not found" | Browser | No valid recovery file on the **live** copy: it is missing, in the wrong folder, over an hour old, already used or cancelled, not exactly four lines, or the visit is not over HTTPS. If a file is there, the reason is in the error log ("Admin recovery file refused"). Make a new one (section 5c). |
 | `That recovery code is not right.`, although you think it is | `/admin-recovery/` | The code belongs to another file than the one uploaded, or part of it is missing. There is no need to wait: paste it again, or make a new file (section 5c). |
 | `/admin/` shows "page not found" | Browser | The account is not a Global Admin, not active, or has no checked email. |

@@ -88,6 +88,8 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
 // 🗓️ #232: how long codes are kept (pure on loading).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+// 🚦 The API limits (apiLimitSettings()).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_auth.php';
 
 // 📏 The sizes of the "emailed link" limits live in ONE place (fn_auth.php), so
 //    this editor and the code that enforces them cannot disagree. The site's
@@ -385,6 +387,12 @@ function adminSettingsSections(): array
             'icon'  => 'fa-solid fa-qrcode',
             'intro' => 'Limits on what visitors may put into a QR code and get out of it (decisions 0068 and 0070), and whether what codes contain is stored encrypted (decision 0106).',
         ],
+        'api' => [
+            'saveLabel' => 'Save API limits',
+            'title' => 'API',
+            'icon'  => 'fa-solid fa-plug',
+            'intro' => 'How often the API may be called without a working API key, counted for each visitor address. The limits of an API key are not here: they come from the plan of the account it belongs to (Plans and prices), or from a higher number for one person (People\'s own limits). A change applies from the next call. On a test site the lower of the live value and its own applies.',
+        ],
         'code-keeping' => [
             'saveLabel' => 'Save keeping times',
             'title' => 'How long QR codes are kept',
@@ -461,6 +469,29 @@ function adminSettingsRegistry(): array
         'allowEmpty' => false, 'maxLength' => 253,
         'description' => 'The base URL of the website',
     ]);
+
+    // ------------------------------------------- 0a. API limits (plan 1.6, #236)
+    $apiLimitWords = [
+        'api_rate_limit_anonymous'   => ['Without a key', 'Calls that send no key, for example to the list of code types or the bulk generator.'],
+        'api_rate_limit_csrf'        => ['The website\'s own pages', 'Previews and codes made on this website, with or without JavaScript. A preview counts as a call, so a low number makes the generator stop answering while somebody is designing a code.'],
+        'api_rate_limit_refused_key' => ['Keys that do not work', 'Calls with a wrong, ended or switched-off key. They are counted apart, so they use up nobody else\'s calls, and a working key from the same address is never held back.'],
+    ];
+    foreach (apiLimitSettings() as $apiLimitKey => $apiLimitFacts) {
+        if (str_ends_with($apiLimitKey, '_per_min')) {
+            $apiLimitPeriod = 'a minute';
+        } else {
+            $apiLimitPeriod = 'a day';
+        }
+        [$apiLimitName, $apiLimitHelp] = $apiLimitWords[substr($apiLimitKey, 0, -strlen('_per_min'))];
+        $fields[] = adminSettingsField([
+            'key' => $apiLimitKey, 'section' => 'api', 'kind' => 'int', 'group' => 'api', 'type' => 'integer',
+            'label' => $apiLimitName . ': most calls ' . $apiLimitPeriod . ' from one address',
+            'help' => $apiLimitHelp . ' Whole number, 1 to ' . number_format($apiLimitFacts['max']) . '. The default is ' . number_format($apiLimitFacts['default']) . '.',
+            // 🌱 Only the two anonymous limits have a row in seed_data.sql.
+            'min' => 1, 'max' => $apiLimitFacts['max'], 'rowOptional' => !str_starts_with($apiLimitKey, 'api_rate_limit_anonymous'), 'default' => $apiLimitFacts['default'],
+            'description' => 'API: ' . $apiLimitName . ', most calls ' . $apiLimitPeriod . ' from one address. Anything but a whole number from 1 to ' . $apiLimitFacts['max'] . ' means the default of ' . $apiLimitFacts['default'] . '.',
+        ]);
+    }
 
     // ------------------------------------------- 0b. Generator (decision 0068)
     $fields[] = adminSettingsField([

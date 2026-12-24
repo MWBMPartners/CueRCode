@@ -331,6 +331,43 @@ function xmlResponse(array $data, int $httpCode = 200): void
 }
 
 // ==============================================================================
+// 🚪 apiRefusalIsRoutine() - refusals that are not faults (plan 1.6, #236)
+// ==============================================================================
+
+/**
+ * 🚪 Is this answer a routine refusal, which must not fill the error log?
+ *
+ * Anyone can cause these as often as they like, without an account, and they
+ * say nothing is wrong with the site: a wrong, ended or missing key or form
+ * token, a key over plain HTTP, too many calls, an unknown address, a wrong
+ * method. Refused keys are still counted in the request log, up to their
+ * limit. A real fault (500 and above) is always logged, whatever its code.
+ * PURE.
+ *
+ * @param int    $httpCode  The HTTP status
+ * @param string $errorCode The error_code of the answer
+ * @return bool
+ */
+function apiRefusalIsRoutine(int $httpCode, string $errorCode): bool
+{
+    if ($httpCode >= 500) {
+        return false;
+    }
+
+    return in_array($errorCode, [
+        'INVALID_API_KEY',
+        'AUTH_REQUIRED',
+        'INVALID_CSRF_TOKEN',
+        // 🔐 The /auth/* routes' answer to a wrong or missing key or token.
+        'CSRF_INVALID',
+        'HTTPS_REQUIRED',
+        'RATE_LIMIT_EXCEEDED',
+        'ENDPOINT_NOT_FOUND',
+        'METHOD_NOT_ALLOWED',
+    ], true);
+}
+
+// ==============================================================================
 // ❌ errorResponse() - Send a standardised error response
 // ==============================================================================
 
@@ -418,7 +455,8 @@ function errorResponse(string $message, int $httpCode = 400, string $errorCode =
 
     // 📝 Log errors with severity >= 400 to the error log
     // Client errors (4xx) are logged as warnings; server errors (5xx) as errors.
-    if (function_exists('logError')) {
+    // 🚪 Routine refusals are not faults and are not logged (plan 1.6).
+    if (function_exists('logError') && !apiRefusalIsRoutine($httpCode, $errorCode)) {
         if ($httpCode >= 500) {
             $severity = 'error';
         } else {

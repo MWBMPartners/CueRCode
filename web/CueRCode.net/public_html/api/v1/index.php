@@ -184,6 +184,18 @@ if ($httpMethod === 'OPTIONS') {
 }
 
 // ==============================================================================
+// 🔒 No API Key Over Plain HTTP (plan 1.6, #236)
+// ==============================================================================
+// Before the key is looked up, so its "last used" does not change. On a test
+// copy the testers' gate in bootstrap.php has already said the same.
+// @see fn_client_ip.php - apiKeySentOverPlainHttp()
+// ==============================================================================
+
+if (apiKeyMustBeRefusedForPlainHttp()) {
+    errorResponse(apiKeyPlainHttpMessage(), 403, 'HTTPS_REQUIRED');
+}
+
+// ==============================================================================
 // 🔀 Parse the Route
 // ==============================================================================
 // The route comes from the request's PATH, never from its query text
@@ -835,7 +847,8 @@ if (($matchedRoute['auth'] === true || $badKeyRefused) && $auth['authenticated']
     }
 
     // 🚦 #230: a refused key is still limited by address (429 once used up),
-    //    in a count of its own (see apiEnforceRateLimit()).
+    //    in a count of its own (see apiEnforceRateLimit()) and with limits
+    //    of its own (apiRefusedKeyRateLimits()).
     if ($auth['method'] === 'api_key' && $matchedRoute['rateLimit'] === true) {
         apiEnforceRateLimit(null, $auth['rateLimits'], CUERCODE_API_REFUSED_KEY_ENDPOINT);
     }

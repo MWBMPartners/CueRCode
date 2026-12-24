@@ -71,6 +71,7 @@ if (basename($adminRecoveryScriptFilename) === basename(__FILE__)) {
 }
 
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_client_ip.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -235,11 +236,8 @@ function adminRecoveryAccountAllowed(array $rows): bool
  */
 function adminRecoveryIsHttps(array $server): bool
 {
-    if (!isset($server['HTTPS']) || !is_string($server['HTTPS'])) {
-        return false;
-    }
-
-    return $server['HTTPS'] !== '' && strtolower($server['HTTPS']) !== 'off';
+    // 🔗 One rule, shared with API keys (fn_client_ip.php).
+    return requestIsHttps($server);
 }
 
 // ==============================================================================

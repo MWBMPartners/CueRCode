@@ -720,7 +720,16 @@ function siteCopyTesterGate(): void
         }
         if (isset($_SERVER['HTTP_X_API_KEY']) && is_string($_SERVER['HTTP_X_API_KEY']) && $_SERVER['HTTP_X_API_KEY'] !== '') {
             $keyFacts = null;
-            $owner    = siteCopyApiKeyOwner($_SERVER['HTTP_X_API_KEY']);
+            // 🔒 #236: a key sent over plain HTTP is never looked up, here
+            //    either (this runs before the API's own check).
+            if (apiKeyMustBeRefusedForPlainHttp()) {
+                if (str_starts_with($uri, '/api/')) {
+                    errorResponse(apiKeyPlainHttpMessage(), 403, 'HTTPS_REQUIRED');
+                }
+                $owner = null;
+            } else {
+                $owner = siteCopyApiKeyOwner($_SERVER['HTTP_X_API_KEY']);
+            }
             if ($owner !== null) {
                 $keyFacts = siteCopyAccountFacts($owner);
             }

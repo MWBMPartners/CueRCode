@@ -163,6 +163,12 @@ $adminAddressCheck = null;
 if (function_exists('clientAddressCheck')) {
     clientIpTrustedProxySetting(true);
     $adminAddressCheck = clientAddressCheck($_SERVER, clientIpTrustedProxySetting(), clientIpCloudflareData());
+    // 🔒 #236: API keys are refused when a visit reaches us over plain HTTP.
+    $adminHttpsCheck = requestHttpsCheck($_SERVER);
+    $adminAddressCheck['rows'][] = $adminHttpsCheck['row'];
+    if ($adminHttpsCheck['warning'] !== null) {
+        $adminAddressCheck['warnings'][] = $adminHttpsCheck['warning'];
+    }
 }
 
 // ==============================================================================

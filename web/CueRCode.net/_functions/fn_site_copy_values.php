@@ -235,6 +235,13 @@ function siteCopySettingStricterKeys(): array
         // 🖼️ Pictures (the shared server's memory and the shared upload folder)
         'logo_max_side_px'                      => 'lower',
         'picture_max_size_px'                   => 'lower',
+        // 🚦 API calls without a working key (the request log is shared)
+        'api_rate_limit_anonymous_per_min'      => 'lower',
+        'api_rate_limit_anonymous_per_day'      => 'lower',
+        'api_rate_limit_csrf_per_min'           => 'lower',
+        'api_rate_limit_csrf_per_day'           => 'lower',
+        'api_rate_limit_refused_key_per_min'    => 'lower',
+        'api_rate_limit_refused_key_per_day'    => 'lower',
     ];
 }
 

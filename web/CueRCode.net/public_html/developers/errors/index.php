@@ -44,6 +44,15 @@ if (file_exists($openApiRenderFile)) {
 }
 
 // ==============================================================================
+// 🚦 The API limits as they are set now (/admin/settings/, section "API")
+// ==============================================================================
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_auth.php';
+$apiErrorsLimits = [];
+foreach (array_keys(apiLimitSettings()) as $apiErrorsLimitKey) {
+    $apiErrorsLimits[$apiErrorsLimitKey] = apiLimitSetting($apiErrorsLimitKey);
+}
+
+// ==============================================================================
 // ⚙️ Page Variables
 // ==============================================================================
 if (function_exists('getConfig')) {
@@ -151,7 +160,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         ['code' => '400', 'label' => 'Bad Request', 'kind' => 'success', 'note' => 'Malformed/missing fields, invalid JSON, an over-long field, or an invalid customisation value. On /auth/register, /auth/login and /auth/request-password-reset while the human check is on: HUMAN_CHECK_REQUIRED (no human_check_token sent).'],
                                         ['code' => '401', 'label' => 'Unauthorized', 'kind' => 'success', 'note' => 'Authentication required, or the supplied X-API-Key/X-CSRF-Token is missing, invalid, or expired.'],
                                         ['code' => '402', 'label' => 'Payment Required', 'kind' => 'success', 'note' => 'Plan-based feature/limit gating: FEATURE_NOT_AVAILABLE, SAVED_CODES_LIMIT_REACHED, or API_KEY_LIMIT_REACHED. The response carries upgrade_url and plan_limit alongside the standard error shape.'],
-                                        ['code' => '403', 'label' => 'Forbidden', 'kind' => 'success', 'note' => 'Authenticated-but-unauthorised: INSUFFICIENT_SCOPE (an API key\'s granted scopes do not cover this action), ACCOUNT_MANAGEMENT_FORBIDDEN (an API key attempted session-only account management), API_KEY_MANAGEMENT_FORBIDDEN (an API key attempted to manage API keys), CSRF_INVALID (missing/invalid CSRF token or API key), or HUMAN_CHECK_FAILED (the human check failed, expired, was already used or was solved on another website).'],
+                                        ['code' => '403', 'label' => 'Forbidden', 'kind' => 'success', 'note' => 'Authenticated-but-unauthorised: INSUFFICIENT_SCOPE (an API key\'s granted scopes do not cover this action), ACCOUNT_MANAGEMENT_FORBIDDEN (an API key attempted session-only account management), API_KEY_MANAGEMENT_FORBIDDEN (an API key attempted to manage API keys), CSRF_INVALID (missing/invalid CSRF token or API key), HTTPS_REQUIRED (an API key was sent over plain HTTP: treat it as exposed and replace it), or HUMAN_CHECK_FAILED (the human check failed, expired, was already used or was solved on another website).'],
                                         ['code' => '404', 'label' => 'Not Found', 'kind' => 'success', 'note' => 'Unknown route (ENDPOINT_NOT_FOUND), or an unrecognised QR code UUID on /download (NOT_FOUND).'],
                                         ['code' => '405', 'label' => 'Method Not Allowed', 'kind' => 'success', 'note' => 'The HTTP method used is not supported for that route (e.g. GET on /generate). The response includes an Allow header listing the accepted methods.'],
                                         ['code' => '409', 'label' => 'Conflict', 'kind' => 'success', 'note' => 'A concurrent save collided with an in-flight save for the same QR code (SAVE_CONFLICT), or a single-use token was already consumed (VERIFICATION_ALREADY_USED / RESET_TOKEN_ALREADY_USED).'],
@@ -273,20 +282,20 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </dl>
                         <?php } ?>
 
-                        <h3 class="h6 mt-3">Default limits by authentication mode</h3>
+                        <h3 class="h6 mt-3">Limits by authentication mode</h3>
                         <p class="small text-body-secondary">
-                            These are the default limits. They are not part of the API specification
-                            itself, and they may be adjusted over time.
+                            These are the limits as they are set now. They are not part of the API
+                            specification itself, and they may be adjusted over time.
                         </p>
                         <ul class="mb-0">
-                            <li><strong>Anonymous</strong> (by IP address): 10 requests/minute, 100 requests/day.</li>
-                            <li><strong>Session CSRF</strong> (by session): 30 requests/minute, 1,000 requests/day.</li>
+                            <li><strong>Anonymous</strong> (by IP address): <?php echo number_format($apiErrorsLimits['api_rate_limit_anonymous_per_min']); ?> requests/minute, <?php echo number_format($apiErrorsLimits['api_rate_limit_anonymous_per_day']); ?> requests/day.</li>
+                            <li><strong>Session CSRF</strong> (this website's own pages, by IP address): <?php echo number_format($apiErrorsLimits['api_rate_limit_csrf_per_min']); ?> requests/minute, <?php echo number_format($apiErrorsLimits['api_rate_limit_csrf_per_day']); ?> requests/day.</li>
                             <li><strong>API key</strong>: each key has its own per-minute and per-day allowance,
                                 set by the plan of the account it belongs to (see
                                 <a href="/developers/authentication/">Authentication</a>). A change of plan
                                 applies to existing keys from their next call.</li>
-                            <li><strong>Refused API keys</strong> (by IP address): counted on their own, with the
-                                same limits as anonymous requests. A wrong or expired key answers
+                            <li><strong>Refused API keys</strong> (by IP address): counted on their own:
+                                <?php echo number_format($apiErrorsLimits['api_rate_limit_refused_key_per_min']); ?> requests/minute, <?php echo number_format($apiErrorsLimits['api_rate_limit_refused_key_per_day']); ?> requests/day. A wrong or expired key answers
                                 <code>401</code> (<code>403</code> on <code>/auth/*</code>) until that is used up,
                                 then <code>429</code>. It never uses up the allowance of anyone else.</li>
                         </ul>

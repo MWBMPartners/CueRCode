@@ -16,6 +16,14 @@
  *   C. Who may change it: a reason is needed, a non-admin and a test site
  *      acting on a real member are refused, every change is in the change log.
  *   D. When the plan cannot be read, a key keeps the limits stored on it.
+ *   E. 1,000 calls each with an unknown key, an ended key and no key write no
+ *      error rows and no more request-log rows than the limit, while a
+ *      working key from the same address keeps working. Real faults (500,
+ *      503) are still logged.
+ *   F. A key sent over plain HTTP is refused before it is looked up, on live
+ *      and on a test site; over HTTPS it works.
+ *   G. The limits for calls without a working key are changed on the settings
+ *      screen; a test site uses the stricter value.
  *
  * Nothing is sent anywhere.
  *
@@ -370,6 +378,160 @@ $alDb->query("UPDATE `tblSubscriptionPlans` SET `limitsJSON` = 'null' WHERE `pla
 alCheck($alLimitNow($alKey) === '77', 'damaged plan limits: the same');
 $alDb->query("UPDATE `tblSubscriptionPlans` SET `limitsJSON` = '" . $alDb->real_escape_string($alFreeLimits) . "' WHERE `planKey` = 'free'");
 alCheck($alLimitNow($alKey) === '200', 'readable again: the account\'s own numbers are back');
+
+echo 'E. A flood of refused calls' . PHP_EOL;
+$alErrorRows = 'SELECT COUNT(*) FROM `tblErrorLog`';
+$alLogRows   = 'SELECT COUNT(*) FROM `tblAPIRateLog`';
+$alEnded     = $alMakeKey($alMember, 30, 2000);
+$alDb->query('UPDATE `tblAPIKeys` SET `expiresAt` = DATE_SUB(NOW(), INTERVAL 1 DAY) WHERE `apiKeyID` = ' . $alEnded['id']);
+$alOff = $alMakeKey($alMember, 30, 2000);
+$alDb->query('UPDATE `tblAPIKeys` SET `isActive` = 0 WHERE `apiKeyID` = ' . $alOff['id']);
+$alSuspended = $alMakeKey($alUsers['plain'], 30, 2000);
+$alDb->query("UPDATE `tblUsers` SET `status` = 'suspended' WHERE `userID` = " . $alUsers['plain']);
+
+/**
+ * 🌊 Send many calls; count the answers, and how a working key fared midway.
+ *
+ * @return array{answers: array<int, int>, working: array<int, int>}
+ */
+$alFlood = static function (int $alTimes, string $alMethod, string $alPath, array $alHeaders, ?string $alBody) use ($alUrl, $alKey): array {
+    $alAnswers = [];
+    $alWorking = [];
+    $alJar     = [];
+    for ($alCall = 1; $alCall <= $alTimes; $alCall++) {
+        $alStatus = alRequest($alMethod, $alUrl . $alPath, $alHeaders, $alBody, $alJar)['status'];
+        $alAnswers[$alStatus] = ($alAnswers[$alStatus] ?? 0) + 1;
+        if ($alCall % 250 === 0) {
+            $alWorking[] = alRequest('GET', $alUrl . '/api/v1/types', ['X-API-Key: ' . $alKey['raw']], null, $alJar)['status'];
+        }
+    }
+    ksort($alAnswers);
+    return ['answers' => $alAnswers, 'working' => $alWorking];
+};
+$alJson   = 'Content-Type: application/json';
+$alFloods = [
+    // [name, how many, method, path, headers, body]
+    ['an unknown key', 1000, 'GET', '/api/v1/types', ['X-API-Key: cuercode_' . str_repeat('0', 40)], null],
+    ['an ended key', 1000, 'POST', '/api/v1/generate', ['X-API-Key: ' . $alEnded['raw'], $alJson], '{}'],
+    ['no key, where one is needed', 1000, 'POST', '/api/v1/generate', [$alJson], '{}'],
+    ['no key, where none is needed', 1000, 'GET', '/api/v1/types', [], null],
+    ['a switched-off key', 50, 'GET', '/api/v1/types', ['X-API-Key: ' . $alOff['raw']], null],
+    ['a key of a suspended account', 50, 'GET', '/api/v1/types', ['X-API-Key: ' . $alSuspended['raw']], null],
+    ['an unknown key on /auth/*', 50, 'POST', '/api/v1/auth/logout', ['X-API-Key: cuercode_' . str_repeat('1', 40), $alJson], '{}'],
+    ['a wrong form token', 50, 'POST', '/api/v1/generate', ['X-CSRF-Token: wrong', $alJson], '{}'],
+    ['an unknown address', 50, 'GET', '/api/v1/no-such-thing', [], null],
+    ['a wrong method', 50, 'DELETE', '/api/v1/types', [], null],
+];
+foreach ($alFloods as [$alName, $alTimes, $alMethod, $alPath, $alHeaders, $alBody]) {
+    $alDb->query('DELETE FROM `tblAPIRateLog`');
+    $alErrorsBefore = (int) alValue($alErrorRows);
+    $alStarted      = microtime(true);
+    $alResult       = $alFlood($alTimes, $alMethod, $alPath, $alHeaders, $alBody);
+    $alMinutes      = (int) ceil((microtime(true) - $alStarted) / 60);
+    $alNewErrors    = (int) alValue($alErrorRows) - $alErrorsBefore;
+    $alNewRows      = (int) alValue($alLogRows . ' WHERE `apiKeyID` IS NULL');
+    // 🔢 10 a minute, so a slow run may pass one more minute's worth.
+    alCheck($alNewErrors === 0 && $alNewRows <= 10 * ($alMinutes + 1) && !isset($alResult['answers'][200]) === ($alName !== 'no key, where none is needed'), $alTimes . ' calls with ' . $alName . ': ' . $alNewErrors . ' error rows, ' . $alNewRows . ' request-log rows (' . json_encode($alResult['answers']) . ')');
+    if ($alTimes >= 1000) {
+        alCheck($alResult['working'] === [200, 200, 200, 200], '...and a working key from the same address kept working (' . implode(' ', $alResult['working']) . ')');
+    }
+}
+$alDb->query('DELETE FROM `tblAPIRateLog`');
+$alErrorsBefore = (int) alValue($alErrorRows);
+$alDb->query('RENAME TABLE `tblQRCodeTypes` TO `tblQRCodeTypes_away`');
+$alAnswer = alRequest('GET', $alUrl . '/api/v1/types', ['X-API-Key: ' . $alKey['raw']], null, $alNone);
+$alDb->query('RENAME TABLE `tblQRCodeTypes_away` TO `tblQRCodeTypes`');
+alCheck($alAnswer['status'] === 500 && (int) alValue($alErrorRows) > $alErrorsBefore, 'a real fault (500 ' . $alAnswer['code'] . ') is still logged');
+$alErrorsBefore = (int) alValue($alErrorRows);
+$alDb->query('RENAME TABLE `tblAPIKeys` TO `tblAPIKeys_away`');
+$alAnswer = alRequest('GET', $alUrl . '/api/v1/types', ['X-API-Key: ' . $alKey['raw']], null, $alNone);
+$alDb->query('RENAME TABLE `tblAPIKeys_away` TO `tblAPIKeys`');
+alCheck($alAnswer['status'] === 503 && (int) alValue($alErrorRows) > $alErrorsBefore, 'and so is a 503 (' . $alAnswer['code'] . ')');
+
+echo 'F. Keys over plain HTTP' . PHP_EOL;
+$alUsed = 'SELECT `lastUsedAt` FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $alKey['id'];
+$alAdminKey = $alMakeKey($alUsers['admin'], 30, 2000);
+foreach (['live', 'alpha'] as $alCopy) {
+    // 🌐 CUERCODE_DEV_REQUIRE_HTTPS switches the exemption of PHP's own web
+    //    server off, so this is the rule a real server follows.
+    [$alPlainServer, $alPlainUrl]   = $alServe(['CUERCODE_DEV_REQUIRE_HTTPS' => '1', 'CUERCODE_DEV_SITE_COPY' => $alCopy]);
+    [$alSecureServer, $alSecureUrl] = $alServe(['CUERCODE_DEV_REQUIRE_HTTPS' => '1', 'CUERCODE_IT_HTTPS' => '1', 'CUERCODE_DEV_SITE_COPY' => $alCopy]);
+    $alDb->query('DELETE FROM `tblAPIRateLog`');
+    $alDb->query("UPDATE `tblAPIKeys` SET `lastUsedAt` = '2026-01-02 03:04:05'");
+    $alErrorsBefore = (int) alValue($alErrorRows);
+    $alSeen = [];
+    foreach ([['GET', '/types', null], ['POST', '/generate', '{}'], ['GET', '/health', null], ['POST', '/auth/logout', '{}'], ['GET', '/no-such-thing', null]] as [$alMethod, $alPath, $alBody]) {
+        foreach (['X-Forwarded-Proto: https', 'X-Forwarded-Proto: http'] as $alClaim) {
+            $alAnswer = alRequest($alMethod, $alPlainUrl . '/api/v1' . $alPath, ['X-API-Key: ' . $alAdminKey['raw'], $alClaim, $alJson], $alBody, $alNone);
+            $alSeen[] = $alAnswer['status'] . ' ' . $alAnswer['code'];
+        }
+    }
+    alCheck(array_values(array_unique($alSeen)) === ['403 HTTPS_REQUIRED'] && str_contains($alAnswer['body'], 'exposed'), $alCopy . ': over plain HTTP the key is refused on every address (' . implode(', ', array_unique($alSeen)) . ')');
+    alCheck(alValue('SELECT COUNT(*) FROM `tblAPIKeys` WHERE `lastUsedAt` <> \'2026-01-02 03:04:05\'') === '0' && (int) alValue($alErrorRows) === $alErrorsBefore && alValue($alLogRows) === '0', $alCopy . ': its "last used" did not change, and nothing was logged');
+    $alAnswer = alRequest('GET', $alSecureUrl . '/api/v1/types', ['X-API-Key: ' . $alAdminKey['raw']], null, $alNone);
+    alCheck($alAnswer['status'] === 200 && alValue('SELECT `lastUsedAt` > \'2026-02-01\' FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $alAdminKey['id']) === '1', $alCopy . ': over HTTPS it works, and "last used" changes (' . $alAnswer['status'] . ' ' . $alAnswer['code'] . ')');
+    $alAnswer = alRequest('GET', $alPlainUrl . '/api/v1/types', [], null, $alNone);
+    if ($alCopy === 'live') {
+        alCheck($alAnswer['status'] === 200, 'live: a call without a key is not affected');
+    } else {
+        alCheck($alAnswer['code'] === 'TEST_SITE_TESTERS_ONLY', 'alpha: a call without a key is for testers only, as before');
+        $alAnswer = alRequest('GET', $alSecureUrl . '/api/v1/types', ['X-API-Key: ' . $alKey['raw']], null, $alNone);
+        alCheck($alAnswer['code'] === 'TEST_SITE_TESTERS_ONLY', 'alpha: over HTTPS a key of somebody who is not a tester is refused as before');
+    }
+    itWebServerStop($alPlainServer);
+    itWebServerStop($alSecureServer);
+}
+
+echo 'G. The limits on the settings screen' . PHP_EOL;
+$alPage = alRequest('GET', $alUrl . '/admin/settings/', [], null, $alAdminJar);
+if (!str_contains($alPage['body'], 'name="f[api_rate_limit_refused_key_per_min]"')) {
+    // 🔐 The password was confirmed a while ago: do it again.
+    $alPost('/admin/reauth/', ['reauth_submit' => '1', 'current_password' => $alPassword, 'next' => '/admin/settings/'], $alAdminJar);
+    $alPage = alRequest('GET', $alUrl . '/admin/settings/', [], null, $alAdminJar);
+}
+// ✂️ The part of the page from this section's own field to its form's end.
+$alForm = (string) strstr((string) strstr($alPage['body'], 'name="section" value="api"'), '</form>', true);
+preg_match('/name="fp" value="([^"]*)"/', $alForm, $alMatch);
+$alFields = ['settings_action' => 'save_section', 'section' => 'api', 'fp' => $alMatch[1] ?? ''];
+preg_match_all('/name="f\[(api_rate_limit_[a-z_]+)\]"/', $alForm, $alNames);
+alCheck(count(array_unique($alNames[1])) === 6, 'the section has all six limits (' . count(array_unique($alNames[1])) . ')');
+$alNumbers = ['api_rate_limit_anonymous_per_min' => '4', 'api_rate_limit_anonymous_per_day' => '50', 'api_rate_limit_csrf_per_min' => '25', 'api_rate_limit_csrf_per_day' => '900', 'api_rate_limit_refused_key_per_min' => '3', 'api_rate_limit_refused_key_per_day' => '40'];
+$alPost('/admin/settings/', $alFields + ['f' => ['api_rate_limit_refused_key_per_min' => '0'] + $alNumbers], $alAdminJar);
+alCheck(alValue("SELECT COUNT(*) FROM `tblSettings` WHERE `settingKey` = 'api_rate_limit_refused_key_per_min'") === '0', 'a limit of 0 is refused');
+$alAnswer = $alPost('/admin/settings/', $alFields + ['f' => $alNumbers], $alAdminJar);
+$alSaved  = $alDb->query("SELECT `settingKey`, `settingValue` FROM `tblSettings` WHERE `settingKey` LIKE 'api\\_rate\\_limit\\_%' ORDER BY `settingKey`")->fetch_all(MYSQLI_ASSOC);
+$alSaved  = array_column($alSaved, 'settingValue', 'settingKey');
+ksort($alNumbers);
+ksort($alSaved);
+alCheck($alSaved === $alNumbers, 'all six are saved (' . $alAnswer['status'] . ')');
+alCheck((int) alValue("SELECT COUNT(*) FROM `tblAdminAuditLog` WHERE `action` LIKE 'setting%'") >= 1, 'with a change-log row');
+$alDb->query('DELETE FROM `tblAPIRateLog`');
+$alSeen = [];
+for ($alCall = 0; $alCall < 5; $alCall++) {
+    $alSeen[] = alRequest('GET', $alUrl . '/api/v1/types', ['X-API-Key: cuercode_' . str_repeat('0', 40)], null, $alNone)['status'];
+}
+alCheck($alSeen === [401, 401, 401, 429, 429], 'the refused-key limit of 3 applies from the next call (' . implode(' ', $alSeen) . ')');
+$alSeen = [];
+for ($alCall = 0; $alCall < 5; $alCall++) {
+    $alSeen[] = alRequest('GET', $alUrl . '/api/v1/types', [], null, $alNone)['status'];
+}
+alCheck($alSeen === [200, 200, 200, 200, 429], 'and so does the limit of 4 without a key (' . implode(' ', $alSeen) . ')');
+$alPage = alRequest('GET', $alUrl . '/developers/errors/', [], null, $alNone);
+alCheck(str_contains($alPage['body'], '4 requests/minute, 50 requests/day') && str_contains($alPage['body'], '25 requests/minute, 900 requests/day') && str_contains($alPage['body'], '3 requests/minute, 40 requests/day'), 'the developer page shows the limits as they are set');
+
+// 🧪 A test site: the stricter of live's value and its own.
+$alOwn = $alDb->prepare("INSERT INTO `tblSiteCopyValues` (`siteCopy`, `dataKind`, `rowKey`, `valueText`) VALUES ('alpha', 'setting', ?, ?)");
+foreach (['api_rate_limit_refused_key_per_min' => '2', 'api_rate_limit_anonymous_per_min' => '900'] as $alName => $alNumber) {
+    $alOwn->bind_param('ss', $alName, $alNumber);
+    $alOwn->execute();
+}
+siteCopyValuesPretend('alpha');
+clearConfigCache();
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_auth.php';
+alCheck(apiRefusedKeyRateLimits() === ['perMin' => 2, 'perDay' => 40] && apiLimitSetting('api_rate_limit_anonymous_per_min') === 4, 'on alpha its stricter 2 applies, and its looser 900 does not (live\'s 4 does)');
+siteCopyValuesPretend(null);
+clearConfigCache();
+alCheck(apiRefusedKeyRateLimits() === ['perMin' => 3, 'perDay' => 40], 'live is not affected');
 
 // 🧹 Stop the server and remove the database and the logs.
 itWebServerStop($alServer);

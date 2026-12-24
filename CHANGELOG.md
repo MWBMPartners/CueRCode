@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security - API keys over plain HTTP are refused, and refused calls no longer fill the error log (#236, 2026-12-24)
+
+- **A key sent over plain HTTP is refused on every endpoint** with `403 HTTPS_REQUIRED`, before it is looked up, on every copy: treat it as exposed and replace it. Only the web server's own HTTPS flag counts, not a forwarded header.
+- **Before launch:** if the site is behind Cloudflare, its SSL/TLS mode must be "Full" or "Full (strict)", or every key is refused (`docs/INSTALL.md` step 8). The admin overview now says whether visits reach our server over HTTPS.
+- **Routine refusals are not written to the error log:** a wrong, ended or missing key or form token, too many calls, an unknown address, a wrong method. Refused keys are still counted in the request log up to their limit. Real faults are still logged.
+- **New settings section "API":** the most calls a minute and a day without a key, from the website's own pages, and with keys that do not work. A test site uses the stricter value. Refused keys used to share the anonymous numbers. The developer pages show the numbers as set.
+- No database upgrade.
+
 ### Changed - A Global Admin can raise any plan limit for one person, and existing API keys follow at once (#236, 2026-12-24)
 
 - **Admin > People's own limits** lists every limit the plans have (API calls a minute and a day, API keys, saved codes, codes in one bulk request, dynamic codes), each with the plan's number, the person's own number and the number that applies. A limit added to a plan appears by itself. It used to offer dynamic codes only. The longest time an unsaved code is kept belongs to the plan and is shown but cannot be set for one person.
