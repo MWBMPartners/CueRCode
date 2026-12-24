@@ -808,6 +808,13 @@ What stays on a finished row, for support: the recipient's address and name, the
 > - **`codeRetentionBringForward()` respects the 7 days** given to old codes dated late (`codeRetentionOldCodesGrace()`); without that, a shorter time set by an admin would delete them at once. An older program does not know this rule, so nothing is dated while a copy runs one (`contentResealOlderCopies()`), and since 2026-12-24 they carry the rule `chosen`, which no version brings forward. **Never bring a `chosen` date forward.**
 > - **Finished codes are opened again** in rounds at least an hour apart, 25 a run (`contentResealOpenSome()`, noted in `job:content_opened`).
 > - A key change needs nothing in code: see `docs/INSTALL.md`, "Changing the content key".
+>
+> **Choosing keeping times (#232, plan 1.2 stage 6):**
+> - **The order:** `keep_days` on the request (rule `chosen`), else the account's `tblUsers.codeKeepDays` (rule `account`), else the site's setting. All are held to `codeKeepLimits()`: the site's shortest and longest, or the plan's own `code_keep_longest_days`. Read that limit with `codeKeepPlanLongest()`, **never `limitFor()`**, which turns a missing limit into 0.
+> - On a test copy that limit is always live's (`'live'` in `siteCopyPlanLimitDirections()`), and stays missing when live has none.
+> - **When limits cannot be read:** a time asked for is refused (503); a code made without one gets no date and is kept.
+> - **Whose unsaved code is it?** Only `codeUnsavedMadeBySql()` answers, inside the list, the check and the delete statement itself. It leaves out dynamic codes' pictures.
+> - **A saved code with a date** (rule `saved`, from `keep_days` on `/save`) is deleted by the job; saving again without `keep_days` leaves the date alone. `codeRetentionDueSql()` matches the rule to whether there is an owner, so a date left over from before the save can never delete a saved code.
 
 **Public-code policy - opt-in, not opt-out.** A newly-saved code defaults to `isPublic = 0`. The caller must explicitly pass `is_public: true` to widen READ access to any authenticated caller. This mirrors the "private by default" posture the rest of the account system uses (e.g. registration requires explicit email verification before the account can do anything) and avoids a silent-widening footgun where an API client that doesn't know about `is_public` accidentally ships every saved code world-readable.
 

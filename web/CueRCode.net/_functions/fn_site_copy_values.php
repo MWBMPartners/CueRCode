@@ -154,6 +154,8 @@ function siteCopySettingSharedKeys(): array
         // 🗓️ #232: how long codes are kept (decisions 0108 and 0109)
         'code_keep_anonymous_days', 'code_keep_account_days', 'code_keep_shortest_days',
         'code_keep_longest_days', 'code_keep_until_deleted_allowed',
+        // 💾 ...and their database backups (decision 0114)
+        'backup_keep_days',
         // 📒 Bookkeeping written by the live jobs and the installer
         'activity_visitor_details_cleared_to', 'activity_log_scrubbed_to', 'error_log_scrubbed_to', 'seed_data_loaded',
         // 🚫 #210 round 25 M2: what decides that a REAL code is suspended or

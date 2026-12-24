@@ -41,6 +41,10 @@ foreach (['', '0', '-1', 'x', null] as $crBad) {
 $crWith = static function (array $crRows): array {
     return codeKeepSettingsFromRows($crRows);
 };
+$crLimits = static function (array $crSettings, ?int $crPlan = null): ?array {
+    return codeKeepLimits($crSettings, ['known' => true, 'days' => $crPlan]);
+};
+// 📌 The last value is a plan's own longest time, null when it has none.
 $crCases = [
     'no account'                         => [['anonymous', 30], 'url', false, $crDefaults, null],
     'no account, another time'           => [['anonymous', 7], 'url', false, $crWith(['code_keep_anonymous_days' => '7']), null],
@@ -57,15 +61,69 @@ $crCases = [
     'a nonsense time'                    => [[null, null], 'url', false, $crWith(['code_keep_anonymous_days' => 'abc']), null],
     'a nonsense limit'                   => [[null, null], 'url', true, $crWith(['code_keep_longest_days' => '']), 30],
     'a choice of nought'                 => [[null, null], 'url', true, $crDefaults, 0],
+    'a choice above the plan\'s'         => [['account', 14], 'url', true, $crDefaults, 90, 14],
+    'nothing chosen, above the plan\'s'  => [['account', 14], 'url', true, $crDefaults, null, 14],
+    'until deleted, a plan with days'    => [['account', 14], 'url', true, $crDefaults, -1, 14],
+    'a plan with more than the site'     => [['account', 200], 'url', true, $crWith(['code_keep_longest_days' => '60']), 200, 365],
 ];
 foreach ($crCases as $crName => $crCase) {
-    $crGot = codeKeepWorkOut($crCase[1], $crCase[2], $crCase[3], $crCase[4]);
+    $crHeldTo = null;
+    if ($crCase[3] !== null) {
+        $crHeldTo = $crLimits($crCase[3], $crCase[5] ?? null);
+    }
+    $crGot = codeKeepWorkOut($crCase[1], $crCase[2], $crCase[3], $crCase[4], $crHeldTo);
     assertEquals($crCase[0], [$crGot['rule'], $crGot['days']], 'the date of a new code: ' . $crName);
 }
 
+$crGot = codeKeepWorkOut('url', true, $crDefaults, 90, null);
+assertEquals([null, null], [$crGot['rule'], $crGot['days']], 'the account\'s limits could not be read: no date, so the code is kept');
+
+// 📏 The range an account may choose from.
+foreach (['5' => 5, 5 => 5, '-1' => -1, 9999 => 3650] as $crRaw => $crDays) {
+    assertEquals($crDays, codeKeepPlanDays($crRaw), 'a plan\'s number: ' . $crRaw);
+}
+foreach ([null, 0, '0', -2, '', 'x', 1.5, true, []] as $crRaw) {
+    assertEquals(null, codeKeepPlanDays($crRaw), 'no plan limit, so the site\'s applies (never 0 days): ' . json_encode($crRaw));
+}
+assertEquals(['shortest' => 1, 'longest' => 3650, 'untilDeleted' => true], $crLimits($crDefaults), 'a plan without its own limit follows the site');
+assertEquals(['shortest' => 1, 'longest' => 90, 'untilDeleted' => false], $crLimits($crDefaults, 90), 'a plan with its own number: that, and not until deleted');
+assertEquals(['shortest' => 1, 'longest' => 3650, 'untilDeleted' => true], $crLimits($crWith(['code_keep_longest_days' => '60']), -1), 'a plan with -1: any time');
+assertFalse($crLimits($crWith(['code_keep_until_deleted_allowed' => '0']), -1)['untilDeleted'], 'but until deleted only while the site allows it');
+assertEquals(10, $crLimits($crWith(['code_keep_shortest_days' => '10']), 5)['longest'], 'never longest below shortest');
+assertEquals(null, codeKeepLimits($crDefaults, ['known' => false, 'days' => null]), 'a plan that could not be read: no range, not a guess');
+assertEquals(null, codeKeepLimits(null, ['known' => true, 'days' => null]), 'nor with settings that could not be read');
+$crRange = $crLimits($crDefaults, 90);
+foreach ([1 => true, 90 => true, 91 => false, 0 => false, -1 => false, -5 => false] as $crDays => $crAllowed) {
+    assertEquals($crAllowed, codeKeepIsAllowed($crDays, $crRange), $crDays . ' within 1 to 90');
+}
+assertTrue(codeKeepIsAllowed(-1, $crLimits($crDefaults)), '-1 where it is allowed');
+assertEquals('from 1 to 90 days', codeKeepLimitsWords($crRange), 'the range in words');
+assertEquals('from 1 to 3,650 days, or until you delete them', codeKeepLimitsWords($crLimits($crDefaults)), 'with until deleted');
+assertEquals(['for 1 day', 'for 30 days', 'until you delete them'], [codeKeepForWords(1), codeKeepForWords(30), codeKeepForWords(-1)], 'one time in words');
+
+// 📥 "keep_days" in a request, and the form on the account page.
+assertEquals(['given' => false, 'valid' => true, 'days' => null], codeKeepReadRequest([]), 'keep_days left out');
+foreach ([1, 30, 99999, -1] as $crDays) {
+    assertEquals(['given' => true, 'valid' => true, 'days' => $crDays], codeKeepReadRequest(['keep_days' => $crDays]), 'keep_days ' . $crDays);
+}
+foreach ([0, -2, '30', 1.5, 30.0, true, null, [], ''] as $crBad) {
+    assertFalse(codeKeepReadRequest(['keep_days' => $crBad])['valid'], 'not a number of days: ' . json_encode($crBad));
+}
+assertEquals(['valid' => true, 'days' => null], codeKeepReadChoiceForm(['keep_choice' => 'site', 'keep_days_number' => '9']), 'the form: as the site does');
+assertEquals(['valid' => true, 'days' => -1], codeKeepReadChoiceForm(['keep_choice' => 'until_deleted']), 'the form: until deleted');
+assertEquals(['valid' => true, 'days' => 45], codeKeepReadChoiceForm(['keep_choice' => 'days', 'keep_days_number' => ' 45 ']), 'the form: a number');
+foreach ([[], ['keep_choice' => 'x'], ['keep_choice' => ['days']], ['keep_choice' => 'days'], ['keep_choice' => 'days', 'keep_days_number' => ''], ['keep_choice' => 'days', 'keep_days_number' => '0'], ['keep_choice' => 'days', 'keep_days_number' => '-1'], ['keep_choice' => 'days', 'keep_days_number' => '1.5'], ['keep_choice' => 'days', 'keep_days_number' => ['5']]] as $crForm) {
+    assertFalse(codeKeepReadChoiceForm($crForm)['valid'], 'the form, nothing usable: ' . json_encode($crForm));
+}
+
+// 💷 The pricing page.
+requireFn('fn_pricing.php');
+assertEquals(['90 days', 'Until deleted', 'Until deleted', '—'], [pricingFormatKeepLimit(90, $crDefaults), pricingFormatKeepLimit(-1, $crDefaults), pricingFormatKeepLimit(null, $crDefaults), pricingFormatKeepLimit(90, null)], 'a plan without its own limit shows the site\'s');
+assertEquals('3,650 days', pricingFormatKeepLimit(null, $crWith(['code_keep_until_deleted_allowed' => '0'])), '...as days when until deleted is not allowed');
+
 // 🔎 What may be deleted, and whose.
 $crDue = codeRetentionDueSql();
-foreach (['`keepUntil` IS NOT NULL', '`userID` IS NULL', "IN ('anonymous', 'account', 'chosen')", "`typeName` = 'dynamic_url'", 'NOT EXISTS (SELECT 1 FROM `tblQRRedirects`'] as $crPart) {
+foreach (['`keepUntil` IS NOT NULL', '`userID` IS NULL', "IN ('anonymous', 'account', 'chosen')", '`userID` IS NOT NULL AND', "`keepRule` = 'saved'", "`typeName` = 'dynamic_url'", 'NOT EXISTS (SELECT 1 FROM `tblQRRedirects`'] as $crPart) {
     assertContains($crPart, $crDue, 'a code is deleted only when: ' . $crPart);
 }
 assertEquals('', codeRetentionOwnSql('live')['sql'], 'live acts for every copy');
@@ -147,5 +205,19 @@ assertTrue(isset($crPost(['code_keep_account_days' => '-1', 'code_keep_until_del
 foreach (['0', '-2', '030', '3651', ''] as $crBad) {
     assertTrue(isset($crPost(['code_keep_account_days' => $crBad], [], ['code_keep_account_days' => '30'])['errors']['code_keep_account_days']), 'refused as an account time: "' . $crBad . '"');
 }
+
+// 💾 Decision 0114: the backup period, blank until it is known.
+assertTrue(in_array('backup_keep_days', siteCopySettingSharedKeys(), true), 'the backup period is changed on live only');
+foreach (['0', '-1', '030', '3651', 'x'] as $crBad) {
+    assertTrue(isset($crPost(['backup_keep_days' => $crBad])['errors']['backup_keep_days']), 'refused as a backup period: "' . $crBad . '"');
+}
+assertFalse(in_array('backup_keep_days', array_column($crPost(['backup_keep_days' => ''])['changes'], 'key'), true), 'left blank: nothing is saved');
+assertEquals('14', array_column($crPost(['backup_keep_days' => '14'])['changes'], 'value', 'key')['backup_keep_days'] ?? null, 'a number is saved');
+$crBlanked = $crPost(['backup_keep_days' => ''], [], ['backup_keep_days' => '14']);
+assertEquals([[], ''], [$crBlanked['errors'], array_column($crBlanked['changes'], 'value', 'key')['backup_keep_days'] ?? null], 'and can be blanked again');
+$crPrivacy = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html/privacy.php');
+assertEquals(2, preg_match_all('/<\\?php if \\(\\$privacyBackupDays !== null\\) \\{ \\?>/', $crPrivacy), 'the privacy page speaks of backups in two places, each only when the period is known');
+assertEquals(0, preg_match('/backup/i', (string) preg_replace('/<\\?php if \\(\\$privacyBackupDays !== null\\) \\{ \\?>.*?<\\?php \\} \\?>|<\\?php.*?\\?>/s', '', (string) substr($crPrivacy, (int) strpos($crPrivacy, '<section')))), 'and nowhere else');
+
 $crOff = array_column($crPost(['code_keep_until_deleted_allowed' => '0'])['changes'], 'value', 'key');
 assertEquals('0', $crOff['code_keep_until_deleted_allowed'] ?? null, 'a switch that is on by default can be turned off');

@@ -72,6 +72,13 @@
     var previewReady = false;
 
     /**
+     * 📌 The code last downloaded by a signed-in member and not saved yet, so
+     *    that Save keeps that very code instead of making a second one (#232).
+     * @type {{uuid: string, made: string}|null}
+     */
+    var lastDownloaded = null;
+
+    /**
      * 📌 Allowed file extensions for logo uploads
      * @type {Array<string>}
      */
@@ -1475,6 +1482,11 @@
 
                     CueRCode.notify('QR code downloaded successfully!', 'success');
 
+                    if (CueRCodeConfig.isLoggedIn && response.data.uuid) {
+                        lastDownloaded = { uuid: response.data.uuid, made: JSON.stringify(payload) };
+                        sayNotSavedYet(response.data.keep_until);
+                    }
+
                     /* 🗣️ #195 M3: anything the file could not hold (for
                        example a PDF print layout leaves the logo out), said
                        in plain words and kept on screen until closed. */
@@ -1515,10 +1527,90 @@
     // ==========================================================================
 
     /**
+     * 🗓️ Say that the downloaded code is not saved, and how long it is kept.
+     *
+     * @param {?string} keepUntil From the API; null = until deleted
+     */
+    function sayNotSavedYet(keepUntil) {
+        var text   = 'This code is not saved yet. Choose "Save to my account" to keep it.';
+        var moment = new Date(keepUntil || '');
+        if (!isNaN(moment.getTime())) {
+            var options = { day: 'numeric', month: 'long', year: 'numeric', timeZone: CueRCodeConfig.timeZone };
+            var day;
+            try {
+                day = moment.toLocaleDateString('en-GB', options);
+            } catch (e) {
+                /* 🌍 A zone this browser does not know: UTC, as the server does */
+                options.timeZone = 'UTC';
+                day = moment.toLocaleDateString('en-GB', options);
+            }
+            text = 'This code is not saved. We keep our copy until ' + day + ' unless you choose "Save to my account".';
+        }
+        $('#save-account-status').removeClass('d-none').text(text);
+    }
+
+    /**
+     * 💾 Save a code that has been made, by its id.
+     *
+     * @param {string}   uuid
+     * @param {function} [notFound] Called instead of the message when the code is no longer there
+     * @param {function} [done]     Called when the answer has come, whatever it was
+     */
+    function saveMadeCode(uuid, notFound, done) {
+        var $status       = $('#save-account-status');
+        var $upgradePanel = $('#save-account-upgrade');
+
+        CueRCode.ajax({
+            url: CueRCodeConfig.apiBase + '/save',
+            method: 'POST',
+            contentType: 'application/json',
+            data: JSON.stringify({ uuid: uuid }),
+            success: function (saveResponse) {
+                lastDownloaded = null;
+                $status.removeClass('d-none').text(saveResponse.message || 'Saved to your account.');
+                CueRCode.notify(saveResponse.message || 'QR code saved to your account!', 'success');
+            },
+            error: function (xhr, status) {
+                if (status === 'abort') {
+                    return;
+                }
+
+                if (xhr.status === 404 && notFound) {
+                    notFound();
+                    return;
+                }
+
+                /* ♿ 402 = plan saved_codes limit reached - show the
+                   persistent, visible upgrade panel (never silently
+                   hidden) rather than only a transient toast. */
+                if (xhr.status === 402) {
+                    if (xhr.responseJSON && xhr.responseJSON.upgrade_url) {
+                        $('#save-account-upgrade-link').attr('href', xhr.responseJSON.upgrade_url);
+                    }
+                    $upgradePanel.removeClass('d-none');
+                    return;
+                }
+
+                var errorMsg = 'Failed to save this QR code to your account.';
+                if (xhr.responseJSON && xhr.responseJSON.message) {
+                    errorMsg = xhr.responseJSON.message;
+                }
+                CueRCode.notify(errorMsg, 'danger');
+            },
+            complete: function () {
+                if (done) {
+                    done();
+                }
+            }
+        });
+    }
+
+    /**
      * 💾 Handle "Save to my account" button click
      *
      * Anonymous visitors are sent to /login/ (never a silent no-op) with a
-     * `?next=` back to this page. Logged-in visitors get a FRESH
+     * `?next=` back to this page. A member who has just downloaded this very
+     * code saves that one. Otherwise they get a FRESH
      * POST /api/v1/generate call (the same one #btn-download makes - preview
      * generation never persists a row, see fn_api_generate.php
      * handlePreview()'s `save_file = false`) to obtain a claimable `uuid`,
@@ -1558,6 +1650,22 @@
             customization: collectCustomization()
         };
 
+        /* 💾 The code just downloaded, unchanged: save that one. */
+        if (lastDownloaded !== null && lastDownloaded.made === JSON.stringify(payload)) {
+            var gone = false;
+            saveMadeCode(lastDownloaded.uuid, function () {
+                lastDownloaded = null;
+                gone = true;
+            }, function () {
+                $btn.prop('disabled', false).attr('aria-disabled', 'false').html(originalHtml);
+                if (gone) {
+                    /* 🗑️ Deleted since: make it again and save that. */
+                    handleSaveToAccount();
+                }
+            });
+            return;
+        }
+
         CueRCode.ajax({
             url: CueRCodeConfig.apiBase + '/generate',
             method: 'POST',
@@ -1575,38 +1683,8 @@
                     return;
                 }
 
-                CueRCode.ajax({
-                    url: CueRCodeConfig.apiBase + '/save',
-                    method: 'POST',
-                    contentType: 'application/json',
-                    data: JSON.stringify({ uuid: generateResponse.data.uuid }),
-                    success: function (saveResponse) {
-                        $status.removeClass('d-none').text(saveResponse.message || 'Saved to your account.');
-                        CueRCode.notify(saveResponse.message || 'QR code saved to your account!', 'success');
-                    },
-                    error: function (xhr, status) {
-                        if (status === 'abort') {
-                            return;
-                        }
-
-                        /* ♿ 402 = plan saved_codes limit reached - show the
-                           persistent, visible upgrade panel (never silently
-                           hidden) rather than only a transient toast. */
-                        if (xhr.status === 402) {
-                            if (xhr.responseJSON && xhr.responseJSON.upgrade_url) {
-                                $('#save-account-upgrade-link').attr('href', xhr.responseJSON.upgrade_url);
-                            }
-                            $upgradePanel.removeClass('d-none');
-                            return;
-                        }
-
-                        var errorMsg = 'Failed to save this QR code to your account.';
-                        if (xhr.responseJSON && xhr.responseJSON.message) {
-                            errorMsg = xhr.responseJSON.message;
-                        }
-                        CueRCode.notify(errorMsg, 'danger');
-                    }
-                });
+                lastDownloaded = null;
+                saveMadeCode(generateResponse.data.uuid);
             },
             error: function (xhr, status) {
                 if (status === 'abort') {

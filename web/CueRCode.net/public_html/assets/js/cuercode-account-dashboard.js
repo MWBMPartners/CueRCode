@@ -858,10 +858,173 @@
     }
 
     // ==========================================================================
+    // 🗓️ Codes not saved, and how long they are kept (#232)
+    // ==========================================================================
+
+    /** The message drawn by the server for an earlier form post: no longer true */
+    function hideUnsavedMessage() {
+        $('#unsaved-message').addClass('d-none');
+    }
+
+    /**
+     * ➖ One code left the list. The last card of the page: load it again when
+     *    there are more codes on other pages, else show the empty message.
+     */
+    function afterUnsavedCodeRemoved() {
+        var $count = $('#unsaved-codes-count');
+        var left   = Math.max(0, parseInt($count.text().replace(/[^0-9]/g, ''), 10) - 1);
+        $count.text(left.toLocaleString('en-GB'));
+
+        if ($('#unsaved-codes-list .col').length > 0) {
+            /* ♿ The button that had the focus is gone */
+            $('#unsaved-ajax-alert').attr('tabindex', '-1').trigger('focus');
+            return;
+        }
+        if (left > 0) {
+            window.location.reload();
+            return;
+        }
+        $('#unsaved-codes-list').remove();
+        $('#unsaved-codes-empty').removeClass('d-none').trigger('focus');
+    }
+
+    /** 🗑️ Delete a code that was never saved */
+    function wireDeleteUnsavedForms() {
+        $(document).on('submit', '.delete-unsaved-form', function (event) {
+            event.preventDefault();
+
+            var $form = $(this);
+            var $btn  = $form.find('button[type="submit"]');
+
+            if (!window.confirm('Delete this QR code and its picture? This cannot be undone.')) {
+                return;
+            }
+
+            hideUnsavedMessage();
+            setBusy($btn, true, 'Deleting...');
+
+            CueRCode.ajax({
+                url: API_BASE + '/qrcodes/' + encodeURIComponent($form.find('input[name="uuid"]').val()),
+                method: 'DELETE',
+                success: function (response) {
+                    showAlert('unsaved-ajax-alert', response.message, 'success');
+                    $form.closest('.col').fadeOut(200, function () {
+                        $(this).remove();
+                        afterUnsavedCodeRemoved();
+                    });
+                },
+                error: function (xhr, status) {
+                    if (status === 'abort') {
+                        return;
+                    }
+                    showAlert('unsaved-ajax-alert', errorMessageFrom(xhr, 'That QR code could not be deleted.'), 'danger');
+                },
+                complete: function () {
+                    setBusy($btn, false, '');
+                }
+            });
+        });
+    }
+
+    /** 💾 Save a code: the page is loaded again, so it shows under "Saved codes" */
+    function wireSaveUnsavedForms() {
+        $(document).on('submit', '.save-unsaved-form', function (event) {
+            event.preventDefault();
+
+            var $form = $(this);
+            var $btn  = $form.find('button[type="submit"]');
+
+            hideUnsavedMessage();
+            setBusy($btn, true, 'Saving...');
+
+            CueRCode.ajax({
+                url: API_BASE + '/save',
+                method: 'POST',
+                contentType: 'application/json',
+                data: JSON.stringify({ uuid: $form.find('input[name="uuid"]').val() }),
+                success: function (response) {
+                    showAlert('unsaved-ajax-alert', response.message, 'success');
+                    window.setTimeout(function () { window.location.reload(); }, 600);
+                },
+                error: function (xhr, status) {
+                    setBusy($btn, false, '');
+                    if (status === 'abort') {
+                        return;
+                    }
+                    showAlert('unsaved-ajax-alert', errorMessageFrom(xhr, 'That QR code could not be saved. Please try again.'), 'danger');
+                }
+            });
+        });
+    }
+
+    /** 🗓️ How long codes that are not saved are kept */
+    function wireKeepChoiceForm() {
+        var $form   = $('#keep-choice-form');
+        var $number = $('#keep-days-number');
+        if ($form.length === 0) {
+            return;
+        }
+
+        /* ⌨️ Typing a number chooses it */
+        $number.on('input', function () {
+            $('#keep-choice-days').prop('checked', true);
+        });
+
+        $form.on('submit', function (event) {
+            event.preventDefault();
+
+            var $btn    = $('#keep-choice-btn');
+            var $choice = $form.find('input[name="keep_choice"]:checked');
+            var words   = $choice.attr('data-words');
+            var days    = null;
+
+            if ($choice.val() === 'until_deleted') {
+                days = -1;
+            } else if ($choice.val() === 'days') {
+                var typed = String($number.val()).trim();
+                if (!/^[1-9][0-9]*$/.test(typed)) {
+                    showAlert('unsaved-ajax-alert', 'Type how many days, as a whole number.', 'danger');
+                    $number.trigger('focus');
+                    return;
+                }
+                days  = Number(typed);
+                words = 'for ' + days.toLocaleString('en-GB') + (days === 1 ? ' day' : ' days');
+            }
+
+            hideUnsavedMessage();
+            setBusy($btn, true, 'Saving...');
+
+            CueRCode.ajax({
+                url: API_BASE + '/account/profile',
+                method: 'PATCH',
+                contentType: 'application/json',
+                data: JSON.stringify({ code_keep_days: days }),
+                success: function () {
+                    showAlert('unsaved-ajax-alert', 'Your choice is saved. It is used for codes you make from now on.', 'success');
+                    $('#keep-now-words').text(words);
+                    $('#keep-choice-note').remove();
+                },
+                error: function (xhr, status) {
+                    if (status === 'abort') {
+                        return;
+                    }
+                    showAlert('unsaved-ajax-alert', errorMessageFrom(xhr, 'Your choice could not be saved. Please try again.'), 'danger');
+                },
+                complete: function () {
+                    setBusy($btn, false, '');
+                }
+            });
+        });
+    }
+
+    // ==========================================================================
     // 🚀 Init
     // ==========================================================================
 
     $(document).ready(function () {
+        wireDeleteUnsavedForms();
+        wireSaveUnsavedForms();
+        wireKeepChoiceForm();
         wireProfileForm();
         wireAvatarRemoveButton();
         wireChangePasswordForm();

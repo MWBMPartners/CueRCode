@@ -331,13 +331,39 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
         "input": { "ssid": "Guest", "password": "example-only", "encryption": "WPA" },
         "store": false
       }'</code></pre>
-                        <p class="mb-0">
+                        <p>
                             The answer has <code>"uuid": null</code>, <code>"download_url": null</code> and
                             <code>"stored": false</code>, so the code cannot be downloaded again, saved,
                             listed or changed. Dynamic codes have to be kept, so they refuse it
                             (<code>400 STORE_REQUIRED</code>). <code>/bulk-generate</code> never keeps any
                             of its items. The usual note that a request was made, and its type and format,
                             is still written to the activity log; the content of the code is not.
+                        </p>
+
+                        <?php /* ============================================================
+                             7. How long a code is kept (#232)
+                             ============================================================ */ ?>
+                        <h2 id="keeping-time" class="h5 mt-4 mb-3">7. Choose how long a code is kept</h2>
+                        <p>
+                            A code that nobody saves is deleted when its time has passed. Its owner chooses the
+                            usual time on the <a href="/account/#unsaved-section">account page</a>;
+                            <code>"keep_days"</code> on <code>/generate</code>, <code>/barcode</code> or
+                            <code>/save</code> sets it for one code.
+                        </p>
+                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/generate \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: cuercode_your_api_key_here" \
+  -d '{
+        "type": "url",
+        "input": { "url": "https://example.com/event" },
+        "keep_days": 90
+      }'</code></pre>
+                        <p class="mb-0">
+                            The answer gives the date in <code>"keep_until"</code>; <code>null</code> means until
+                            it is deleted, which you can ask for with <code>"keep_days": -1</code>. A time outside
+                            the range your plan allows is refused (<code>400 KEEP_DAYS_OUT_OF_RANGE</code>) with
+                            the range. <code>GET /qrcodes?saved=false</code> lists the codes you made and have not
+                            saved, and <code>DELETE /qrcodes/{uuid}</code> deletes one at once.
                         </p>
 
                     </div>

@@ -219,6 +219,97 @@ function apiReadStoreOption(array $requestData): ?bool
 }
 
 // ==============================================================================
+// 🗓️ apiKeepDaysOrRefuse() - how long may this code be kept? (#232)
+// ==============================================================================
+
+/**
+ * 🗓️ Read a request's "keep_days" and check it against the caller's limits.
+ *
+ * Refused with a plain message, before anything is made or saved, when it is
+ * not a whole number, when nobody is signed in, when it is outside the range
+ * (the answer gives the range), or when the range cannot be read just now: a
+ * code must not be made with another time than the one asked for.
+ *
+ * @param array $requestData The parsed JSON request body
+ * @param bool  $saving      True for POST /save, where -1 is what saving means
+ *                           and so is always allowed
+ *
+ * @return int|null Days, -1 = until deleted, null = not asked for
+ */
+function apiKeepDaysOrRefuse(array $requestData, bool $saving = false): ?int
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+    $asked = codeKeepReadRequest($requestData);
+    if (!$asked['given']) {
+        return null;
+    }
+    if (!$asked['valid']) {
+        errorResponse('Field "keep_days" must be a whole number of days (1 or more), or -1 to keep the code until you delete it.', 400, 'INVALID_KEEP_DAYS');
+        return null; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    $actor = requestActor();
+    if ($actor['userID'] === null && $actor['apiKeyID'] === null) {
+        errorResponse('Choosing how long a code is kept needs an account. Sign in, or use an API key.', 401, 'AUTH_REQUIRED');
+        return null; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    $limits = null;
+    try {
+        if (codeRetentionColumnsReady()) {
+            $limits = codeKeepLimitsFor($actor['userID']);
+        }
+    } catch (\Throwable $e) {
+        $limits = null;
+    }
+    if ($limits === null) {
+        errorResponse('How long a code is kept cannot be chosen at the moment, so nothing was done. Please try again later, or leave out "keep_days".', 503, 'SERVICE_UNAVAILABLE');
+        return null; // @codeCoverageIgnore - errorResponse exits
+    }
+    if ($saving) {
+        $limits['untilDeleted'] = true;
+    }
+
+    if (!codeKeepIsAllowed($asked['days'], $limits)) {
+        $untilDeleted = ' Keeping it until you delete it (-1) is not available.';
+        if ($limits['untilDeleted']) {
+            $untilDeleted = ' Or send -1 to keep it until you delete it.';
+        }
+        errorResponse(
+            'Field "keep_days" is outside the range you can choose: from ' . $limits['shortest'] . ' to ' . $limits['longest'] . ' days.' . $untilDeleted,
+            400,
+            'KEEP_DAYS_OUT_OF_RANGE',
+            ['shortest_days' => $limits['shortest'], 'longest_days' => $limits['longest'], 'until_deleted_allowed' => $limits['untilDeleted']]
+        );
+        return null; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    return $asked['days'];
+}
+
+/**
+ * 🗓️ Add "keep_until" to an answer about a stored code: its last day, or null
+ *    when it is kept until deleted. Left out when it could not be read, so an
+ *    answer never says "until deleted" by mistake.
+ *
+ * @param array<string, mixed> $responseData
+ * @param string               $uuid
+ * @return array<string, mixed>
+ */
+function apiWithKeepUntil(array $responseData, string $uuid): array
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_dates.php';
+    $kept = codeKeepUntilOf($uuid);
+    if ($kept['known']) {
+        $responseData['keep_until'] = apiDateTime($kept['until']);
+    }
+
+    return $responseData;
+}
+
+// ==============================================================================
 // 🎯 handleGenerate() - Handle QR code generation API request
 // ==============================================================================
 
@@ -232,6 +323,10 @@ function apiReadStoreOption(array $requestData): ?bool
  * 🗄️ "store": false (top level) keeps nothing: no record and no picture
  * file. The answer then has "uuid": null, "download_url": null and
  * "stored": false. A dynamic code cannot be made that way (400).
+ *
+ * 🗓️ "keep_days" (top level) says how long a code that is not saved is kept,
+ * within the caller's limits (apiKeepDaysOrRefuse()); left out, the account's
+ * own choice applies. The answer gives the date in "keep_until".
  *
  * Expected request body (JSON):
  *   {
@@ -390,9 +485,21 @@ function handleGenerate(array $requestData, array $auth = []): void
             );
             return; // @codeCoverageIgnore - errorResponse exits
         }
+        // 🗓️ A dynamic code is kept until it is deleted.
+        if (array_key_exists('keep_days', $requestData)) {
+            errorResponse('A dynamic code is kept until you delete it, so "keep_days" cannot be used with type "dynamic_url". No dynamic code was made.', 400, 'KEEP_DAYS_NOT_POSSIBLE');
+            return; // @codeCoverageIgnore - errorResponse exits
+        }
         handleGenerateDynamic($inputData, $customization, $auth, $accessibleMeta);
         return;
     }
+
+    // 🗓️ #232: how long to keep it. Nothing is kept with "store": false.
+    if ($store === false && array_key_exists('keep_days', $requestData)) {
+        errorResponse('"keep_days" cannot be used with "store": false, which keeps nothing.', 400, 'KEEP_DAYS_NOT_POSSIBLE');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+    $keepDays = apiKeepDaysOrRefuse($requestData);
 
     // ==================================================================
     // 📌 Step 5: Call the core generation function
@@ -407,7 +514,7 @@ function handleGenerate(array $requestData, array $auth = []): void
         return;
     }
 
-    $result = generateQRCode($typeName, $inputData, $customization, $store);
+    $result = generateQRCode($typeName, $inputData, $customization, $store, $keepDays);
 
     // ==================================================================
     // 📌 Step 6: Handle result
@@ -453,6 +560,8 @@ function handleGenerate(array $requestData, array $auth = []): void
         $responseData['uuid']         = null;
         $responseData['download_url'] = null;
         $responseData['stored']       = false;
+    } else {
+        $responseData = apiWithKeepUntil($responseData, (string) $result['uuid']);
     }
     // 🗣️ #195 M3: what the picture could not hold, in plain words.
     if (isset($result['notes']) && is_array($result['notes']) && $result['notes'] !== []) {
@@ -1020,10 +1129,17 @@ function handleBarcodeGenerate(array $requestData): void
         return; // @codeCoverageIgnore - errorResponse exits
     }
 
+    // 🗓️ #232: how long to keep it (as handleGenerate()).
+    if ($store === false && array_key_exists('keep_days', $requestData)) {
+        errorResponse('"keep_days" cannot be used with "store": false, which keeps nothing.', 400, 'KEEP_DAYS_NOT_POSSIBLE');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+    $keepDays = apiKeepDaysOrRefuse($requestData);
+
     // ==================================================================
     // 📌 Step 4: Generate
     // ==================================================================
-    $result = generateBarcode($symbology, $barcodeData, $options, $store);
+    $result = generateBarcode($symbology, $barcodeData, $options, $store, $keepDays);
 
     if (!$result['success']) {
         if (isset($result['error'])) {
@@ -1061,6 +1177,8 @@ function handleBarcodeGenerate(array $requestData): void
         $responseData['uuid']         = null;
         $responseData['download_url'] = null;
         $responseData['stored']       = false;
+    } else {
+        $responseData = apiWithKeepUntil($responseData, (string) $result['uuid']);
     }
     // 🗣️ #225: why nothing was kept, when that was not asked for.
     if (isset($result['notes']) && $result['notes'] !== []) {

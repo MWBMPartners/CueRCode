@@ -33,7 +33,8 @@
  * /login/?next=/account/ before any account data is touched.
  *
  * Every mutating action on this page (profile update, avatar upload/remove,
- * password change, session revoke, saved-code delete, sign-out) has BOTH:
+ * password change, session revoke, saved-code delete, saving or deleting a
+ * code not saved, how long unsaved codes are kept, sign-out) has BOTH:
  *   - A no-JS <form method="POST"> fallback handled directly on this page,
  *     calling the SAME engine functions (fn_api_account.php / fn_auth.php)
  *     the JSON API handlers call into, gated by validateCSRFToken($_POST).
@@ -77,6 +78,7 @@ $accountFunctionFiles = [
     'fn_api_account.php',
     'fn_api_keys.php',
     'fn_dynamic_qr_member.php', // 🔗 WP4d (#167): the "Dynamic codes" link below
+    'fn_code_retention.php',    // 🗓️ #232: codes not saved, and how long they are kept
 ];
 
 foreach ($accountFunctionFiles as $accountFile) {
@@ -117,6 +119,7 @@ $profileMessage  = null; // ['success' => bool, 'text' => string]
 $passwordMessage = null;
 $sessionMessage  = null;
 $qrMessage       = null;
+$unsavedMessage  = null; // 🗓️ #232: the "Codes you have not saved" section
 $apiKeyMessage   = null;
 $ssoMessage      = null; // Epic E2, #55/#19/#20/#28 - linked-provider unlink feedback
 $eraseMessage    = null; // #37/#52 - GDPR/CCPA account-erasure feedback (only ever populated on FAILURE - success redirects away)
@@ -326,6 +329,77 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $qrMessage = ['success' => false, 'text' => 'That QR code could not be deleted. Please try again.'];
                     }
                 }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 💾 Save a code they made and did not save (#232)
+    // ------------------------------------------------------------------
+    if (isset($_POST['save_unsaved_submit'])) {
+        $targetUuid = '';
+        if (isset($_POST['uuid']) && is_string($_POST['uuid'])) {
+            $targetUuid = trim($_POST['uuid']);
+        }
+        $unsavedMessage = ['success' => false, 'text' => 'That QR code could not be found.'];
+        if (!accountPagePostCsrfValid()) {
+            $unsavedMessage['text'] = 'Your session has expired. Please reload the page and try again.';
+        } elseif (isValidQrUuid($targetUuid)) {
+            $saveOutcome = saveQrCodeForUser($currentUserId, $targetUuid, ['labelProvided' => false, 'label' => null, 'isPublic' => null, 'keepDays' => null]);
+            if ($saveOutcome['type'] === 'success') {
+                $unsavedMessage = ['success' => true, 'text' => 'QR code saved. It is now under "Saved codes".'];
+            } elseif ($saveOutcome['type'] === 'limit_reached') {
+                $unsavedMessage['text'] = 'You have reached your plan\'s saved-codes limit (' . $saveOutcome['limit'] . '), so nothing was saved.';
+            } elseif ($saveOutcome['type'] !== 'not_found') {
+                $unsavedMessage['text'] = 'That QR code could not be saved. Please try again.';
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 🗑️ Delete a code they made and did not save (#232)
+    // ------------------------------------------------------------------
+    if (isset($_POST['delete_unsaved_submit'])) {
+        $targetUuid = '';
+        if (isset($_POST['uuid']) && is_string($_POST['uuid'])) {
+            $targetUuid = trim($_POST['uuid']);
+        }
+        // 🔐 Not found, saved, or somebody else's: the same words.
+        $unsavedMessage = ['success' => false, 'text' => 'That QR code could not be found.'];
+        if (!accountPagePostCsrfValid()) {
+            $unsavedMessage['text'] = 'Your session has expired. Please reload the page and try again.';
+        } elseif (isValidQrUuid($targetUuid)) {
+            $unsavedRow = fetchQrCodeRowByUuid($targetUuid);
+            try {
+                // 📌 The statement itself checks who made it and that it is not saved.
+                if ($unsavedRow !== null && codeRetentionDeleteUnsaved((int) $unsavedRow['qrID'], $currentUserId)) {
+                    $unsavedMessage = ['success' => true, 'text' => 'QR code deleted.'];
+                    logActivity('qr_deleted', 'Deleted unsaved QR code (no-JS form): ' . $targetUuid, 'qr_code', (int) $unsavedRow['qrID'], []);
+                }
+            } catch (\Throwable $e) {
+                logError('error', 'No-JS unsaved QR code delete failed', get_class($e));
+                $unsavedMessage['text'] = 'That QR code could not be deleted. Please try again.';
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 🗓️ How long codes they do not save are kept (#232, decision 0108)
+    // ------------------------------------------------------------------
+    if (isset($_POST['keep_choice_submit'])) {
+        $keepAsked      = codeKeepReadChoiceForm($_POST);
+        $unsavedMessage = ['success' => false, 'text' => 'Nothing was changed. Choose one of the options, and type a whole number of days if you choose a number.'];
+        if (!accountPagePostCsrfValid()) {
+            $unsavedMessage['text'] = 'Your session has expired. Please reload the page and try again.';
+        } elseif ($keepAsked['valid']) {
+            $keepCheck = codeKeepCheckAccountChoice($currentUserId, $keepAsked['days']);
+            if (!$keepCheck['ok']) {
+                $unsavedMessage['text'] = $keepCheck['message'];
+            } elseif (updateUserCodeKeepDays($currentUserId, $keepAsked['days'])) {
+                $unsavedMessage = ['success' => true, 'text' => 'Your choice is saved. It is used for codes you make from now on.'];
+                logActivity('profile_updated', 'Changed how long unsaved codes are kept (no-JS form)', 'user', $currentUserId, ['codeKeepDaysChanged' => true]);
+            } else {
+                $unsavedMessage['text'] = 'Your choice could not be saved. Please try again.';
             }
         }
     }
@@ -551,7 +625,7 @@ try {
     $savedCodesTotal = $countRow !== null ? (int) $countRow['total'] : 0;
 
     $listStmt = dbQuery(
-        'SELECT q.`qrUUID`, t.`typeName`, q.`qrLabel`, q.`qrOutputFormat`, q.`isPublic`, '
+        'SELECT ' . qrKeepColumnsSql() . 'q.`qrUUID`, t.`typeName`, q.`qrLabel`, q.`qrOutputFormat`, q.`isPublic`, '
         . 'q.`downloadCount`, q.`createdAt` '
         . 'FROM `tblQRCodes` q '
         . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
@@ -573,6 +647,52 @@ try {
 }
 
 $savedCodesTotalPages = $pagination['per_page'] > 0 ? (int) ceil($savedCodesTotal / $pagination['per_page']) : 0;
+
+// ==============================================================================
+// 🗓️ Codes they made and did not save, and how long those are kept (#232)
+// ==============================================================================
+
+$rawUnsavedPage = 1;
+if (isset($_GET['unsaved_page'])) {
+    $rawUnsavedPage = $_GET['unsaved_page'];
+}
+$unsavedPagination = clampPaginationParams($rawUnsavedPage, 12, 12, 50);
+$unsavedCodes      = null; // null = the list could not be read
+$unsavedTotal      = 0;
+$unsavedPages      = 1;
+
+try {
+    $unsavedList  = codeUnsavedList($currentUserId, $unsavedPagination['per_page'], $unsavedPagination['offset']);
+    $unsavedTotal = $unsavedList['total'];
+    $unsavedPages = max(1, (int) ceil($unsavedTotal / $unsavedPagination['per_page']));
+    if ($unsavedPagination['page'] > $unsavedPages) {
+        // 📌 Past the end (the last code of a page was just deleted): the last page.
+        $unsavedPagination = clampPaginationParams($unsavedPages, 12, 12, 50);
+        $unsavedList       = codeUnsavedList($currentUserId, $unsavedPagination['per_page'], $unsavedPagination['offset']);
+    }
+    $unsavedCodes = $unsavedList['rows'];
+} catch (\Throwable $e) {
+    logError('error', 'Account page unsaved-codes list failed', 'userID: ' . $currentUserId . ' | ' . get_class($e));
+}
+
+// 🗓️ Null: it cannot be read, or upgrade 0047 has not been run.
+$keepFacts     = codeKeepAccountFacts($currentUserId);
+$keepNumber    = '';
+$keepNowWords  = '';
+$keepSiteWords = '';
+$keepChecked   = ['site' => '', 'days' => '', 'until_deleted' => ''];
+if ($keepFacts !== null) {
+    $keepNowWords  = codeKeepForWords($keepFacts['appliesDays']);
+    $keepSiteWords = codeKeepForWords($keepFacts['siteDays']);
+    if ($keepFacts['choice'] === null) {
+        $keepChecked['site'] = ' checked';
+    } elseif ($keepFacts['choice'] === CUERCODE_CODE_KEEP_UNTIL_DELETED) {
+        $keepChecked['until_deleted'] = ' checked';
+    } else {
+        $keepChecked['days'] = ' checked';
+        $keepNumber          = (string) $keepFacts['choice'];
+    }
+}
 
 // ==============================================================================
 // 🔐 Active sessions
@@ -809,6 +929,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <?php echo htmlspecialchars(strtoupper((string) $savedCode['qrOutputFormat']), ENT_QUOTES, 'UTF-8'); ?>
                                     &middot; Saved <?php echo htmlspecialchars(siteFormatDatabaseTime((string) $savedCode['createdAt'], 'j M Y'), ENT_QUOTES, 'UTF-8'); ?>
                                     &middot; <?php echo (int) $savedCode['downloadCount']; ?> download<?php echo ((int) $savedCode['downloadCount'] === 1) ? '' : 's'; ?>
+                                    <?php if ($savedCode['keepUntil'] !== null) { ?>
+                                    <?php // 🗓️ #232: only when a time was asked for when it was saved ?>
+                                    <br>Kept until <?php echo htmlspecialchars(siteFormatDatabaseTime((string) $savedCode['keepUntil'], 'j M Y'), ENT_QUOTES, 'UTF-8'); ?>
+                                    <?php } ?>
                                 </p>
                                 <div class="mt-auto d-flex gap-2 flex-wrap">
                                     <a class="btn btn-sm btn-outline-primary"
@@ -843,6 +967,175 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </ul>
                     </nav>
                     <?php } ?>
+                    <?php } ?>
+                </div>
+            </div>
+
+            <?php /* ================================================================
+                 🗓️ Codes They Have Not Saved (#232)
+                 ================================================================ */ ?>
+            <div class="card shadow-sm mb-4" id="unsaved-section">
+                <div class="card-header bg-transparent d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <h2 class="h5 mb-0"><i class="fa-solid fa-clock-rotate-left me-2" aria-hidden="true"></i>Codes you have not saved</h2>
+                    <?php if ($unsavedCodes !== null) { ?>
+                    <span class="badge text-bg-secondary"><span id="unsaved-codes-count"><?php echo htmlspecialchars(number_format($unsavedTotal), ENT_QUOTES, 'UTF-8'); ?></span> not saved</span>
+                    <?php } ?>
+                </div>
+                <div class="card-body">
+                    <?php if ($unsavedMessage !== null) { ?>
+                    <?php
+                    $unsavedAlert = ['class' => 'alert-danger', 'role' => 'alert', 'icon' => 'fa-triangle-exclamation'];
+                    if ($unsavedMessage['success']) {
+                        $unsavedAlert = ['class' => 'alert-success', 'role' => 'status', 'icon' => 'fa-circle-check'];
+                    }
+                    ?>
+                    <div class="alert <?php echo $unsavedAlert['class']; ?>" role="<?php echo $unsavedAlert['role']; ?>" id="unsaved-message">
+                        <i class="fa-solid <?php echo $unsavedAlert['icon']; ?> me-1" aria-hidden="true"></i>
+                        <?php echo htmlspecialchars($unsavedMessage['text'], ENT_QUOTES, 'UTF-8'); ?>
+                    </div>
+                    <?php } ?>
+                    <div id="unsaved-ajax-alert" class="alert d-none" role="alert" aria-live="assertive"></div>
+
+                    <p class="text-body-secondary">
+                        Codes you made while signed in, or with one of your API keys, and did not save.
+                        Each one, with its picture, is deleted once its date has passed. Save a code to keep it for as long as you like.
+                    </p>
+
+                    <?php if ($unsavedCodes === null) { ?>
+                    <div class="alert alert-warning" role="alert">This list cannot be shown at the moment. Please try again later.</div>
+                    <?php } else { ?>
+                    <?php
+                    // 📭 Always in the page, hidden while there are codes, so the
+                    //    script can show it when the last one goes.
+                    $unsavedEmptyClass = 'mb-0';
+                    if ($unsavedCodes !== []) {
+                        $unsavedEmptyClass = 'mb-0 d-none';
+                    }
+                    ?>
+                    <p class="<?php echo $unsavedEmptyClass; ?>" id="unsaved-codes-empty" tabindex="-1">There are no codes here at the moment.</p>
+                    <?php } ?>
+
+                    <?php if ($unsavedCodes !== null && $unsavedCodes !== []) { ?>
+                    <div class="row row-cols-1 row-cols-md-2 row-cols-lg-3 g-3" id="unsaved-codes-list">
+                        <?php foreach ($unsavedCodes as $unsavedCode) { ?>
+                        <?php
+                        $unsavedUuid = (string) $unsavedCode['qrUUID'];
+                        $unsavedName = 'QR code';
+                        if ($unsavedCode['typeName'] !== null) {
+                            $unsavedName = (string) $unsavedCode['typeName'];
+                        }
+                        $unsavedMade = siteFormatDatabaseTime((string) $unsavedCode['createdAt'], 'j M Y, H:i');
+                        $unsavedKept = 'Kept until you delete it';
+                        if ($unsavedCode['keepUntil'] !== null) {
+                            $unsavedKept = 'Kept until ' . siteFormatDatabaseTime((string) $unsavedCode['keepUntil'], 'j M Y');
+                        }
+                        $unsavedWhich = $unsavedName . ' made ' . $unsavedMade;
+                        ?>
+                        <div class="col">
+                            <div class="border rounded p-3 h-100 d-flex flex-column">
+                                <?php if ((string) $unsavedCode['qrOutputFormat'] === 'pdf') { ?>
+                                <p class="my-4 align-self-center text-body-secondary"><i class="fa-solid fa-file-pdf fa-3x" aria-hidden="true"></i></p>
+                                <?php } else { ?>
+                                <img src="/account/qr-preview/?uuid=<?php echo urlencode($unsavedUuid); ?>"
+                                     alt="Preview of the code: <?php echo htmlspecialchars($unsavedWhich, ENT_QUOTES, 'UTF-8'); ?>"
+                                     class="img-fluid mb-2 align-self-center" style="max-height: 140px;" loading="lazy">
+                                <?php } ?>
+                                <p class="mb-1 fw-semibold text-truncate"><?php echo htmlspecialchars($unsavedName, ENT_QUOTES, 'UTF-8'); ?></p>
+                                <p class="small text-body-secondary mb-2">
+                                    <?php echo htmlspecialchars(strtoupper((string) $unsavedCode['qrOutputFormat']), ENT_QUOTES, 'UTF-8'); ?>
+                                    &middot; Made <?php echo htmlspecialchars($unsavedMade, ENT_QUOTES, 'UTF-8'); ?>
+                                    <br><?php echo htmlspecialchars($unsavedKept, ENT_QUOTES, 'UTF-8'); ?>
+                                </p>
+                                <div class="mt-auto d-flex gap-2 flex-wrap">
+                                    <form method="POST" action="/account/#unsaved-section" class="d-inline save-unsaved-form">
+                                        <?php echo csrfField(); ?>
+                                        <input type="hidden" name="save_unsaved_submit" value="1">
+                                        <input type="hidden" name="uuid" value="<?php echo htmlspecialchars($unsavedUuid, ENT_QUOTES, 'UTF-8'); ?>">
+                                        <button type="submit" class="btn btn-sm btn-primary">
+                                            <i class="fa-solid fa-bookmark me-1" aria-hidden="true"></i> Save<span class="visually-hidden">: <?php echo htmlspecialchars($unsavedWhich, ENT_QUOTES, 'UTF-8'); ?></span>
+                                        </button>
+                                    </form>
+                                    <a class="btn btn-sm btn-outline-primary"
+                                       href="/account/qr-preview/?uuid=<?php echo urlencode($unsavedUuid); ?>&amp;download=1">
+                                        <i class="fa-solid fa-download me-1" aria-hidden="true"></i> Download<span class="visually-hidden">: <?php echo htmlspecialchars($unsavedWhich, ENT_QUOTES, 'UTF-8'); ?></span>
+                                    </a>
+                                    <form method="POST" action="/account/#unsaved-section" class="d-inline delete-unsaved-form">
+                                        <?php echo csrfField(); ?>
+                                        <input type="hidden" name="delete_unsaved_submit" value="1">
+                                        <input type="hidden" name="uuid" value="<?php echo htmlspecialchars($unsavedUuid, ENT_QUOTES, 'UTF-8'); ?>">
+                                        <button type="submit" class="btn btn-sm btn-outline-danger">
+                                            <i class="fa-solid fa-trash me-1" aria-hidden="true"></i> Delete<span class="visually-hidden">: <?php echo htmlspecialchars($unsavedWhich, ENT_QUOTES, 'UTF-8'); ?></span>
+                                        </button>
+                                    </form>
+                                </div>
+                            </div>
+                        </div>
+                        <?php } ?>
+                    </div>
+
+                    <?php if ($unsavedPages > 1) { ?>
+                    <?php // 📌 An app can make thousands, so no link for every page. ?>
+                    <nav aria-label="Pages of codes not saved" class="mt-3 d-flex justify-content-center align-items-center flex-wrap gap-3">
+                        <?php if ($unsavedPagination['page'] > 1) { ?>
+                        <a class="btn btn-sm btn-outline-primary" rel="prev" href="/account/?unsaved_page=<?php echo $unsavedPagination['page'] - 1; ?>#unsaved-section">Newer</a>
+                        <?php } ?>
+                        <span>Page <?php echo $unsavedPagination['page']; ?> of <?php echo htmlspecialchars(number_format($unsavedPages), ENT_QUOTES, 'UTF-8'); ?></span>
+                        <?php if ($unsavedPagination['page'] < $unsavedPages) { ?>
+                        <a class="btn btn-sm btn-outline-primary" rel="next" href="/account/?unsaved_page=<?php echo $unsavedPagination['page'] + 1; ?>#unsaved-section">Older</a>
+                        <?php } ?>
+                    </nav>
+                    <?php } ?>
+                    <?php } ?>
+
+                    <hr class="my-4">
+
+                    <h3 class="h6 fw-bold">How long to keep them</h3>
+                    <?php if ($keepFacts === null) { ?>
+                    <p class="text-body-secondary mb-0">This cannot be shown or changed at the moment. Please try again later.</p>
+                    <?php } else { ?>
+                    <p class="mb-2">
+                        Codes you make now and do not save are kept <strong id="keep-now-words"><?php echo htmlspecialchars($keepNowWords, ENT_QUOTES, 'UTF-8'); ?></strong>.
+                    </p>
+                    <?php if ($keepFacts['choice'] !== null && $keepFacts['choice'] !== $keepFacts['appliesDays']) { ?>
+                    <p class="mb-2" id="keep-choice-note">
+                        You chose to keep them <?php echo htmlspecialchars(codeKeepForWords($keepFacts['choice']), ENT_QUOTES, 'UTF-8'); ?>, but your plan or the site now allows <?php echo htmlspecialchars(codeKeepLimitsWords($keepFacts['limits']), ENT_QUOTES, 'UTF-8'); ?>.
+                    </p>
+                    <?php } ?>
+                    <form method="POST" action="/account/#unsaved-section" id="keep-choice-form">
+                        <?php echo csrfField(); ?>
+                        <input type="hidden" name="keep_choice_submit" value="1">
+                        <fieldset class="mb-3" aria-describedby="keep-choice-help">
+                            <legend class="form-label fs-6">Keep codes I do not save</legend>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="keep_choice" id="keep-choice-site" value="site"
+                                       data-words="<?php echo htmlspecialchars($keepSiteWords, ENT_QUOTES, 'UTF-8'); ?>"<?php echo $keepChecked['site']; ?>>
+                                <label class="form-check-label" for="keep-choice-site">As the site does (<?php echo htmlspecialchars($keepSiteWords, ENT_QUOTES, 'UTF-8'); ?> at the moment)</label>
+                            </div>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="keep_choice" id="keep-choice-days" value="days"<?php echo $keepChecked['days']; ?>>
+                                <label class="form-check-label" for="keep-choice-days">For a number of days</label>
+                            </div>
+                            <div class="ms-4 mb-2">
+                                <label class="form-label small mb-1" for="keep-days-number">Days (<?php echo htmlspecialchars(number_format($keepFacts['limits']['shortest']), ENT_QUOTES, 'UTF-8'); ?> to <?php echo htmlspecialchars(number_format($keepFacts['limits']['longest']), ENT_QUOTES, 'UTF-8'); ?>)</label>
+                                <input type="text" inputmode="numeric" class="form-control form-control-sm w-auto" size="8" maxlength="5" autocomplete="off"
+                                       id="keep-days-number" name="keep_days_number" value="<?php echo htmlspecialchars($keepNumber, ENT_QUOTES, 'UTF-8'); ?>">
+                            </div>
+                            <?php if ($keepFacts['limits']['untilDeleted'] || $keepChecked['until_deleted'] !== '') { ?>
+                            <div class="form-check">
+                                <input class="form-check-input" type="radio" name="keep_choice" id="keep-choice-until-deleted" value="until_deleted"
+                                       data-words="until you delete them"<?php echo $keepChecked['until_deleted']; ?>>
+                                <label class="form-check-label" for="keep-choice-until-deleted">Until I delete them</label>
+                            </div>
+                            <?php } ?>
+                            <div class="form-text" id="keep-choice-help">
+                                For codes you make from now on, here and with your API keys. Codes you have already made keep their dates.
+                                An app can ask for a different time for one code.
+                            </div>
+                        </fieldset>
+                        <button type="submit" class="btn btn-primary" id="keep-choice-btn">
+                            <i class="fa-solid fa-floppy-disk me-1" aria-hidden="true"></i> Save this choice
+                        </button>
+                    </form>
                     <?php } ?>
                 </div>
             </div>

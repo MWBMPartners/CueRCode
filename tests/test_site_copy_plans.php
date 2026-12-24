@@ -58,10 +58,18 @@ assertEquals(25, siteCopyStricterLimit('dynamic_codes', 25, 100), 'a higher numb
 assertEquals(25, siteCopyStricterLimit('dynamic_codes', -1, 25), 'live unlimited, copy 25: 25');
 assertEquals(25, siteCopyStricterLimit('dynamic_codes', 25, -1), 'copy unlimited cannot lift live\'s 25');
 assertEquals(-1, siteCopyStricterLimit('dynamic_codes', -1, -1), 'unlimited only when both are');
+// 🗓️ #232: how long unsaved codes are kept is always live's; none on live is
+//    none here (the site-wide time), never 0 days.
+assertEquals(90, siteCopyStricterLimit('code_keep_longest_days', 90, 7), 'the keeping limit is live\'s, though the copy\'s is lower');
 assertEquals(0, siteCopyStricterLimit('a_new_limit', 5, 0), 'a limit not listed counts as an allowance (lower is stricter)');
 
 $scpPlan = ['planKey' => 'pro', 'planName' => 'Pro', 'features' => ['dynamic_qr' => true, 'webhooks' => true, 'csv_export' => false], 'limits' => ['dynamic_codes' => 25, 'api_keys' => 3, 'saved_codes' => -1]];
 assertEquals($scpPlan + ['liveLimits' => $scpPlan['limits']], siteCopyStricterPlan($scpPlan, []), 'no changes: live\'s plan (live\'s numbers also kept as liveLimits)');
+$scpKeep = static function (array $scpLiveLimits, string $scpCopyLimits) use ($scpPlan): array {
+    return siteCopyStricterPlan(array_merge($scpPlan, ['limits' => $scpLiveLimits]), ['limitsJSON' => $scpCopyLimits])['limits'];
+};
+assertEquals(90, $scpKeep(['code_keep_longest_days' => 90], '{"api_keys": 1}')['code_keep_longest_days'], 'a copy that leaves the keeping limit out has live\'s');
+assertFalse(array_key_exists('code_keep_longest_days', $scpKeep(['api_keys' => 3], '{"api_keys": 1, "code_keep_longest_days": 5}')), 'and one live does not have stays missing, so the site-wide time applies');
 $scpStrict = siteCopyStricterPlan($scpPlan, [
     'planName'     => 'Pro test',
     'featuresJSON' => '{"dynamic_qr": false, "webhooks": true, "csv_export": true, "brand_new": true}',

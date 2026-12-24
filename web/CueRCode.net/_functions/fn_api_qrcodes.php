@@ -413,6 +413,22 @@ function clampPaginationParams(
 // 🗄️ DB-touching helpers
 // ==============================================================================
 
+/**
+ * 🗓️ The keepUntil column for a SELECT on tblQRCodes AS q. Before upgrade 0047
+ *    adds it nothing is deleted by date, so it is then NULL: until deleted.
+ *
+ * @return string
+ */
+function qrKeepColumnsSql(): string
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_generate.php';
+    if (!qrSiteCopyColumnReady()) {
+        return 'NULL AS `keepUntil`, ';
+    }
+
+    return '`q`.`keepUntil`, ';
+}
+
 // ------------------------------------------------------------------------
 // 🔎 fetchQrCodeRowByUuid() - The ONE lookup every single-object route uses
 // ------------------------------------------------------------------------
@@ -431,9 +447,9 @@ function clampPaginationParams(
  * @return array|null The row (qrID, qrUUID, qrTypeID, typeName, qrPayload,
  *                     qrOptions, qrOutputFormat, qrFilePath, qrFileSize,
  *                     userID, isPublic, qrLabel, downloadCount, createdAt,
- *                     updatedAt), or null if not found / soft-deleted / DB
- *                     unavailable. Once upgrade 0047 is there, also
- *                     contentSealed and contentKeyID: the row is returned AS
+ *                     updatedAt, keepUntil), or null if not found /
+ *                     soft-deleted / DB unavailable. Once upgrade 0047 is
+ *                     there, also contentSealed and contentKeyID: the row is returned AS
  *                     STORED, so deleting never needs a key. A caller that
  *                     reads the contents opens it with contentStoreOpenRow().
  */
@@ -452,7 +468,7 @@ function fetchQrCodeRowByUuid(string $uuid): ?array
 
     // 🔐 #225: the sealed form's columns, once upgrade 0047 has added them.
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
-    $contentColumns = contentStoreSelectSql('q');
+    $contentColumns = contentStoreSelectSql('q') . qrKeepColumnsSql();
 
     try {
         $stmt = dbQuery(
@@ -931,7 +947,8 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
  * unlimited) ONLY when this is a genuinely NEW claim (an already-owned code
  * being re-saved does not consume a fresh slot).
  *
- * Request body: {"uuid": "...", "label": "..." (optional), "is_public": bool (optional)}
+ * Request body: {"uuid": "...", "label": "..." (optional), "is_public": bool (optional),
+ * "keep_days": days or -1 (optional: a saved code is otherwise kept until deleted)}
  *
  * @param array $requestBody The parsed JSON request body.
  * @param array $auth        The router's authentication context (fn_api_auth.php).
@@ -971,16 +988,139 @@ function handleSaveQRCode(array $requestBody, array $auth): void
 
     $isPublicProvided = array_key_exists('is_public', $requestBody);
 
-    if (!function_exists('dbQuery')) {
+    // 🗓️ #232: how long to keep it, when the request says.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_generate.php';
+    $keepDays = apiKeepDaysOrRefuse($requestBody, true);
+
+    $isPublic = null;
+    if ($isPublicProvided) {
+        $isPublic = (bool) $requestBody['is_public'];
+    }
+    $outcome = saveQrCodeForUser(
+        $currentUserId,
+        $uuid,
+        ['labelProvided' => $labelValidation['provided'], 'label' => $labelValidation['value'], 'isPublic' => $isPublic, 'keepDays' => $keepDays]
+    );
+
+    // ==================================================================
+    // 📤 React to the outcome - the per-user lock (if any was acquired) is
+    // now guaranteed released, so it is safe to call errorResponse()/
+    // successResponse() (both call exit()) from here on.
+    // ==================================================================
+    if ($outcome['type'] === 'unavailable') {
         errorResponse('The saved-codes service is temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
-        return;
+        return; // @codeCoverageIgnore - errorResponse() exits
+    }
+
+    if ($outcome['type'] === 'dynamic') {
+        errorResponse(
+            'Dynamic codes are kept with your dynamic codes, so they cannot be added to saved codes.',
+            409,
+            'DYNAMIC_CODE_NOT_SAVEABLE'
+        );
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    if ($outcome['type'] === 'busy') {
+        if (!headers_sent()) {
+            header('Retry-After: ' . CUERCODE_SAVE_LOCK_RETRY_AFTER_SECONDS);
+        }
+
+        errorResponse(
+            'The saved-codes service is busy processing another request for your account. '
+            . 'Please try again shortly.',
+            429,
+            'SAVE_LOCK_BUSY'
+        );
+        return; // @codeCoverageIgnore - errorResponse() exits
+    }
+
+    if ($outcome['type'] === 'limit_reached') {
+        $extraData = ['plan_limit' => $outcome['limit']];
+        if (function_exists('resolveUpgradeUrl')) {
+            $extraData['upgrade_url'] = resolveUpgradeUrl();
+        }
+
+        errorResponse(
+            'You have reached your plan\'s saved-codes limit (' . $outcome['limit'] . '). '
+            . 'Upgrade your plan to save more codes.',
+            402,
+            'SAVED_CODES_LIMIT_REACHED',
+            $extraData
+        );
+        return; // @codeCoverageIgnore - errorResponse() exits
+    }
+
+    if ($outcome['type'] === 'save_failed') {
+        errorResponse('This QR code could not be saved. Please try again.', 500, 'SAVE_FAILED');
+        return; // @codeCoverageIgnore - errorResponse() exits
+    }
+
+    if ($outcome['type'] === 'not_found') {
+        errorResponse('QR code not found.', 404, 'NOT_FOUND');
+        return; // @codeCoverageIgnore - errorResponse() exits
+    }
+
+    if ($outcome['type'] === 'conflict') {
+        errorResponse(
+            'This QR code could not be saved (it may have just been claimed by another request).',
+            409,
+            'SAVE_CONFLICT'
+        );
+        return; // @codeCoverageIgnore - errorResponse() exits
+    }
+
+    // 🎉 Only 'success' remains at this point.
+    $confirmedRow = $outcome['row'];
+    $isNewClaim   = $outcome['isNewClaim'];
+
+    if ($isNewClaim) {
+        $message  = 'QR code saved to your account.';
+        $httpCode = 201;
+    } else {
+        $message  = 'QR code updated.';
+        $httpCode = 200;
+    }
+
+    $responseData = [
+        'uuid'      => $uuid,
+        'label'     => $confirmedRow['qrLabel'],
+        'is_public' => (bool) $confirmedRow['isPublic'],
+        // 🗓️ #232: null means "until deleted".
+        'keep_until' => apiDateTime($confirmedRow['keepUntil']),
+    ];
+
+    successResponse($responseData, $message, $httpCode);
+}
+
+// ==============================================================================
+// 💾 saveQrCodeForUser() - the save itself, for the API and the account page
+// ==============================================================================
+
+/**
+ * 💾 Claim a code into a member's account, or update one they already saved:
+ *    every check, the plan's limit and the write. It sends no answer.
+ *
+ * @param int                                                                            $currentUserId The member
+ * @param string                                                                         $uuid          A well-formed code id
+ * @param array{labelProvided: bool, label: string|null, isPublic: bool|null, keepDays: int|null} $wanted
+ *        isPublic null: as it is (a new claim is private); keepDays null: until
+ *        deleted, or as it is when already saved; -1: until deleted. The
+ *        caller has checked label and keepDays
+ * @return array<string, mixed> 'type': 'success' (with 'row' and 'isNewClaim'),
+ *        'limit_reached' (with 'limit'), 'not_found', 'dynamic', 'conflict',
+ *        'busy', 'save_failed' or 'unavailable'
+ */
+function saveQrCodeForUser(int $currentUserId, string $uuid, array $wanted): array
+{
+    if (!function_exists('dbQuery')) {
+        return ['type' => 'unavailable'];
     }
 
     $row = fetchQrCodeRowByUuid($uuid);
 
     if ($row === null) {
-        errorResponse('QR code not found.', 404, 'NOT_FOUND');
-        return;
+        return ['type' => 'not_found'];
     }
 
     $existingOwnerId = $row['userID'] !== null ? (int) $row['userID'] : null;
@@ -989,8 +1129,7 @@ function handleSaveQRCode(array $requestBody, array $auth): void
     // identically to "not found" - prevents claim-hijacking of someone else's
     // saved code and avoids confirming the UUID belongs to somebody else.
     if ($existingOwnerId !== null && $existingOwnerId !== $currentUserId) {
-        errorResponse('QR code not found.', 404, 'NOT_FOUND');
-        return;
+        return ['type' => 'not_found'];
     }
 
     // 🔗 WP4c (#166): a DYNAMIC code's picture is never claimed into saved
@@ -1005,15 +1144,9 @@ function handleSaveQRCode(array $requestBody, array $auth): void
             $dynamicOwnerId = dynamicQrImageGate((int) $row['qrID'], $currentUserId)['ownerUserID'];
         }
         if ($dynamicOwnerId === null || $dynamicOwnerId !== $currentUserId) {
-            errorResponse('QR code not found.', 404, 'NOT_FOUND');
-            return;
+            return ['type' => 'not_found'];
         }
-        errorResponse(
-            'Dynamic codes are kept with your dynamic codes, so they cannot be added to saved codes.',
-            409,
-            'DYNAMIC_CODE_NOT_SAVEABLE'
-        );
-        return; // @codeCoverageIgnore - errorResponse exits
+        return ['type' => 'dynamic'];
     }
 
     // 👤 #228: not saved yet, but another account made it: the same 404, so
@@ -1025,8 +1158,7 @@ function handleSaveQRCode(array $requestBody, array $auth): void
         $makerUserId = qrCodeMakerUserId($row);
     }
     if ($makerUserId !== null && $makerUserId !== $currentUserId) {
-        errorResponse('QR code not found.', 404, 'NOT_FOUND');
-        return;
+        return ['type' => 'not_found'];
     }
 
     $isNewClaim = ($existingOwnerId === null);
@@ -1037,14 +1169,14 @@ function handleSaveQRCode(array $requestBody, array $auth): void
     // for that field). Pure computation - deliberately resolved BEFORE the
     // locked critical section below so nothing but real DB work happens
     // while the per-user advisory lock is held.
-    if ($labelValidation['provided']) {
-        $effectiveLabel = $labelValidation['value'];
+    if ($wanted['labelProvided']) {
+        $effectiveLabel = $wanted['label'];
     } else {
         $effectiveLabel = $row['qrLabel'];
     }
 
-    if ($isPublicProvided) {
-        $effectiveIsPublic = ((bool) $requestBody['is_public']) ? 1 : 0;
+    if ($wanted['isPublic'] !== null) {
+        $effectiveIsPublic = (int) $wanted['isPublic'];
     } else {
         // 🔐 Public-code policy: a BRAND NEW claim defaults to private (0)
         // unless the caller explicitly opts in; an already-owned code being
@@ -1100,17 +1232,7 @@ function handleSaveQRCode(array $requestBody, array $auth): void
             // already mid-flight) or errored. FAIL SAFE - do NOT proceed
             // unserialised; that would silently reopen the exact race this
             // fix exists to close.
-            if (!headers_sent()) {
-                header('Retry-After: ' . CUERCODE_SAVE_LOCK_RETRY_AFTER_SECONDS);
-            }
-
-            errorResponse(
-                'The saved-codes service is busy processing another request for your account. '
-                . 'Please try again shortly.',
-                429,
-                'SAVE_LOCK_BUSY'
-            );
-            return; // @codeCoverageIgnore - errorResponse() exits
+            return ['type' => 'busy'];
         }
     }
 
@@ -1138,15 +1260,28 @@ function handleSaveQRCode(array $requestBody, array $auth): void
             //    under a deleted account.
             $db                 = null;
             $transactionStarted = false;
-            // 🗓️ #232: a saved code is kept until deleted. Its date is cleared
-            //    by the SAME statement that saves it, so the job that deletes
-            //    unsaved codes sees either neither change or both. A code the
-            //    job has already set aside is not found. (Asked before the
-            //    transaction, so it does not fix what the transaction sees.)
-            $keepSaved = '';
+            // 🗓️ #232: a saved code is kept until deleted, or for the days asked
+            //    for with it. Its date is set by the SAME statement that saves
+            //    it, so the job that deletes codes sees either neither change
+            //    or both. A code the job has already set aside is not found.
+            //    (Asked before the transaction, so it does not fix what the
+            //    transaction sees.) Saving a saved code again without a time
+            //    leaves its date alone. keepUntil comes first: the database
+            //    sets the columns in order, and the rule must still be the old one.
+            $keepSaved  = '';
+            $keepTypes  = '';
+            $keepValues = [];
             require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_generate.php';
             if (qrSiteCopyColumnReady()) {
-                $keepSaved = "`keepUntil` = NULL, `keepRule` = 'saved', ";
+                $keepSaved = "`keepUntil` = IF(`keepRule` = 'saved' AND `userID` IS NOT NULL, `keepUntil`, NULL), `keepRule` = 'saved', ";
+                if ($wanted['keepDays'] !== null) {
+                    $keepSaved = "`keepUntil` = NULL, `keepRule` = 'saved', ";
+                }
+                if ($wanted['keepDays'] !== null && $wanted['keepDays'] > 0) {
+                    $keepSaved  = "`keepUntil` = DATE_ADD(NOW(), INTERVAL ? DAY), `keepRule` = 'saved', ";
+                    $keepTypes  = 'i';
+                    $keepValues = [$wanted['keepDays']];
+                }
             }
             try {
                 $db = getDB();
@@ -1169,10 +1304,10 @@ function handleSaveQRCode(array $requestBody, array $auth): void
                     // per-user advisory lock above, which closes the
                     // DIFFERENT-qrID race the WHERE guard alone cannot.
                     $updateStmt = dbQuery(
-                        'UPDATE `tblQRCodes` SET `userID` = ?, `qrLabel` = ?, `isPublic` = ?, ' . $keepSaved . '`updatedAt` = NOW() '
+                        'UPDATE `tblQRCodes` SET ' . $keepSaved . '`userID` = ?, `qrLabel` = ?, `isPublic` = ?, `updatedAt` = NOW() '
                         . 'WHERE `qrID` = ? AND (`userID` IS NULL OR `userID` = ?) AND `deletedAt` IS NULL',
-                        'isiii',
-                        [$currentUserId, $effectiveLabel, $effectiveIsPublic, (int) $row['qrID'], $currentUserId]
+                        $keepTypes . 'isiii',
+                        array_merge($keepValues, [$currentUserId, $effectiveLabel, $effectiveIsPublic, (int) $row['qrID'], $currentUserId])
                     );
                     $updateStmt->close();
                 } else {
@@ -1237,77 +1372,20 @@ function handleSaveQRCode(array $requestBody, array $auth): void
         }
     }
 
-    // ==================================================================
-    // 📤 React to the outcome - the per-user lock (if any was acquired) is
-    // now guaranteed released, so it is safe to call errorResponse()/
-    // successResponse() (both call exit()) from here on.
-    // ==================================================================
-
-    if ($outcome['type'] === 'limit_reached') {
-        $extraData = ['plan_limit' => $outcome['limit']];
-        if (function_exists('resolveUpgradeUrl')) {
-            $extraData['upgrade_url'] = resolveUpgradeUrl();
+    if ($outcome['type'] === 'success') {
+        $outcome['isNewClaim'] = $isNewClaim;
+        if (function_exists('logActivity')) {
+            logActivity(
+                'qr_saved',
+                'Saved QR code to account: ' . $uuid,
+                'qr_code',
+                (int) $outcome['row']['qrID'],
+                ['uuid' => $uuid, 'isNewClaim' => $isNewClaim]
+            );
         }
-
-        errorResponse(
-            'You have reached your plan\'s saved-codes limit (' . $outcome['limit'] . '). '
-            . 'Upgrade your plan to save more codes.',
-            402,
-            'SAVED_CODES_LIMIT_REACHED',
-            $extraData
-        );
-        return; // @codeCoverageIgnore - errorResponse() exits
     }
 
-    if ($outcome['type'] === 'save_failed') {
-        errorResponse('This QR code could not be saved. Please try again.', 500, 'SAVE_FAILED');
-        return; // @codeCoverageIgnore - errorResponse() exits
-    }
-
-    if ($outcome['type'] === 'not_found') {
-        errorResponse('QR code not found.', 404, 'NOT_FOUND');
-        return; // @codeCoverageIgnore - errorResponse() exits
-    }
-
-    if ($outcome['type'] === 'conflict') {
-        errorResponse(
-            'This QR code could not be saved (it may have just been claimed by another request).',
-            409,
-            'SAVE_CONFLICT'
-        );
-        return; // @codeCoverageIgnore - errorResponse() exits
-    }
-
-    // 🎉 Only 'success' remains at this point.
-    $confirmedRow = $outcome['row'];
-
-    if (function_exists('logActivity')) {
-        logActivity(
-            'qr_saved',
-            'Saved QR code to account: ' . $uuid,
-            'qr_code',
-            (int) $confirmedRow['qrID'],
-            ['uuid' => $uuid, 'isNewClaim' => $isNewClaim]
-        );
-    }
-
-    if ($isNewClaim) {
-        $message  = 'QR code saved to your account.';
-        $httpCode = 201;
-    } else {
-        $message  = 'QR code updated.';
-        $httpCode = 200;
-    }
-
-    successResponse(
-        [
-            'uuid'      => $uuid,
-            'label'     => $confirmedRow['qrLabel'],
-            'is_public' => (bool) $confirmedRow['isPublic'],
-        ],
-        $message,
-        $httpCode
-    );
+    return $outcome;
 }
 
 // ==============================================================================
@@ -1321,6 +1399,9 @@ function handleSaveQRCode(array $requestBody, array $auth): void
  * unconditional; there is no code path that widens this to another user's
  * rows or to public codes belonging to someone else. Supports pagination
  * (?page=, ?per_page=, capped) and an optional ?type= filter.
+ *
+ * ?saved=false (#232) lists the codes the caller MADE and did not save
+ * instead; whose they are is decided by codeUnsavedMadeBySql() alone.
  *
  * @param array $auth The router's authentication context.
  *
@@ -1359,7 +1440,24 @@ function handleListQRCodes(array $auth): void
         $typeFilter = null;
     }
 
+    $savedOnly = true;
+    if (isset($_GET['saved'])) {
+        if (!in_array($_GET['saved'], ['true', 'false'], true)) {
+            errorResponse('Query parameter "saved" must be true or false.', 400, 'INVALID_REQUEST');
+            return; // @codeCoverageIgnore - errorResponse exits
+        }
+        $savedOnly = ($_GET['saved'] === 'true');
+    }
+    $keepColumns = qrKeepColumnsSql();
+
     try {
+        if (!$savedOnly) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+            $unsaved = codeUnsavedList($currentUserId, $pagination['per_page'], $pagination['offset'], $typeFilter);
+            qrCodeListAnswer($unsaved['rows'], $unsaved['total'], $pagination, false);
+            return; // @codeCoverageIgnore - successResponse exits
+        }
+
         if ($typeFilter !== null) {
             $countStmt = dbQuery(
                 'SELECT COUNT(*) AS `total` FROM `tblQRCodes` q '
@@ -1388,7 +1486,7 @@ function handleListQRCodes(array $auth): void
         if ($typeFilter !== null) {
             $listStmt = dbQuery(
                 'SELECT q.`qrUUID`, t.`typeName`, q.`qrLabel`, q.`qrOutputFormat`, q.`isPublic`, '
-                . 'q.`downloadCount`, q.`createdAt`, q.`updatedAt` '
+                . $keepColumns . 'q.`downloadCount`, q.`createdAt`, q.`updatedAt` '
                 . 'FROM `tblQRCodes` q '
                 . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
                 . 'WHERE q.`userID` = ? AND q.`deletedAt` IS NULL AND LOWER(t.`typeName`) = ? '
@@ -1400,7 +1498,7 @@ function handleListQRCodes(array $auth): void
         } else {
             $listStmt = dbQuery(
                 'SELECT q.`qrUUID`, t.`typeName`, q.`qrLabel`, q.`qrOutputFormat`, q.`isPublic`, '
-                . 'q.`downloadCount`, q.`createdAt`, q.`updatedAt` '
+                . $keepColumns . 'q.`downloadCount`, q.`createdAt`, q.`updatedAt` '
                 . 'FROM `tblQRCodes` q '
                 . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
                 . 'WHERE q.`userID` = ? AND q.`deletedAt` IS NULL '
@@ -1425,6 +1523,26 @@ function handleListQRCodes(array $auth): void
         return;
     }
 
+    qrCodeListAnswer($rows, $total, $pagination, true);
+}
+
+/**
+ * 📤 Send one page of codes, saved or not.
+ *
+ * @param array<int, array<string, mixed>>               $rows
+ * @param int                                            $total      How many there are in all
+ * @param array{page: int, per_page: int, offset: int}   $pagination
+ * @param bool                                           $saved      Saved codes, or ones made and not saved
+ *
+ * @return void (sends the response and exits)
+ */
+function qrCodeListAnswer(array $rows, int $total, array $pagination, bool $saved): void
+{
+    $message = 'Unsaved QR codes retrieved successfully.';
+    if ($saved) {
+        $message = 'Saved QR codes retrieved successfully.';
+    }
+
     $items = [];
     foreach ($rows as $row) {
         $items[] = [
@@ -1437,6 +1555,9 @@ function handleListQRCodes(array $auth): void
             'download_url'   => '/api/v1/download/' . $row['qrUUID'],
             'created_at'     => apiDateTime((string) $row['createdAt']),
             'updated_at'     => apiDateTime((string) $row['updatedAt']),
+            'saved'          => $saved,
+            // 🗓️ #232: null means "until deleted".
+            'keep_until'     => apiDateTime($row['keepUntil']),
         ];
     }
 
@@ -1456,7 +1577,7 @@ function handleListQRCodes(array $auth): void
                 'total_pages' => $totalPages,
             ],
         ],
-        'Saved QR codes retrieved successfully.'
+        $message
     );
 }
 
@@ -1467,7 +1588,8 @@ function handleListQRCodes(array $auth): void
 /**
  * 🔎 Handle GET /api/v1/qrcodes/{uuid}
  *
- * Allowed only if the caller owns the code OR it is public - otherwise 404
+ * Allowed only if the caller owns the code, it is public, or the caller made
+ * it and nobody has saved it (#232) - otherwise 404
  * (never 403, to avoid disclosing that a private UUID belonging to someone
  * else exists).
  *
@@ -1502,25 +1624,28 @@ function handleGetQRCode(string $uuid, array $auth): void
 
     // 🔐 IDOR guard: re-checked HERE, on THIS row, right before the read -
     // not inferred from any earlier request/cache.
-    if (!qrCodeIsReadableBy($ownerUserId, $isPublic, $currentUserId)) {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+    if (!qrCodeIsReadableBy($ownerUserId, $isPublic, $currentUserId) && !codeUnsavedIsOf((int) $row['qrID'], $currentUserId)) {
         errorResponse('QR code not found.', 404, 'NOT_FOUND');
         return;
     }
 
-    successResponse(
-        [
-            'uuid'           => (string) $row['qrUUID'],
-            'type'           => $row['typeName'] !== null ? (string) $row['typeName'] : null,
-            'label'          => $row['qrLabel'],
-            'format'         => (string) $row['qrOutputFormat'],
-            'is_public'      => $isPublic,
-            'download_count' => (int) $row['downloadCount'],
-            'download_url'   => '/api/v1/download/' . $row['qrUUID'],
-            'created_at'     => apiDateTime((string) $row['createdAt']),
-            'updated_at'     => apiDateTime((string) $row['updatedAt']),
-        ],
-        'QR code retrieved successfully.'
-    );
+    $responseData = [
+        'uuid'           => (string) $row['qrUUID'],
+        'type'           => $row['typeName'] !== null ? (string) $row['typeName'] : null,
+        'label'          => $row['qrLabel'],
+        'format'         => (string) $row['qrOutputFormat'],
+        'is_public'      => $isPublic,
+        'download_count' => (int) $row['downloadCount'],
+        'download_url'   => '/api/v1/download/' . $row['qrUUID'],
+        'created_at'     => apiDateTime((string) $row['createdAt']),
+        'updated_at'     => apiDateTime((string) $row['updatedAt']),
+        'saved'          => ($ownerUserId !== null),
+        // 🗓️ #232: null means "until deleted".
+        'keep_until'     => apiDateTime($row['keepUntil']),
+    ];
+
+    successResponse($responseData, 'QR code retrieved successfully.');
 }
 
 // ==============================================================================
@@ -1986,6 +2111,8 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             'is_public'  => (bool) ($refreshed['isPublic'] ?? 0),
             'format'     => $refreshed['qrOutputFormat'] ?? null,
             'updated_at' => apiDateTime($refreshed['updatedAt'] ?? null),
+            // 🗓️ #232: a change here never moves the date.
+            'keep_until' => apiDateTime($refreshed['keepUntil'] ?? null),
             // 🗣️ #197: what the change could not do as asked (an empty list when nothing).
             'notes'      => $patchNotes,
         ],
@@ -2127,8 +2254,9 @@ function qrPatchTidyAfterError(int $qrID, ?string $new, ?string $old): void
 /**
  * 🗑️ Handle DELETE /api/v1/qrcodes/{uuid}
  *
- * Deletes a code the caller OWNS: its contents and picture are removed and a
- * bare record stays (see the file header). Ownership is checked before any
+ * Deletes a code the caller OWNS, or one they made and nobody has saved (#232):
+ * its contents and picture are removed and a bare record stays (see the file
+ * header). Ownership is checked before any
  * mutation; not owned -> 404.
  *
  * @param string $uuid The QR code's UUID v4.
@@ -2164,8 +2292,11 @@ function handleDeleteQRCode(string $uuid, array $auth): void
 
     $ownerUserId = $row['userID'] !== null ? (int) $row['userID'] : null;
 
-    // 🔐 IDOR guard - not owned -> 404 (never 403).
-    if (!qrCodeIsWritableBy($ownerUserId, $currentUserId)) {
+    // 🔐 IDOR guard - neither owned, nor made by the caller and not saved -> 404
+    //    (never 403).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+    $isUnsaved = codeUnsavedIsOf((int) $row['qrID'], $currentUserId);
+    if (!qrCodeIsWritableBy($ownerUserId, $currentUserId) && !$isUnsaved) {
         errorResponse('QR code not found.', 404, 'NOT_FOUND');
         return;
     }
@@ -2174,10 +2305,15 @@ function handleDeleteQRCode(string $uuid, array $auth): void
     //    cannot be drawn again, so deleting it needs the "dynamic" scope too.
     qrCodeRequireDynamicScopeFor($row, $auth);
 
-    // 🗑️ #232: contents and picture go at once; a bare record stays.
-    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+    // 🗑️ #232: contents and picture go at once; a bare record stays. Each
+    //    statement checks again whose code it is.
+    $wasDeleted = true;
     try {
-        codeRetentionDeleteSaved((int) $row['qrID'], $currentUserId);
+        if ($isUnsaved) {
+            $wasDeleted = codeRetentionDeleteUnsaved((int) $row['qrID'], $currentUserId);
+        } else {
+            codeRetentionDeleteSaved((int) $row['qrID'], $currentUserId);
+        }
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'Delete saved QR code failed', 'uuid: ' . $uuid . ' | ' . logErrorKind($e));
@@ -2185,9 +2321,14 @@ function handleDeleteQRCode(string $uuid, array $auth): void
         errorResponse('The QR code could not be deleted. Please try again.', 500, 'DELETE_FAILED');
         return;
     }
+    if (!$wasDeleted) {
+        // 📌 Saved, or gone, since it was looked at.
+        errorResponse('QR code not found.', 404, 'NOT_FOUND');
+        return;
+    }
 
     if (function_exists('logActivity')) {
-        logActivity('qr_deleted', 'Deleted saved QR code: ' . $uuid, 'qr_code', (int) $row['qrID'], ['uuid' => $uuid]);
+        logActivity('qr_deleted', 'Deleted QR code: ' . $uuid, 'qr_code', (int) $row['qrID'], ['uuid' => $uuid]);
     }
 
     successResponse([], 'QR code deleted successfully.');

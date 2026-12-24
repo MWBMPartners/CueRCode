@@ -113,6 +113,10 @@ $hcrPage = $hcrPublicRoot . 'index.php';
 if ($hcrRelative !== '') {
     $hcrPage = $hcrPublicRoot . str_replace('/', DIRECTORY_SEPARATOR, $hcrRelative) . DIRECTORY_SEPARATOR . 'index.php';
 }
+// 📄 A page that is one file, such as /privacy (.htaccess does this on Apache).
+if (!is_file($hcrPage) && is_file($hcrPublicRoot . $hcrRelative . '.php')) {
+    $hcrPage = $hcrPublicRoot . $hcrRelative . '.php';
+}
 if (!is_file($hcrPage)) {
     http_response_code(404);
     exit('Not found.');

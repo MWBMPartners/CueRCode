@@ -542,4 +542,23 @@ if (function_exists('siteFormatDatabaseTime')) {
 }
 $auAccountCode = (string) file_get_contents($accountIndexPagePath);
 assertFalse(str_contains($auAccountCode, 'strtotime('), '#178: the account page no longer reads stored times with strtotime()');
-assertEquals(4, substr_count($auAccountCode, 'siteFormatDatabaseTime('), '#178: the four stored times (saved, linked, created, last used) all go through the helper');
+// 🗓️ #232: also when an unsaved code was made, and when either kind is deleted.
+assertEquals(7, substr_count($auAccountCode, 'siteFormatDatabaseTime('), '#178: the seven stored times (saved, linked, created, last used, made, and "kept until" twice) all go through the helper');
+
+// ==============================================================================
+// 🗓️ #232 stage 6: codes not saved, and how long they are kept
+// ==============================================================================
+foreach (['save_unsaved_submit', 'delete_unsaved_submit', 'keep_choice_submit'] as $auMarker) {
+    $auStart = (int) strpos($auAccountCode, "if (isset(\$_POST['" . $auMarker . "'])) {");
+    $auNext  = (int) strpos($auAccountCode, '// ----------', $auStart);
+    assertTrue($auStart > 0, 'the page handles ' . $auMarker . ' without JavaScript');
+    assertContains('!accountPagePostCsrfValid()', substr($auAccountCode, $auStart, $auNext - $auStart), $auMarker . ' is refused without the page\'s own token');
+}
+assertContains('codeRetentionDeleteUnsaved((int) $unsavedRow[\'qrID\'], $currentUserId)', $auAccountCode, 'an unsaved code is deleted by the statement that checks who made it');
+assertContains('codeUnsavedList($currentUserId,', $auAccountCode, 'the list is only ever the member\'s own');
+$auScript = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html/assets/js/cuercode-account-dashboard.js');
+foreach (['save-unsaved-form', 'delete-unsaved-form', 'keep-choice-form'] as $auForm) {
+    assertContains($auForm, $auAccountCode, 'the page has ' . $auForm);
+    assertContains($auForm, $auScript, 'the script takes over ' . $auForm);
+}
+assertContains('codeUnsavedIsOf(', (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html/account/qr-preview/index.php'), 'the picture of an unsaved code is shown to its maker only');

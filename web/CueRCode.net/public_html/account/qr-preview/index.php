@@ -20,9 +20,10 @@
  *
  * OWN-SCOPED SECURITY POSTURE: applies the EXACT SAME ownership rule the
  * JSON API uses (qrCodeIsReadableBy() from fn_api_qrcodes.php - owner OR
- * public) via currentUser() (this endpoint's own session), never a
- * client-supplied identity. A UUID that does not exist, is soft-deleted, or
- * is neither owned nor public is reported as 404 - never 403, matching the
+ * public), and for a code not saved yet the member who made it
+ * (codeUnsavedIsOf(), #232), via currentUser() (this endpoint's own session),
+ * never a client-supplied identity. A UUID that does not exist, is
+ * soft-deleted, or is none of these is reported as 404 - never 403, matching the
  * non-disclosure convention documented in fn_api_qrcodes.php's header.
  *
  * @package     CueRCode
@@ -126,7 +127,16 @@ if (dynamicQrPictureNeedsGate($row)) {
     $ownerUserId = $row['userID'] !== null ? (int) $row['userID'] : null;
     $isPublic    = (bool) $row['isPublic'];
 
-    if (!function_exists('qrCodeIsReadableBy') || !qrCodeIsReadableBy($ownerUserId, $isPublic, $callerUserId)) {
+    $mayRead = false;
+    if (function_exists('qrCodeIsReadableBy')) {
+        $mayRead = qrCodeIsReadableBy($ownerUserId, $isPublic, $callerUserId);
+    }
+    // 🗓️ #232: a member sees a code they made and have not saved.
+    if (!$mayRead && $ownerUserId === null) {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_code_retention.php';
+        $mayRead = codeUnsavedIsOf((int) $row['qrID'], $callerUserId);
+    }
+    if (!$mayRead) {
         qrPreviewNotFound();
     }
 }

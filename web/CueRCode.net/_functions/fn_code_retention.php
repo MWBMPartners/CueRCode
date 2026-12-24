@@ -10,11 +10,16 @@
  *   - A code is given its last day when it is made (tblQRCodes.keepUntil,
  *     upgrade 0047): 30 days without an account (decision 0108) and 30 days
  *     for an account's code that is not saved (decision 0109), both Global
- *     Admin settings. A saved code has no date and is kept until deleted; so
- *     has the picture of a dynamic code.
+ *     Admin settings. An account may choose its own time for its codes
+ *     (tblUsers.codeKeepDays), and a request may give one for one code
+ *     ("keep_days"), both within the limits an admin or the plan sets
+ *     (codeKeepLimits()). A saved code has no date and is kept until deleted,
+ *     unless it was saved with "keep_days"; the picture of a dynamic code
+ *     never has one.
  *   - The every-minute job removes each code whose date has passed, record and
- *     picture (codeRetentionRun()). A member deleting a saved code has its
- *     contents and picture removed at once (codeRetentionDeleteSaved()).
+ *     picture (codeRetentionRun()). A member deleting a saved code, or one
+ *     they made and did not save, has its contents and picture removed at once
+ *     (codeRetentionDeleteSaved(), codeRetentionDeleteUnsaved()).
  *   - Once a day the live site removes leftover picture files: ones that no
  *     record knows, or that a code no longer uses
  *     (codeRetentionSweepStrayFiles()).
@@ -23,8 +28,11 @@
  *   1. Only a date written on the code itself can delete it. No setting is
  *      ever turned into a deletion directly, and a setting that cannot be read
  *      gives no date and changes no date.
- *   2. A saved code, a dynamic code's picture, a code with no date or with no
- *      known rule is never touched, whatever its date says.
+ *   2. A dynamic code's picture, a code with no date or with no known rule is
+ *      never touched, whatever its date says. A saved code is touched only
+ *      when its rule is "saved" AND it has a date: only saving with
+ *      "keep_days" writes both. (A copy running an older program saves a code
+ *      either with no date or without that rule, so its codes are kept.)
  *   3. Everything is checked again, with the record locked, just before.
  *   4. A test site touches only codes made on it, and a copy that cannot tell
  *      which copy it is touches nothing (decisions 0085 and 0090).
@@ -75,6 +83,9 @@ const CUERCODE_SETTING_CODE_KEEP_LONGEST_DAYS  = 'code_keep_longest_days';
 /** ♾️ May an account choose "until deleted"? */
 const CUERCODE_SETTING_CODE_KEEP_UNTIL_DELETED = 'code_keep_until_deleted_allowed';
 
+/** 💽 Days the host keeps database backups (decision 0114). Not set: the privacy page does not mention them. */
+const CUERCODE_SETTING_BACKUP_KEEP_DAYS = 'backup_keep_days';
+
 /** 🔢 What applies while a setting has no saved row. */
 const CUERCODE_CODE_KEEP_ANONYMOUS_DAYS_DEFAULT = 30;
 const CUERCODE_CODE_KEEP_ACCOUNT_DAYS_DEFAULT   = 30;
@@ -88,6 +99,13 @@ const CUERCODE_CODE_KEEP_MAX_DAYS = 3650;
 
 /** ♾️ "Until deleted", as -1 means "no limit" elsewhere (limitFor()). */
 const CUERCODE_CODE_KEEP_UNTIL_DELETED = -1;
+
+/**
+ * 💳 The plan limit (tblSubscriptionPlans.limitsJSON) that overrides the site's
+ *    longest time: a number of days, or -1 for the longest there is. A plan
+ *    WITHOUT it follows the site's setting; it never means 0 days.
+ */
+const CUERCODE_PLAN_LIMIT_CODE_KEEP_DAYS = 'code_keep_longest_days';
 
 // ==============================================================================
 // 🧰 The job's own limits and names
@@ -246,6 +264,378 @@ function codeKeepSettings(): ?array
 }
 
 // ==============================================================================
+// 📏 What an account may choose
+// ==============================================================================
+
+/**
+ * 💳 The plan's own longest time for an account's codes.
+ *
+ * It is the account's own plan, not the smaller one that applies while a
+ * payment is overdue (effectivePlanForGating()): a late payment must not make
+ * somebody's new codes disappear sooner. planForUser() is not used because
+ * it answers a failed read with a smaller plan, and "cannot tell" must never
+ * shorten a time.
+ *
+ * @param int|null $userID The account (null: an API key without one, no plan)
+ * @return array{known: bool, days: int|null} days null: the plan sets none
+ */
+function codeKeepPlanLongest(?int $userID): array
+{
+    if ($userID === null) {
+        return ['known' => true, 'days' => null];
+    }
+
+    $unknown = ['known' => false, 'days' => null];
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_features.php';
+    try {
+        // 📌 As resolveActiveSubscription(), but a failed read throws here.
+        $stmt = dbQuery(
+            'SELECT `tblSubscriptionPlans`.`planKey` FROM `tblSubscriptions` '
+            . 'INNER JOIN `tblSubscriptionPlans` ON `tblSubscriptionPlans`.`planID` = `tblSubscriptions`.`planID` '
+            . "WHERE `tblSubscriptions`.`userID` = ? AND `tblSubscriptions`.`status` IN ('active', 'trialing', 'past_due') "
+            . 'ORDER BY `tblSubscriptions`.`createdAt` DESC LIMIT 1',
+            'i',
+            [$userID]
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        $planKey = CUERCODE_PLAN_KEY_FREE;
+        if (is_array($row)) {
+            $planKey = (string) $row['planKey'];
+        }
+
+        $plan = planByKey($planKey);
+        if ($plan === null) {
+            // 🔎 No such plan (then it sets no limit), or not readable?
+            $stmt = dbQuery('SELECT COUNT(*) AS `found` FROM `tblSubscriptionPlans` WHERE `planKey` = ?', 's', [$planKey]);
+            $row  = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if (!is_array($row) || (int) $row['found'] > 0) {
+                return $unknown;
+            }
+            return ['known' => true, 'days' => null];
+        }
+    } catch (\Throwable $e) {
+        return $unknown;
+    }
+
+    if (!isset($plan['limits'][CUERCODE_PLAN_LIMIT_CODE_KEEP_DAYS])) {
+        return ['known' => true, 'days' => null];
+    }
+
+    return ['known' => true, 'days' => codeKeepPlanDays($plan['limits'][CUERCODE_PLAN_LIMIT_CODE_KEEP_DAYS])];
+}
+
+/**
+ * 💳 A plan's keeping limit as days, or null when the plan sets none. PURE.
+ *    0, another negative number or text that is not a number makes no sense
+ *    here and counts as "none": never as 0 days.
+ *
+ * @param mixed $raw The value in the plan's limits
+ * @return int|null
+ */
+function codeKeepPlanDays(mixed $raw): ?int
+{
+    if (!is_int($raw) && !is_string($raw)) {
+        return null;
+    }
+    $days = filter_var($raw, FILTER_VALIDATE_INT);
+    if ($days === false) {
+        return null;
+    }
+    if ($days === CUERCODE_CODE_KEEP_UNTIL_DELETED) {
+        return $days;
+    }
+    if ($days < CUERCODE_CODE_KEEP_MIN_DAYS) {
+        return null;
+    }
+
+    return min($days, CUERCODE_CODE_KEEP_MAX_DAYS);
+}
+
+/**
+ * 📏 The shortest and longest time an account may choose. PURE.
+ *
+ *   - no plan limit: the site's settings;
+ *   - a plan limit in days: that is the longest, and "until deleted" is not
+ *     offered (it would be longer still);
+ *   - a plan limit of -1: the longest there is; "until deleted" only if the
+ *     site allows it at all.
+ *
+ * @param array<string, array{value: int|null, stored: bool}>|null $settings From codeKeepSettings()
+ * @param array{known: bool, days: int|null}                       $plan     From codeKeepPlanLongest()
+ * @return array{shortest: int, longest: int, untilDeleted: bool}|null Null when they cannot be told
+ */
+function codeKeepLimits(?array $settings, array $plan): ?array
+{
+    if ($settings === null || $plan['known'] !== true) {
+        return null;
+    }
+    $shortest = $settings[CUERCODE_SETTING_CODE_KEEP_SHORTEST_DAYS]['value'];
+    $longest  = $settings[CUERCODE_SETTING_CODE_KEEP_LONGEST_DAYS]['value'];
+    $forever  = $settings[CUERCODE_SETTING_CODE_KEEP_UNTIL_DELETED]['value'];
+    if ($shortest === null || $longest === null || $forever === null) {
+        return null;
+    }
+
+    $untilDeleted = ($forever === 1);
+    if ($plan['days'] === CUERCODE_CODE_KEEP_UNTIL_DELETED) {
+        $longest = CUERCODE_CODE_KEEP_MAX_DAYS;
+    } elseif ($plan['days'] !== null) {
+        $longest      = $plan['days'];
+        $untilDeleted = false;
+    }
+
+    return ['shortest' => $shortest, 'longest' => max($shortest, $longest), 'untilDeleted' => $untilDeleted];
+}
+
+/**
+ * 📏 codeKeepLimits() for one account, read now.
+ *
+ * @param int|null $userID The account (null: an API key without one)
+ * @return array{shortest: int, longest: int, untilDeleted: bool}|null Null when they cannot be read
+ */
+function codeKeepLimitsFor(?int $userID): ?array
+{
+    return codeKeepLimits(codeKeepSettings(), codeKeepPlanLongest($userID));
+}
+
+/**
+ * 📏 May this time be chosen? PURE.
+ *
+ * @param int                                                    $days   Days, or -1 for until deleted
+ * @param array{shortest: int, longest: int, untilDeleted: bool} $limits From codeKeepLimits()
+ * @return bool
+ */
+function codeKeepIsAllowed(int $days, array $limits): bool
+{
+    if ($days === CUERCODE_CODE_KEEP_UNTIL_DELETED) {
+        return $limits['untilDeleted'];
+    }
+
+    return $days >= $limits['shortest'] && $days <= $limits['longest'];
+}
+
+/**
+ * 🗣️ A number of days in words: "1 day", "3,650 days". PURE.
+ *
+ * @param int $days
+ * @return string
+ */
+function codeKeepDaysWords(int $days): string
+{
+    if ($days === 1) {
+        return '1 day';
+    }
+
+    return number_format($days) . ' days';
+}
+
+/**
+ * 🗣️ How long codes are kept, to follow "kept": "for 30 days" or "until you
+ *    delete them". PURE.
+ *
+ * @param int $days Days, or -1 = until deleted
+ * @return string
+ */
+function codeKeepForWords(int $days): string
+{
+    if ($days === CUERCODE_CODE_KEEP_UNTIL_DELETED) {
+        return 'until you delete them';
+    }
+
+    return 'for ' . codeKeepDaysWords($days);
+}
+
+/**
+ * 🗣️ The range an account may choose from, in words. PURE.
+ *
+ * @param array{shortest: int, longest: int, untilDeleted: bool} $limits
+ * @return string For example "from 1 to 3,650 days, or until you delete them"
+ */
+function codeKeepLimitsWords(array $limits): string
+{
+    $words = 'from ' . number_format($limits['shortest']) . ' to ' . codeKeepDaysWords($limits['longest']);
+    if ($limits['shortest'] === $limits['longest']) {
+        $words = codeKeepDaysWords($limits['longest']) . ' only';
+    }
+    if ($limits['untilDeleted']) {
+        $words .= ', or until you delete them';
+    }
+
+    return $words;
+}
+
+/**
+ * 📥 A request's "keep_days". PURE. Only a whole JSON number is taken: a
+ *    guess about what "30", null or 0 meant could delete a code too soon.
+ *
+ * @param array<string, mixed> $request The request body
+ * @return array{given: bool, valid: bool, days: int|null}
+ */
+function codeKeepReadRequest(array $request): array
+{
+    if (!array_key_exists('keep_days', $request)) {
+        return ['given' => false, 'valid' => true, 'days' => null];
+    }
+    $days = $request['keep_days'];
+    if (!is_int($days) || ($days !== CUERCODE_CODE_KEEP_UNTIL_DELETED && $days < CUERCODE_CODE_KEEP_MIN_DAYS)) {
+        return ['given' => true, 'valid' => false, 'days' => null];
+    }
+
+    return ['given' => true, 'valid' => true, 'days' => $days];
+}
+
+/**
+ * 👤 What an account has chosen for the codes it makes. A failed read THROWS.
+ *
+ * @param int $userID
+ * @return int|null Days, -1 = until deleted, null = nothing chosen
+ */
+function codeKeepAccountChoice(int $userID): ?int
+{
+    $stmt = dbQuery('SELECT `codeKeepDays` FROM `tblUsers` WHERE `userID` = ? LIMIT 1', 'i', [$userID]);
+    $row  = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (is_array($row) && $row['codeKeepDays'] !== null) {
+        return (int) $row['codeKeepDays'];
+    }
+
+    return null;
+}
+
+/**
+ * 👤 May this account choose this time for the codes it makes from now on?
+ *
+ * @param int      $userID
+ * @param int|null $days   Days, -1 = until deleted, null = follow the site (always allowed)
+ * @return array{ok: bool, errorCode: string, message: string, limits: array{shortest: int, longest: int, untilDeleted: bool}|null}
+ *         message: plain words for the member; with KEEP_DAYS_OUT_OF_RANGE it
+ *         gives the range
+ */
+function codeKeepCheckAccountChoice(int $userID, ?int $days): array
+{
+    $answer = ['ok' => false, 'errorCode' => 'SERVICE_UNAVAILABLE', 'message' => 'Your choice could not be saved at the moment, so nothing was changed. Please try again later.', 'limits' => null];
+    try {
+        $ready = codeRetentionColumnsReady();
+    } catch (\Throwable $e) {
+        $ready = false;
+    }
+    if (!$ready) {
+        return $answer;
+    }
+    if ($days !== null) {
+        $answer['limits'] = codeKeepLimitsFor($userID);
+        if ($answer['limits'] === null) {
+            return $answer;
+        }
+        if (!codeKeepIsAllowed($days, $answer['limits'])) {
+            $answer['errorCode'] = 'KEEP_DAYS_OUT_OF_RANGE';
+            $answer['message']   = 'Nothing was changed. You can keep codes you have not saved ' . codeKeepLimitsWords($answer['limits']) . '.';
+            return $answer;
+        }
+    }
+
+    return ['ok' => true, 'errorCode' => '', 'message' => '', 'limits' => $answer['limits']];
+}
+
+/**
+ * 📝 The choice sent by the form on the account page. PURE.
+ *
+ *   keep_choice        'site', 'days' or 'until_deleted'
+ *   keep_days_number   the number of days, read only with 'days'
+ *
+ * @param array<string, mixed> $form What was posted
+ * @return array{valid: bool, days: int|null} days null with valid true = follow the site
+ */
+function codeKeepReadChoiceForm(array $form): array
+{
+    $choice = '';
+    if (isset($form['keep_choice']) && is_string($form['keep_choice'])) {
+        $choice = $form['keep_choice'];
+    }
+    if ($choice === 'site') {
+        return ['valid' => true, 'days' => null];
+    }
+    if ($choice === 'until_deleted') {
+        return ['valid' => true, 'days' => CUERCODE_CODE_KEEP_UNTIL_DELETED];
+    }
+    if ($choice === 'days' && isset($form['keep_days_number']) && is_string($form['keep_days_number'])) {
+        $typed = trim($form['keep_days_number']);
+        if (preg_match('/^[1-9][0-9]{0,8}$/', $typed) === 1) {
+            return ['valid' => true, 'days' => (int) $typed];
+        }
+    }
+
+    return ['valid' => false, 'days' => null];
+}
+
+/**
+ * 👤 Save what an account chooses. Only for codes made from now on: the dates
+ *    of codes already made never change behind their maker's back. The caller
+ *    has checked it with codeKeepIsAllowed(). A database error THROWS.
+ *
+ * @param int      $userID
+ * @param int|null $days   Days, -1 = until deleted, null = follow the site
+ * @return bool False when the account is not active
+ */
+function codeKeepSetAccountChoice(int $userID, ?int $days): bool
+{
+    $stmt = dbQuery("UPDATE `tblUsers` SET `codeKeepDays` = ? WHERE `userID` = ? AND `status` = 'active'", 'ii', [$days, $userID]);
+    $changed = $stmt->affected_rows;
+    $stmt->close();
+    if ($changed > 0) {
+        return true;
+    }
+
+    // 📌 No row changed also happens when it was already that.
+    $stmt = dbQuery("SELECT `userID` FROM `tblUsers` WHERE `userID` = ? AND `status` = 'active'", 'i', [$userID]);
+    $active = ($stmt->get_result()->fetch_assoc() !== null);
+    $stmt->close();
+
+    return $active;
+}
+
+/**
+ * 👤 Everything the account page shows about an account's keeping time.
+ *
+ * @param int $userID
+ * @return array{limits: array{shortest: int, longest: int, untilDeleted: bool}, choice: int|null, siteDays: int, appliesDays: int}|null
+ *         siteDays: what applies with no choice; appliesDays: what a code made
+ *         now gets (-1 = until deleted in both). Null when it cannot be told
+ */
+function codeKeepAccountFacts(int $userID): ?array
+{
+    try {
+        if (!codeRetentionColumnsReady()) {
+            return null;
+        }
+        $choice = codeKeepAccountChoice($userID);
+    } catch (\Throwable $e) {
+        return null;
+    }
+    $settings = codeKeepSettings();
+    $limits   = codeKeepLimits($settings, codeKeepPlanLongest($userID));
+    if ($limits === null) {
+        return null;
+    }
+
+    $days = [];
+    foreach (['site' => null, 'applies' => $choice] as $name => $asked) {
+        $worked = codeKeepWorkOut('url', true, $settings, $asked, $limits);
+        if ($worked['rule'] === null) {
+            return null;
+        }
+        $days[$name] = CUERCODE_CODE_KEEP_UNTIL_DELETED;
+        if ($worked['days'] !== null) {
+            $days[$name] = $worked['days'];
+        }
+    }
+
+    return ['limits' => $limits, 'choice' => $choice, 'siteDays' => $days['site'], 'appliesDays' => $days['applies']];
+}
+
+// ==============================================================================
 // 🗓️ The date a new code gets
 // ==============================================================================
 
@@ -254,17 +644,22 @@ function codeKeepSettings(): ?array
  *
  *   'dynamic'   - a dynamic code's picture: never dated;
  *   'anonymous' - nobody is known to have made it;
+ *   'chosen'    - the date is a promise that no later setting changes: asked
+ *                 for with this very code (codeKeepForNew()), or given late to
+ *                 an old code (codeRetentionDateOldCodes()). Not decided here;
  *   'account'   - an account or an API key made it: the account's own choice
- *                 (within the limits), else the site's default.
+ *                 (held to the limits as they are now), else the site's
+ *                 default (no longer than its plan's own limit).
  *
- * @param string                                                   $typeName The code's type
- * @param bool                                                     $hasMaker An account or an API key made it
- * @param array<string, array{value: int|null, stored: bool}>|null $settings From codeKeepSettings()
- * @param int|null                                                 $choice   The account's own choice (null: none)
+ * @param string                                                      $typeName The code's type
+ * @param bool                                                        $hasMaker An account or an API key made it
+ * @param array<string, array{value: int|null, stored: bool}>|null    $settings From codeKeepSettings()
+ * @param int|null                                                    $choice   The account's own choice (null: none)
+ * @param array{shortest: int, longest: int, untilDeleted: bool}|null $limits   From codeKeepLimits() (null: cannot be told)
  * @return array{rule: string|null, days: int|null} rule null: it could not be
  *         worked out, so the code gets no date and is kept; days null: no date
  */
-function codeKeepWorkOut(string $typeName, bool $hasMaker, ?array $settings, ?int $choice): array
+function codeKeepWorkOut(string $typeName, bool $hasMaker, ?array $settings, ?int $choice, ?array $limits): array
 {
     if (strtolower(trim($typeName)) === 'dynamic_url') {
         return ['rule' => 'dynamic', 'days' => null];
@@ -283,70 +678,99 @@ function codeKeepWorkOut(string $typeName, bool $hasMaker, ?array $settings, ?in
         return ['rule' => 'anonymous', 'days' => $days];
     }
 
+    if ($limits === null) {
+        return $unknown;
+    }
+    $days = $choice;
     if ($choice === null) {
         $days = $settings[CUERCODE_SETTING_CODE_KEEP_ACCOUNT_DAYS]['value'];
         if ($days === null) {
             return $unknown;
         }
-    } else {
-        // 📏 The account's choice, held to the limits as they are now.
-        $shortest = $settings[CUERCODE_SETTING_CODE_KEEP_SHORTEST_DAYS]['value'];
-        $longest  = $settings[CUERCODE_SETTING_CODE_KEEP_LONGEST_DAYS]['value'];
-        $forever  = $settings[CUERCODE_SETTING_CODE_KEEP_UNTIL_DELETED]['value'];
-        if ($shortest === null || $longest === null || $forever === null) {
-            return $unknown;
-        }
-        if ($choice === CUERCODE_CODE_KEEP_UNTIL_DELETED) {
-            $days = $longest;
-            if ($forever === 1) {
-                $days = CUERCODE_CODE_KEEP_UNTIL_DELETED;
-            }
-        } elseif ($choice < CUERCODE_CODE_KEEP_MIN_DAYS) {
-            return $unknown;
-        } else {
-            $days = max($shortest, min($choice, $longest));
-        }
     }
 
+    // 📏 Held to the limits as they are now.
     if ($days === CUERCODE_CODE_KEEP_UNTIL_DELETED) {
-        return ['rule' => 'account', 'days' => null];
+        if ($limits['untilDeleted']) {
+            return ['rule' => 'account', 'days' => null];
+        }
+        return ['rule' => 'account', 'days' => $limits['longest']];
+    }
+    if ($days < CUERCODE_CODE_KEEP_MIN_DAYS) {
+        return $unknown;
     }
 
-    return ['rule' => 'account', 'days' => $days];
+    return ['rule' => 'account', 'days' => max($limits['shortest'], min($days, $limits['longest']))];
 }
 
 /**
  * 🗓️ codeKeepWorkOut() for a code being made now. Asked before the code's own
  *    transaction. Never throws: whatever cannot be read means "no date".
  *
- * @param string                                $typeName The code's type
- * @param array{userID: int|null, apiKeyID: int|null} $actor From requestActor()
+ * @param string                                      $typeName The code's type
+ * @param array{userID: int|null, apiKeyID: int|null} $actor    From requestActor()
+ * @param int|null                                    $keepDays The request's own "keep_days", already
+ *                                                              checked against the limits (-1 = until deleted)
  * @return array{rule: string|null, days: int|null}
  */
-function codeKeepForNew(string $typeName, array $actor): array
+function codeKeepForNew(string $typeName, array $actor, ?int $keepDays = null): array
 {
-    $choice   = null;
-    $settings = codeKeepSettings();
+    $hasMaker = ($actor['userID'] !== null || $actor['apiKeyID'] !== null);
 
-    if ($settings !== null && $actor['userID'] !== null) {
+    // 🙋 Asked for with this very code. (Nobody without an account may, and a
+    //    dynamic code's picture has no time of its own.)
+    if ($keepDays !== null && $hasMaker && strtolower(trim($typeName)) !== 'dynamic_url') {
+        if ($keepDays >= CUERCODE_CODE_KEEP_MIN_DAYS) {
+            return ['rule' => 'chosen', 'days' => $keepDays];
+        }
+        return ['rule' => 'chosen', 'days' => null];
+    }
+
+    $choice   = null;
+    $limits   = null;
+    $settings = codeKeepSettings();
+    if ($settings !== null && $hasMaker) {
         try {
-            $stmt = dbQuery('SELECT `codeKeepDays` FROM `tblUsers` WHERE `userID` = ? LIMIT 1', 'i', [(int) $actor['userID']]);
-            $row  = $stmt->get_result()->fetch_assoc();
-            $stmt->close();
-            if (is_array($row) && $row['codeKeepDays'] !== null) {
-                $choice = (int) $row['codeKeepDays'];
+            if ($actor['userID'] !== null) {
+                $choice = codeKeepAccountChoice((int) $actor['userID']);
             }
+            $limits = codeKeepLimits($settings, codeKeepPlanLongest($actor['userID']));
         } catch (\Throwable $e) {
             $settings = null;
         }
     }
 
-    $worked = codeKeepWorkOut($typeName, ($actor['userID'] !== null || $actor['apiKeyID'] !== null), $settings, $choice);
+    $worked = codeKeepWorkOut($typeName, $hasMaker, $settings, $choice, $limits);
     if ($worked['rule'] === null && function_exists('logError')) {
         logError('warning', 'How long a new code is kept could not be worked out, so it has no date and is kept', 'type: ' . $typeName);
     }
 
     return $worked;
+}
+
+/**
+ * 🗓️ Until when a stored code is kept, for an answer to its maker.
+ *
+ * @param string $uuid
+ * @return array{known: bool, until: string|null} until null: until deleted
+ */
+function codeKeepUntilOf(string $uuid): array
+{
+    try {
+        if (!codeRetentionColumnsReady()) {
+            return ['known' => false, 'until' => null];
+        }
+        $stmt = dbQuery('SELECT `keepUntil` FROM `tblQRCodes` WHERE `qrUUID` = ? AND `deletedAt` IS NULL LIMIT 1', 's', [$uuid]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return ['known' => false, 'until' => null];
+    }
+    if (!is_array($row)) {
+        return ['known' => false, 'until' => null];
+    }
+
+    return ['known' => true, 'until' => $row['keepUntil']];
 }
 
 // ==============================================================================
@@ -370,7 +794,7 @@ function codeRetentionColumnsReady(): bool
     $row = $stmt->get_result()->fetch_assoc();
     $stmt->close();
 
-    return is_array($row) && (int) $row['found'] === 3;
+    return is_array($row) && isset($row['found']) && (int) $row['found'] === 3;
 }
 
 /**
@@ -395,18 +819,19 @@ function codeRetentionOwnSql(string $copy): array
 
 /**
  * ⏳ The condition "this code's time has passed and it may be deleted". PURE.
- *    The date alone is not enough: the code must be unsaved, with a rule that
- *    dates codes, and nothing to do with a dynamic code. (A copy still running
- *    an older program saves a code without clearing its date, so the owner is
- *    looked at too.)
+ *    The date alone is not enough: the code must be unsaved with a rule that
+ *    dates such codes, or saved with "keep_days" (rule "saved"), and have
+ *    nothing to do with a dynamic code. (A copy still running an older program
+ *    may save a code without clearing its date; the rule then does not match
+ *    the owner, and the code is kept.)
  *
  * @return string SQL for tblQRCodes, with no values to bind
  */
 function codeRetentionDueSql(): string
 {
     return '`tblQRCodes`.`keepUntil` IS NOT NULL AND `tblQRCodes`.`keepUntil` <= NOW() '
-        . 'AND `tblQRCodes`.`userID` IS NULL '
-        . "AND `tblQRCodes`.`keepRule` IN ('anonymous', 'account', 'chosen') "
+        . "AND ((`tblQRCodes`.`userID` IS NULL AND `tblQRCodes`.`keepRule` IN ('anonymous', 'account', 'chosen')) "
+        . "OR (`tblQRCodes`.`userID` IS NOT NULL AND `tblQRCodes`.`keepRule` = 'saved')) "
         . "AND `tblQRCodes`.`qrTypeID` NOT IN (SELECT `typeID` FROM `tblQRCodeTypes` WHERE `typeName` = 'dynamic_url') "
         . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)';
 }
@@ -555,6 +980,167 @@ function codeRetentionDeleteSaved(int $qrID, int $userID): bool
         . ' WHERE `qrID` = ? AND `userID` = ? AND `deletedAt` IS NULL',
         'ii',
         [$qrID, $userID]
+    );
+    $changed = $stmt->affected_rows;
+    $stmt->close();
+    if ($changed !== 1) {
+        return false;
+    }
+
+    // 🖼️ Every picture file of this code.
+    dynamicQrRemovePictureFiles([$qrID]);
+
+    return true;
+}
+
+// ==============================================================================
+// 👤 Codes an account made and did not save
+// ==============================================================================
+
+/**
+ * 👤 The condition "this account made it, and nobody has saved it". The one
+ *    place that decides whose unsaved codes are whose. A dynamic code's
+ *    picture is not one: it belongs with the dynamic code. A failed read of
+ *    the account's keys THROWS.
+ *
+ * @param int $userID The account
+ * @return array{sql: string, types: string, params: array<int, int>} SQL for tblQRCodes
+ */
+function codeUnsavedMadeBySql(int $userID): array
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+    $keyIds = qrAccountApiKeyIds($userID);
+    $made   = '1 = 0';
+    $types  = '';
+    $params = [];
+    $noMaker = '';
+    if (qrMadeByColumnReady()) {
+        $made    = '`tblQRCodes`.`madeByUserID` = ?';
+        $types   = 'i';
+        $params  = [$userID];
+        $noMaker = '`tblQRCodes`.`madeByUserID` IS NULL AND ';
+    }
+    // 🔑 Made with one of its keys before upgrade 0046 recorded the maker.
+    if ($keyIds !== []) {
+        $made  .= ' OR (' . $noMaker . '`tblQRCodes`.`apiKeyID` IN (' . implode(', ', array_fill(0, count($keyIds), '?')) . '))';
+        $types .= str_repeat('i', count($keyIds));
+        $params = array_merge($params, $keyIds);
+    }
+
+    return [
+        'sql' => '(' . $made . ') AND `tblQRCodes`.`userID` IS NULL AND `tblQRCodes`.`deletedAt` IS NULL '
+            . "AND `tblQRCodes`.`qrTypeID` NOT IN (SELECT `typeID` FROM `tblQRCodeTypes` WHERE `typeName` = 'dynamic_url') "
+            . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)',
+        'types'  => $types,
+        'params' => $params,
+    ];
+}
+
+/**
+ * 📋 One page of the codes an account made and did not save, newest first. A
+ *    database error THROWS.
+ *
+ * @param int         $userID
+ * @param int         $perPage
+ * @param int         $offset
+ * @param string|null $typeName Only this type (lower case)
+ * @return array{total: int, rows: array<int, array<string, mixed>>}
+ */
+function codeUnsavedList(int $userID, int $perPage, int $offset, ?string $typeName = null): array
+{
+    $whose  = codeUnsavedMadeBySql($userID);
+    $where  = $whose['sql'];
+    $types  = $whose['types'];
+    $values = $whose['params'];
+    if ($typeName !== null) {
+        $where   .= ' AND LOWER(`tblQRCodeTypes`.`typeName`) = ?';
+        $types   .= 's';
+        $values[] = $typeName;
+    }
+    $from = ' FROM `tblQRCodes` LEFT JOIN `tblQRCodeTypes` ON `tblQRCodeTypes`.`typeID` = `tblQRCodes`.`qrTypeID` WHERE ' . $where;
+
+    $stmt = dbQuery('SELECT COUNT(*) AS `total`' . $from, $types, $values);
+    $row  = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+
+    $keepUntil = ', NULL AS `keepUntil`';
+    if (codeRetentionColumnsReady()) {
+        $keepUntil = ', `tblQRCodes`.`keepUntil`';
+    }
+    $stmt = dbQuery(
+        'SELECT `tblQRCodes`.`qrID`, `tblQRCodes`.`qrUUID`, `tblQRCodeTypes`.`typeName`, `tblQRCodes`.`qrLabel`, `tblQRCodes`.`qrOutputFormat`, '
+        . '`tblQRCodes`.`isPublic`, `tblQRCodes`.`downloadCount`, `tblQRCodes`.`createdAt`, `tblQRCodes`.`updatedAt`' . $keepUntil
+        . $from . ' ORDER BY `tblQRCodes`.`createdAt` DESC, `tblQRCodes`.`qrID` DESC LIMIT ? OFFSET ?',
+        $types . 'ii',
+        array_merge($values, [$perPage, $offset])
+    );
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    return ['total' => (int) $row['total'], 'rows' => $rows];
+}
+
+/**
+ * 👤 Did this account make this code, and is it still not saved? False when it
+ *    cannot be told.
+ *
+ * @param int      $qrID
+ * @param int|null $userID The account (null: nobody)
+ * @return bool
+ */
+function codeUnsavedIsOf(int $qrID, ?int $userID): bool
+{
+    if ($userID === null) {
+        return false;
+    }
+
+    try {
+        $whose = codeUnsavedMadeBySql($userID);
+        $stmt  = dbQuery(
+            'SELECT `tblQRCodes`.`qrID` FROM `tblQRCodes` WHERE `tblQRCodes`.`qrID` = ? AND ' . $whose['sql'] . ' LIMIT 1',
+            'i' . $whose['types'],
+            array_merge([$qrID], $whose['params'])
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Who made an unsaved code could not be checked', 'qrID: ' . $qrID . ' | ' . get_class($e));
+        }
+        return false;
+    }
+
+    return is_array($row);
+}
+
+/**
+ * 🗑️ An account deletes a code it made and did not save: as
+ *    codeRetentionDeleteSaved(), its contents and picture go at once and a
+ *    bare record stays. The statement itself checks that the account made it
+ *    and that nobody has saved it, so a save that got there first wins.
+ *
+ * A database error throws: nothing was deleted.
+ *
+ * @param int $qrID
+ * @param int $userID
+ * @return bool False when it was not theirs, was saved, or had gone already
+ */
+function codeRetentionDeleteUnsaved(int $qrID, int $userID): bool
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_generate.php';
+    $clearDate = '';
+    if (qrSiteCopyColumnReady()) {
+        // 📌 No date: the bare record stays, so the job must not see it.
+        $clearDate = '`keepUntil` = NULL, ';
+    }
+
+    $whose = codeUnsavedMadeBySql($userID);
+    $stmt  = dbQuery(
+        'UPDATE `tblQRCodes` SET `deletedAt` = NOW(), ' . $clearDate . codeRetentionBlankSql()
+        . ' WHERE `tblQRCodes`.`qrID` = ? AND ' . $whose['sql'],
+        'i' . $whose['types'],
+        array_merge([$qrID], $whose['params'])
     );
     $changed = $stmt->affected_rows;
     $stmt->close();
@@ -1404,11 +1990,12 @@ function codeRetentionStatus(?string $copy = null): ?array
  * 🔏 The numbers the privacy page states: the times in force now, or null for
  *    one that does not apply or could not be read (the page then gives none).
  *
- * @return array{active: bool, anonymousDays: int|null, accountDays: int|null, accountUntilDeleted: bool}
+ * @return array{active: bool, anonymousDays: int|null, accountDays: int|null, accountUntilDeleted: bool, choice: array{shortest: int, longest: int, untilDeleted: bool}|null}
+ *         choice: what an account whose plan sets no limit of its own may choose
  */
 function codeKeepPrivacyFacts(): array
 {
-    $facts = ['active' => false, 'anonymousDays' => null, 'accountDays' => null, 'accountUntilDeleted' => false];
+    $facts = ['active' => false, 'anonymousDays' => null, 'accountDays' => null, 'accountUntilDeleted' => false, 'choice' => null];
     try {
         if (!function_exists('dbQuery') || !codeRetentionColumnsReady()) {
             return $facts;
@@ -1428,6 +2015,35 @@ function codeKeepPrivacyFacts(): array
         $facts['accountDays']         = null;
         $facts['accountUntilDeleted'] = true;
     }
+    $facts['choice'] = codeKeepLimits($settings, ['known' => true, 'days' => null]);
 
     return $facts;
+}
+
+/**
+ * 💽 How long database backups are kept, in days (decision 0114), or null when
+ *    a Global Admin has not said, it makes no sense or it could not be read.
+ *    The privacy page then says nothing about backups: a wrong promise would
+ *    be worse than none.
+ *
+ * @return int|null
+ */
+function codeKeepBackupDays(): ?int
+{
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = ? LIMIT 1', 's', [CUERCODE_SETTING_BACKUP_KEEP_DAYS]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+    if (!is_array($row)) {
+        return null;
+    }
+
+    return codeKeepParseDays($row['settingValue']);
 }

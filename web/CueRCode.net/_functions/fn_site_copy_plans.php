@@ -226,7 +226,12 @@ function siteCopyOverlayMerge(array $liveRow, array $existing, array $wanted, ar
  *    tests/test_site_copy_plans.php fails when a limit in the seed data or
  *    the upgrades is missing here, so a new one is decided on purpose.
  *
- * @return array<string, string> limit key => 'lower' or 'higher'
+ *    'live' = the number is always live's, and when live's plan has none there
+ *    is none: a plan with no keeping limit follows the site (#232), and a
+ *    smaller number would delete people's codes sooner. How long codes are
+ *    kept can only be changed on the live site (decision 0083).
+ *
+ * @return array<string, string> limit key => 'lower', 'higher' or 'live'
  */
 function siteCopyPlanLimitDirections(): array
 {
@@ -238,6 +243,7 @@ function siteCopyPlanLimitDirections(): array
         'analytics_days'         => 'lower',
         'api_rate_limit_per_min' => 'lower',
         'api_rate_limit_per_day' => 'lower',
+        'code_keep_longest_days' => 'live',
     ];
 }
 
@@ -255,6 +261,10 @@ function siteCopyStricterLimit(string $limitKey, int $live, int $copy): int
     $directions = siteCopyPlanLimitDirections();
     if (isset($directions[$limitKey])) {
         $direction = $directions[$limitKey];
+    }
+
+    if ($direction === 'live') {
+        return $live;
     }
 
     // ♾️ "No limit" is never stricter than a number.
@@ -277,8 +287,9 @@ function siteCopyStricterLimit(string $limitKey, int $live, int $copy): int
  *    test copy's for what a member may do: a feature is on only when it is
  *    on in both; each limit is siteCopyStricterLimit(); a limit or feature
  *    missing from one side counts as 0 / off there (as limitFor() and
- *    featureEnabled() already treat a missing key). The name shown is the
- *    test copy's. PURE.
+ *    featureEnabled() already treat a missing key), except a limit that is
+ *    always live's: that one stays exactly as live has it. The name shown is
+ *    the test copy's. PURE.
  *
  * @param array<string, mixed> $livePlan From planByKey() (features, limits decoded)
  * @param array<string, mixed> $changes  The test copy's changed plan columns
@@ -310,8 +321,15 @@ function siteCopyStricterPlan(array $livePlan, array $changes): array
         if (!is_array($copyLimits)) {
             $copyLimits = [];
         }
-        $limits = [];
+        $limits     = [];
+        $directions = siteCopyPlanLimitDirections();
         foreach (array_unique(array_merge(array_keys($livePlan['limits']), array_keys($copyLimits))) as $limit) {
+            if (isset($directions[$limit]) && $directions[$limit] === 'live') {
+                if (array_key_exists($limit, $livePlan['limits'])) {
+                    $limits[$limit] = $livePlan['limits'][$limit];
+                }
+                continue;
+            }
             $liveNumber = 0;
             if (isset($livePlan['limits'][$limit])) {
                 $liveNumber = (int) $livePlan['limits'][$limit];

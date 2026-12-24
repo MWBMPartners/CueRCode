@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Choose how long codes you do not save are kept (#232, plan 1.2 stage 6, 2026-12-24)
+
+- **On the account page:** "Codes you have not saved" lists the codes made while signed in or with an API key, each with its picture and date, and Save, Download and Delete. Below it the account holder chooses how long new ones are kept: as the site does (30 days), a number of days, or until deleted. It works without JavaScript. Codes already made keep their dates.
+- **In the API:** `keep_days` on `/generate`, `/barcode` and `/save` (a number of days, or -1 for until deleted); `keep_until` in those answers, in the lists and in "Download my data"; `code_keep_days` in `PATCH /account/profile`. `GET /qrcodes?saved=false` lists codes not saved, and `GET` and `DELETE /qrcodes/{uuid}` work for the account that made one. Another account gets the same "not found" as for a code that does not exist.
+- A time outside the limits is refused with the allowed range (`KEEP_DAYS_OUT_OF_RANGE`). If the limits cannot be read, a time asked for is refused, and a code made without one gets no date, so it is kept.
+- **A plan can have its own longest time** (`code_keep_longest_days` in its limits, shown on the pricing page). A plan without one follows the site setting. There is no screen to edit plan limits yet.
+- **The generator** says beside Save how long an unsaved code is kept, and saving after a download keeps the code just downloaded instead of making a second one.
+- **A code saved with `keep_days` is deleted when that time has passed.** Other saved codes still stay until their owner deletes them.
+- **Backups (decision 0114):** a new setting, "Database backups are kept for (days)", blank to begin with. The privacy page mentions backups only once it is filled in; a sentence about them without a period is gone. Setting it is a step before launch in `docs/INSTALL.md`.
+- No database upgrade.
+
 ### Fixed - Second review of the older-code encryption and of admin recovery (#232, #234, 2026-12-24)
 
 - **The 7 days promised to old codes hold whatever version a copy runs.** Old codes given a last day now carry the rule `chosen`, whose date no version brings forward. Before, a copy put back to an older version within the hour could delete them early.

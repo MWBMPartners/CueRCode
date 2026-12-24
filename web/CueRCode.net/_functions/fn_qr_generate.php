@@ -112,6 +112,8 @@ use chillerlan\QRCode\QRCode;
  *                              ('uuid' stays ''). A separate argument, not
  *                              a customisation value, so a request's
  *                              customisation can never switch it.
+ * @param int|null $keepDays    How long its maker asked for it to be kept
+ *                              (#232), already checked: codeKeepForNew()
  *
  * @example
  *   $result = generateQRCode('url', ['url' => 'https://example.com'], [
@@ -128,7 +130,7 @@ use chillerlan\QRCode\QRCode;
  *       echo 'Error: ' . $result['error'];
  *   }
  */
-function generateQRCode(string $typeName, array $inputData, array $customization = [], bool $store = true): array
+function generateQRCode(string $typeName, array $inputData, array $customization = [], bool $store = true, ?int $keepDays = null): array
 {
     // 📌 Initialise the result array with default (error) values
     $result = [
@@ -618,7 +620,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     $accountGone = false;
     $qrCodeId    = null;
     if ($store) {
-        $qrCodeId = saveQRCodeRecord($uuid, $typeName, $payload, $customization, $format, $accountGone, $write);
+        $qrCodeId = saveQRCodeRecord($uuid, $typeName, $payload, $customization, $format, $accountGone, $write, $keepDays);
         // 🔐 #225: encrypting failed part-way, so nothing was kept: say so
         //    rather than give an id that leads nowhere.
         if ($qrCodeId === null && !$accountGone && $write['mode'] === 'sealed') {
@@ -1409,6 +1411,8 @@ function qrOptionsForStorage(array $customization): array
  * @param array|null $write     contentStorePrepareWrite()'s answer (asked here
  *                              when not given, so no caller can store readable
  *                              contents while encryption is on)
+ * @param int|null $keepDays    How long its maker asked for this code to be
+ *                              kept (#232), already checked: codeKeepForNew()
  *
  * @return int|null The inserted record ID, or null on failure
  *
@@ -1422,7 +1426,8 @@ function saveQRCodeRecord(
     #[\SensitiveParameter] array $customization,
     string $format,
     bool   &$accountGone = false,
-    #[\SensitiveParameter] ?array $write = null
+    #[\SensitiveParameter] ?array $write = null,
+    ?int   $keepDays = null
 ): ?int {
     $accountGone = false;
 
@@ -1525,7 +1530,7 @@ function saveQRCodeRecord(
             //    worked out by the database, on the same clock as createdAt;
             //    no days gives no date, and the code is kept.
             require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
-            $keep     = codeKeepForNew($typeName, $actor);
+            $keep     = codeKeepForNew($typeName, $actor, $keepDays);
             $columns .= ', `keepRule`, `keepUntil`';
             $marks   .= ', ?, DATE_ADD(NOW(), INTERVAL ? DAY)';
             $types   .= 'si';

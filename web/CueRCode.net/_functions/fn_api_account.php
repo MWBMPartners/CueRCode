@@ -611,6 +611,28 @@ function updateUserDisplayName(int $userID, string $displayName): bool
 }
 
 /**
+ * 🗓️ Save how long a member's unsaved codes are kept, already checked with
+ *    codeKeepCheckAccountChoice() (#232). Only an ACTIVE account is changed.
+ *
+ * @param int      $userID   The caller's own tblUsers.userID.
+ * @param int|null $keepDays Days, -1 = until deleted, null = as the site does.
+ *
+ * @return bool True on success; false on a database error or when the account is not active.
+ */
+function updateUserCodeKeepDays(int $userID, ?int $keepDays): bool
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+    try {
+        return codeKeepSetAccountChoice($userID, $keepDays);
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Code keeping time update failed', 'userID: ' . $userID . ' | ' . get_class($e));
+        }
+        return false;
+    }
+}
+
+/**
  * 🖼️ Persist a resolved avatarPath (or clear it) for a user.
  *
  * @param int         $userID     The caller's own tblUsers.userID.
@@ -1162,6 +1184,9 @@ function changeUserPassword(int $userID, #[\SensitiveParameter] string $currentP
  *   - "avatar_base64" (string)       - a 'data:image/...;base64,...' data URI.
  *   - "remove_avatar" (bool true)    - clears the custom avatar (falls back to
  *                                       Gravatar/default placeholder).
+ *   - "code_keep_days" (int or null) - #232: days a code made from now on and
+ *                                       not saved is kept; -1 = until deleted;
+ *                                       null = as the site does.
  *
  * @param array $requestBody The parsed JSON request body.
  * @param array $auth        The router's authentication context.
@@ -1196,13 +1221,46 @@ function handleAccountProfilePatch(array $requestBody, array $auth): void
     $avatarProvided       = isset($requestBody['avatar_base64']) && is_string($requestBody['avatar_base64']) && trim($requestBody['avatar_base64']) !== '';
     $removeAvatar         = isset($requestBody['remove_avatar']) && $requestBody['remove_avatar'] === true;
 
-    if (!$displayNameProvided && !$avatarProvided && !$removeAvatar) {
+    $keepDaysProvided     = array_key_exists('code_keep_days', $requestBody);
+
+    if (!$displayNameProvided && !$avatarProvided && !$removeAvatar && !$keepDaysProvided) {
         errorResponse(
-            'No updatable fields were supplied. Provide "display_name", "avatar_base64", and/or "remove_avatar".',
+            'No updatable fields were supplied. Provide "display_name", "avatar_base64", "remove_avatar" and/or "code_keep_days".',
             400,
             'NO_FIELDS'
         );
         return;
+    }
+
+    // ------------------------------------------------------------------
+    // 🗓️ #232: how long unsaved codes are kept. Checked before anything is
+    //    changed, saved with the rest below.
+    // ------------------------------------------------------------------
+    $keepDays = null;
+    if ($keepDaysProvided) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+        if ($requestBody['code_keep_days'] !== null) {
+            $asked = codeKeepReadRequest(['keep_days' => $requestBody['code_keep_days']]);
+            if (!$asked['valid']) {
+                errorResponse('Field "code_keep_days" must be a whole number of days (1 or more), -1 to keep codes until you delete them, or null to follow the site.', 400, 'INVALID_KEEP_DAYS');
+                return;
+            }
+            $keepDays = $asked['days'];
+        }
+        $check = codeKeepCheckAccountChoice($currentUserId, $keepDays);
+        if ($check['errorCode'] === 'KEEP_DAYS_OUT_OF_RANGE') {
+            errorResponse(
+                $check['message'],
+                400,
+                'KEEP_DAYS_OUT_OF_RANGE',
+                ['shortest_days' => $check['limits']['shortest'], 'longest_days' => $check['limits']['longest'], 'until_deleted_allowed' => $check['limits']['untilDeleted']]
+            );
+            return;
+        }
+        if (!$check['ok']) {
+            errorResponse($check['message'], 503, 'SERVICE_UNAVAILABLE');
+            return;
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1271,6 +1329,12 @@ function handleAccountProfilePatch(array $requestBody, array $auth): void
         deleteUserAvatarFiles($currentUserId);
     }
 
+    // 🗓️ #232: for codes made from now on only.
+    if ($keepDaysProvided && !updateUserCodeKeepDays($currentUserId, $keepDays)) {
+        errorResponse('How long your codes are kept could not be saved. Please try again.', 500, 'UPDATE_FAILED');
+        return;
+    }
+
     if (function_exists('logActivity')) {
         logActivity(
             'profile_updated',
@@ -1281,6 +1345,7 @@ function handleAccountProfilePatch(array $requestBody, array $auth): void
                 'displayNameChanged' => $displayNameProvided,
                 'avatarChanged'      => $avatarProvided,
                 'avatarRemoved'      => $removeAvatar && !$avatarProvided,
+                'codeKeepDaysChanged' => $keepDaysProvided,
             ]
         );
     }
@@ -1581,9 +1646,17 @@ function accountExportParts(int $userID, bool $streamed): array
     // ------------------------------------------------------------------
     // 👤 Profile
     // ------------------------------------------------------------------
+    // 🗓️ #232 (upgrade 0047): how long their codes are kept.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_generate.php';
+    $keepColumn     = 'NULL AS `codeKeepDays`, ';
+    $keepCodeColumn = 'NULL AS `keepUntil`, ';
+    if (qrSiteCopyColumnReady()) {
+        $keepColumn     = '`codeKeepDays`, ';
+        $keepCodeColumn = 'q.`keepUntil`, ';
+    }
     try {
         $stmt = dbQuery(
-            'SELECT `userID`, `email`, `emailVerifiedAt`, `displayName`, `firstName`, `lastName`, '
+            'SELECT `userID`, `email`, `emailVerifiedAt`, `displayName`, `firstName`, `lastName`, ' . $keepColumn
             . '`avatarPath`, `status`, `lastLoginAt`, `createdAt`, `updatedAt` '
             . 'FROM `tblUsers` WHERE `userID` = ? LIMIT 1',
             'i',
@@ -1609,6 +1682,8 @@ function accountExportParts(int $userID, bool $streamed): array
                 'last_login_at'     => apiDateTime($row['lastLoginAt']),
                 'created_at'        => apiDateTime((string) $row['createdAt']),
                 'updated_at'        => apiDateTime((string) $row['updatedAt']),
+                // 🗓️ #232: -1 = until deleted; null = nothing chosen.
+                'code_keep_days'    => $row['codeKeepDays'],
             ];
         }
     } catch (\Throwable $e) {
@@ -1628,7 +1703,7 @@ function accountExportParts(int $userID, bool $streamed): array
         $stmt = dbQuery(
             'SELECT q.`qrID`, q.`qrUUID`, t.`typeName`, q.`qrLabel`, q.`qrPayload`, q.`qrInputData`, ' . contentStoreSelectSql('q')
             . 'q.`qrOptions`, q.`qrOutputFormat`, q.`isPublic`, q.`downloadCount`, '
-            . 'q.`createdAt`, q.`updatedAt` '
+            . $keepCodeColumn . 'q.`createdAt`, q.`updatedAt` '
             . 'FROM `tblQRCodes` q '
             . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
             . 'WHERE q.`userID` = ? AND q.`deletedAt` IS NULL '
@@ -1673,6 +1748,7 @@ function accountExportParts(int $userID, bool $streamed): array
                 'download_count' => (int) $row['downloadCount'],
                 'created_at'     => apiDateTime((string) $row['createdAt']),
                 'updated_at'     => apiDateTime((string) $row['updatedAt']),
+                'keep_until'     => apiDateTime($row['keepUntil']),
                 'could_not_be_read' => $row['couldNotBeRead'],
             ];
         }
@@ -1937,11 +2013,16 @@ function accountExportUnsavedCodesEach(int $userID): \Generator
     }
 
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_generate.php';
+    $keepCodeColumn = 'NULL AS `keepUntil`, ';
+    if (qrSiteCopyColumnReady()) {
+        $keepCodeColumn = 'q.`keepUntil`, ';
+    }
     $afterId = 0;
     do {
         try {
             $stmt = dbQuery(
-                'SELECT q.`qrID`, q.`qrUUID`, t.`typeName`, q.`qrPayload`, q.`qrOptions`, q.`qrOutputFormat`, ' . contentStoreSelectSql('q') . 'q.`createdAt` '
+                'SELECT q.`qrID`, q.`qrUUID`, t.`typeName`, q.`qrPayload`, q.`qrOptions`, q.`qrOutputFormat`, ' . contentStoreSelectSql('q') . $keepCodeColumn . 'q.`createdAt` '
                 . 'FROM `tblQRCodes` q '
                 . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
                 . 'WHERE ' . $madeBy . ' AND q.`userID` IS NULL AND q.`deletedAt` IS NULL AND q.`qrID` > ? '
@@ -1985,6 +2066,7 @@ function accountExportUnsavedCodesEach(int $userID): \Generator
                 'customization' => $customization,
                 'format'        => (string) $row['qrOutputFormat'],
                 'created_at'    => apiDateTime((string) $row['createdAt']),
+                'keep_until'    => apiDateTime($row['keepUntil']),
                 'could_not_be_read' => $row['couldNotBeRead'],
             ];
         }
@@ -2792,6 +2874,14 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     $passwordChangedDuringErase = false;
 
     try {
+        // 🗓️ #232: what they chose goes too, once upgrade 0047 has the column.
+        //    Asked before the transaction, so it does not fix what that sees.
+        $clearKeepDays = '';
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_generate.php';
+        if (qrSiteCopyColumnReady()) {
+            $clearKeepDays = '`codeKeepDays` = NULL, ';
+        }
+
         $db->begin_transaction();
         $transactionStarted = true;
 
@@ -2835,7 +2925,7 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
             . "`displayName` = 'Deleted user', "
             . "`firstName` = NULL, "
             . "`lastName` = NULL, "
-            . "`avatarPath` = NULL, "
+            . "`avatarPath` = NULL, " . $clearKeepDays
             . "`passwordHash` = NULL, "
             . "`status` = 'deleted', "
             . "`erasedAt` = NOW(), "

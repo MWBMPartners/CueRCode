@@ -389,7 +389,7 @@ function adminSettingsSections(): array
             'saveLabel' => 'Save keeping times',
             'title' => 'How long QR codes are kept',
             'icon'  => 'fa-solid fa-calendar-days',
-            'intro' => 'Codes that nobody saved are deleted, with their pictures, when their time has passed (decisions 0108 and 0109). The scheduled email queue job does it every minute; the admin home page shows how it is going. Deleting cannot be undone. A saved code is kept until its owner deletes it, and the picture of a dynamic code is never deleted by this. A new code gets its last day when it is made, so these numbers affect new codes, with one exception given below. Codes made before this was added have no last day and are left alone, except that those with no known maker are given one once stored codes are encrypted (at least 7 days ahead, whatever these numbers say). The privacy page shows the first two numbers.',
+            'intro' => 'Codes that nobody saved are deleted, with their pictures, when their time has passed (decisions 0108 and 0109). An account may choose its own time, within the limits below, on its account page, and an app may ask for a time with each code (keep_days). The scheduled email queue job does it every minute; the admin home page shows how it is going. Deleting cannot be undone. A saved code is kept until its owner deletes it (unless it was saved with a time asked for), and the picture of a dynamic code is never deleted by this. A new code gets its last day when it is made, so these numbers affect new codes, with one exception given below. Codes made before this was added have no last day and are left alone, except that those with no known maker are given one once stored codes are encrypted (at least 7 days ahead, whatever these numbers say). Changing these never shortens the time of a code that is already made, apart from that exception. The privacy page shows these numbers.',
         ],
         'admin-security' => [
             'saveLabel' => 'Save admin security settings',
@@ -427,6 +427,9 @@ function adminSettingsField(array $field): array
         'afterSave'    => '',
         'confirmText'  => '',
         'rowOptional'  => false,
+        // 🈳 #232: a number that may be left blank, or blanked again, because
+        //    blank has a meaning of its own ("not known").
+        'mayBeBlank'   => false,
         // 📌 Final review M-3: for a 'rowOptional' setting, the value the
         //    code uses while no row is saved (shown to the admin, never saved
         //    unless they type it). Null = none to show.
@@ -504,23 +507,30 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_CODE_KEEP_SHORTEST_DAYS, 'section' => 'code-keeping', 'kind' => 'int', 'group' => 'retention', 'type' => 'integer',
         'label' => 'Shortest time an account may choose (days)',
-        'help' => 'Whole days, ' . CUERCODE_CODE_KEEP_MIN_DAYS . ' to ' . CUERCODE_CODE_KEEP_MAX_DAYS . '. The default is ' . CUERCODE_CODE_KEEP_SHORTEST_DAYS_DEFAULT . '. Accounts cannot choose their own time yet: that screen comes in a later step, and this limit will apply to it.',
+        'help' => 'Whole days, ' . CUERCODE_CODE_KEEP_MIN_DAYS . ' to ' . CUERCODE_CODE_KEEP_MAX_DAYS . '. The default is ' . CUERCODE_CODE_KEEP_SHORTEST_DAYS_DEFAULT . '. Used on the account page and for keep_days in the API.',
         'min' => CUERCODE_CODE_KEEP_MIN_DAYS, 'max' => CUERCODE_CODE_KEEP_MAX_DAYS, 'rowOptional' => true, 'default' => CUERCODE_CODE_KEEP_SHORTEST_DAYS_DEFAULT,
         'description' => 'Shortest keeping time an account may choose for unsaved codes, in days (decision 0108)',
     ]);
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_CODE_KEEP_LONGEST_DAYS, 'section' => 'code-keeping', 'kind' => 'int', 'group' => 'retention', 'type' => 'integer',
         'label' => 'Longest time an account may choose (days)',
-        'help' => 'Whole days, ' . CUERCODE_CODE_KEEP_MIN_DAYS . ' to ' . CUERCODE_CODE_KEEP_MAX_DAYS . '. The default is ' . CUERCODE_CODE_KEEP_LONGEST_DAYS_DEFAULT . '. Like the shortest time, it will apply once accounts can choose.',
+        'help' => 'Whole days, ' . CUERCODE_CODE_KEEP_MIN_DAYS . ' to ' . CUERCODE_CODE_KEEP_MAX_DAYS . '. The default is ' . CUERCODE_CODE_KEEP_LONGEST_DAYS_DEFAULT . '. Used like the shortest time. A subscription plan can have its own longest time ("' . CUERCODE_PLAN_LIMIT_CODE_KEEP_DAYS . '" in the plan\'s limits); a plan without one follows this number.',
         'min' => CUERCODE_CODE_KEEP_MIN_DAYS, 'max' => CUERCODE_CODE_KEEP_MAX_DAYS, 'rowOptional' => true, 'default' => CUERCODE_CODE_KEEP_LONGEST_DAYS_DEFAULT,
         'description' => 'Longest keeping time an account may choose for unsaved codes, in days (decision 0108)',
     ]);
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_CODE_KEEP_UNTIL_DELETED, 'section' => 'code-keeping', 'kind' => 'bool', 'group' => 'retention', 'type' => 'boolean',
         'label' => 'Accounts may choose to keep unsaved codes until deleted',
-        'help' => 'On by default (decision 0108). It will apply once accounts can choose.',
+        'help' => 'On by default (decision 0108). A plan with its own longest time in days does not allow it, whatever this says.',
         'default' => (string) CUERCODE_CODE_KEEP_UNTIL_DELETED_DEFAULT, 'rowOptional' => true,
         'description' => 'Accounts may keep unsaved codes until deleted (decision 0108)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_BACKUP_KEEP_DAYS, 'section' => 'code-keeping', 'kind' => 'int', 'group' => 'retention', 'type' => 'integer',
+        'label' => 'Database backups are kept for (days)',
+        'help' => 'Whole days, ' . CUERCODE_CODE_KEEP_MIN_DAYS . ' to ' . CUERCODE_CODE_KEEP_MAX_DAYS . ', or blank while you do not know (decision 0114). Ask the hosting company (DreamHost) how long it keeps database backups, count any copies you keep yourself, and type the longest. Once it is filled in, the privacy page tells visitors that deleted codes may remain in backups for up to this long; while it is blank the page says nothing about it. It does not change how long any backup is really kept.',
+        'min' => CUERCODE_CODE_KEEP_MIN_DAYS, 'max' => CUERCODE_CODE_KEEP_MAX_DAYS, 'rowOptional' => true, 'mayBeBlank' => true,
+        'description' => 'Days database backups are kept, shown on the privacy page; blank = not known (decision 0114)',
     ]);
 
     // ---------------------------------------------------------------- 1. Email
@@ -1703,8 +1713,12 @@ function adminSettingsValidateValue(array $field, #[\SensitiveParameter] string 
 
     // 🈳 Empty is allowed for some entries and refused for others.
     if ($text === '' && $kind !== 'bool') {
-        // Only free-text style entries may be empty; a number, a choice, a
-        // time zone and so on must always have a value.
+        // Only free-text style entries may be empty; a number (unless its
+        // blank means something), a choice, a time zone and so on must always
+        // have a value.
+        if ($field['mayBeBlank'] === true) {
+            return ['ok' => true, 'value' => '', 'error' => ''];
+        }
         if ($field['allowEmpty'] === true && in_array($kind, ['text', 'email', 'ip_ranges', 'email_list'], true)) {
             return ['ok' => true, 'value' => '', 'error' => ''];
         }
@@ -4057,6 +4071,10 @@ function adminSettingsFieldIsRequired(array $field, ?array $state = null): bool
     $kind = (string) $field['kind'];
 
     if ($field['rowOptional'] === true && is_array($state) && (!isset($state['exists']) || $state['exists'] !== true)) {
+        return false;
+    }
+
+    if ($field['mayBeBlank'] === true) {
         return false;
     }
 

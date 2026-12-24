@@ -110,7 +110,7 @@ Each stage: its own issue, full unit and database tests, an Opus check, then Cod
 - It must **lock the row** (`SELECT ... FOR UPDATE`) and compare the stored contents and style with what it encrypted before switching. The file name is not enough to tell: a plain redraw writes over the same file name, so a change made meanwhile would otherwise be lost. Rows already deleted, or belonging to erased accounts, are **cleared**, not encrypted (this closes the leftover noted in the handoff). Old rows with no known maker go 30 days after they were made, but never sooner than 7 days after the first run.
 - Done when: the page shows 0 plain rows and files; stopping half-way and restarting is safe; a full key change works while codes are being made and redrawn; no upgrade waits at any point.
 
-**Stage 6: account holders and apps choose (M).**
+**Stage 6: account holders and apps choose (M).** Built 2026-12-24 (#232); the plan limit has no edit screen until the plan features screen (Phase 3).
 - Files: `account/index.php`, `fn_api_account.php`, `fn_api_generate.php`, `fn_api_qrcodes.php`, `fn_site_copy_plans.php`, `fn_pricing.php`, `openapi.json`.
 - Adds the account-page choice, `keep_days` on generate and save, `keep_until` in answers and exports, and a way to list and delete unsaved codes. Account settings are closed to API keys today, so an app uses `keep_days` or its owner sets the account's choice once.
 - Done when: a choice outside the limits is refused with the allowed range; a plan without its own limit follows the site setting; one account can never list or delete another's unsaved codes.

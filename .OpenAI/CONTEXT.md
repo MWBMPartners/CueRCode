@@ -46,3 +46,7 @@ review once it's available again. Record every review outcome in
 ## 2026-12-23: plan 1.2 stage 1 (`store: false`)
 
 Built, not pushed. `store: false` on `/generate` and `/barcode` keeps nothing; `/bulk-generate` no longer records items. Stages 2-7: `.claude/plans/retention-and-encryption-plan.md`. Reviews owed.
+
+## 2026-12-24: plan 1.2 stage 6 (choosing keeping times, #232)
+
+Built, not pushed. `keep_days`, `keep_until`, `code_keep_days`, `GET /qrcodes?saved=false`, the account page's "Codes you have not saved", the setting `backup_keep_days`. Rules: `DEV_NOTES.md`, "Choosing keeping times". Next: stage 7. Reviews owed.

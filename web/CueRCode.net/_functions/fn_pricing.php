@@ -1184,6 +1184,15 @@ function pricingAllowedDisplayKeys(): array
             'status' => 'available',
         ],
 
+        // ✅ AVAILABLE - How long an unsaved code may be kept (#232, decision
+        // 0108). Read by codeKeepPlanLongest() (fn_code_retention.php) when a
+        // member or an app chooses a keeping time. A plan without it follows
+        // the site-wide setting; pricingFormatKeepLimit() shows it as a time.
+        'code_keep_longest_days' => [
+            'label'  => 'Keep unsaved codes for up to',
+            'status' => 'available',
+        ],
+
         // 🚧 COMING SOON until switched on - Dynamic (editable) QR codes. The
         // quota this limit governs is read by createDynamicRedirectForOwner()
         // (WP4c, #166); it follows 'dynamic_qr' above (available only while
@@ -1496,6 +1505,29 @@ function pricingFormatLimit(int|null $v): string
     return number_format($v);
 }
 
+/**
+ * 🗓️ How long a plan lets unsaved codes be kept, for the pricing grid (#232).
+ *    A plan with no number of its own follows the site-wide setting, so it
+ *    shows that setting and never "—". The rules are codeKeepLimits()'s own.
+ *
+ * @param int|null                                     $v        The plan's own limit (null = none)
+ * @param array<string, array{value: int|null}>|null   $settings From codeKeepSettings() (null = could not be read)
+ *
+ * @return string '30 days', 'Until deleted', or '—' when it cannot be known
+ */
+function pricingFormatKeepLimit(?int $v, ?array $settings): string
+{
+    $limits = codeKeepLimits($settings, ['known' => true, 'days' => codeKeepPlanDays($v)]);
+    if ($limits === null) {
+        return '—';
+    }
+    if ($limits['untilDeleted']) {
+        return 'Until deleted';
+    }
+
+    return codeKeepDaysWords($limits['longest']);
+}
+
 // ==============================================================================
 // 💷 pricingFindPricePointByInterval() - PURE: pick the display price point
 //    for one billingInterval (#70)
@@ -1797,6 +1829,13 @@ function pricingDisplayRowsFromPlans(array $plans): array
     // ------------------------------------------------------------------
     $displayRows = [];
 
+    // 🗓️ #232: read once, and only when a plan has a keeping limit.
+    $keepSettings = null;
+    if (in_array('code_keep_longest_days', $limitKeyOrder, true)) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+        $keepSettings = codeKeepSettings();
+    }
+
     foreach ($decodedPlans as $decodedPlan) {
         $featureRows = [];
         foreach ($featureKeyOrder as $featureKey) {
@@ -1830,10 +1869,15 @@ function pricingDisplayRowsFromPlans(array $plans): array
                 $limitValue = null;
             }
 
+            $limitWords = pricingFormatLimit($limitValue);
+            if ($limitKey === 'code_keep_longest_days') {
+                $limitWords = pricingFormatKeepLimit($limitValue, $keepSettings);
+            }
+
             $limitRows[] = [
                 'key'   => $limitKey,
                 'label' => pricingHumanizeKey($limitKey),
-                'value' => pricingFormatLimit($limitValue),
+                'value' => $limitWords,
                 // 🚦 #125: 'available'|'coming_soon' from the allow-list -
                 // see the matching comment on $featureRows above for why the
                 // null-coalesce fallback is present (belt-and-braces only).

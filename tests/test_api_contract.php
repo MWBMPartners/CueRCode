@@ -345,7 +345,7 @@ $ctFieldChecks = [
     ['listApiKeysForUser', 'prefix', $ctSchemas['ApiKeyInfo']],
     ['createApiKeyForUser', 'api_key', $ctSchemas['ApiKeySecretResponse']['properties']['data']],
     ['listUserSessions', 'masked_id', $ctSchemas['SessionInfo']],
-    ['handleListQRCodes', 'download_url', $ctSchemas['QrCodeSummary']],
+    ['qrCodeListAnswer', 'download_url', $ctSchemas['QrCodeSummary']],
     ['handleGetQRCode', 'download_url', $ctSchemas['QrCodeSummary']],
     ['handlePatchQRCode', 'updated_at', $ctSchemas['PatchQrCodeResponse']['properties']['data']],
     ['eraseUserAccount', 'erased_at', $ctSchemas['AccountEraseResponse']['properties']['data']],
@@ -428,7 +428,7 @@ assertTrue(preg_match('/[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}/', $ctSpecT
 //    through apiDateTime(). The three below are also read by the account
 //    page, so their API handlers convert them instead.
 $ctSharedWithPages = ['listUserSessions', 'listApiKeysForUser', 'createApiKeyForUser'];
-$ctAnswering = ['accountExportParts', 'accountExportUnsavedCodesEach', 'eraseUserAccount', 'handleListQRCodes', 'handleGetQRCode', 'handlePatchQRCode', 'dynamicQrPublicView'];
+$ctAnswering = ['accountExportParts', 'accountExportUnsavedCodesEach', 'eraseUserAccount', 'qrCodeListAnswer', 'handleGetQRCode', 'handlePatchQRCode', 'dynamicQrPublicView'];
 foreach ($ctAnswering as $ctFunction) {
     $ctRaw = [];
     foreach ($ctArrays($ctSource[$ctFunction] ?? '') as $ctItems) {

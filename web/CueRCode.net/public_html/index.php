@@ -427,6 +427,28 @@ if ($generatorUser !== null) {
 }
 
 // ==============================================================================
+// 🗓️ How long this visitor's codes are kept when they are not saved (#232)
+// ==============================================================================
+// Said beside the Save button. Nothing is said when it cannot be read.
+// ==============================================================================
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_code_retention.php';
+$generatorKeepHint = '';
+$generatorKeepDays = null;
+if ($generatorUser !== null) {
+    $generatorKeepFacts = codeKeepAccountFacts((int) $generatorUser['userID']);
+    if ($generatorKeepFacts !== null) {
+        $generatorKeepDays = $generatorKeepFacts['appliesDays'];
+    }
+} else {
+    $generatorKeepDays = codeKeepPrivacyFacts()['anonymousDays'];
+}
+if ($generatorKeepDays === CUERCODE_CODE_KEEP_UNTIL_DELETED) {
+    $generatorKeepHint = 'A code you download but do not save is listed on your account page.';
+} elseif ($generatorKeepDays !== null) {
+    $generatorKeepHint = 'If you do not save a code, we delete our copy after ' . codeKeepDaysWords($generatorKeepDays) . '. The file you downloaded keeps working.';
+}
+
+// ==============================================================================
 // 📄 Page Variables
 // ==============================================================================
 
@@ -1490,6 +1512,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <p class="small text-body-secondary mt-2 mb-0"><?php echo htmlspecialchars((string) $generatedNote, ENT_QUOTES, 'UTF-8'); ?></p>
                                 <?php } ?>
                                 <?php } ?>
+                                <?php if ($generatorUser !== null) { ?>
+                                <?php /* 💾 #232: the Save button beside it needs JavaScript; that page does not. */ ?>
+                                <p class="small mt-2 mb-0">This code is not saved yet. You can save it on <a href="/account/#unsaved-section">your account page</a>.</p>
+                                <?php } ?>
                             </div>
                             <?php } elseif ($generatedResult !== null && !$generatedResult['success']) { ?>
                             <div class="alert alert-danger mt-3">
@@ -1534,6 +1560,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <?php echo (function_exists('currentUser') && currentUser() !== null) ? 'Save to my account' : 'Sign in to save'; ?>
                                     </span>
                                 </button>
+                                <?php if ($generatorKeepHint !== '') { ?>
+                                <p id="save-account-hint" class="form-text text-center mt-0 mb-0"><?php echo htmlspecialchars($generatorKeepHint, ENT_QUOTES, 'UTF-8'); ?></p>
+                                <?php } ?>
                                 <div id="save-account-status" class="form-text text-center d-none" role="status" aria-live="polite"></div>
                                 <?php /* ♿ Upgrade prompt: rendered disabled-looking but NEVER hidden
                                      when the caller's saved_codes plan limit is reached (a 402
@@ -1704,7 +1733,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
             <?php /* 👤 Epic E3 stage 2b (#52/#24): whether the visitor already has an
                authenticated account session - drives the "Save to my account"
                button's behaviour (save directly vs. prompt to sign in). */ ?>
-            isLoggedIn: <?php echo json_encode(function_exists('currentUser') && currentUser() !== null); ?>
+            isLoggedIn: <?php echo json_encode(function_exists('currentUser') && currentUser() !== null); ?>,
+            <?php /* 🗓️ #232: the zone the "kept until" date is shown in, as on every page */ ?>
+            timeZone: <?php echo json_encode(date_default_timezone_get()); ?>
         };
     </script>
 
