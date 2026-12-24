@@ -1,0 +1,35 @@
+# ==============================================================================
+# 🛡️ CueRCode - Emergency recovery page (/admin-recovery/) security headers
+# ==============================================================================
+# Path: public_html/admin-recovery/.htaccess
+#
+# The same rules as public_html/admin/.htaccess, which explains them line by
+# line; tests/test_admin_recovery.php checks that the two stay the same. Like
+# /admin/, this address is deliberately not in robots.txt or the sitemap.
+#
+# @package     CueRCode
+# @copyright   2025–2026 MWBM Partners Ltd
+# @since       2026-12-24 (#234)
+# ==============================================================================
+
+<IfModule mod_expires.c>
+    ExpiresActive Off
+</IfModule>
+
+<IfModule mod_headers.c>
+    Header unset X-Frame-Options
+    Header always unset X-Frame-Options
+    Header unset Cache-Control
+    Header always unset Cache-Control
+    Header unset X-Robots-Tag
+    Header always unset X-Robots-Tag
+    Header unset Content-Security-Policy
+    Header always unset Content-Security-Policy
+    Header always set X-Frame-Options "DENY"
+    Header always set Cache-Control "no-store"
+    Header always set X-Robots-Tag "noindex, nofollow"
+    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'sha256-P/6LtMhFEOtsYayzlZ0pjloFXbSspS+ryInTScWeE0I=' https://cdn.jsdelivr.net/npm/jquery@3.7.1/ https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; font-src 'self' https://cdn.jsdelivr.net https://cdnjs.cloudflare.com; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self';"
+</IfModule>
+
+# 📁 No folder listings
+Options -Indexes

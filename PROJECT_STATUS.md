@@ -9,6 +9,8 @@
 
 ## 🧭 Current position at a glance (2026-09-23; polish update 2026-10-05; admin update 2026-11-24)
 
+**2026-12-24 (#234):** emergency recovery for a locked-out Global Admin by an uploaded one-time file (decision 0116) is built on `work-in-progress`; independent review owed; not tried on the real server.
+
 **2026-12-01 (#210, test copies):** live, alpha, beta and rc are separate program copies sharing one database (decisions 0071-0089). Built and proved locally (unit suite, real MySQL 8.4, and a Docker upload test with real Apache and PHP): each copy knows which it is, its own settings, row tags, jobs, upgrades, test accounts and testers (`/admin/testers/`), one shared `_uploads` folder (0080), test sites open to Global Admins and ticked testers only, an unsure test copy closed to everyone, the test sites' 10% share of the daily link checks (0088), and the round-twenty-nine fixes (the API route read from the path only, no new accounts by Google or Microsoft sign-in off live, admin-only sign-in on a test site without its own human-check keys, a stricter add-only upgrade check). **Not yet:** the independent checks of this last work, Codex, a real browser pass, DreamHost, and the owner set-up (`docs/INSTALL.md` section 1a). Open question: how the first Global Admin gets an account on a brand-new shared database (raised in #210).
 
 **2026-11-26 (task 7n Phase 2, #31):** plans, prices and currencies are built (database upgrade 0004, admin plan and price screens, the new pricing page cards and the private preview). Committed locally; independent reviews owed; not run on the live server. Next: Phase 3 (feature placement). Charging stays off.

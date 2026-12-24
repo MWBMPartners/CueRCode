@@ -594,6 +594,8 @@ function adminAuditActionNames(): array
     return [
         'reauth.success', 'reauth.failed', 'reauth.lockout',
         'admin.grant', 'admin.revoke', 'admin.first_seen',
+        // 🆘 #234: the emergency recovery file - used, a wrong code, cancelled.
+        'admin.recovery', 'admin.recovery_failed', 'admin.recovery_cancelled',
         'schema.migrate',
         // 🧾 Independent review (Codex C2 finding 2): written BEFORE an upgrade runs.
         'schema.migrate.started',

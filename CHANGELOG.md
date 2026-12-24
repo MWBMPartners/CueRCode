@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Emergency recovery for a locked-out Global Admin, without a command line (#234, 2026-12-24)
+
+- A Global Admin who can upload files to the hosting can set a new password at `/admin-recovery/`, even when email, Microsoft or Google sign-in and the human check are all broken (decision 0116). Steps: `docs/INSTALL.md`, section 5c.
+- The page is an ordinary 404 unless a valid one-time file is in the live copy's private `_auth_keys/` folder. The file lasts an hour at most, works once, holds only a fingerprint (SHA-256) of the secret code, and is cancelled at the fifth wrong code. HTTPS only.
+- It only works for an active Global Admin with a checked email address, and never makes an admin. It removes every other way into the account, all or nothing with a change-log row; every Global Admin is then emailed.
+- `tools/admin-recovery-file-maker.html` makes the code and the file offline. It is never uploaded to the website.
+- No database upgrade.
+
 ### Added - Older codes are encrypted, and the content key can be changed (#232, retention plan stage 5, 2026-12-23)
 
 - **Behaviour change, only while the encryption switch is on** (it is off by default): the every-minute job now encrypts codes stored before the switch was turned on, with their pictures, and the saved styles of dynamic codes (decision 0113). At most 200 of each a run. Dates, labels and pictures stay the same. Each new file is read back and opened before the old one is removed, and a code changed at that moment is left for the next run.

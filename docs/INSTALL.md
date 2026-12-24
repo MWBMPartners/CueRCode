@@ -284,6 +284,49 @@ For every Global Admin after the first, and for a site whose owner registered be
 
 **Last resort only, if you have no SSH at all (phpMyAdmin):** `DEV_NOTES.md`, "Admin area and the first Global Admin", has the exact SQL. Read its warnings first. This route **cannot set a safe password**: it keeps whatever password the account was registered with, so if a stranger registered your address first, their password becomes an admin password, and earlier sign-ins are not ended. If you use it, check `createdAt` and the display name first, remove anything a stranger could have added (API keys, linked sign-ins, sessions, reset links), and set a fresh password at `/account/` straight after. If your own password does not sign you in, someone else registered first: remove the role at once and use the command line. This route does **not** cancel the waiting verification email (only the command line does): when you turn email on it will be sent, pointing at an already-verified account. Ignore it.
 
+### 5c. Locked out: emergency recovery by an uploaded file (no command line needed)
+
+For a Global Admin who cannot sign in: password lost while email is off, Microsoft or Google sign-in broken, or a human check that refuses everyone (decision 0116). If you have SSH, `admin_access.php grant you@example.com --activate` (section 5b) does the job too, and is the only way for an account that is not active yet.
+
+You prove you control the hosting by putting a small file in a folder that has no web address. The site then opens a page, for under an hour, where the matching secret code sets a new password. **Without that file the page does not exist (404).** It only works for an account that already is a Global Admin and is active with a checked email address. It never makes an admin.
+
+**Before you need it:** keep a copy of `tools/admin-recovery-file-maker.html` on your own computer. It is not on the website, on purpose. It works offline and sends nothing.
+
+1. Open that copy in your browser, type your Global Admin email address and press **Make the code and the file**. Keep the code to yourself: do not email it or upload it.
+2. Save `admin-recovery.txt`, and with your host's file manager or an SFTP program put it in the **live** copy's `CueRCode.net/_auth_keys/` folder, beside `auth_creds.php`. Never put it in `public_html`, or in a test copy (it does nothing there).
+3. Within 45 minutes open `https://your-domain/admin-recovery/`, paste the code and choose a new password.
+4. The site deletes the file, removes every other way into the account (signed-in sessions, API keys, unused reset links, linked Microsoft and Google sign-ins, passkeys), clears a sign-in lock, writes it in the change log and signs you in. **Put the broken setting right in `/admin/settings/` before you sign out.** Every Global Admin is emailed (once email works).
+5. **Changed your mind? Delete the file yourself.** If a Global Admin email arrives about a recovery nobody asked for, someone can write to your hosting: change the hosting and SFTP passwords first, then your own.
+
+**Limits.** The file lasts an hour at most, counted from when it was uploaded as well as from now. It works once; the same file uploaded again is refused. Three wrong codes from one internet address make that address wait 15 minutes. The fifth wrong code in all cancels the file, and so does a right code for an account that may not be recovered: then make a new file. Upgrades must be applied, because the change log has to be writable.
+
+**HTTPS only.** The web server itself must receive the visit over HTTPS. Behind Cloudflare that means the "Full" setting, not "Flexible".
+
+**Without the file maker**, on macOS or Linux (keep the code it prints):
+
+```bash
+code=$(openssl rand -hex 32)
+hash=$(printf %s "$code" | openssl dgst -sha256 | awk '{print $NF}')
+ends=$(date -u -d '+45 minutes' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v+45M +%Y-%m-%dT%H:%M:%SZ)
+printf 'CueRCode admin recovery file v1\ncode-sha256: %s\nemail: %s\nexpires-utc: %s\n' "$hash" 'you@example.com' "$ends" > admin-recovery.txt
+echo "Your code: $code"
+```
+
+On Windows (PowerShell; not tried on a Windows computer yet):
+
+```powershell
+$bytes = New-Object byte[] 32
+[Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+$code = -join ($bytes | ForEach-Object { $_.ToString('x2') })
+$sum  = [Security.Cryptography.SHA256]::Create().ComputeHash([Text.Encoding]::ASCII.GetBytes($code))
+$hash = -join ($sum | ForEach-Object { $_.ToString('x2') })
+$ends = [DateTime]::UtcNow.AddMinutes(45).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+@('CueRCode admin recovery file v1', "code-sha256: $hash", 'email: you@example.com', "expires-utc: $ends") | Set-Content admin-recovery.txt -Encoding Ascii
+"Your code: $code"
+```
+
+The file holds exactly those four lines and nothing else.
+
 ---
 
 ## 6. Sign in, look around, and turn email on
@@ -515,6 +558,8 @@ Together they say: if the visit is not over HTTPS, send the visitor to the same 
 | `This link has already been used or has been replaced by a newer one. Please use the newest email we sent you, or ask for a new link.` | Verify page | Either the link was already used, or you asked for a newer link (that retires the older ones). Open the newest email, or use **Send me a new verification link**. |
 | Verification or reset emails link to the wrong website | Inbox | The **Website address** setting holds a different address from the one you expect. Check it in `/admin/settings/` (step 6.4); remember all copies sharing one database share one value. Emails already queued keep the address they were made with; ask for a new link. |
 | An API key gives `403 INSUFFICIENT_SCOPE` on every call | API client | The key was created with no scopes ticked, so it can do nothing. A key's scopes cannot be changed later. **Revoke** it and create a new one with at least one scope ticked (for example **Generate**). The free plan allows one active key, so revoke first. Rotating a key keeps its (empty) scopes and does not help. |
+| `/admin-recovery/` shows "page not found" | Browser | No valid recovery file on the **live** copy: it is missing, in the wrong folder, over an hour old, already used or cancelled, not exactly four lines, or the visit is not over HTTPS. If a file is there, the reason is in the error log ("Admin recovery file refused"). Make a new one (section 5c). |
+| `That recovery code is not right.` or a message to wait, although the code is right | `/admin-recovery/` | The code belongs to another file than the one uploaded, or this connection had three wrong tries: wait 15 minutes, or make a new file (section 5c). |
 | `/admin/` shows "page not found" | Browser | The account is not a Global Admin, not active, or has no checked email. |
 | Settings page: "Database upgrade needed" | `/admin/settings/` | Apply upgrades (step 4). |
 

@@ -124,6 +124,8 @@ EXCLUDES=(
     # Credentials (each copy's own, made on the server)
     '(^|/)auth_creds\.php$'
     '(^|/)_auth_keys/[^/]*\.php$'
+    # The one-time emergency recovery file, put there by hand (#234)
+    '(^|/)admin-recovery[^/]*\.txt$'
     # The installer's lock (new place and the older one inside install/)
     '(^|/)\.installed\.lock$'
     # Password files

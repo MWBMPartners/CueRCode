@@ -112,6 +112,6 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0113](0113-dynamic-frame-text-is-encrypted-before-launch.md) | 2026-12-23 | Owner: a dynamic code's saved style, including frame text, is encrypted before launch | Current; built (#232) |
 | [0114](0114-privacy-page-states-backups-with-a-time-limit.md) | 2026-12-24 | Owner: the privacy page says backups may hold deleted codes, up to a stated limit | Current; not built; period not known |
 | [0115](0115-erasure-and-download-cover-unsaved-codes.md) | 2026-12-24 | Owner: erasing an account and "Download my data" both cover codes made but never saved | Current; built |
-| [0116](0116-emergency-admin-recovery-by-uploaded-file.md) | 2026-12-24 | Owner: emergency Global Admin recovery is by an uploaded one-time file | Current; not built |
+| [0116](0116-emergency-admin-recovery-by-uploaded-file.md) | 2026-12-24 | Owner: emergency Global Admin recovery is by an uploaded one-time file | Current; built (#234) |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.

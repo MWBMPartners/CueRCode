@@ -81,6 +81,12 @@ if (preg_match('#^https://127\.0\.0\.1:[0-9]{1,5}/[a-z]+/v1/uris:search$#D', $hc
     define('CUERCODE_URL_REPUTATION_WEBRISK_ENDPOINT', $hcrWebRisk);
 }
 
+// 🔒 #234: PHP's own web server has no HTTPS. A run about a page that insists
+//    on it says so here, the way Apache tells PHP on the real server.
+if ((string) getenv('CUERCODE_IT_HTTPS') === '1') {
+    $_SERVER['HTTPS'] = 'on';
+}
+
 $hcrPath = (string) parse_url((string) $_SERVER['REQUEST_URI'], PHP_URL_PATH);
 
 // 🌐 The JSON API.

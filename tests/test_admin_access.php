@@ -258,7 +258,9 @@ assertContains('adminOriginIsAllowed($origin, $host, $requestIsHttps)', $aaAdmin
 
 assertEquals(
     [
-        'reauth.success', 'reauth.failed', 'reauth.lockout', 'admin.grant', 'admin.revoke', 'admin.first_seen', 'schema.migrate',
+        'reauth.success', 'reauth.failed', 'reauth.lockout', 'admin.grant', 'admin.revoke', 'admin.first_seen',
+        // 🆘 #234: the emergency recovery file.
+        'admin.recovery', 'admin.recovery_failed', 'admin.recovery_cancelled', 'schema.migrate',
         'schema.migrate.started',
         'setting.update', 'setting.secret_set', 'setting.secret_replace', 'setting.secret_clear',
         'setting.use_live',

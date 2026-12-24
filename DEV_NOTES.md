@@ -1469,6 +1469,26 @@ under both isolation levels, no secret in any log). The pretend-terminal
 helper is shared with `admin_access_real_mysql.php` in
 `tests/lib/pretend_terminal.php`.
 
+**Locked out with no command line: the recovery file (#234, decision 0116,
+2026-12-24).** All rules are in `_functions/fn_admin_recovery.php`; the page is
+`public_html/admin-recovery/`; the owner's steps are `docs/INSTALL.md` 5c.
+Points that are easy to undo by accident:
+
+- the file is text, never run, and is looked for only in the live copy's own
+  `_auth_keys/`; `.gitignore` and the upload's skip list both name it;
+- its expiry must be within an hour of now AND of when it reached the server
+  (the file's change time, which an upload cannot set), so a file made for a
+  later date cannot lie there and wake up;
+- wrong, cancelled and used files are remembered by their hash in
+  `tblAdminAuditLog` (`entityType` `recovery_file`); if that cannot be read
+  or written, the page does not work;
+- each try holds a database named lock, so tries at the same moment are
+  counted one by one and a file works once;
+- the file is removed last, just before the commit; if it cannot be removed,
+  everything is undone;
+- a success signs the person in, because a broken human check would otherwise
+  keep them out of the ordinary sign-in form.
+
 **On a site that already has accounts: register, then `grant` (live copy only).**
 
 1. Install as usual (`/install/`, which also applies the database upgrades),

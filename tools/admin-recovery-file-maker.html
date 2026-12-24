@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<!--
+  🆘 CueRCode - Emergency admin recovery: file maker (#234, decision 0116)
+  Path: tools/admin-recovery-file-maker.html
+  Copyright 2025-2026 MWBM Partners Ltd
+
+  Open this file on your own computer (double-click it). It needs no internet,
+  no PHP and no command line, and the policy below stops it sending anything
+  anywhere. It is never uploaded to the website. See docs/INSTALL.md, "Locked
+  out: emergency recovery". The page that reads the file is
+  web/CueRCode.net/public_html/admin-recovery/.
+-->
+<html lang="en-GB">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+    <meta name="referrer" content="no-referrer">
+    <meta name="robots" content="noindex">
+    <title>Make an admin recovery file | CueRCode</title>
+    <style>
+        :root { color-scheme: light dark; }
+        body { font: 1.0625rem/1.55 system-ui, sans-serif; max-width: 42rem; margin: 0 auto; padding: 1.5rem 1rem 3rem; }
+        h1 { font-size: 1.6rem; line-height: 1.25; }
+        h2 { font-size: 1.2rem; margin-top: 2rem; }
+        label { display: block; font-weight: 600; margin-bottom: .35rem; }
+        input, button { font: inherit; padding: .6rem .8rem; border-radius: .4rem; border: 1px solid #767676; box-sizing: border-box; }
+        input { width: 100%; }
+        button { margin: .75rem .5rem 0 0; cursor: pointer; }
+        #make { background: #2c7a7b; border-color: #2c7a7b; color: #fff; font-weight: 600; }
+        button:focus-visible, input:focus-visible { outline: 3px solid #d97706; outline-offset: 2px; }
+        output, pre { display: block; font-family: ui-monospace, monospace; font-size: .95rem; padding: .75rem; border: 1px solid #767676; border-radius: .4rem; margin: .5rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+        li { margin-bottom: .6rem; }
+        #problem { font-weight: 600; }
+    </style>
+</head>
+<body>
+    <h1>Make an admin recovery file</h1>
+    <p>
+        Use this only if you are a CueRCode Global Admin who cannot sign in. It makes two things: a
+        <strong>secret code</strong> that you keep, and a <strong>small file</strong> that you upload to your
+        website. The file works for about 45 minutes. Everything happens on this computer; nothing is sent.
+    </p>
+    <noscript><p><strong>This page needs JavaScript. If you cannot turn it on, use the commands in docs/INSTALL.md.</strong></p></noscript>
+
+    <form id="form">
+        <label for="email">Email address of your Global Admin account</label>
+        <input type="email" id="email" required maxlength="255" autocomplete="email">
+        <button type="submit" id="make">Make the code and the file</button>
+    </form>
+    <p id="problem" role="alert"></p>
+
+    <div id="result" hidden>
+        <h2 id="step1" tabindex="-1">1. Keep this code to yourself</h2>
+        <p>Do not email it, and do not put it in the file or on the website. It is shown only here.</p>
+        <output id="code"></output>
+        <button type="button" id="copy">Copy the code</button>
+        <span id="copied" role="status"></span>
+
+        <h2>2. Save the file</h2>
+        <button type="button" id="save">Save admin-recovery.txt</button>
+        <p>If saving does not work, make a plain text file with that exact name holding exactly these four lines:</p>
+        <pre id="file"></pre>
+
+        <h2>3. Upload it and open the recovery page</h2>
+        <ol>
+            <li>With your host's file manager or an SFTP program, put <strong>admin-recovery.txt</strong> in the <strong>live</strong>
+                site's <strong>CueRCode.net/_auth_keys</strong> folder, beside <strong>auth_creds.php</strong>. Never put it in public_html.</li>
+            <li>Open <strong>https://your-website/admin-recovery/</strong> before <strong id="until"></strong>.</li>
+            <li>Paste the code and choose a new password. The website then deletes the file. If you stop part-way, delete it yourself.</li>
+        </ol>
+    </div>
+
+    <script>
+    'use strict';
+
+    /**
+     * 🔢 SHA-256 of plain ASCII text, as 64 hexadecimal characters. Written
+     * out here because some browsers hide their own version from a page
+     * opened straight from a disk. It is tested against a known answer below.
+     * @see https://csrc.nist.gov/pubs/fips/180-4/upd1/final
+     */
+    function sha256(text) {
+        var primes = [];
+        for (var n = 2; primes.length < 64; n++) {
+            if (primes.every(function (p) { return n % p !== 0; })) { primes.push(n); }
+        }
+        function fraction(x) { return Math.floor((x - Math.floor(x)) * 4294967296) | 0; }
+        function rotate(x, by) { return (x >>> by) | (x << (32 - by)); }
+
+        var k = primes.map(function (p) { return fraction(Math.cbrt(p)); });
+        var h = primes.slice(0, 8).map(function (p) { return fraction(Math.sqrt(p)); });
+
+        var words = new Array((((text.length + 8) >> 6) + 1) * 16).fill(0);
+        for (var c = 0; c < text.length; c++) { words[c >> 2] |= text.charCodeAt(c) << (24 - (c % 4) * 8); }
+        words[text.length >> 2] |= 0x80 << (24 - (text.length % 4) * 8);
+        words[words.length - 1] = text.length * 8;
+
+        for (var block = 0; block < words.length; block += 16) {
+            var w = words.slice(block, block + 16);
+            var s = h.slice();
+            for (var i = 0; i < 64; i++) {
+                if (i >= 16) {
+                    var a15 = w[i - 15], a2 = w[i - 2];
+                    w[i] = (w[i - 16] + w[i - 7]
+                        + (rotate(a15, 7) ^ rotate(a15, 18) ^ (a15 >>> 3))
+                        + (rotate(a2, 17) ^ rotate(a2, 19) ^ (a2 >>> 10))) | 0;
+                }
+                var t1 = (s[7] + (rotate(s[4], 6) ^ rotate(s[4], 11) ^ rotate(s[4], 25)) + ((s[4] & s[5]) ^ (~s[4] & s[6])) + k[i] + w[i]) | 0;
+                var t2 = ((rotate(s[0], 2) ^ rotate(s[0], 13) ^ rotate(s[0], 22)) + ((s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]))) | 0;
+                s = [(t1 + t2) | 0, s[0], s[1], s[2], (s[3] + t1) | 0, s[4], s[5], s[6]];
+            }
+            h = h.map(function (value, index) { return (value + s[index]) | 0; });
+        }
+
+        return h.map(function (value) { return (value >>> 0).toString(16).padStart(8, '0'); }).join('');
+    }
+
+    /** 📄 The four lines the website expects (fn_admin_recovery.php, adminRecoveryFileCheck()). */
+    function recoveryFileText(hash, email, expires) {
+        return 'CueRCode admin recovery file v1\n'
+            + 'code-sha256: ' + hash + '\n'
+            + 'email: ' + email + '\n'
+            + 'expires-utc: ' + expires.toISOString().slice(0, 19) + 'Z\n';
+    }
+
+    var byId = function (id) { return document.getElementById(id); };
+    var code = '';
+    var fileText = '';
+
+    byId('form').addEventListener('submit', function (event) {
+        event.preventDefault();
+        byId('result').hidden = true;
+        byId('problem').textContent = '';
+
+        // 🛑 No safe random numbers, or a wrong sum: make nothing at all.
+        if (!window.crypto || !window.crypto.getRandomValues
+            || sha256('abc') !== 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad') {
+            byId('problem').textContent = 'This browser cannot make a safe code. Try an up-to-date browser, or use the commands in docs/INSTALL.md.';
+            return;
+        }
+
+        var bytes = window.crypto.getRandomValues(new Uint8Array(32));
+        code = Array.from(bytes, function (b) { return b.toString(16).padStart(2, '0'); }).join('');
+
+        // ⏱️ 45 minutes, not the full hour the website allows, so a computer
+        //    clock that is a few minutes fast does no harm.
+        var expires = new Date(Date.now() + 45 * 60 * 1000);
+        fileText = recoveryFileText(sha256(code), byId('email').value.trim(), expires);
+
+        byId('code').textContent = code;
+        byId('file').textContent = fileText;
+        byId('until').textContent = expires.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' (your time)';
+        byId('copied').textContent = '';
+        byId('result').hidden = false;
+        byId('step1').focus();
+    });
+
+    byId('copy').addEventListener('click', function () {
+        var done = function () { byId('copied').textContent = 'Copied.'; };
+        var byHand = function () { byId('copied').textContent = 'Select the code above and copy it yourself.'; };
+        if (navigator.clipboard) {
+            navigator.clipboard.writeText(code).then(done, byHand);
+        } else {
+            byHand();
+        }
+    });
+
+    byId('save').addEventListener('click', function () {
+        var link = document.createElement('a');
+        link.href = URL.createObjectURL(new Blob([fileText], { type: 'text/plain' }));
+        link.download = 'admin-recovery.txt';
+        link.click();
+        setTimeout(function () { URL.revokeObjectURL(link.href); }, 10000);
+    });
+    </script>
+</body>
+</html>
