@@ -899,6 +899,12 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Reminders go out a few accounts at a time** (`CUERCODE_API_KEY_REMINDER_ACCOUNTS`), and `findDueEmailQueueIDs()` weaves password-reset, sign-in and confirmation emails with the oldest-due emails of any kind, three of the first to one of the second (`CUERCODE_EMAIL_QUEUE_FIRST_PER_OLDEST`, `emailQueueInterleaveDueIDs()`) - review fix, #236: the list used to put every urgent email before every other one, which only ever reserved PLACES, not a TURN to be sent; a long enough run of urgent mail used up the whole time budget before it ever reached a notice placed near the end.
 - **A Global Admin ending a key** (`adminApiKeyEnd()` in `fn_admin_api_keys.php`) also stops its old secret, writes the reason `ended_by_admin`, and does nothing when the change log cannot be written.
 
+### `GET /me` (app integration plan stage 2, 2026-12-24)
+
+- `_functions/fn_api_me.php`. It reads the row of the secret that was SENT; the router's `$auth['apiKeyId']` is the key that took over, whose allowance both share.
+- Its numbers follow the rule of the place that enforces them: `checkRateLimit()`'s two windows (this call already recorded), `limitFor('saved_codes')`, `codeKeepLimitsFor()`, `apiKeyEndSql()`. Change one of those and check this too.
+- `countSavedQrCodesForUser()` and `limitFor()` hide a read failure behind a number, so it counts for itself and asks `featuresReadFailed()`; then 503.
+
 ### An app's own reference on a code (app integration plan stage 1, 2026-12-24)
 
 - **One file:** `_functions/fn_app_reference.php`. Column `tblQRCodes.externalRef` (upgrade `0064`), compared byte for byte.

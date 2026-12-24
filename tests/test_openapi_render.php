@@ -95,6 +95,7 @@ $expectedPaths = [
     '/auth/verify-email',
     '/auth/request-password-reset',
     '/auth/reset-password',
+    '/me',
     '/save',
     '/qrcodes',
     '/qrcodes/{uuid}',
@@ -122,7 +123,7 @@ foreach ($expectedPaths as $expectedPath) {
 assertEquals(
     count($expectedPaths),
     count($realSpec['paths']),
-    'real openapi.json has exactly the 30 expected paths (no silent additions/removals since this test was written)'
+    'real openapi.json has exactly the 31 expected paths (no silent additions/removals since this test was written)'
 );
 
 // 📌 loadOpenApiSpecFromFile() fails closed (returns null) for a missing file -

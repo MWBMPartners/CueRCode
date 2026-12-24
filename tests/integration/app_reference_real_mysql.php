@@ -2,12 +2,12 @@
 
 /**
  * ==============================================================================
- * 🧪 CueRCode - Real-database check: an app's own reference
+ * 🧪 CueRCode - Real-database check: an app's own reference, and GET /me
  * ==============================================================================
  *
  * Path: tests/integration/app_reference_real_mysql.php
  *
- * The app integration plan, stage 1. Against a real MySQL or MariaDB
+ * The app integration plan, stages 1 and 2. Against a real MySQL or MariaDB
  * server and over real HTTP:
  *   - before upgrade 0064 everything without a reference works as before, and a
  *     request with one is refused;
@@ -18,7 +18,8 @@
  *   - whatever cannot be kept is refused and makes no code;
  *   - changing it, deleting, expiry, erasing, "Download my data", the logs and
  *     the clean-up;
- *   - the searches use the new indexes.
+ *   - the searches use the new indexes;
+ *   - GET /me: its numbers, an old secret, and who is refused.
  *
  * ⚠️ SAFETY: it creates and DROPS a whole database, refuses to run (exit 2)
  *    unless the name starts with "cuercode_it_", and keeps its pictures in a
@@ -111,6 +112,7 @@ require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_qrcodes.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_record_keeping.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_content_reseal.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_admin_limits.php';
 
 $arFailed = 0;
 
@@ -266,14 +268,15 @@ $arSocket  = stream_socket_server('tcp://127.0.0.1:0');
 $arAddress = (string) stream_socket_get_name($arSocket, false);
 fclose($arSocket);
 $arLog    = (string) tempnam(sys_get_temp_dir(), 'cuer-ref-');
-$arServer = itWebServerStart(['-S', $arAddress, __DIR__ . DIRECTORY_SEPARATOR . 'human_check_http_router.php'], $arLog, array_merge(getenv(), [
+$arServerEnv = array_merge(getenv(), [
     'CUERCODE_IT_HC_DB'          => $arDbName,
     'CUERCODE_IT_ENCRYPTION_KEY' => ENCRYPTION_KEY,
     'CUERCODE_IT_CONTENT_KEYS'   => (string) json_encode($arContentKeys),
     'CUERCODE_IT_UPLOADS_DIR'    => $arUploads,
     'CUERCODE_DEV_SITE_COPY'     => 'live',
     'PHP_CLI_SERVER_WORKERS'     => '24',
-]));
+]);
+$arServer = itWebServerStart(['-S', $arAddress, __DIR__ . DIRECTORY_SEPARATOR . 'human_check_http_router.php'], $arLog, $arServerEnv);
 if ($arServer === null) {
     fwrite(STDERR, 'The web server could not be started.' . PHP_EOL);
     exit(1);
@@ -504,6 +507,82 @@ $arErased = eraseUserAccount($arUsers['ada'], $arPassword, true, 'switch_off');
 arCheck($arErased['success'] === true && arStored($arUnsaved) === null && arStored($arSaved) === null
     && arNumber('SELECT COUNT(*) FROM `tblQRCodes` WHERE `externalRef` IS NOT NULL AND (`userID` = ' . $arUsers['ada'] . ' OR `madeByUserID` = ' . $arUsers['ada'] . ')') === 0, 'erasing the account empties every one; the records stay');
 arCheck(arNumber('SELECT COUNT(*) FROM `tblQRCodes` WHERE `externalRef` IS NOT NULL AND `madeByUserID` = ' . $arUsers['bob']) > 3000, '...and nobody else\'s');
+
+// ------------------------------------------------------------------------
+echo 'F. GET /me' . PHP_EOL;
+$arBob = $arUsers['bob'];
+$arDb->query("UPDATE `tblAPIKeys` SET `apiKeyName` = 'Website', `permissions` = '[\"preview\"]' WHERE `apiKeyID` = " . $arKeyIds['bob']);
+$arDb->query('DELETE FROM `tblAPIRateLog`');
+arApi('bob', 'GET', 'types');
+$arMe = arApi('bob', 'GET', 'me');
+arCheck($arMe['status'] === 200 && $arMe['data']['key']['name'] === 'Website' && str_starts_with($arKeys['bob'], $arMe['data']['key']['prefix']) && $arMe['data']['key']['scopes'] === ['preview'] && $arMe['data']['key']['is_old_secret'] === false, 'it says which key it is, whatever the permissions');
+$arEnd = (string) $arMe['data']['key']['expires_at'];
+arCheck(abs(strtotime($arEnd) - (int) strtotime('+12 months')) < 86400 * 2 && str_starts_with(str_replace('T', ' ', $arEnd), (string) $arDb->query('SELECT `unusedExpiresAt` FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $arKeyIds['bob'])->fetch_row()[0]), '...and when it ends: 12 months from this call, as stored');
+arCheck(($arMe['data']['calls']['per_minute']['allowed'] - $arMe['data']['calls']['per_minute']['left'] === 2 && $arMe['data']['calls']['per_day']['allowed'] - $arMe['data']['calls']['per_day']['left'] === 2), 'two calls were made and two are taken off (' . json_encode($arMe['data']['calls']) . ')');
+$arHeader = 0;
+foreach ($arHeadersSeen as $arLine) {
+    if (preg_match('/^X-RateLimit-Limit: (\d+)/i', $arLine, $arMatch) === 1) {
+        $arHeader = (int) $arMatch[1];
+    }
+}
+arCheck($arHeader === $arMe['data']['calls']['per_minute']['allowed'], 'the calls allowed are those of the header');
+
+$arDb->query("INSERT INTO `tblUserLimitOverrides` (`userID`, `limitKey`, `limitValue`, `reason`) VALUES (" . $arBob . ", 'saved_codes', 4321, 'integration test')");
+$arMe     = arApi('bob', 'GET', 'me');
+$arScreen = adminLimitsPersonOverview($arBob, ['saved_codes']);
+arCheck($arMe['data']['saved_codes'] === ['used' => arNumber('SELECT COUNT(*) FROM `tblQRCodes` WHERE `deletedAt` IS NULL AND `userID` = ' . $arBob), 'allowed' => 4321] && $arMe['data']['saved_codes']['used'] > 1000, 'the saved codes are the real count');
+arCheck($arScreen !== null && $arScreen['limits']['saved_codes']['applies'] === 4321, '...and those allowed are what the limits screen says');
+$arKeep = codeKeepLimitsFor($arBob);
+arCheck($arMe['data']['keeping_time'] === ['shortest_days' => $arKeep['shortest'], 'longest_days' => $arKeep['longest'], 'until_deleted' => $arKeep['untilDeleted']], 'the keeping times are the ones that apply');
+arCheck($arMe['data']['dynamic_codes_on'] === false && $arMe['data']['site_copy'] === 'live', 'dynamic codes are off; the live copy answered');
+$arDb->query("INSERT INTO `tblSettings` (`settingKey`, `settingValue`, `settingType`) VALUES ('dynamic_qr_enabled', '1', 'boolean') ON DUPLICATE KEY UPDATE `settingValue` = '1'");
+arCheck(arApi('bob', 'GET', 'me')['data']['dynamic_codes_on'] === true, '...and on once they are switched on');
+
+// 🔐 Bob signs in to the website and replaces his key there.
+$arBobJar = [];
+$arToken  = static function () use (&$arBobJar): array {
+    $arPage = arRequest('GET', '/', [], null, $arBobJar);
+    if (preg_match('/name="csrf-token"\s+content="([^"]+)"/', $arPage['body'], $arFound) !== 1) {
+        return ['Content-Type: application/json', 'X-CSRF-Token: missing'];
+    }
+    return ['Content-Type: application/json', 'X-CSRF-Token: ' . $arFound[1]];
+};
+$arSigned = arRequest('POST', '/api/v1/auth/login', $arToken(), (string) json_encode(['email' => 'bob@example.test', 'password' => $arPassword]), $arBobJar);
+arCheck($arSigned['status'] === 200, 'bob signs in');
+$arSession = arRequest('GET', '/api/v1/me', $arToken(), null, $arBobJar);
+arCheck($arSession['status'] === 403 && $arSession['code'] === 'API_KEY_REQUIRED', 'a website session is refused (' . $arSession['status'] . ' ' . $arSession['code'] . ')');
+$arKeys['bob_old'] = $arKeys['bob'];
+$arTurned          = arRequest('POST', '/api/v1/keys/' . $arKeyIds['bob'] . '/rotate', $arToken(), '{}', $arBobJar);
+arCheck($arTurned['status'] === 200, 'the key is replaced (' . $arTurned['status'] . ' ' . $arTurned['code'] . ')');
+$arKeys['bob'] = (string) $arTurned['data']['api_key'];
+$arOldMe       = arApi('bob_old', 'GET', 'me');
+$arNewMe       = arApi('bob', 'GET', 'me');
+arCheck($arOldMe['status'] === 200 && $arOldMe['data']['key']['is_old_secret'] === true && str_starts_with($arKeys['bob_old'], $arOldMe['data']['key']['prefix']) && abs(strtotime((string) $arOldMe['data']['key']['expires_at']) - time() - 7 * 86400) < 86400, 'the old secret is told that it is one, and its last day (' . $arOldMe['data']['key']['expires_at'] . ')');
+arCheck($arNewMe['data']['key']['is_old_secret'] === false && str_starts_with($arKeys['bob'], $arNewMe['data']['key']['prefix']) && $arNewMe['data']['calls']['per_day']['left'] === $arOldMe['data']['calls']['per_day']['left'] - 1, 'the new one is not, and both use one allowance');
+
+$arNobody = arApi('nobody', 'GET', 'me');
+arCheck($arNobody['status'] === 200 && $arNobody['data']['saved_codes'] === ['used' => 0, 'allowed' => 0], 'a key without an account works and can save nothing');
+foreach ([$arMe, $arOldMe, $arNewMe, $arNobody] as $arOne) {
+    $arText = $arOne['body'];
+    if (str_contains($arText, '@') || str_contains($arText, substr($arKeys['bob'], 14)) || str_contains($arText, substr($arKeys['bob_old'], 14)) || str_contains($arText, substr($arKeys['nobody'], 14)) || array_keys($arOne['data']) !== ['key', 'calls', 'saved_codes', 'keeping_time', 'dynamic_codes_on', 'site_copy'] || array_keys($arOne['data']['key']) !== ['name', 'prefix', 'scopes', 'is_old_secret', 'expires_at']) {
+        arCheck(false, 'an answer holds something it must not');
+    }
+}
+arCheck(true, 'no answer holds an email address, a key or a number of ours');
+
+$arNone  = [];
+$arWrong = arRequest('GET', '/api/v1/me', ['X-API-Key: cuercode_' . str_repeat('0', 40)], null, $arNone);
+arCheck($arWrong['status'] === 401 && $arWrong['code'] === 'INVALID_API_KEY' && arRequest('GET', '/api/v1/me', [], null, $arNone)['status'] === 401, 'a wrong key and no key are refused');
+
+// 🔓 The same server, no longer pretending that this machine is safe.
+itWebServerStop($arServer);
+$arServer = itWebServerStart(['-S', $arAddress, __DIR__ . DIRECTORY_SEPARATOR . 'human_check_http_router.php'], $arLog, $arServerEnv + ['CUERCODE_DEV_REQUIRE_HTTPS' => '1']);
+$arDeadline = microtime(true) + 20;
+while (!itWebServerAnswers($arAddress) && microtime(true) < $arDeadline) {
+    usleep(50000);
+}
+$arPlain = arApi('bob', 'GET', 'me');
+arCheck($arPlain['status'] === 403 && $arPlain['code'] === 'HTTPS_REQUIRED', 'plain HTTP is refused (' . $arPlain['status'] . ' ' . $arPlain['code'] . ')');
 
 // 🧹 Put everything back.
 itWebServerStop($arServer);

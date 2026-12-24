@@ -418,6 +418,13 @@ $acCall('GET /download/{uuid}', '/download/' . $acUuid, 200, $acKey);
 $acCall('GET /download/{uuid}', '/download/' . $acNoUuid, 404, $acKey);
 $acCall('GET /download/{uuid}', '/download/nothing', 400, $acKey);
 
+echo 'B2. What the key is and may do' . PHP_EOL;
+$acAnswer = $acCall('GET /me', '/me', 200, $acKey);
+acCheck(($acAnswer['json']['data']['site_copy'] ?? '') === 'live' && !str_contains($acAnswer['body'], '@') && !str_contains($acAnswer['body'], substr($acKey[0], -20)), 'it says "live", and holds no email address and not the key');
+$acCall('GET /me', '/me', 200, $acWeakKey);
+$acCall('GET /me', '/me', 401, []);
+$acCall('GET /me', '/me', 401, $acWrongKey);
+
 echo 'C. Saved codes' . PHP_EOL;
 $acCall('GET /qrcodes', '/qrcodes', 200, $acKey);
 $acCall('POST /save', '/save', 201, $acKey, ['uuid' => $acUuid, 'label' => 'Menu']);
@@ -599,6 +606,7 @@ $acOutage = [
     ['GET /download/{uuid}', '/download/' . $acUuid, null],
     ['GET /types', '/types', null],
     ['GET /formats', '/formats', null],
+    ['GET /me', '/me', null],
     ['POST /save', '/save', ['uuid' => $acUuid]],
     ['GET /qrcodes', '/qrcodes', null],
     ['GET /qrcodes/{uuid}', '/qrcodes/' . $acUuid, null],

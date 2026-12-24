@@ -30,6 +30,7 @@
  *   GET    /api/v1/types             List available QR code types
  *   GET    /api/v1/formats           List supported output formats
  *   GET    /api/v1/health            Health check endpoint
+ *   GET    /api/v1/me                What the API key sent is and may still do [API KEY ONLY]
  *   POST   /api/v1/save              Save a generated QR code to the caller's account (Epic E3 stage 2a)
  *   GET    /api/v1/qrcodes           List the caller's OWN saved QR codes (paginated)
  *   GET    /api/v1/qrcodes/{uuid}    Fetch one saved QR code (owner or public only)
@@ -109,6 +110,7 @@ $apiFunctionFiles = [
     'fn_api_bulk.php',       // 📦 Bulk generate handler (ZIP)
     'fn_api_download.php',   // 📥 Download handler
     'fn_api_retry.php',      // 🔁 The Idempotency-Key header on /generate and /barcode (#236)
+    'fn_api_me.php',         // 🪪 GET /me: what the key sent is and may still do
     'fn_api_types.php',      // 📋 Types, formats & health check handlers
     'fn_password.php',       // 🔑 Argon2id password hashing (Epic E3 stage 1) - loaded before fn_auth.php
     'fn_email.php',          // 📧 queueEmail() (Epic E8) - needed by fn_auth.php's verification/reset emails
@@ -120,6 +122,7 @@ $apiFunctionFiles = [
     'fn_api_keys.php',       // 🔑 Self-service API keys: /keys CRUD, scope taxonomy, ownership predicates (Epic E7 stage 1, #54)
     'fn_redirects.php',      // 🔗 Dynamic-redirect pure core: validateRedirectDestination(), redirectIsWritableBy() (Epic E1a Stage S0, #27/#71/#33; scans are answered by Go2My.Link, decision 0027 - there is no /r/ route here)
     'fn_api_redirects.php',  // 🔗 Dynamic codes (WP4c, #166): create (from /generate), GET/PATCH qrcodes/{uuid}/destination, the download gate
+    'fn_code_retention.php', // 🕰️ How long codes may be kept (/me)
     'fn_qr_logo.php',        // 📦 #208 M1: the request limits are worked out from the logo limit (apiRequestBodyLimit())
 ];
 
@@ -396,6 +399,18 @@ $routes = [
         'methods'   => ['GET'],
         'handler'   => 'handleHealthCheck',
         'auth'      => false,
+        'rateLimit' => true,
+        'requiredFeature' => null,
+        'requiredScope'   => null,
+    ],
+
+    // 📌 GET /api/v1/me - What the API key sent is and may still do. Any
+    //    permission will do; the handler refuses everything but an API key.
+    [
+        'pattern'   => 'me',
+        'methods'   => ['GET'],
+        'handler'   => 'handleGetMe',
+        'auth'      => true,
         'rateLimit' => true,
         'requiredFeature' => null,
         'requiredScope'   => null,
@@ -1225,6 +1240,10 @@ switch ($handlerFunction) {
 
     case 'handleHealthCheck':
         handleHealthCheck();
+        break;
+
+    case 'handleGetMe':
+        handleGetMe($auth);
         break;
 
     case 'handleAuthRegister':

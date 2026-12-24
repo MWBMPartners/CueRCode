@@ -9,7 +9,7 @@
 
 ## 🧭 Current position at a glance (2026-09-23; polish update 2026-10-05; admin update 2026-11-24)
 
-**2026-12-24 (app integration plan):** stage 1 is built on `work-in-progress`: an app can give a code its own reference and find it again (database upgrade `0064`). Independent review owed.
+**2026-12-24 (app integration plan):** stage 1 is built on `work-in-progress`: an app can give a code its own reference and find it again (database upgrade `0064`), and stage 2, `GET /me`, for a "Test connection" button. Independent review owed.
 
 **2026-12-24 (#236):** five review findings on stage 5 (safe retries) fixed on `work-in-progress`: the `Idempotency-Key` header itself is now redacted before logging (and a clean-up step cleans up rows logged before this, too); a missing picture file gives "try again" (503), not "gone" (410); urgent and oldest-due emails are now interleaved so a flood of urgent mail cannot starve notices; a repeat label is recorded only while its account is active; and the label's database lock is freed as soon as it is settled, not held for the rest of the request. Real-database checks and the full unit suite pass. Independent review owed.
 

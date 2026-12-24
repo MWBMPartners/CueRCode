@@ -363,6 +363,9 @@ $keAnswer = $keApi('DELETE', '/keys/' . $keTurn['id'], null, $keJar);
 keCheck($keAnswer['status'] === 200 && keValue('SELECT `isActive` FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keTurn['id']) === '0', 'revoking works');
 keCheck(apiKeyExpiryRun()['skipped'] === 'upgrade', 'the every-minute step waits');
 
+$keMe = json_decode(keRequest('GET', $keUrl . '/api/v1/me', ['X-API-Key: ' . $keOld['raw']], null, $keNone)['body'], true);
+keCheck(($keMe['success'] ?? false) === true && $keMe['data']['key']['is_old_secret'] === false && $keMe['data']['key']['expires_at'] === null, 'GET /me works too: no end date, not an old secret');
+
 echo 'B. The upgrade gives every key a full 12 months' . PHP_EOL;
 $keUpgradeFrom(migrationDefaultDirectory());
 foreach (['last used 3 years ago' => $keOld, 'never used' => $keNever] as $keLabel => $keOne) {

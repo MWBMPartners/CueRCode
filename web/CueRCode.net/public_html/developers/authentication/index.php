@@ -195,6 +195,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             existence is never given away.
                         </p>
                         <p>
+                            <code>GET /me</code> takes an API key only (a website session gets
+                            <code>403 API_KEY_REQUIRED</code>). It tells you which key you sent, when it ends,
+                            what is left of its allowance and which copy of the site answered. Use it for a
+                            "Test connection" button, <strong>not on a timer</strong>: each call counts as a use of
+                            the key, so a key your app no longer needs would never end.
+                        </p>
+                        <p>
                             <code>/qrcodes/{uuid}/destination</code> looks similar but is a <strong>different
                             resource with its own, separate ID</strong>: its <code>{uuid}</code> is the
                             dynamic redirect's own identifier, not the saved QR code's UUID, and only the

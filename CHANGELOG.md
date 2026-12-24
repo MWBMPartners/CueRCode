@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - `GET /me`, for a "Test connection" button: app integration plan, stage 2 (2026-12-24)
+
+- **An app can test its API key without making a code.** The answer gives the key's name, first characters and permissions, when it ends, whether it is the old secret of a replaced key (and its last day), the calls left in the last minute and day, the saved codes used and allowed, how long codes may be kept, whether dynamic codes are on, and which copy of the site answered.
+- It never gives an email address, an account number, another key or the key itself. Any permission will do; a website session is refused (`403 API_KEY_REQUIRED`).
+- It counts as a call and as a use of the key, so it must be called from a button, not on a timer: a key nobody needs would then never end.
+- When a number cannot be read the answer is 503, never a guess. No database upgrade.
+
 ### Added - An app's own reference on a code: app integration plan, stage 1 (2026-12-24)
 
 - **An app can give a code its own short reference** (`external_ref`, for example `link:123`) on `POST /generate` and `POST /barcode`, and find the code again with `GET /qrcodes?external_ref=link:123&saved=all`. `saved=all` is new: it lists saved and unsaved codes together. Without it, the list shows saved codes only, as before.

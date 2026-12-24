@@ -107,7 +107,7 @@ Accept when (real database):
 5. Each case that cannot be kept is refused and makes no code. Before `0064`, calls without a reference work as today.
 6. The upgrade and these tests pass on MySQL 8.0, 8.4 and MariaDB 10.6, or the gap is written down.
 
-**Stage 2 - `GET /me`. Size S. No upgrade. Sonnet.**
+**Stage 2 - `GET /me`. Size S. No upgrade. Sonnet.** **BUILT 2026-12-24** (review owed).
 Accept when: numbers match the limits screen and the real count; an old secret says so; a website session, a wrong key and plain HTTP are refused; no email address appears; the contract test calls it.
 
 **Stage 3 - PHP client and sample app. Size M. Sonnet; Opus checks retries and key safety.**
