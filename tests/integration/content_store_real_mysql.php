@@ -711,6 +711,7 @@ $csFirst = (int) fetchRedirectRowById($csDynId)['qrID'];
 csCheck($csDrawn['success'] === true && $csFirst > 0, 'a dynamic code\'s picture is drawn and linked');
 $csFirstFile = (string) csRow($csDb, (string) $csDrawn['uuid'])['qrFilePath'];
 $csHeld      = $csCodes();
+$csHeldLive  = (int) $csDb->query('SELECT COUNT(*) FROM `tblQRCodes` WHERE `deletedAt` IS NULL')->fetch_row()[0];
 $csBlock();
 $csAgain = dynamicQrDrawPictureLocked(fetchRedirectRowById($csDynId), buildCustomizationFromRequest(['format' => 'png']));
 $csPlainAnswer = generateQRCode('url', ['url' => 'https://example.com/unwritten'], buildCustomizationFromRequest(['format' => 'png']));
@@ -723,7 +724,12 @@ csCheck(dynamicQrLinkImage($csDynId, generateUUIDv4()) === false && (int) fetchR
 foreach (['a QR code' => $csPlainAnswer, 'a barcode' => $csBarAnswer] as $csName => $csAnswerNow) {
     csCheck($csAnswerNow['success'] === true && ($csAnswerNow['stored'] ?? null) === false && $csAnswerNow['uuid'] === '' && in_array(CUERCODE_CONTENT_NOT_KEPT_NOTE, $csAnswerNow['notes'], true), $csName . ' whose picture was not written is not reported as kept');
 }
-csCheck($csCodes() === $csHeld, 'and no record is left for any of them');
+csCheck((int) $csDb->query('SELECT COUNT(*) FROM `tblQRCodes` WHERE `deletedAt` IS NULL')->fetch_row()[0] === $csHeldLive, 'and none of them counts as a code');
+$csLeft = $csDb->query('SELECT `qrPayload`, `qrInputData`, `contentSealed`, `qrOptions`, `requestIP`, `userAgent`, `deletedAt` FROM `tblQRCodes` ORDER BY `qrID` DESC LIMIT 3')->fetch_all(MYSQLI_ASSOC);
+csCheck($csCodes() === $csHeld + 3 && count(array_filter($csLeft, static function (array $csOne): bool {
+    return $csOne['deletedAt'] !== null && $csOne['qrPayload'] === '' && $csOne['qrOptions'] === '{}' && $csOne['qrInputData'] === null
+        && $csOne['contentSealed'] === null && $csOne['requestIP'] === null && $csOne['userAgent'] === null;
+})) === 3, 'each leaves an empty record, set aside (decision 0120)');
 
 // 🧯 A redraw whose update fails keeps the picture the record points at.
 $csFailUuid = $csMake('csfail' . bin2hex(random_bytes(6)), false);

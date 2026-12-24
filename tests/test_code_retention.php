@@ -134,10 +134,9 @@ assertEquals('not_live', codeRetentionSweepStrayFiles('alpha')['skipped'], 'the 
 assertFalse(codeRetentionSweepIsDue('alpha'), 'and never due elsewhere');
 
 $crSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_code_retention.php');
-assertEquals(1, substr_count($crSource, 'DELETE FROM `tblQRCodes`'), 'there is one delete statement');
-$crDelete = substr($crSource, (int) strpos($crSource, 'DELETE FROM `tblQRCodes`'), 400);
-assertContains('codeRetentionDueSql()', $crDelete, 'and it carries every condition itself');
-assertContains('`qrFilePath` IS NULL', $crDelete, 'and waits until the pictures are gone');
+assertFalse(str_contains($crSource, 'DELETE FROM'), 'decision 0120: no record is removed here');
+assertContains('`deletedAt` IS NULL AND', $crDue, 'a kept record of a deleted code is never due again');
+assertContains('`qrFilePath` IS NOT NULL', codeRetentionStuckSql(), 'only one with a picture still to remove is looked at again');
 assertTrue(!str_contains(php_strip_whitespace(CUERCODE_FUNCTIONS_DIR . 'fn_code_retention.php'), 'getConfig('), 'no keeping time is read through getConfig(), which answers a failed read with a default');
 
 // 🗣️ What the job says.

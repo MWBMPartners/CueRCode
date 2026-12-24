@@ -76,6 +76,8 @@
  * below): on the live copy every copy's, on a test copy only its own.
  * It also encrypts codes stored before encryption was switched on, and moves
  * codes to a new content key (#232, Step 17 below).
+ * Once a day it also empties the addresses in sessions and reset links that
+ * ended long ago (#237, Step 18 below).
  * It also checks the destinations waiting for their link-safety check
  * (decisions 0052 and 0053, #185, Step 12 below).
  * It also compares a few dynamic codes with Go2My.Link each run (#209,
@@ -468,7 +470,9 @@ if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
 if ($parsedArguments['check'] !== true && $siteCopyRunsShared) {
     try {
         require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
-        $pictureStep = dynamicQrRetryErasedPictureFiles(gmdate('i') === '00');
+        // 📌 Once an hour every waiting one, otherwise only recent ones.
+        $pictureHourly = (gmdate('i') === '00');
+        $pictureStep   = dynamicQrRetryErasedPictureFiles($pictureHourly, $pictureHourly);
         if ($pictureStep['removed'] > 0 && $parsedArguments['quiet'] !== true) {
             fwrite(STDOUT, 'CueRCode deleted accounts: ' . (int) $pictureStep['removed'] . ' leftover picture(s) removed.' . PHP_EOL);
         }
@@ -614,7 +618,8 @@ if ($parsedArguments['check'] !== true && $siteCopyRunsShared) {
 // ==============================================================================
 // 🗓️ Step 16 (#232, decisions 0108 and 0109): codes whose keeping time has passed
 // ==============================================================================
-// Deletes at most 200 codes, for at most 20 seconds, each with its picture
+// Empties at most 200 codes, for at most 20 seconds, and removes each picture;
+// the bare record stays, flagged as deleted (decision 0120)
 // (codeRetentionRun(), fn_code_retention.php). Only a date written on the code
 // itself can delete it. On EVERY copy: live handles every copy's codes, a
 // test copy only those made on it. Once a day the live copy also removes
@@ -701,6 +706,47 @@ if ($parsedArguments['check'] !== true) {
         fwrite(STDERR, 'CueRCode code encryption: the step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
         if (function_exists('logError')) {
             logError('error', 'Code encryption step crashed', get_class($exception));
+        }
+        if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    }
+}
+
+// ==============================================================================
+// 🗃️ Step 18 (#237, decision 0120): details in records that ended long ago
+// ==============================================================================
+// Records are kept, but the internet address and browser name in sessions, and
+// the address in password-reset links, are emptied once they ended longer ago
+// than the period for visitor details (90 days unless a Global Admin changed
+// it; recordKeepingRun(), fn_record_keeping.php). Once a day, for at most 20
+// seconds, and again the next minute while there is more to do. Live only:
+// these records are shared by every copy. It calls nobody. Not on --check. A
+// database problem can turn a clean exit into 3; it never hides an email
+// problem.
+// ==============================================================================
+if ($parsedArguments['check'] !== true && $siteCopyRunsShared) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_record_keeping.php';
+        if (recordKeepingIsDue()) {
+            $recordStep  = recordKeepingRun();
+            $recordWords = recordKeepingLines($recordStep);
+            foreach ($recordWords['problems'] as $recordLine) {
+                fwrite(STDERR, $recordLine . PHP_EOL);
+            }
+            if ($parsedArguments['quiet'] !== true) {
+                foreach ($recordWords['lines'] as $recordLine) {
+                    fwrite(STDOUT, $recordLine . PHP_EOL);
+                }
+            }
+            if ($recordStep['ok'] !== true && $exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+                $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+            }
+        }
+    } catch (\Throwable $exception) {
+        fwrite(STDERR, 'CueRCode kept records: the step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
+        if (function_exists('logError')) {
+            logError('error', 'Kept-records step crashed', get_class($exception));
         }
         if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
             $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;

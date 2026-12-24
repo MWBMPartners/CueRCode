@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Records are kept and flagged instead of removed, stage 1 (#237, decision 0120, 2026-12-24)
+
+- **Codes whose time has passed** are emptied, their pictures are removed, and a bare record stays with the dates it expired and was deleted. The record used to go too. The same for a code whose picture could not be written.
+- **Erasing an account** now also empties the internet address and browser name on all its sessions and emailed sign-in requests, and the names of its API keys. These were left behind before; accounts already erased are cleaned by a new once-a-day clean-up. Its one-time links are marked as used and its trusted-member record as removed, instead of deleted.
+- **New once-a-day clean-up (live copy only):** the internet address and browser name of a session, and the address of a password-reset link, are emptied once it ended longer ago than "activity log visitor details" (90 days unless changed).
+- Hourly and daily counts are no longer deleted.
+- **The manual purge of erased accounts is withdrawn** from `DEV_NOTES.md` and the privacy page: the anonymous record stays (decision 0124).
+- A new automatic check fails when a program statement that removes rows is added.
+- Not changed yet: emails, logs, link checks, unlinked Google/Microsoft sign-ins, short-lived marks and unused plans are still deleted (later stages).
+- No database upgrade.
+
 ### Security - API keys over plain HTTP are refused, and refused calls no longer fill the error log (#236, 2026-12-24)
 
 - **A key sent over plain HTTP is refused on every endpoint** with `403 HTTPS_REQUIRED`, before it is looked up, on every copy: treat it as exposed and replace it. Only the web server's own HTTPS flag counts, not a forwarded header.

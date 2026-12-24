@@ -215,10 +215,6 @@ if (!defined('CUERCODE_LINK_TRUST_EXTRA_LIVE_PER_DAY_DEFAULT')) {
 if (!defined('CUERCODE_LINK_TRUST_EXTRA_LIVE_USED')) {
     define('CUERCODE_LINK_TRUST_EXTRA_LIVE_USED', 'live_first_used');
 }
-/** @var int Days the per-member and per-code daily counts are kept (only today's is read; yesterday's for the record). */
-if (!defined('CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS')) {
-    define('CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS', 2);
-}
 /** @var string tblSettings key - days a CLOSED waiting-list entry (and its address) is kept (#193 L4; no seeded row). */
 if (!defined('CUERCODE_SETTING_LINK_CHECK_QUEUE_KEEP_DAYS')) {
     define('CUERCODE_SETTING_LINK_CHECK_QUEUE_KEEP_DAYS', 'link_check_queue_keep_days');
@@ -759,37 +755,6 @@ function linkCheckUncountCodeChange(int $redirectId, string $day): void
             logError('warning', 'A change that was not made could not be given back to the code\'s daily count', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
         }
     }
-}
-
-/**
- * 🧹 The daily job: delete the per-member and per-code daily counts older
- *    than CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS (only today's is ever read;
- *    they hold no address). At most $limit rows of each a run.
- *
- * @param int $limit
- * @return int|null How many rows were deleted, or null on a database problem
- */
-function linkCheckPurgeOldCounts(int $limit = 5000): ?int
-{
-    if (!function_exists('dbQuery') || !linkCheckUpgrade0016Ready()) {
-        return 0;
-    }
-
-    try {
-        $member = dbQuery('DELETE FROM `tblLinkCheckMemberUsage` WHERE `usageDate` < DATE_SUB(UTC_DATE(), INTERVAL ? DAY) LIMIT ?', 'ii', [CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS, $limit]);
-        $deleted = (int) $member->affected_rows;
-        $member->close();
-        $codes = dbQuery('DELETE FROM `tblLinkCheckCodeChanges` WHERE `changeDate` < DATE_SUB(UTC_DATE(), INTERVAL ? DAY) LIMIT ?', 'ii', [CUERCODE_LINK_CHECK_COUNTS_KEEP_DAYS, $limit]);
-        $deleted += (int) $codes->affected_rows;
-        $codes->close();
-    } catch (\Throwable $e) {
-        if (function_exists('logError')) {
-            logError('error', 'Old daily link-check counts could not be deleted', get_class($e));
-        }
-        return null;
-    }
-
-    return $deleted;
 }
 
 /**

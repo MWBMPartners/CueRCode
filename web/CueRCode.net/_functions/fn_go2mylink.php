@@ -1673,8 +1673,8 @@ function go2mylinkPaceDayUsed(): ?array
 
 /**
  * 📝 #212 M1: count one call in this hour's row (and whether it was a
- *    takedown's), and remove hours older than two days. Best effort: before
- *    upgrade 0027 there is nowhere to count it.
+ *    takedown's). Earlier hours are kept (decision 0120): one small row an
+ *    hour. Best effort: before upgrade 0027 there is nowhere to count it.
  *
  * @param bool $priority A takedown's call
  * @return void
@@ -1694,8 +1694,6 @@ function go2mylinkPaceNoteHour(bool $priority): void
             [$priorityCalls, $priorityCalls]
         );
         $stmt->close();
-        $purge = dbQuery('DELETE FROM `tblGo2MyLinkCallHours` WHERE `callHour` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 DAY) LIMIT 50', '', []);
-        $purge->close();
     } catch (\Throwable $e) {
         go2mylinkPaceFailOpen($e);
     }

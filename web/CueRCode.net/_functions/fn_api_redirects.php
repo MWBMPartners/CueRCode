@@ -1335,10 +1335,15 @@ function dynamicQrRemoveOwnPictureFile(string $stored, string $uuid): string
  *    The records are taken in random order, so ones that stay stuck cannot
  *    keep the others waiting.
  *
+ * The bare records stay for good, so looking through all of them every minute
+ * would get slower and slower. Between the hourly full looks, only those
+ * deleted in the last few days are asked for.
+ *
  * @param bool $logFailures False to keep a repeated retry quiet
+ * @param bool $all         False to look only at codes deleted lately
  * @return array{ok: bool, tried: int, removed: int}
  */
-function dynamicQrRetryErasedPictureFiles(bool $logFailures = true): array
+function dynamicQrRetryErasedPictureFiles(bool $logFailures = true, bool $all = true): array
 {
     // 🔐 #225: a sealed record also has an empty payload; it is not erased.
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
@@ -1346,10 +1351,15 @@ function dynamicQrRetryErasedPictureFiles(bool $logFailures = true): array
     if (contentStoreReady()) {
         $notSealed = 'AND `contentSealed` IS NULL AND `contentKeyID` IS NULL ';
     }
+    $since = '`deletedAt` IS NOT NULL';
+    if (!$all) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+        $since = '`deletedAt` >= DATE_SUB(NOW(), INTERVAL ' . CUERCODE_CODE_STUCK_RECENT_DAYS . ' DAY)';
+    }
 
     try {
         $stmt = dbQuery(
-            "SELECT `qrID` FROM `tblQRCodes` WHERE `deletedAt` IS NOT NULL AND `qrFilePath` IS NOT NULL AND `qrPayload` = '' " . $notSealed . 'ORDER BY RAND() LIMIT 100'
+            'SELECT `qrID` FROM `tblQRCodes` WHERE ' . $since . " AND `qrFilePath` IS NOT NULL AND `qrPayload` = '' " . $notSealed . 'ORDER BY RAND() LIMIT 100'
         );
         $ids = array_map('intval', array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'qrID'));
         $stmt->close();

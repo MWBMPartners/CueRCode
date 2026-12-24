@@ -1339,8 +1339,9 @@ arCheck(arCount('SELECT COUNT(*) FROM `tblWebAuthnCredentials` WHERE `userID` = 
 $arCxErase = eraseUserAccount($arCx, $arStrangerPassword, true);
 arCheck($arCxErase['success'] === true, 'erase (C3-2): the erase succeeds');
 arCheck(arCount('SELECT COUNT(*) FROM `tblWebAuthnCredentials` WHERE `userID` = ?', 'i', [$arCx]) === 0, 'erase (C3-2): its passkeys are deleted');
-arCheck(arCount('SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = ?', 'i', [$arCx]) === 0, 'erase (C3-2): its password-reset links (and their request addresses) are deleted');
-arCheck(arCount('SELECT COUNT(*) FROM `tblEmailVerifications` WHERE `userID` = ?', 'i', [$arCx]) === 0, 'erase (C3-2): its verification links are deleted');
+// 🗃️ Decision 0120: the records of its links stay, used up and without an address.
+arCheck(arCount('SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = ? AND (`usedAt` IS NULL OR `requestIP` IS NOT NULL)', 'i', [$arCx]) === 0 && arCount('SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = ?', 'i', [$arCx]) > 0, 'erase (C3-2): its password-reset links are used up and hold no request address');
+arCheck(arCount('SELECT COUNT(*) FROM `tblEmailVerifications` WHERE `userID` = ? AND `usedAt` IS NULL', 'i', [$arCx]) === 0 && arCount('SELECT COUNT(*) FROM `tblEmailVerifications` WHERE `userID` = ?', 'i', [$arCx]) > 0, 'erase (C3-2): its verification links are used up');
 arCheck(arCount("SELECT COUNT(*) FROM `tblEmailQueue` WHERE `toAddress` = 'ar-cx@ar.cuercode.invalid' AND `status` IN ('queued', 'failed')") === 0, 'erase (C3-2): no email is still waiting to go to the erased address');
 arCheck(arCount("SELECT COUNT(*) FROM `tblEmailQueue` WHERE `toAddress` = ? AND `status` = 'skipped' AND `paramsJSON` IS NULL AND `toName` IS NULL", 's', [buildErasedAccountEmail($arCx)]) === 1, 'erase (C3-2): ...it is marked skipped, with its link, name and address removed');
 arCheck(arCount("SELECT COUNT(*) FROM `tblEmailQueue` WHERE `toAddress` = 'ar-cx@ar.cuercode.invalid'") === 0, 'erase (#129): no email record, sent ones included, still holds the address');

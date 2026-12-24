@@ -158,6 +158,20 @@ function rtRow(string $rtUuid): array
 }
 
 /**
+ * 🗃️ Has this code been deleted as it should be (decision 0120)? Its bare
+ *    record is there with the date it was deleted, no contents and no mark of
+ *    a picture still to remove. ($rtExpired: and the date it expired.)
+ */
+function rtGone(string $rtUuid, bool $rtExpired = true): bool
+{
+    $rtFound = rtRow($rtUuid);
+    return $rtFound !== [] && $rtFound['deletedAt'] !== null && $rtFound['qrPayload'] === '' && $rtFound['qrOptions'] === '{}'
+        && $rtFound['qrInputData'] === null && $rtFound['contentSealed'] === null && $rtFound['qrLabel'] === null
+        && $rtFound['requestIP'] === null && $rtFound['userAgent'] === null && $rtFound['qrFilePath'] === null
+        && (!$rtExpired || ($rtFound['keepUntil'] !== null && $rtFound['createdAt'] !== null));
+}
+
+/**
  * 📁 The names of one code's files.
  *
  * @return array<int, string>
@@ -439,8 +453,8 @@ rtCheck($rtBad['exit'] === 2 && rtPicture() === $rtBefore, 'a mistyped option do
 
 $rtRun = codeRetentionRun();
 rtCheck($rtRun['ok'] && $rtRun['deleted'] === 2 && $rtRun['stuck'] === 0, 'two codes are deleted ' . json_encode($rtRun));
-rtCheck(rtRow($rtOld) === [] && rtFiles($rtOld) === [$rtOld . '.png.bak'], 'the 31-day-old one is gone with every file of it, and no other file');
-rtCheck(rtRow($rtOldAccount) === [] && rtFiles($rtOldAccount) === [], 'so is an account\'s unsaved one');
+rtCheck(rtGone($rtOld) && rtFiles($rtOld) === [$rtOld . '.png.bak'], 'the 31-day-old one is gone with every file of it, and no other file');
+rtCheck(rtGone($rtOldAccount) && rtFiles($rtOldAccount) === [], 'so is an account\'s unsaved one');
 $rtStays = ['29 days old' => $rtYoung, 'saved' => $rtSaved, 'saved by an older program, date left behind' => $rtOlderProgram, 'the picture of a dynamic code' => $rtLinked, 'of the dynamic type' => $rtDynamicType, 'no known rule' => $rtNoRule, 'no date' => $rtNoDate];
 foreach ($rtStays as $rtName => $rtUuid) {
     rtCheck(rtRow($rtUuid) !== [] && rtRow($rtUuid)['deletedAt'] === null && rtRow($rtUuid)['qrPayload'] !== '' && count(rtFiles($rtUuid)) === 1, 'kept: ' . $rtName);
@@ -448,9 +462,20 @@ foreach ($rtStays as $rtName => $rtUuid) {
 $rtBefore = rtPicture();
 rtCheck(codeRetentionRun()['deleted'] === 0 && rtPicture() === $rtBefore, 'a second run changes nothing');
 
-// 🔗 The delete statement itself leaves a linked record out.
-rtSet($rtLinked, '`deletedAt` = NOW(), `qrFilePath` = NULL');
-rtCheck(codeRetentionDeleteRow((int) rtRow($rtLinked)['qrID'], 'live') === false && rtRow($rtLinked) !== [], 'even set aside, a dynamic code\'s picture is never deleted by the statement');
+// 🗃️ Kept records never crowd out new ones: 300 already deleted, one new, and
+//    a run that takes only one.
+for ($rtAt = 0; $rtAt < 300; $rtAt++) {
+    $rtDb->query("INSERT INTO `tblQRCodes` (`qrUUID`, `qrTypeID`, `qrPayload`, `qrOptions`, `keepRule`, `keepUntil`, `deletedAt`, `createdAt`) SELECT UUID(), `qrTypeID`, '', '{}', 'anonymous', DATE_SUB(NOW(), INTERVAL 40 DAY), DATE_SUB(NOW(), INTERVAL 40 DAY), DATE_SUB(NOW(), INTERVAL 70 DAY) FROM `tblQRCodes` WHERE `qrUUID` = '" . $rtOld . "'");
+}
+$rtCrowded = rtMake();
+rtAge($rtCrowded, 31);
+$rtRun = codeRetentionRun(false, null, 1);
+rtCheck($rtRun['due'] === 1 && $rtRun['deleted'] === 1 && $rtRun['kept'] === 0 && rtGone($rtCrowded), '300 kept records do not keep a new one waiting ' . json_encode($rtRun));
+$rtDb->query("DELETE FROM `tblQRCodes` WHERE `deletedAt` < DATE_SUB(NOW(), INTERVAL 39 DAY)");
+
+// 🔗 A dynamic code's picture is never due, not even once it is set aside.
+rtSet($rtLinked, '`deletedAt` = NOW()');
+rtCheck(codeRetentionRun()['deleted'] === 0 && rtRow($rtLinked)['qrPayload'] !== '', 'even set aside, a dynamic code\'s picture is not this job\'s');
 $rtCounts = $rtDb->query('SELECT COUNT(*) FROM `tblQRRedirects` WHERE `qrID` IS NOT NULL')->fetch_row();
 rtCheck((int) $rtCounts[0] === 1, 'and the dynamic code is still linked');
 
@@ -485,7 +510,7 @@ $rtDry     = codeRetentionRun(true);
 rtCheck($rtDry['forward'] > 0 && rtDays($rtWaiting) === 30, 'a dry run only counts the dates it would bring forward');
 $rtRun = codeRetentionRun();
 rtCheck($rtRun['forward'] === $rtDry['forward'] && rtDays($rtWaiting) === 10 && rtRow($rtWaiting)['updatedAt'] === $rtUpdated, 'a shorter time brings waiting dates forward');
-rtCheck(rtRow($rtYoung) === [], 'and a code already older than it goes');
+rtCheck(rtGone($rtYoung), 'and a code already older than it goes');
 rtCheck(rtDays($rtWaitingAccount) === 30, 'an account holder\'s date does not change');
 rtCheck(codeRetentionRun()['forward'] === 0, 'once is enough');
 rtSetting('code_keep_anonymous_days', '60');
@@ -507,7 +532,27 @@ $rtLeft = rtRow($rtStuck);
 rtCheck($rtLeft !== [] && $rtLeft['deletedAt'] !== null && $rtLeft['qrPayload'] === '' && $rtLeft['qrFilePath'] !== null && count(rtFiles($rtStuck)) === 1, 'its contents are gone, the record and its mark stay');
 rtCheck(codeRetentionStatus()['overdue'] === 1, 'an admin sees one overdue');
 rtCheck(rtAnswer(rtSend('POST', 'save', ['uuid' => $rtStuck]))['status'] === 404, 'it can no longer be saved');
-rtCheck(codeRetentionRun()['deleted'] === 1 && rtRow($rtStuck) === [] && rtFiles($rtStuck) === [], 'the next run finishes it');
+rtCheck(codeRetentionRun()['deleted'] === 1 && codeRetentionStatus()['overdue'] === 0 && rtGone($rtStuck) && rtFiles($rtStuck) === [], 'the next run finishes it');
+rtCheck(rtAnswer(rtSend('POST', 'save', ['uuid' => $rtStuck]))['status'] === 404 && rtAnswer(rtSend('GET', 'download/' . $rtStuck))['status'] === 404, 'the kept record is not a code any more: Save and download say "not found"');
+
+// 🔁 Stuck for longer than the few days looked at every minute: the hourly
+//    look at all of them still removes it.
+$rtLong = rtMake();
+rtAge($rtLong, 31);
+rtBlock(true);
+codeRetentionRun();
+rtBlock(false);
+rtSet($rtLong, '`deletedAt` = DATE_SUB(NOW(), INTERVAL 9 DAY)');
+$rtQuick = [codeRetentionRun()['deleted'], dynamicQrRetryErasedPictureFiles(true, false)['tried']];
+rtCheck($rtQuick === [0, 0] && codeRetentionStatus()['overdue'] === 1 && count(rtFiles($rtLong)) === 1, 'a picture stuck for days is not looked for every minute, but an admin still sees it ' . json_encode($rtQuick));
+rtCheck(dynamicQrRetryErasedPictureFiles(true, true)['removed'] === 1 && rtGone($rtLong) && rtFiles($rtLong) === [], '...and the hourly look removes it');
+
+// 🗑️ A code whose picture could not be written is set aside, not removed.
+$rtUnwritten = rtMake();
+qrDiscardUnkeptCode((int) rtRow($rtUnwritten)['qrID']);
+rtCheck(rtRow($rtUnwritten)['deletedAt'] !== null && rtRow($rtUnwritten)['qrPayload'] === '' && rtRow($rtUnwritten)['qrFilePath'] !== null, 'a code that could not be kept: emptied, its record stays with the mark for its files');
+dynamicQrRetryErasedPictureFiles(true, false);
+rtCheck(rtGone($rtUnwritten, false) && rtFiles($rtUnwritten) === [], '...and the next minute removes what was written of its picture');
 
 // ------------------------------------------------------------------------
 echo 'E. Saving and deleting at the same moment' . PHP_EOL;
@@ -534,7 +579,7 @@ $rtOther->commit();
 $rtAnswered = rtAnswer($rtSent);
 rtCheck($rtWaited && $rtAnswered['status'] === 404 && rtRow($rtRaceDelete)['userID'] === null, 'the deletion wins: Save answers "not found" (' . $rtAnswered['status'] . ')');
 codeRetentionRun();
-rtCheck(rtRow($rtRaceDelete) === [] && rtFiles($rtRaceDelete) === [], 'and the code goes');
+rtCheck(rtGone($rtRaceDelete) && rtFiles($rtRaceDelete) === [], 'and the code goes');
 // 🏁 For real, many times over.
 $rtHalf    = 0;
 $rtOutcome = ['saved' => 0, 'gone' => 0];
@@ -548,7 +593,7 @@ for ($rtRound = 0; $rtRound < 12; $rtRound++) {
     $rtNow = rtRow($rtUuid);
     if (in_array($rtAnswered['status'], [200, 201], true) && $rtNow !== [] && $rtNow['deletedAt'] === null && $rtNow['qrPayload'] !== '' && count(rtFiles($rtUuid)) === 1) {
         $rtOutcome['saved']++;
-    } elseif ($rtAnswered['status'] === 404 && $rtNow === [] && rtFiles($rtUuid) === []) {
+    } elseif ($rtAnswered['status'] === 404 && rtGone($rtUuid) && rtFiles($rtUuid) === []) {
         $rtOutcome['gone']++;
     } else {
         $rtHalf++;
@@ -567,7 +612,7 @@ rtSet($rtAlphaCode, "`siteCopy` = 'alpha'");
 $rtLiveWaiting = rtMake();
 rtSetting('code_keep_anonymous_days', '10');
 $rtRun = codeRetentionRun(false, 'alpha');
-rtCheck($rtRun['deleted'] === 1 && rtRow($rtAlphaCode) === [] && rtRow($rtLiveCode)['deletedAt'] === null && count(rtFiles($rtLiveCode)) === 1, 'alpha deletes its own code and leaves live\'s');
+rtCheck($rtRun['deleted'] === 1 && rtGone($rtAlphaCode) && rtRow($rtLiveCode)['deletedAt'] === null && count(rtFiles($rtLiveCode)) === 1, 'alpha deletes its own code and leaves live\'s');
 rtCheck(rtDays($rtLiveWaiting) === 30, 'and does not bring live\'s dates forward');
 rtSetting('code_keep_anonymous_days', null);
 rtCheck(codeRetentionRun(false, 'unknown')['skipped'] === 'copy_unknown' && rtRow($rtLiveCode) !== [], 'a copy that cannot tell which it is does nothing');
@@ -578,7 +623,7 @@ echo 'G. The every-minute job, and what an admin sees' . PHP_EOL;
 $rtJobDone = rtFinish(rtStart($rtJob, ['--check']));
 rtCheck(rtRow($rtLiveCode) !== [], 'the job\'s --check deletes nothing');
 $rtJobDone = rtFinish(rtStart($rtJob, []));
-rtCheck(rtRow($rtLiveCode) === [] && rtFiles($rtLiveCode) === [] && str_contains($rtJobDone['output'], '1 code(s) whose time had passed were deleted'), 'the job deletes it (exit ' . $rtJobDone['exit'] . ')');
+rtCheck(rtGone($rtLiveCode) && rtFiles($rtLiveCode) === [] && str_contains($rtJobDone['output'], '1 code(s) whose time had passed were deleted'), 'the job deletes it (exit ' . $rtJobDone['exit'] . ')');
 $rtStatus = codeRetentionStatus();
 rtCheck($rtStatus['lastRun']['ago'] < 60 && $rtStatus['lastDeleted']['value'] === '1' && $rtStatus['overdue'] === 0, 'the last run, the number deleted and none overdue are shown');
 
@@ -759,7 +804,7 @@ rtCheck(codeRetentionSweepIsDue() === true, 'a note made while the clock was a y
 getDB()->query('SET timestamp = ' . (time() + 1800));
 $rtRun = codeRetentionRun();
 getDB()->query('SET timestamp = DEFAULT');
-rtCheck($rtRun['skipped'] === '' && $rtRun['deleted'] === 1 && $rtRun['forward'] > 0 && rtRow($rtClock) === [] && rtDays($rtClockWaits) === 20, 'half an hour apart is near enough: the work is done ' . json_encode($rtRun));
+rtCheck($rtRun['skipped'] === '' && $rtRun['deleted'] === 1 && $rtRun['forward'] > 0 && rtGone($rtClock) && rtDays($rtClockWaits) === 20, 'half an hour apart is near enough: the work is done ' . json_encode($rtRun));
 rtCheck(codeRetentionRun()['ok'] && codeRetentionStatus()['lastRun']['value'] === 'ran', 'and the warning is gone');
 rtSetting('code_keep_anonymous_days', null);
 $rtDb->query("DELETE FROM `tblHumanCheckState` WHERE `stateKey` LIKE '%code_sweep_ran'");

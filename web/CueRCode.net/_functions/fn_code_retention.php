@@ -16,8 +16,10 @@
  *     (codeKeepLimits()). A saved code has no date and is kept until deleted,
  *     unless it was saved with "keep_days"; the picture of a dynamic code
  *     never has one.
- *   - The every-minute job removes each code whose date has passed, record and
- *     picture (codeRetentionRun()). A member deleting a saved code, or one
+ *   - The every-minute job empties each code whose date has passed and removes
+ *     its picture (codeRetentionRun()). The bare record stays, with the date it
+ *     expired (keepUntil) and the date it was deleted (deletedAt); nothing
+ *     treats it as a code again (decision 0120, #237). A member deleting a saved code, or one
  *     they made and did not save, has its contents and picture removed at once
  *     (codeRetentionDeleteSaved(), codeRetentionDeleteUnsaved()).
  *   - Once a day the live site removes leftover picture files: ones that no
@@ -139,6 +141,9 @@ const CUERCODE_CODE_SWEEP_UNKNOWN_MOST    = 50;
 
 /** 🕰️ How far apart the database's clock and PHP's may be (seconds). */
 const CUERCODE_CODE_CLOCK_LIMIT = 3600;
+
+/** @var int A picture that could not be removed is tried again every minute for this many days after its code was deleted, then once an hour. */
+const CUERCODE_CODE_STUCK_RECENT_DAYS = 2;
 
 /** 📒 The note a run leaves when the clocks disagreed (else "ran"). */
 const CUERCODE_CODE_RETENTION_NOTE_CLOCK = 'clock';
@@ -775,6 +780,8 @@ function codeKeepUntilOf(string $uuid): array
 
 // ==============================================================================
 // 🔎 What the job may delete
+// ("Deleted" here and below: the contents and the picture go. The bare record
+// stays, flagged with deletedAt - decision 0120.)
 // ==============================================================================
 
 /**
@@ -818,7 +825,33 @@ function codeRetentionOwnSql(string $copy): array
 }
 
 /**
- * ⏳ The condition "this code's time has passed and it may be deleted". PURE.
+ * ⏳ The condition "this code's time has passed, it may be deleted, and that has
+ *    not been done yet". PURE. A kept record of a deleted code (deletedAt) is
+ *    never due again: without that, the kept ones would fill every run and new
+ *    ones would not be emptied on time.
+ *
+ * @return string SQL for tblQRCodes, with no values to bind
+ */
+function codeRetentionDueSql(): string
+{
+    return '`tblQRCodes`.`deletedAt` IS NULL AND ' . codeRetentionTimeUpSql();
+}
+
+/**
+ * 🖼️ The condition "deleted because its time had passed, but a picture file of
+ *    it could not be removed yet". PURE. The stored path is the mark
+ *    (codeRetentionBlankSql()).
+ *
+ * @return string SQL for tblQRCodes, with no values to bind
+ */
+function codeRetentionStuckSql(): string
+{
+    return '`tblQRCodes`.`deletedAt` IS NOT NULL AND `tblQRCodes`.`qrFilePath` IS NOT NULL AND ' . codeRetentionTimeUpSql();
+}
+
+/**
+ * ⏳ The condition "this code's time has passed, and it is a kind of code that
+ *    may be deleted for that". PURE.
  *    The date alone is not enough: the code must be unsaved with a rule that
  *    dates such codes, or saved with "keep_days" (rule "saved"), and have
  *    nothing to do with a dynamic code. (A copy still running an older program
@@ -827,7 +860,7 @@ function codeRetentionOwnSql(string $copy): array
  *
  * @return string SQL for tblQRCodes, with no values to bind
  */
-function codeRetentionDueSql(): string
+function codeRetentionTimeUpSql(): string
 {
     return '`tblQRCodes`.`keepUntil` IS NOT NULL AND `tblQRCodes`.`keepUntil` <= NOW() '
         . "AND ((`tblQRCodes`.`userID` IS NULL AND `tblQRCodes`.`keepRule` IN ('anonymous', 'account', 'chosen')) "
@@ -870,9 +903,9 @@ function codeRetentionBlankSql(): string
 //   2. dynamicQrRemovePictureFiles(): every picture file of the code goes. If
 //      one cannot be removed, or the folder cannot be listed, the record keeps
 //      its path as a mark and the next run tries again.
-//   3. codeRetentionDeleteRow(): a record with no mark left is deleted, by a
-//      statement that itself leaves out anything linked to a dynamic code (the
-//      database would otherwise just unlink it).
+//   3. The bare record stays for good, flagged with the date it expired and
+//      the date it was deleted (decision 0120). codeRetentionIsFinished() says
+//      whether its pictures are all gone too.
 
 /**
  * 🧽 Step 1: check one code again with its record locked, then set it aside and
@@ -912,7 +945,7 @@ function codeRetentionSetAside(int $qrID, string $copy): bool
         }
 
         $stmt = dbQuery(
-            'UPDATE `tblQRCodes` SET `deletedAt` = COALESCE(`deletedAt`, NOW()), ' . codeRetentionBlankSql() . ' WHERE `qrID` = ?',
+            'UPDATE `tblQRCodes` SET `deletedAt` = NOW(), ' . codeRetentionBlankSql() . ' WHERE `qrID` = ? AND `deletedAt` IS NULL',
             'i',
             [$qrID]
         );
@@ -932,25 +965,20 @@ function codeRetentionSetAside(int $qrID, string $copy): bool
 }
 
 /**
- * 🗑️ Step 3: delete one record that was set aside and has no picture left.
+ * ✅ Step 3: is this code dealt with - deleted, and with no picture file left?
+ *    Its bare record stays (decision 0120).
  *
- * @param int    $qrID The code
- * @param string $copy The copy acting
- * @return bool False when it stays (its mark is still there)
+ * @param int $qrID The code
+ * @return bool False when a picture is still there (its mark is), or the code
+ *              was not deleted
  */
-function codeRetentionDeleteRow(int $qrID, string $copy): bool
+function codeRetentionIsFinished(int $qrID): bool
 {
-    $own  = codeRetentionOwnSql($copy);
-    $stmt = dbQuery(
-        'DELETE FROM `tblQRCodes` WHERE `tblQRCodes`.`qrID` = ? AND `tblQRCodes`.`deletedAt` IS NOT NULL '
-        . 'AND `tblQRCodes`.`qrFilePath` IS NULL AND ' . codeRetentionDueSql() . $own['sql'],
-        'i' . $own['types'],
-        array_merge([$qrID], $own['params'])
-    );
-    $deleted = $stmt->affected_rows;
+    $stmt = dbQuery('SELECT `qrID` FROM `tblQRCodes` WHERE `qrID` = ? AND `deletedAt` IS NOT NULL AND `qrFilePath` IS NULL', 'i', [$qrID]);
+    $row  = $stmt->get_result()->fetch_assoc();
     $stmt->close();
 
-    return $deleted === 1;
+    return is_array($row);
 }
 
 /**
@@ -1400,7 +1428,9 @@ function codeRetentionClockWords(int $gap): string
 
 /**
  * ⏱️ One run: bring dates forward if asked to, then delete codes whose time has
- *    passed. Running it again straight away changes nothing.
+ *    passed (contents and pictures; the bare record stays), and try again to
+ *    remove pictures that were stuck. Running it again straight away changes
+ *    nothing.
  *
  * @param bool        $dryRun True to count only: nothing is changed
  * @param string|null $copy   null = this copy
@@ -1470,6 +1500,28 @@ function codeRetentionRun(bool $dryRun = false, ?string $copy = null, int $limit
         $stmt->close();
 
         $stopAt = microtime(true) + CUERCODE_CODE_RETENTION_SECONDS;
+        // 🔁 Pictures an earlier run could not remove. Only codes deleted in
+        //    the last few days, so the kept records are not read every minute;
+        //    older ones are tried once an hour by the live copy
+        //    (dynamicQrRetryErasedPictureFiles()).
+        $stmt = dbQuery(
+            'SELECT `tblQRCodes`.`qrID` FROM `tblQRCodes` WHERE ' . codeRetentionStuckSql()
+            . ' AND `tblQRCodes`.`deletedAt` >= DATE_SUB(NOW(), INTERVAL ' . CUERCODE_CODE_STUCK_RECENT_DAYS . ' DAY)'
+            . $own['sql'] . ' ORDER BY RAND() LIMIT ' . CUERCODE_CODE_RETENTION_GROUP,
+            $own['types'],
+            $own['params']
+        );
+        $stuckIds = array_map('intval', array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'qrID'));
+        $stmt->close();
+        dynamicQrRemovePictureFiles($stuckIds, false);
+        foreach ($stuckIds as $qrID) {
+            if (codeRetentionIsFinished($qrID)) {
+                $result['deleted']++;
+            } else {
+                $result['stuck']++;
+            }
+        }
+
         // 📦 In small groups, because removing pictures lists the folder.
         foreach (array_chunk($ids, CUERCODE_CODE_RETENTION_GROUP) as $group) {
             $aside = [];
@@ -1485,7 +1537,7 @@ function codeRetentionRun(bool $dryRun = false, ?string $copy = null, int $limit
             }
             dynamicQrRemovePictureFiles($aside, false);
             foreach ($aside as $qrID) {
-                if (codeRetentionDeleteRow($qrID, $copy)) {
+                if (codeRetentionIsFinished($qrID)) {
                     $result['deleted']++;
                 } else {
                     $result['stuck']++;
@@ -1521,7 +1573,8 @@ function codeRetentionRun(bool $dryRun = false, ?string $copy = null, int $limit
 }
 
 /**
- * 🔢 How many codes may be deleted now.
+ * 🔢 How many codes may be deleted now: those not dealt with yet. (Asked for
+ *    late ones, it also counts codes whose picture is still stuck.)
  *
  * @param string $copy        The copy asking
  * @param int    $lateMinutes Only those whose date passed at least this long ago
@@ -1529,9 +1582,13 @@ function codeRetentionRun(bool $dryRun = false, ?string $copy = null, int $limit
  */
 function codeRetentionCountDue(string $copy, int $lateMinutes = 0): int
 {
-    $own  = codeRetentionOwnSql($copy);
+    $own   = codeRetentionOwnSql($copy);
+    $which = codeRetentionDueSql();
+    if ($lateMinutes > 0) {
+        $which = '((' . $which . ') OR (' . codeRetentionStuckSql() . '))';
+    }
     $stmt = dbQuery(
-        'SELECT COUNT(*) AS `total` FROM `tblQRCodes` WHERE ' . codeRetentionDueSql()
+        'SELECT COUNT(*) AS `total` FROM `tblQRCodes` WHERE ' . $which
         . ' AND `tblQRCodes`.`keepUntil` <= DATE_SUB(NOW(), INTERVAL ? MINUTE)' . $own['sql'],
         'i' . $own['types'],
         array_merge([$lateMinutes], $own['params'])

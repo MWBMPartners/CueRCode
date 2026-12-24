@@ -591,11 +591,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <li id="retention-codes">If you make a code without an account, we delete it and its picture <?php if ($privacyCodeKeeping['anonymousDays'] !== null) { ?><?php echo $privacyDaysText($privacyCodeKeeping['anonymousDays']); ?> after you make it<?php } else { ?>after a set time<?php } ?>, unless someone saves it to an account first;</li>
                             <li>If you have an account, codes you save are kept until you delete them or erase your account, and codes you make but do not save are <?php if ($privacyCodeKeeping['accountUntilDeleted']) { ?>kept until you delete them or erase your account<?php } elseif ($privacyCodeKeeping['accountDays'] !== null) { ?>deleted with their pictures <?php echo $privacyDaysText($privacyCodeKeeping['accountDays']); ?> after you make them<?php } else { ?>deleted with their pictures after a set time<?php } ?><?php if ($privacyCodeKeeping['choice'] !== null) { ?>, unless you choose another time. On your account page you can choose <?php echo htmlspecialchars(codeKeepLimitsWords($privacyCodeKeeping['choice']), ENT_QUOTES, 'UTF-8'); ?>, and an app can ask for a time within the same limits for a single code. Your plan can set a different longest time; your account page shows the times that apply to you<?php } ?>. An app can also save a code for a set time only, and it is then deleted when that time has passed. These times apply to codes made from now on: a code keeps the time that was in force when it was made, except that a shorter time for codes made without an account also applies to codes already waiting. <?php if ($privacyCodeSealing['oldCodesDated']) { ?>Codes made before we introduced these times, where we do not know who made them, are deleted after the time for codes made without an account that was in force when we set their date, counted from when they were made, but never less than <?php echo $privacyDaysText(CUERCODE_CODE_OLD_GRACE_DAYS); ?> after we set their date. Later changes to that time do not move it. Other unsaved codes from before then have no set time and are not yet deleted automatically<?php } else { ?>Unsaved codes made before we introduced these times have no set time and are not yet deleted automatically<?php } ?>;</li>
                             <?php } ?>
-                            <li>When you delete a code, what was in it, its name and its picture are removed at once. A bare record remains (an identifying number, the type of code, its output format, which API key was used if any, and dates). The picture of a dynamic code is kept for as long as the dynamic code uses it;</li>
+                            <li id="retention-bare-record">When a code is deleted, by you or because its time has passed, what was in it, its name, its picture and any internet address or browser name stored with it are removed. A bare record remains (an identifying number, the type of code, its output format, which account and API key made it if any, and dates, including when it expired and was deleted), so that we can trace faults. The picture of a dynamic code is kept for as long as the dynamic code uses it;</li>
                             <?php if ($privacyBackupDays !== null) { ?>
                             <li id="retention-backups">Codes that have been deleted may remain in our database backups for up to <?php echo $privacyDaysText($privacyBackupDays); ?>, until those backups are themselves deleted;</li>
                             <?php } ?>
-                            <li>Account data is retained for the life of your account and for a limited period afterwards;</li>
+                            <li id="retention-account">Account data is kept for the life of your account. When you erase it, your personal details are removed at once and only an anonymized record stays (<a href="#retention-erasure">section 7.1</a>);</li>
+                            <li id="retention-sessions">The internet address and browser name stored with each time you sign in, and the internet address stored with a request to reset your password, are removed <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days after that sign-in or reset link has ended, by a scheduled clean-up. The record itself, with its dates, is kept;</li>
                             <li id="retention-logs">Our error log, which can include your internet address, the name of your browser and the address of the page you were on (never your email address, and never the code from a one-time link), is deleted after <?php echo (int) $privacyEmailPeriods['errorLogRetentionDays']; ?>&nbsp;days; the internet address and browser name stored with other entries in our activity log are removed after <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days (the entry itself, saying what happened and when, is kept), by a scheduled clean-up. Our record of changes made by administrators keeps the administrator's internet address;</li>
                             <li id="retention-abuse-reports">The reporter&rsquo;s email address, description and address fingerprints in a report about a dynamic QR code (<a href="#abuse-reports">section 5.3</a>) are removed <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has been dealt with (for a report about a code that does not exist on our service, <?php echo (int) $privacyEmailPeriods['unknownCodeReportRetentionDays']; ?>&nbsp;days after it arrived), by a scheduled clean-up;</li>
                             <li id="retention-link-safety">The record of a dynamic QR code&rsquo;s web address that Google Web Risk listed as harmful (the address, the account and the time, <a href="#link-safety">section 5.2</a>) is deleted after <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days by a scheduled clean-up;</li>
@@ -613,7 +614,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             with a non-reversible placeholder, your password is cleared so the account can
                             never be signed back into, your active sessions, API keys and linked sign-in
                             providers are all revoked or removed, and your email address is
-                            also removed from our email records and activity log entries. For every code
+                            also removed from our email records and activity log entries. The records of
+                            your past sign-ins, one-time links and API keys stay, without the internet
+                            addresses, browser names and key names that were in them. For every code
                             recorded against your account, saved or not (including ones you had already
                             deleted), we remove what was in it: the content and the details you typed to
                             make it, its name, its design choices and its stored picture file. A bare
@@ -637,11 +640,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </li>
                         </ul>
                         <p>
-                            The anonymized record itself is permanently and irreversibly removed once the
-                            applicable financial/audit retention window has elapsed, via a manual, owner-run
-                            purge process &mdash; it is never re-identified, re-activated or restored in the
-                            meantime. <em>[TEMPLATE: insert the confirmed retention window in days/years,
-                            per counsel and applicable financial-record-keeping law.]</em>
+                            The anonymized record is kept. It names nobody, it is never re-identified,
+                            re-activated or restored, and keeping it means that other records do not lose
+                            what they refer to. If the law requires a record to be removed, we remove it.
+                            <em>[TEMPLATE: counsel to confirm that keeping the anonymized record is
+                            sufficient under the law applicable to you.]</em>
                         </p>
 
                         <?php /* 🔗 7.2 Dynamic QR codes when an account is erased (decision 0050, #184).

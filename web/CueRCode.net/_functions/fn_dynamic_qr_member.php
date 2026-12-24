@@ -662,8 +662,8 @@ function dynamicQrScanTotalsHourlyLimit(): int
 /**
  * 🎫 Take one place in the member's scan totals for this hour (#212 H1):
  *    ONE statement raises their count only while it is under the limit, so
- *    two presses at the same moment cannot both pass it. Rows older than two
- *    days are removed (a few at a time).
+ *    two presses at the same moment cannot both pass it. Earlier hours are
+ *    kept (decision 0120); only this hour's row is ever read.
  *
  * @param int $userId
  * @param int $limit  dynamicQrScanTotalsHourlyLimit()
@@ -682,9 +682,6 @@ function dynamicQrTakeScanTotalPlace(int $userId, int $limit): string
         );
         $changed = (int) $stmt->affected_rows;
         $stmt->close();
-
-        $purge = dbQuery('DELETE FROM `tblScanTotalRefreshes` WHERE `refreshHour` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 2 DAY) LIMIT 50', '', []);
-        $purge->close();
     } catch (\Throwable $e) {
         if ($e instanceof \mysqli_sql_exception && (int) $e->getCode() === 1146) {
             return 'not_counted';
@@ -1357,7 +1354,7 @@ function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
     // ⏳ #185: their changes still waiting for a link-safety check are never
     //    made (nobody owns the codes now; each keeps its checked
     //    destination); destinations that already went live are still
-    //    checked. Their trust is removed with the account.
+    //    checked. Their trust ends with the account.
     if (!function_exists('linkCheckCancelWaiting')) {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
     }
@@ -1367,7 +1364,9 @@ function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
     //    waiting for its check stays until it is checked).
     linkCheckForgetClosedForErasedOwners(5000, $userId);
     if (linkCheckUpgrade0013Ready()) {
-        $trust = dbQuery("DELETE FROM `tblLinkTrust` WHERE `subjectType` = 'user' AND `subjectID` = ?", 'i', [$userId]);
+        // 🗃️ Decision 0120: the record stays, flagged. Only "trusted" ever
+        //    counts as trust. The administrator's words about the person go.
+        $trust = dbQuery("UPDATE `tblLinkTrust` SET `status` = 'removed', `reason` = 'The account was erased', `changedByUserID` = NULL WHERE `subjectType` = 'user' AND `subjectID` = ?", 'i', [$userId]);
         $trust->close();
     }
 

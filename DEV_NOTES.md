@@ -842,9 +842,9 @@ The browser UI over stage 1 (accounts) and stage 2a (saved codes) - `public_html
 
 **Not built this stage:** organisations UI (stage 6), WebAuthn/passkeys UI (stage 7), admin dashboard (stage 8, #31), GDPR export/erasure (#37 - see the next section, now built), self-service API-key management (needs E6). The generator's "Save to my account" button always calls a FRESH `POST /generate` before `POST /save` (preview generation never persists a row - `save_file: false` in `handlePreview()`) rather than reusing a cached uuid from the live preview; this mirrors `#btn-download`'s own existing behaviour (every download click already creates a new `tblQRCodes` row today) rather than introducing a new "reuse the last generated uuid" state-tracking concept this stage did not need.
 
-### Account Erasure: Anonymize Now, Hard-Purge Later (#37, epic #52, 2026-07-10)
+### Account Erasure: The Details Go, The Record Stays (#37, epic #52, 2026-07-10; revised #237, 2026-12-24)
 
-`POST /api/v1/account/erase` (`eraseUserAccount()`, `_functions/fn_api_account.php`) implements GDPR "right to erasure" / CCPA "right to delete" by **anonymizing the `tblUsers` row in place, never by a hard `DELETE`**. This is a deliberate, two-phase model - read this note before "simplifying" it to a real delete.
+`POST /api/v1/account/erase` (`eraseUserAccount()`, `_functions/fn_api_account.php`) implements GDPR "right to erasure" / CCPA "right to delete" by **anonymizing the `tblUsers` row in place, never by a hard `DELETE`**. This is deliberate - read this note before "simplifying" it to a real delete.
 
 **Why anonymize instead of delete outright.** `tblSubscriptions`/`tblPayments` (Epic E4) carry financial/audit obligations that outlive the account relationship - tax records, dispute evidence, fraud-prevention history. `tblPayments.fk_payment_subscription` is deliberately `ON DELETE RESTRICT` (see install.sql's own comment on that table) specifically so a payment record can never silently vanish as a side effect of deleting its parent. If `eraseUserAccount()` hard-deleted the `tblUsers` row, `tblSubscriptions.userID`'s `ON DELETE CASCADE` FK would cascade-delete the subscription too - and that CASCADE would then be BLOCKED by `tblPayments`'s `RESTRICT`, so the whole erasure would fail with a foreign-key constraint violation the moment the account had ever paid for anything. Anonymizing the `tblUsers` row instead of deleting it sidesteps this entirely: the FK stays satisfied (the row still exists), the subscription/payment history stays queryable for legal/audit purposes, and the person's PII is genuinely gone (email/name/avatar/password all cleared or replaced with a non-reversible placeholder) - the row that remains no longer identifies anyone.
 
@@ -852,10 +852,12 @@ The browser UI over stage 1 (accounts) and stage 2a (saved codes) - `public_html
 
 | Table | Action | Rationale |
 | --- | --- | --- |
-| `tblUsers` | ANONYMIZE in place: `email`→`deleted-<userID>@deleted.invalid` (RFC 2606 `.invalid` TLD - never resolvable, never re-registrable, deterministic per userID for a future purge job to find), `displayName`→`'Deleted user'`, `firstName`/`lastName`/`avatarPath`→`NULL` (avatar FILE also deleted from disk), `passwordHash`→`NULL` (login becomes permanently impossible), `status`→`'deleted'`, `erasedAt`→`NOW()` | The row must survive (see FK rationale above) but must no longer identify or authenticate anyone |
-| `tblUserSessions` | Revoke ALL (`revokedAt = NOW()`) | Same reversible mechanism `logoutCurrentUser()`/`revokeUserSession()` already use elsewhere - no new state model introduced |
-| `tblAPIKeys` | Deactivate ALL (`isActive = 0`) | Matches `revokeApiKeyForUser()`'s own soft-revoke convention exactly - a future admin audit can still see how many keys the account had |
-| `tblUserOAuth` | `DELETE` all rows | These rows carry no independent audit value once the local account they point at is anonymized - nothing legitimate references them afterwards |
+| `tblUsers` | ANONYMIZE in place: `email`→`deleted-<userID>@deleted.invalid` (RFC 2606 `.invalid` TLD - never resolvable, never re-registrable, deterministic per userID), `displayName`→`'Deleted user'`, `firstName`/`lastName`/`avatarPath`→`NULL` (avatar FILE also deleted from disk), `passwordHash`→`NULL` (login becomes permanently impossible), `status`→`'deleted'`, `erasedAt`→`NOW()` | The row must survive (see FK rationale above) but must no longer identify or authenticate anyone |
+| `tblUserSessions` | Revoke ALL (`revokedAt = NOW()`) and empty `ipAddress` and `userAgent` on every one, ended ones included (#237) | Same reversible mechanism `logoutCurrentUser()`/`revokeUserSession()` already use elsewhere - no new state model introduced |
+| `tblAPIKeys` | Deactivate ALL (`isActive = 0`) and empty `apiKeyName` (#237) | Matches `revokeApiKeyForUser()`'s own soft-revoke convention exactly - a future admin audit can still see how many keys the account had |
+| `tblUserOAuth`, `tblWebAuthnCredentials` | `DELETE` all rows, for now | Stage 4 of `.claude/plans/keep-records-plan.md` flags them where they are instead (decision 0121) |
+| `tblPasswordResets`, `tblEmailVerifications`, `tblEmailSignInRequests` | `recordEndAccountLinks()` (`_functions/fn_record_keeping.php`): open links marked used, open sign-in requests cancelled, addresses and browser names emptied (#237) | They were deleted before. A used link is refused by the checks that already existed; one that had ended keeps its own end date |
+| `tblLinkTrust` | `status = 'removed'`, neutral reason, no administrator named (#237) | Only `trusted` counts anywhere |
 | `tblQRCodes` | For every code of the account, saved or not: set aside (`deletedAt`) AND blank the content, typed details, name, design choices and logo path, then remove the picture file (#228). Only the bare record stays | The content can hold Wi-Fi passwords and contact cards, so hiding it is not erasing it. A picture that cannot be removed keeps its path, is logged by record number, and is retried by the every-minute job on the live copy (`dynamicQrRetryErasedPictureFiles()`, Step 11b) |
 | `tblQRRedirects` (dynamic codes, decision 0050) | Mark ALL: `ownerErasedAt`, `erasureChoice`, `erasureSwitchOffDueAt` (upgrade 0011); `previousDestinationURL` → NULL; the codes' pictures soft-deleted. Switched off at once or when the chosen time is up (by the cron job), and the destination then removed | The member chooses (switched off, or kept 30 days / 90 days / 1 year / for ever); a kept code must keep forwarding, so the row stays. Go2My.Link is never called inside the transaction |
 | `tblSubscriptions` / `tblPayments` | **UNTOUCHED** | Financial/audit retention requirement (see above) - these rows carry no PII of their own beyond the (now-anonymized) `userID` FK, so nothing further needs to change on them |
@@ -863,39 +865,19 @@ The browser UI over stage 1 (accounts) and stage 2a (saved codes) - `public_html
 
 Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begin_transaction()`/`commit()`/`rollback()`) - a partial failure rolls back everything, never leaving a half-anonymized account. The anonymizing `UPDATE`'s `WHERE` clause re-checks `status != 'deleted'` in the SAME statement (a concurrent double-erase attempt affects 0 rows and is reported `409 ALREADY_ERASED`, not silently re-run or thrown).
 
-**Owner-run hard-purge runbook (NOT automated - a deliberate, separate, manual step).** This codebase does not schedule or auto-run a job that permanently deletes anonymized rows. DreamHost's panel cron is now used for the email queue (#112), but this purge deliberately stays a manual step, because an irreversible bulk-delete of financial-adjacent rows deserves a conscious, logged, owner-initiated action rather than a silent background timer. Once a confirmed retention window has elapsed (**owner/counsel to set the exact number of days - see privacy.php Section 7.1's `[TEMPLATE]` marker**), the owner runs the following via the Dreamhost panel's phpMyAdmin (or an equivalent authenticated MySQL client - never exposed as a public endpoint):
-
-```sql
--- 1. Preview which rows a purge would affect (READ ONLY - run this first)
-SELECT userID, email, erasedAt
-FROM tblUsers
-WHERE status = 'deleted'
-  AND erasedAt < DATE_SUB(NOW(), INTERVAL 90 DAY); -- adjust the retention window to the confirmed policy
-
--- 2. Only after reviewing the preview above, and only for rows with NO
---    remaining subscription/payment history that still needs the userID FK
---    (LEFT JOIN confirms this), permanently remove the anonymized row.
---    tblSubscriptions.userID is ON DELETE CASCADE, so if a purged account DID
---    have subscriptions, review those independently first - most anonymized
---    accounts erased under this endpoint will have none.
---    NEVER purge an account that still has dynamic codes (decision 0050):
---    tblQRRedirects.ownerUserID is ON DELETE CASCADE, so the purge would
---    delete CueRCode's record of codes that may still forward people (a code
---    kept "for ever", or one not yet switched off) while Go2My.Link keeps
---    forwarding them, and nothing could ever switch them off again.
-DELETE u FROM tblUsers u
-LEFT JOIN tblSubscriptions s ON s.userID = u.userID
-WHERE u.status = 'deleted'
-  AND u.erasedAt < DATE_SUB(NOW(), INTERVAL 90 DAY)
-  AND s.subscriptionID IS NULL
-  AND NOT EXISTS (SELECT 1 FROM tblQRRedirects r WHERE r.ownerUserID = u.userID);
-```
-
-This is intentionally a runbook, not code, for this stage - if a future stage automates it (e.g. mirroring the email queue runner (`_includes/cron/process_email_queue.php`, #112): a command-line script run by DreamHost's panel cron, protected by a named database lock), it must reuse this exact eligibility predicate (`status = 'deleted' AND erasedAt < <retention window> AND no remaining tblSubscriptions/tblPayments dependency`) and must itself be logged to `tblActivityLog` before any row is removed.
+**There is no later purge (decisions 0120 and 0124; the manual purge instructions that stood here are withdrawn).** The anonymized record stays for good. It names nobody, so nothing in it is left for the law to reach; only a specific legal requirement would change that (legal review: #38). **Never delete a `tblUsers` row by hand:** 15 links between tables remove child rows with it, so the account's subscriptions, API keys, codes and the record of dynamic codes that may still forward people would all go too, without a trace. The links cannot be altered (upgrades only add).
 
 **Why the UI requires a TYPED confirmation phrase on top of the password.** `eraseUserAccount()`'s own contract only requires `confirm: true` (a single boolean) - the account dashboard's no-JS `<form>` additionally requires ticking an "I understand this is irreversible" checkbox AND typing the literal word `DELETE` (case-sensitive, enforced BOTH client-side via the `pattern="DELETE"` HTML5 attribute on a `required` input, which blocks submission even with JavaScript disabled, AND server-side in `public_html/account/index.php`'s own POST handler before `eraseUserAccount()` is ever called) - the SAME "UI adds its own extra friction on top of the engine's minimal contract" pattern the account page already uses for "new passwords match" before calling `changeUserPassword()`. The JSON API's documented contract deliberately stays password + `confirm: true` only - the typed-phrase friction is a UI/UX safety net for a human clicking through a web page, not a security control the API needs to additionally enforce for a programmatic caller who already had to supply the correct password.
 
 **Why `GET /account/export/` exists as a second, cookie-only route alongside the CSRF-gated `GET /api/v1/account/export`.** Exactly the same rationale as `account/avatar/`/`account/qr-preview/` (see the note above): a plain `<a href>` "Download my data" link cannot attach the `X-CSRF-Token` header the JSON API's session-only auth model requires, and a data EXPORT (a pure read, no state change) does not need CSRF protection for the same reason those two endpoints don't - the worst a forged cross-site request could achieve is causing the victim's own already-authenticated browser to download something it could already see. Both routes call the identical `collectAccountExportData()` engine function - there is exactly one place that decides what an export contains.
+
+### Records are kept and flagged (decision 0120, #237, 2026-12-24)
+
+- **The rule:** no row is removed as routine clean-up. Empty the personal parts, keep the row and its dates. `tests/test_record_keeping.php` lists every statement that still removes rows and fails on a new one; the list may only shrink. The remaining ones wait for stages 3 to 5 of `.claude/plans/keep-records-plan.md`.
+- **Codes:** `deletedAt` set, contents empty and `qrFilePath` empty = finished. "Due" (`codeRetentionDueSql()`) must keep asking `deletedAt IS NULL`: without it, kept rows crowd out new ones and codes stop being emptied on time. A picture that could not be removed keeps its path; the every-minute job looks again at ones up to 2 days old, and once an hour at all of them (that search is slow on a large table).
+- **Once a day, live only** (Step 18 of `process_email_queue.php`, `recordKeepingRun()`): empties what an earlier version left in the sessions and key names of erased accounts, and the address and browser name of sessions and reset links that ended more than `activity_visitor_details_retention_days` ago. 500 rows at a time, 20 seconds a run; it carries on the next minute if there is more.
+- **Kept rows must never let anybody in.** `tests/integration/record_keeping_real_mysql.php` tries a flagged session, API key, reset link, email-check link and emailed sign-in request.
+- The hourly and daily counts (link checks, scan totals, Go2My.Link calls) are no longer tidied.
 
 ### Per-Record Encryption Salt (F-006/G-010/DS-7, Epic E3 stage 1, 2026-07-10)
 

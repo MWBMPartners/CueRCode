@@ -219,12 +219,6 @@ if (!$dailyRunsShared) {
     } elseif ($dailyPurged > 0) {
         $dailyLines[] = 'Link-safety records: deleted ' . $dailyPurged . ' older than ' . $dailyKeepDays . ' days.';
 }
-// 🧹 #193 M2: the per-member and per-code daily counts of earlier days.
-$dailyCountsPurged = linkCheckPurgeOldCounts();
-if ($dailyCountsPurged === null) {
-    $dailyProblems[] = 'Daily link-check counts: the old ones could not be deleted (database problem, see the error log).';
-    $dailyExit = 3;
-}
 // 🧹 Decision 0056: a reviewed flag loses its harmful address with the record.
 if (linkReviewFlagsForgetOld($dailyKeepDays) === null) {
     $dailyProblems[] = 'Review flags: the old addresses could not be cleared (database problem, see the error log).';

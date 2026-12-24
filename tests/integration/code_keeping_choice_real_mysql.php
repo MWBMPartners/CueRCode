@@ -509,8 +509,8 @@ $kcRun = codeRetentionRun();
 foreach (['code_keep_anonymous_days', 'code_keep_account_days', 'code_keep_longest_days'] as $kcName) {
     kcSetting($kcName, null);
 }
-kcCheck($kcRun['ok'] && $kcRun['deleted'] === 2 && kcRow($kcTimed) === [] && kcRow($kcLeft) === [] && $kcFiles($kcTimed) === 0, 'the job deletes the code saved for a set time and the one never saved, both past their dates: ' . json_encode($kcRun));
-kcCheck(kcRow($kcEver) !== [] && kcRow($kcPlain) !== [] && kcRow($kcDynamic) !== [], 'and no code saved until deleted, nor a dynamic one');
+kcCheck($kcRun['ok'] && $kcRun['deleted'] === 2 && kcRow($kcTimed)['deletedAt'] !== null && kcRow($kcTimed)['qrPayload'] === '' && kcRow($kcLeft)['deletedAt'] !== null && kcRow($kcLeft)['keepUntil'] !== null && $kcFiles($kcTimed) === 0, 'the job deletes the code saved for a set time and the one never saved, both past their dates: ' . json_encode($kcRun));
+kcCheck(kcRow($kcEver)['deletedAt'] === null && kcRow($kcPlain)['deletedAt'] === null && kcRow($kcDynamic)['deletedAt'] === null, 'and no code saved until deleted, nor a dynamic one');
 kcCheck($kcDates() === $kcDatesBefore && kcKept($kcChosen) === ['chosen', 200], 'an admin\'s shorter times move no account\'s date');
 
 // ------------------------------------------------------------------------

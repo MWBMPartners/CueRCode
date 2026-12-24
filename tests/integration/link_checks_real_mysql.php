@@ -932,7 +932,8 @@ dynamicQrMarkOwnerErased($lcBob, 'keep_forever', time());
 getDB()->commit();
 $lcQueueIb = lcQueue($lcIb);
 lcCheck(count($lcQueueIb) === 1 && $lcQueueIb[0]['status'] === 'waiting' && (int) $lcQueueIb[0]['wentLive'] === 1, 'deleting the account closes the waiting change - and #193 L4 deletes it at once, address and all - but the destination that already went live is STILL checked');
-lcCheck(linkTrustRow('user', $lcBob) === null, '...and the trust is removed with the account');
+$lcTrustNow = linkTrustRow('user', $lcBob);
+lcCheck(is_array($lcTrustNow) && $lcTrustNow['status'] === 'removed', '...and the trust is flagged as removed (the record stays, decision 0120)');
 
 // ==============================================================================
 // J. The daily re-check and the shares

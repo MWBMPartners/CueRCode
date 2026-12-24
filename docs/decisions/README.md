@@ -116,6 +116,10 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0117](0117-key-expiry-reminder-recipients-are-configurable.md) | 2026-12-24 | Owner: aPI key expiry reminders go to the account owner and Global Admins, configurably | Current; not built |
 | [0118](0118-routine-api-call-records-are-kept.md) | 2026-12-24 | Owner: routine API call records are kept for ever | Current; built |
 | [0119](0119-expired-api-keys-are-kept-and-flagged.md) | 2026-12-24 | Owner: expired API keys stay in the database, marked as expired | Current; not built |
-| [0120](0120-keep-records-and-flag-them.md) | 2026-12-24 | Owner: keep database records and flag them; do not delete them | Current; code not yet audited |
+| [0120](0120-keep-records-and-flag-them.md) | 2026-12-24 | Owner: keep database records and flag them; do not delete them | Current; being built in stages |
+| [0121](0121-ended-sign-ins-are-flagged-in-place.md) | 2026-12-24 | Owner: ended sign-ins and passkeys are flagged where they are | Current; stage 4 not built |
+| [0122](0122-unconfirmed-accounts-emptied-after-90-days.md) | 2026-12-24 | Owner: an account never confirmed loses its email address after 90 days (adjustable) | Current; stage 2 |
+| [0123](0123-every-counting-mark-is-kept.md) | 2026-12-24 | Owner: every short-lived counting mark is kept | Current; not built |
+| [0124](0124-erased-account-records-are-kept.md) | 2026-12-24 | Owner: the empty record of an erased account is kept | Current; built |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.

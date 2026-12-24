@@ -1734,9 +1734,13 @@ function updateQRCodeFilePath(int $qrCodeId, string $filePath): bool
 // ==============================================================================
 
 /**
- * 🗑️ Remove a record made moments ago whose picture could not be written, so
- *    nothing is kept that the caller was told was not. A record already set
- *    aside (the account was erased meanwhile) is left to the erasure.
+ * 🗑️ Set aside a record made moments ago whose picture could not be written:
+ *    what was in it goes at once, so nothing is kept that the caller was told
+ *    was not. The bare record stays, flagged as deleted (decision 0120), and
+ *    nothing finds the code again. Its stored path is the mark that a
+ *    half-written file may be left; the every-minute job removes that.
+ *    A record already set aside (the account was erased meanwhile) is left to
+ *    the erasure.
  *
  * @param int $qrCodeId The tblQRCodes record ID
  * @return void
@@ -1744,11 +1748,16 @@ function updateQRCodeFilePath(int $qrCodeId, string $filePath): bool
 function qrDiscardUnkeptCode(int $qrCodeId): void
 {
     try {
-        $stmt = dbQuery('DELETE FROM `tblQRCodes` WHERE `qrID` = ? AND `deletedAt` IS NULL', 'i', [$qrCodeId]);
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+        $stmt = dbQuery(
+            'UPDATE `tblQRCodes` SET `deletedAt` = NOW(), ' . codeRetentionBlankSql() . ' WHERE `qrID` = ? AND `deletedAt` IS NULL',
+            'i',
+            [$qrCodeId]
+        );
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
-            logError('warning', 'A record with no picture could not be removed', 'qrID: ' . $qrCodeId);
+            logError('warning', 'A record with no picture could not be set aside', 'qrID: ' . $qrCodeId);
         }
     }
 }

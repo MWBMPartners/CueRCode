@@ -2453,9 +2453,8 @@ function handleAccountDataExport(array $auth): void
  * 🔤 Build the non-reversible placeholder email address an erased account's
  * tblUsers.email is replaced with.
  *
- * Deterministic per userID (not random) so a hard-purge job (see
- * DEV_NOTES.md) can still find/verify the right row by pattern if ever
- * needed, while remaining completely non-reversible - there is no way to
+ * Deterministic per userID (not random), so support can tell from the number
+ * alone which record it is, while remaining completely non-reversible - there is no way to
  * recover the original email address from this placeholder.
  *
  * @param int $userID The tblUsers.userID being erased.
@@ -2540,11 +2539,12 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
     if (contentStoreReady()) {
         $clearSealed = '`contentSealed` = NULL, `contentKeyID` = NULL, ';
     }
-    // 🗓️ #232: no date either, so the bare record is not one the job that
-    //    deletes unsaved codes looks at.
+    // 🗓️ #232: no date still to come either. #237: a date that has PASSED says
+    //    when the code expired, so it stays on the record (the job that empties
+    //    expired codes never looks at a record with `deletedAt`).
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_generate.php';
     if (qrSiteCopyColumnReady()) {
-        $clearSealed .= '`keepUntil` = NULL, ';
+        $clearSealed .= '`keepUntil` = CASE WHEN `keepUntil` <= NOW() THEN `keepUntil` ELSE NULL END, ';
     }
     foreach (array_chunk($ids, 100) as $chunk) {
         $stmt = dbQuery(
@@ -2568,18 +2568,21 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
 /**
  * 🗑️ Erase the caller's OWN account by ANONYMIZATION (#37, epic #52).
  *
- * **ANONYMIZE, NOT HARD-DELETE** (owner/design decision - see DEV_NOTES.md
- * "Account erasure: anonymize now, hard-purge later" for the full model and
- * the separate owner-run hard-purge runbook):
+ * **ANONYMIZE, NEVER DELETE** (decisions 0120 and 0123 - see DEV_NOTES.md
+ * "Account erasure: the details go, the record stays"):
  *   - tblUsers PII is cleared/replaced in place: `email` -> a non-reversible
  *     `deleted-<userID>@deleted.invalid` placeholder (buildErasedAccountEmail()),
  *     `displayName` -> 'Deleted user', `firstName`/`lastName` -> NULL,
  *     `avatarPath` -> NULL (and the avatar FILE is deleted from disk),
  *     `passwordHash` -> NULL (login is no longer possible for this row under
  *     ANY credential), `status` -> 'deleted', `erasedAt` -> NOW().
- *   - ALL sessions are revoked (tblUserSessions.revokedAt = NOW()).
+ *   - ALL sessions are revoked (tblUserSessions.revokedAt = NOW()), and the
+ *     internet address and browser name are emptied in every one (#237).
  *   - ALL API keys are deactivated (tblAPIKeys.isActive = 0) - never deleted,
- *     so a future admin audit can still see how many keys the account had.
+ *     so a future admin audit can still see how many keys the account had -
+ *     and their names are emptied (#237).
+ *   - ALL emailed links are ended and lose the visitor's address
+ *     (recordEndAccountLinks()).
  *   - ALL linked SSO identities are removed (`DELETE FROM tblUserOAuth`) -
  *     these rows carry no independent audit value once the local account
  *     they point at is anonymized.
@@ -2881,6 +2884,11 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         if (qrSiteCopyColumnReady()) {
             $clearKeepDays = '`codeKeepDays` = NULL, ';
         }
+        // 🎫 #237: is there a table of emailed sign-in requests (upgrade 0005)?
+        //    When that cannot be told, yes: the statement then fails and
+        //    nothing is erased, rather than an address being left behind.
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+        $signInRequestsReady = (recordColumnReady('tblEmailSignInRequests', 'requestIP') !== false);
 
         $db->begin_transaction();
         $transactionStarted = true;
@@ -2968,6 +2976,14 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
             [$userID]
         );
         $sessionsStmt->close();
+        // 🧽 #237: ...and take the internet address and browser name out of
+        //    every one of them, ended earlier or just now. The records stay.
+        $sessionDetailsStmt = dbQuery(
+            'UPDATE `tblUserSessions` SET `ipAddress` = NULL, `userAgent` = NULL WHERE `userID` = ?',
+            'i',
+            [$userID]
+        );
+        $sessionDetailsStmt->close();
 
         // 🔑 Deactivate ALL API keys (soft-revoke, matching
         // revokeApiKeyForUser()'s own convention - never a hard delete).
@@ -2977,6 +2993,11 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
             [$userID]
         );
         $keysStmt->close();
+        // 🧽 #237: the names they gave their keys go (a name can say who they
+        //    are). A second statement, so a key switched off long ago keeps
+        //    that state and only loses its name.
+        $keyNamesStmt = dbQuery('UPDATE `tblAPIKeys` SET `apiKeyName` = NULL WHERE `userID` = ?', 'i', [$userID]);
+        $keyNamesStmt->close();
 
         // 🔗 Unlink ALL SSO providers.
         $oauthStmt = dbQuery('DELETE FROM `tblUserOAuth` WHERE `userID` = ?', 'i', [$userID]);
@@ -2989,13 +3010,10 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         $passkeysStmt = dbQuery('DELETE FROM `tblWebAuthnCredentials` WHERE `userID` = ?', 'i', [$userID]);
         $passkeysStmt->close();
 
-        // 🎫 ...and every emailed password-reset and verification link of the
-        // account (used or not). They can do nothing for an erased account,
-        // and the reset rows also hold the address each request came from.
-        $resetLinksStmt = dbQuery('DELETE FROM `tblPasswordResets` WHERE `userID` = ?', 'i', [$userID]);
-        $resetLinksStmt->close();
-        $verifyLinksStmt = dbQuery('DELETE FROM `tblEmailVerifications` WHERE `userID` = ?', 'i', [$userID]);
-        $verifyLinksStmt->close();
+        // 🎫 ...and end every emailed link of the account: password reset,
+        // email check and emailed sign-in. The records stay, used up or
+        // cancelled, without the visitor's address and browser (#237).
+        recordEndAccountLinks($userID, $signInRequestsReady);
 
         // 📧 ...and stop any email still WAITING to go to the erased address
         // (queued, or given up but still able to be re-sent): it is marked skipped, and its
