@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - App integration: ten review findings (#225, 2026-12-24)
+
+- **PHP client version 1.1.0.** A `make()`/`makeBarcode()` call that still gives up now carries the label it tried on `CueRCodeClientError::$idempotencyKey` (yours, or one made up for you), so a later try can send that same label back and still never get a second code - the no-second-code promise only ever held within one call, and losing the label when a call gave up broke it for anyone who had not chosen their own label to begin with. The file's own header, and the `/developers/php-client/` and `/developers/integration/` pages, now say so.
+- **The "wrong address" check in the integration guide now names an actual address to use**, `https://cuercode.invalid` (reserved by the internet standards so it can never resolve to a real site), and warns plainly that a real site's address there would receive your key.
+- **The sample app's retry without `keep_days` now gets its own, different, fixed label** rather than reusing the first try's one for a request that is now a different shape - reusing it could have the API refuse a later, ordinary retry as "a different request" once the two tries' request bodies disagreed. It also copes with its code having been deleted on that second try, the same as on the first. Its own comment no longer claims to search for an earlier code by reference first - it never did; the label already does that job.
+- **An `idempotency_key` with a space at the start or end is now refused** (`NOT_SENT`) rather than sent as is - something between the app and CueRCode could trim it, so "the same label" sent back later would quietly stop matching the one already recorded.
+- **The API key is now kept in a `\SensitiveParameterValue`**, so `var_export()` and casting the client `(array)` hide it too, not only `var_dump()` and `print_r()` (which the class's own `__debugInfo()` already covered).
+- **A `DELETE`'s `404` is now read as "it already worked" only straight after a try that gave no clear answer at all** (no answer, or a gateway fault, `502`/`504`) - never after one that did (`429`, `503`), which had already told the app plainly that nothing had been deleted yet. Before, any `404` after any earlier failed try was read that way, however clear that earlier answer had been.
+- **A query-string name such as `external_ref` is now decoded the way PHP itself decodes it before `maskSecretQueryValues()` compares it**, rather than matched against a fixed list of written-out forms of its own separator. This also catches a name with a letter written out (`?%65xternal_ref`), a leading `+` (read as a space, then dropped, exactly as PHP drops it: `?+external_ref`) and one spelled entirely in escapes (`?%74oken`), none of which the old list caught.
+- The OpenAPI description of `410 IDEMPOTENCY_CODE_DELETED` no longer says it can also mean a missing picture - that is `503 CONTENT_UNREADABLE` now (stage 5 above), and giving `410` a second meaning it no longer has was misleading.
+- The integration guide now says to wait a minute when a `429`/`503` answer has no `Retry-After` header.
+- The guide's "Try it safely" step now says a test site's rate limits are the same as live's **or lower**, never higher (a test site always uses whichever of live's own limit and its own is the stricter), rather than implying they always match exactly.
+
 ### Added - An integration guide for apps: app integration plan, stage 4 (2026-12-24)
 
 - **New page `/developers/integration/`**: an account and key for the app, the test site, making, finding and downloading a first code, references, keeping times, what never to send, replacing a key, what to do when CueRCode cannot be reached, and a checklist. Times shown (keeping, old secrets, unused keys) are the ones set now.

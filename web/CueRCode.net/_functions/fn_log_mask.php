@@ -94,16 +94,54 @@ if (!defined('CUERCODE_LOG_MASK_EMAIL_PATTERN')) {
  * @var string Fourth-round review, Low 3: a query value that can be a live
  * one-time link or sign-in secret - token (password reset, email check, email
  * sign-in), code and state (Google/Microsoft sign-in) - and email. The name
- * must follow ?, & or ; (or their written-out forms %3F and %26, for an
+ * must follow ?, & or ; (or their written-out forms %3F, %26 and %3B, for an
  * address carried inside another one, such as ?next=...), so "barcode=" is
  * not touched. The value runs to the next &, #, space or quote mark.
  *
  * external_ref is an app's own reference for a code (GET /qrcodes). It is
- * emptied when the code is deleted, and a log line lives longer than that. PHP
- * reads "external.ref", "external ref" and "external[ref" as the same name.
+ * emptied when the code is deleted, and a log line lives longer than that.
+ *
+ * 🔒 Fifth-round review, L6 (2026-12-24): the NAME is now decoded the way PHP
+ * itself decodes a query-string key (queryKeyNameAsPhpWouldRead(), below)
+ * before it is compared with this list, rather than this file listing every
+ * written-out form of the name's OWN separator by hand. That one change
+ * covers every encoding there is, including the first letter written out
+ * (?%65xternal_ref), a leading "+" (read as a space, then dropped, exactly as
+ * PHP drops it: ?+external_ref) and a name spelled entirely in escapes
+ * (?%74oken) - none of which the hand-written list of separators caught.
  */
-if (!defined('CUERCODE_LOG_MASK_QUERY_PATTERN')) {
-    define('CUERCODE_LOG_MASK_QUERY_PATTERN', '/((?:[?&;]|%3F|%26)(?:token|code|state|email|external(?:_|\.|\+|\[|%5F|%2E|%20|%5B)ref)(?:=|%3D))[^&#\s"\'<>]*/i');
+if (!defined('CUERCODE_LOG_MASK_QUERY_NAMES')) {
+    define('CUERCODE_LOG_MASK_QUERY_NAMES', ['token', 'code', 'state', 'email', 'external_ref']);
+}
+
+/**
+ * @var string Finds ONE query-string boundary - ?, & or ; themselves, or one
+ * written out as %3F, %26 or %3B - wherever it appears, including inside the
+ * value of another name entirely (an address carried inside another one).
+ * maskSecretQueryValues() walks every boundary this finds in turn; it is
+ * never used to capture a whole "key=value" pair by itself; that is a job for
+ * CUERCODE_LOG_MASK_QUERY_PAIR_PATTERN, tried fresh at each boundary found
+ * here, because a value that runs on past an unrelated name (such as "next=")
+ * must never stop this file looking for a further boundary inside it.
+ */
+if (!defined('CUERCODE_LOG_MASK_QUERY_BOUNDARY_PATTERN')) {
+    define('CUERCODE_LOG_MASK_QUERY_BOUNDARY_PATTERN', '/[?&;]|%3F|%26|%3B/');
+}
+
+/**
+ * @var string Tried at the START of the text right after one boundary found
+ * by CUERCODE_LOG_MASK_QUERY_BOUNDARY_PATTERN (the '^' anchor only works
+ * because of that - this pattern is never run over the whole text at once).
+ * Group 1: the name, in whatever form it was written - kept as is in the
+ * output. Group 2: "=" or "%3D"/"%3d". Group 3: the value, which this file
+ * replaces when group 1 decodes (queryKeyNameAsPhpWouldRead()) to one of
+ * CUERCODE_LOG_MASK_QUERY_NAMES. The name stops at the first "=" or "%3D" it
+ * finds (never inside one - a lookahead checks before each character is
+ * taken), and never crosses a further boundary, a "#", white space or a
+ * quote mark either; nor does the value.
+ */
+if (!defined('CUERCODE_LOG_MASK_QUERY_PAIR_PATTERN')) {
+    define('CUERCODE_LOG_MASK_QUERY_PAIR_PATTERN', '/^((?:(?!=|%3[Dd])[^?&;#\s"\'<>])*)(=|%3[Dd])([^&#\s"\'<>]*)/');
 }
 
 /**
@@ -347,16 +385,75 @@ function activityLogEntryWithoutAddress(string $detail, ?string $additionalData,
 // ==============================================================================
 
 /**
- * 🎫 Replace the value of every token, code, state and email query parameter
- *    with "[removed]" (fourth-round review, Low 3). Also external_ref, the
- *    reference an app gave a code.
+ * 🔡 Decode a query-string NAME exactly the way PHP itself would, before it
+ *    becomes a key in $_GET or an array parse_str() builds (fifth-round
+ *    review, L6, 2026-12-24).
+ *
+ * PHP's own rule, replicated here in three steps: "+" and every "%XX" escape
+ * are decoded (urldecode() does both - PHP's own query-string reader uses
+ * exactly this function for a name, not a stricter one); then any SPACE at
+ * the very start is dropped entirely (not turned into anything); then any
+ * space, dot or unmatched "[" left in what remains becomes "_" (PHP's own
+ * mangling of a name that cannot otherwise be a variable or array key).
+ *
+ * So "%65xternal_ref", "+external_ref" and "external%2Eref" all decode to
+ * the very same "external_ref" that writing it plainly would. There is no
+ * longer a separate pattern for each way of writing the SAME name: whatever
+ * is sent, this is what PHP itself would call it.
+ *
+ * ⚠️ Not a full copy of PHP's query-string reader: a MATCHED "name[key]"
+ * (a true array parameter) is not unpicked into its parts, and invalid bytes
+ * are left as they are rather than rejected - exactly like urldecode()
+ * itself. Good enough here: the only question this file asks of the result
+ * is "does it read as one of CUERCODE_LOG_MASK_QUERY_NAMES?".
+ *
+ * @param string $rawName The name as it was written in the text
+ * @return string The name PHP would read, in its OWN case (callers compare
+ *                case-insensitively, as PHP's names do not have to match
+ *                the name sent in by capitals to be the field a page expects)
+ *
+ * @see https://www.php.net/manual/en/function.urldecode.php
+ */
+function queryKeyNameAsPhpWouldRead(string $rawName): string
+{
+    // 1️⃣ Decode "+" (a space, in a query string) and every "%XX" escape - one
+    //    call does both, the same as PHP's own reader.
+    $decoded = urldecode($rawName);
+
+    // 2️⃣ A leading space is dropped outright, not turned into "_" - PHP does
+    //    this before it even reaches its "turn this into '_'" step.
+    $decoded = ltrim($decoded, ' ');
+
+    // 3️⃣ Whatever space, dot or unmatched "[" is left becomes "_".
+    return strtr($decoded, [' ' => '_', '.' => '_', '[' => '_']);
+}
+
+/**
+ * 🎫 Replace the value of every token, code, state, email and external_ref
+ *    query parameter with "[removed]" (fourth-round review, Low 3; names
+ *    decoded PHP's own way since the fifth-round review, L6).
  *
  * A fault on the reset-password, verify-email or email sign-in page used to
  * store its whole address, with a one-time link that might still work, in the
  * error log. The rest of the address is kept, so the log still says which
  * page it was.
  *
- * 🛡️ Fails CLOSED, like maskEmailAddresses(): '' if the replace fails.
+ * HOW: every boundary (?, & or ; - or one of those written out) is found
+ * first, on its own, wherever it falls - including one written out INSIDE
+ * the value of an unrelated name, such as ?next=/page%3Ftoken%3D... (an
+ * address carried inside another one). Only THEN, at each boundary in turn,
+ * is the name right after it read and decoded: a name that is not one of
+ * CUERCODE_LOG_MASK_QUERY_NAMES changes nothing and is simply skipped, so
+ * its value is never swallowed whole - leaving any boundary written out
+ * inside THAT value free to be found and judged on its own, as above.
+ * Once a name IS masked, every boundary that fell inside the value just
+ * replaced is skipped in turn (it is gone now, replaced whole).
+ *
+ * 🛡️ Fails CLOSED, like maskEmailAddresses(): '' if a regular expression
+ * fails outright (never the raw text). A boundary whose name cannot be read
+ * as a name=value pair at all (no "=" follows before the next boundary, "#",
+ * space or quote mark) is left exactly as it was - there is nothing there to
+ * replace, not a fault.
  *
  * @param string $text Text that may hold page addresses
  * @return string
@@ -367,13 +464,52 @@ function maskSecretQueryValues(string $text): string
         return '';
     }
 
-    $masked = preg_replace(CUERCODE_LOG_MASK_QUERY_PATTERN, '$1' . CUERCODE_LOG_MASK_QUERY_REPLACEMENT, $text);
+    // 🔎 Every boundary character, in the order it appears, wherever that is.
+    $found = preg_match_all(CUERCODE_LOG_MASK_QUERY_BOUNDARY_PATTERN, $text, $boundaries, PREG_OFFSET_CAPTURE);
 
-    if (!is_string($masked)) {
+    if ($found === false) {
+        // 🛡️ The regular expression engine itself failed: never the raw text.
         return '';
     }
+    if ($found === 0) {
+        // ⚡ Nothing that could even be the start of a query parameter.
+        return $text;
+    }
 
-    return $masked;
+    $result = '';
+    $cursor = 0;
+
+    foreach ($boundaries[0] as [$boundaryText, $boundaryStart]) {
+        if ($boundaryStart < $cursor) {
+            // 📌 Inside a value already replaced whole: settled already.
+            continue;
+        }
+
+        $boundaryEnd = $boundaryStart + strlen($boundaryText);
+        $rest        = substr($text, $boundaryEnd);
+
+        if (preg_match(CUERCODE_LOG_MASK_QUERY_PAIR_PATTERN, $rest, $pair) !== 1) {
+            // 📌 Not a "name=value" straight after all: nothing to do here.
+            continue;
+        }
+
+        $name = strtolower(queryKeyNameAsPhpWouldRead($pair[1]));
+        if (!in_array($name, CUERCODE_LOG_MASK_QUERY_NAMES, true)) {
+            // 📌 Some other name entirely (such as "next"): left whole, so any
+            //    boundary written out INSIDE this value is still found above.
+            continue;
+        }
+
+        // ✂️ Everything since the last change, up to and including "name=",
+        //    kept exactly as written; the value itself is what is replaced.
+        $keyAndEqualsLength = strlen($pair[1]) + strlen($pair[2]);
+        $result            .= substr($text, $cursor, $boundaryEnd + $keyAndEqualsLength - $cursor) . CUERCODE_LOG_MASK_QUERY_REPLACEMENT;
+        $cursor              = $boundaryEnd + $keyAndEqualsLength + strlen($pair[3]);
+    }
+
+    $result .= substr($text, $cursor);
+
+    return $result;
 }
 
 // ==============================================================================

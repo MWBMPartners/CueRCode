@@ -43,7 +43,10 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'CueRCodeClient.php';
  *
  * Copy this idea into your own app: look in your own folder first, so showing a
  * page does not depend on CueRCode. Ask CueRCode only when there is no picture
- * yet: find the code made earlier, or make it.
+ * yet, and send our own fixed label (the idempotency key) rather than
+ * searching for a code made earlier by its reference first: the same label
+ * means the same one code comes back even if two visitors at once, or a
+ * program that was cut off, both ask for it, so there is nothing to search for.
  *
  * @param CueRCodeClient $cuercode
  * @param string         $reference Our own reference for the page
@@ -60,24 +63,47 @@ function sampleAppPicture(CueRCodeClient $cuercode, string $reference, string $a
         return $file;
     }
 
-    // 🏷️ The same label for the same picture, so two visitors at once, or a
-    //    program that was cut off, never make two codes.
-    $look    = ['format' => 'svg'];
-    $options = ['external_ref' => $reference, 'keep_days' => -1, 'idempotency_key' => 'sample-' . hash('sha256', $reference . "\n" . $address)];
+    // 🏷️ A fixed label for the picture as we FIRST ask for it (with keep_days),
+    //    so two visitors at once, or a program that was cut off, never make
+    //    two codes. One label means one SHAPE of request for good: if we later
+    //    have to ask again without "keep_days" (below), that is a different
+    //    request, so it gets its OWN fixed label - never this one again, or a
+    //    plan that later allows "keep_days" would find this label already
+    //    settled for the other shape and be refused (409 IDEMPOTENCY_KEY_REUSED).
+    $fingerprint = hash('sha256', $reference . "\n" . $address);
+    $look        = ['format' => 'svg'];
+    $options     = ['external_ref' => $reference, 'keep_days' => -1, 'idempotency_key' => 'sample-' . $fingerprint];
     try {
         $picture = $cuercode->make('url', ['url' => $address], $look, $options);
     } catch (CueRCodeClientError $error) {
         if ($error->errorCode === 'KEEP_DAYS_OUT_OF_RANGE') {
             // 🕰️ This plan does not keep codes until they are deleted: take the
-            //    account's usual time. We have the picture anyway.
+            //    account's usual time instead. We have the picture anyway. The
+            //    request's shape has changed (no "keep_days"), so it gets its
+            //    own fixed label - see above.
             unset($options['keep_days']);
+            $options['idempotency_key'] = 'sample-nokeepdays-' . $fingerprint;
         } elseif ($error->errorCode === 'IDEMPOTENCY_CODE_DELETED') {
-            // 🗑️ We deleted that code less than a day ago and want one again.
+            // 🗑️ We deleted that code less than a day ago and want one again: a
+            //    label can never be used again once its code is gone, so send none.
             unset($options['idempotency_key']);
         } else {
             throw $error;
         }
-        $picture = $cuercode->make('url', ['url' => $address], $look, $options);
+
+        try {
+            $picture = $cuercode->make('url', ['url' => $address], $look, $options);
+        } catch (CueRCodeClientError $secondError) {
+            // 🗑️ The second try's OWN label can have been used before too (its
+            //    code deleted since): drop the label and try once more, so we
+            //    still end up with a picture.
+            if ($secondError->errorCode === 'IDEMPOTENCY_CODE_DELETED' && isset($options['idempotency_key'])) {
+                unset($options['idempotency_key']);
+                $picture = $cuercode->make('url', ['url' => $address], $look, $options);
+            } else {
+                throw $secondError;
+            }
+        }
     }
 
     // 💾 First under another name, so nobody ever sees half a picture.

@@ -25,8 +25,15 @@
  *   - A picture always comes back as its bytes and its type, whatever the
  *     format (the API itself sends SVG as text and the others encoded).
  *   - Each code that is kept gets a label of its own. When an answer is lost on
- *     the way, the same request goes out again with the same label, so there
- *     is never a second code.
+ *     the way, this file sends the same request again with the same label
+ *     itself, so one call here never makes a second code.
+ *     ⚠️ That promise holds only for the retries made INSIDE one call to
+ *     make(), makeBarcode() or makePicture(): if the whole call still fails
+ *     (the time you set runs out, or your own program is cut off first), the
+ *     label is lost unless you catch it. Give your own 'idempotency_key' in
+ *     $options to begin with, or read it back from CueRCodeClientError's
+ *     $idempotencyKey and pass that same value in if you try again later -
+ *     either way, the same label means the same one code.
  *   - When the service is busy, or you have made many calls (429, 503), it
  *     waits as long as it is told to and tries again, but all of it together
  *     never takes longer than the time limit you set. A request that is wrong
@@ -51,18 +58,26 @@
 final class CueRCodeClientError extends RuntimeException
 {
     /**
-     * @param string   $message    What went wrong, in words
-     * @param string   $errorCode  The API's code, such as INVALID_API_KEY, or one of
-     *                             this file's own: NOT_SENT, NO_ANSWER, NOT_SECURE,
-     *                             TOO_LARGE, NOT_UNDERSTOOD
-     * @param int      $httpStatus The HTTP status, or 0 when there was no answer
-     * @param int|null $retryAfter Seconds to wait before trying again, when that is known
+     * @param string      $message        What went wrong, in words
+     * @param string      $errorCode      The API's code, such as INVALID_API_KEY, or one of
+     *                                    this file's own: NOT_SENT, NO_ANSWER, NOT_SECURE,
+     *                                    TOO_LARGE, NOT_UNDERSTOOD
+     * @param int         $httpStatus     The HTTP status, or 0 when there was no answer
+     * @param int|null    $retryAfter     Seconds to wait before trying again, when that is known
+     * @param string|null $idempotencyKey Set only by make(), makeBarcode() and
+     *                                    makeWithoutKeeping() when the call that failed was
+     *                                    making a code of its own: the label that was sent
+     *                                    (yours, or one made up for you). Try again with THIS
+     *                                    same value as your own 'idempotency_key' option, and
+     *                                    there is still never a second code - even though this
+     *                                    call itself has given up.
      */
     public function __construct(
         string $message,
         public readonly string $errorCode,
         public readonly int $httpStatus = 0,
-        public readonly ?int $retryAfter = null
+        public readonly ?int $retryAfter = null,
+        public readonly ?string $idempotencyKey = null
     ) {
         parent::__construct($message, $httpStatus);
     }
@@ -84,13 +99,21 @@ final class CueRCodeClientError extends RuntimeException
 final class CueRCodeClient
 {
     /** @var string The version of this file. */
-    public const VERSION = '1.0.0';
+    public const VERSION = '1.1.0';
 
     /** @var string The live site. */
     public const LIVE_ADDRESS = 'https://cuercode.net';
 
-    /** @var string The API key. */
-    private readonly string $apiKey;
+    /**
+     * @var \SensitiveParameterValue The API key, wrapped. PHP's own rule for a
+     * sensitive value: var_dump(), print_r() and var_export() show it as an
+     * empty SensitiveParameterValue, never the key itself - including
+     * through (array) $client or var_export($client), which __debugInfo()
+     * below does NOT control (it only changes var_dump() and print_r()).
+     * Read the real value only through ->getValue(), and only where it must
+     * be sent or matched against text the API already allows us to reveal.
+     */
+    private readonly \SensitiveParameterValue $apiKey;
 
     /** @var string The site, without a slash at the end. */
     private readonly string $address;
@@ -130,7 +153,7 @@ final class CueRCodeClient
             throw new CueRCodeClientError('PHP\'s "curl" extension is needed.', 'NOT_SENT');
         }
 
-        $this->apiKey  = $apiKey;
+        $this->apiKey  = new \SensitiveParameterValue($apiKey);
         $this->address = rtrim($address, '/');
     }
 
@@ -148,7 +171,9 @@ final class CueRCodeClient
      *   - 'idempotency_key' your own label for this one code (a new random one
      *                       otherwise). Store it with your job first and use it
      *                       again if your program was cut off: there will still
-     *                       be one code.
+     *                       be one code. If you did not give your own and this
+     *                       call still fails, catch CueRCodeClientError and keep
+     *                       its $idempotencyKey: pass that back in next time.
      *
      * Dynamic codes ("dynamic_url") cannot be made with this version.
      *
@@ -359,8 +384,12 @@ final class CueRCodeClient
             $label = bin2hex(random_bytes(16));
             foreach ($options as $name => $value) {
                 if ($name === 'idempotency_key') {
-                    if (!is_string($value) || preg_match('/^[\x20-\x7E]{1,255}$/D', $value) !== 1) {
-                        throw new CueRCodeClientError('The idempotency_key must be 1 to 255 plain characters.', 'NOT_SENT');
+                    // 🚫 Printable ASCII only, 1 to 255 characters, and never a
+                    //    leading or trailing space: something in between could
+                    //    trim one off, so "the same label" sent back later
+                    //    would quietly stop matching the one already recorded.
+                    if (!is_string($value) || preg_match('/^[\x20-\x7E]{1,255}$/D', $value) !== 1 || preg_match('/^ | $/D', $value) === 1) {
+                        throw new CueRCodeClientError('The idempotency_key must be 1 to 255 plain characters, with no space at the start or end.', 'NOT_SENT');
                     }
                     $label = $value;
                 } elseif ($name === 'external_ref' || $name === 'keep_days') {
@@ -371,7 +400,20 @@ final class CueRCodeClient
             }
         }
 
-        $data = $this->call('POST', $route, $request, $label);
+        try {
+            $data = $this->call('POST', $route, $request, $label);
+        } catch (CueRCodeClientError $error) {
+            // 🏷️ This call is giving up, but $label was a code's own label (not
+            //    null: that is only makeWithoutKeeping(), which keeps no code
+            //    and so needs none). Carry it on the error, so a caller who
+            //    catches this can try again later with the SAME label (their
+            //    own 'idempotency_key' option) and still never get a second
+            //    code, even though this call itself did not succeed.
+            if ($label !== null) {
+                throw new CueRCodeClientError($error->getMessage(), $error->errorCode, $error->httpStatus, $error->retryAfter, $label);
+            }
+            throw $error;
+        }
         if (!isset($data['image'], $data['mime_type'], $data['format']) || !is_string($data['image']) || !is_string($data['mime_type']) || !is_string($data['format'])) {
             throw $this->notUnderstood();
         }
@@ -449,6 +491,9 @@ final class CueRCodeClient
         $end   = hrtime(true) / 1e9 + $this->totalSeconds;
         $pause = 1.0;
         $tries = 0;
+        // 🗑️ The problem that made the LAST try happen, so a 404 can be judged
+        //    by what came before it (see below). Null for the very first try.
+        $previousProblem = null;
         while (true) {
             $tries++;
             $answer = null;
@@ -461,8 +506,18 @@ final class CueRCodeClient
             if ($problem === null) {
                 return $answer;
             }
-            // 🗑️ The first DELETE worked and its answer was lost.
-            if ($method === 'DELETE' && $tries > 1 && $problem->httpStatus === 404) {
+            // 🗑️ A DELETE may have worked with its answer lost on the way back -
+            //    but only when the try just before THIS one left that genuinely
+            //    unclear: no answer at all, or a gateway fault (502, 504) that
+            //    could have happened on either side of the server doing the
+            //    delete. When the try before this one gave a clear answer
+            //    instead (429 too many calls, 503 busy, or anything else), the
+            //    server told us plainly that it had NOT deleted anything yet,
+            //    so a 404 now means the code was never there, or is already
+            //    gone for some other reason - never a lost answer to mask.
+            if ($method === 'DELETE' && $problem->httpStatus === 404 && $previousProblem !== null
+                && ($previousProblem->errorCode === 'NO_ANSWER' || in_array($previousProblem->httpStatus, [502, 504], true))
+            ) {
                 return ['status' => 200, 'type' => 'application/json', 'retryAfter' => null, 'body' => '{"success":true,"data":{}}'];
             }
             if (!$problem->mayWorkLater()) {
@@ -482,6 +537,7 @@ final class CueRCodeClient
                 throw $problem;
             }
             usleep((int) ($wait * 1000000));
+            $previousProblem = $problem;
         }
     }
 
@@ -497,7 +553,7 @@ final class CueRCodeClient
      */
     private function sendOnce(string $method, string $route, #[\SensitiveParameter] ?string $body, ?string $label, float $secondsLeft): array
     {
-        $headers = ['X-API-Key: ' . $this->apiKey, 'Accept: application/json', 'Expect:'];
+        $headers = ['X-API-Key: ' . $this->apiKey->getValue(), 'Accept: application/json', 'Expect:'];
         if ($body !== null) {
             $headers[] = 'Content-Type: application/json';
         }
@@ -624,8 +680,8 @@ final class CueRCodeClient
             }
         }
         // 🔑 The API never repeats a key; something in between might.
-        $code    = substr(str_replace($this->apiKey, '(key)', $code), 0, 100);
-        $message = substr(str_replace($this->apiKey, '(key)', $message), 0, 1000) . ' (HTTP ' . $status . ' ' . $code . ')';
+        $code    = substr(str_replace($this->apiKey->getValue(), '(key)', $code), 0, 100);
+        $message = substr(str_replace($this->apiKey->getValue(), '(key)', $message), 0, 1000) . ' (HTTP ' . $status . ' ' . $code . ')';
 
         return new CueRCodeClientError($message, $code, $status, $answer['retryAfter']);
     }

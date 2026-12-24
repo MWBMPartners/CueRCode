@@ -1,6 +1,6 @@
 # 📊 CueRCode - Project Status
 
-**📅 Last Updated:** 2026-12-23 (plan 1.2 stage 1: `store: false` keeps nothing, and bulk items are no longer recorded; not yet reviewed). Earlier: 2026-12-01 (#210: the separate test copies sharing the live database are built - one shared pictures folder, test sites open to testers only, the test sites' share of the link checks, round-twenty-nine fixes; not yet reviewed or tried on DreamHost)
+**📅 Last Updated:** 2026-12-24 (#225: ten review findings on the app integration work fixed; not yet reviewed). Earlier: 2026-12-23 (plan 1.2 stage 1: `store: false` keeps nothing, and bulk items are no longer recorded; not yet reviewed). Earlier: 2026-12-01 (#210: the separate test copies sharing the live database are built - one shared pictures folder, test sites open to testers only, the test sites' share of the link checks, round-twenty-nine fixes; not yet reviewed or tried on DreamHost)
 **🔄 Current Phase:** Phase 1.5 - Live Server Testing & Verification (Phase 2 stage 1 code-complete, pending live-server verification)
 **📈 Overall Status:** In Development
 **🌿 Branch cadence:** `work-in-progress → alpha → beta → release-candidate → main` (four-tier; scanning + Dependabot + security-fix propagation cover all four branches, #64)
@@ -8,6 +8,8 @@
 ---
 
 ## 🧭 Current position at a glance (2026-09-23; polish update 2026-10-05; admin update 2026-11-24)
+
+**2026-12-24 (#225):** ten review findings on the app integration work fixed on `work-in-progress`: the PHP client (now version 1.1.0) tells you the label it tried when a `make()`/`makeBarcode()` call still gives up, so a later try can use the very same one; a padded `idempotency_key` is refused; the API key is hidden from `var_export()` and `(array)` too, not only `var_dump()`; a `DELETE`'s `404` only counts as "it already worked" straight after a try that gave no clear answer; the sample app's retry without `keep_days` gets its own fixed label; a query-string name is now decoded the way PHP itself decodes it before being masked in a log line; and three documentation corrections (a real address named for the "wrong address" test, `410`'s meaning in the API description, waiting a minute with no `Retry-After`, and test-site limits being "the same, or lower"). Full unit suite and a real-database/real-https run of `tests/integration/php_client_real_mysql.php` (on a local throwaway MariaDB 10.11) both pass; MySQL 8.0/8.4, MariaDB 10.6 and PHP 8.4+ not run. A separate, likely cause for a one-off failure the reviewer saw in `record_keeping_real_mysql.php` (an erased account's address/browser left in `tblErrorLog`) is written up for the owner, not fixed here - see the handoff. Independent review owed.
 
 **2026-12-24 (app integration plan):** stage 1 is built on `work-in-progress`: an app can give a code its own reference and find it again (database upgrade `0064`), and stage 2, `GET /me`, for a "Test connection" button, and stage 3, a PHP client with a sample app (`/developers/php-client/`), and stage 4, an integration guide (`/developers/integration/`): all four stages. Independent review owed.
 

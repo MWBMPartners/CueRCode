@@ -174,8 +174,12 @@ try {
 
                         <h2 id="safety" class="h5 mt-4 mb-3">3. What it does for you</h2>
                         <ul>
-                            <li><strong>No second code.</strong> If an answer is lost, it sends the same request
-                                again with the same label, and gets the same code back.</li>
+                            <li><strong>No second code, within one call.</strong> If an answer is lost, it sends the
+                                same request again itself, with the same label, and gets the same code back. If the
+                                whole call still fails (your time limit runs out, or your program is cut off first),
+                                catch <code>CueRCodeClientError</code> and read its <code>idempotencyKey</code>: give
+                                that same value back as your own <code>idempotency_key</code> option when you try
+                                again, and it is still only ever one code.</li>
                             <li><strong>It waits its turn.</strong> When we are busy or you have made many calls
                                 (<code>429</code>, <code>503</code>), it waits as long as we ask and tries again, but
                                 never longer in all than the time you set (20 seconds, unless you choose another).
@@ -208,6 +212,15 @@ php sample-app.php delete page:7</code></pre>
 
                         <h2 id="versions" class="h5 mt-4 mb-3">5. Versions</h2>
                         <ul class="mb-0">
+                            <li><strong>1.1.0</strong> (December 2026): a failed <code>make()</code> or
+                                <code>makeBarcode()</code> now carries the label it tried as
+                                <code>CueRCodeClientError::$idempotencyKey</code>, so you can try again later with the
+                                same one; an <code>idempotency_key</code> with a space at the start or end is now
+                                refused rather than sent as is; a <code>delete()</code> that gets a <code>404</code>
+                                is only read as &ldquo;it had already worked&rdquo; straight after a try that gave no
+                                clear answer (no answer at all, or <code>502</code>/<code>504</code>), never after one
+                                that did; your key is kept out of <code>var_export()</code> and <code>(array)</code>
+                                too, not only <code>var_dump()</code> and <code>print_r()</code>.</li>
                             <li><strong>1.0.0</strong> (December 2026): the first version.</li>
                         </ul>
 

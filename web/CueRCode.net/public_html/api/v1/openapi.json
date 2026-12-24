@@ -4839,7 +4839,7 @@
                 }
             },
             "IdempotencyCodeDeleted": {
-                "description": "The code made with this `Idempotency-Key` has been deleted, or its picture is no longer available. No new code was made.",
+                "description": "The code made with this `Idempotency-Key` has been deleted. No new code was made. (A picture that is merely unreadable just now answers `503 CONTENT_UNREADABLE` instead, so a caller knows to try again rather than give up on the code.)",
                 "content": {
                     "application/json": {
                         "schema": {
@@ -4850,7 +4850,7 @@
                                 "summary": "The code is gone",
                                 "value": {
                                     "success": false,
-                                    "message": "The code made with this Idempotency-Key has been deleted, or its picture is no longer available. No new code was made. To make one, send the request with a new Idempotency-Key.",
+                                    "message": "The code made with this Idempotency-Key has been deleted. No new code was made. To make one, send the request with a new Idempotency-Key.",
                                     "data": {},
                                     "error_code": "IDEMPOTENCY_CODE_DELETED",
                                     "timestamp": "2026-02-27T12:00:00+00:00"

@@ -339,6 +339,25 @@ if (function_exists('maskSecretQueryValues')) {
         assertEquals('/api/v1/qrcodes?saved=all&' . $lgmName . '=[removed]&page=2', maskSecretQueryValues('/api/v1/qrcodes?saved=all&' . $lgmName . '=link:123/a&page=2'), 'an app\'s own reference is removed: ' . $lgmName);
     }
     assertEquals('/pricing/?currency=GBP&barcode=1', maskSecretQueryValues('/pricing/?currency=GBP&barcode=1'), 'Low 3: other values (and names merely ending in "code") are left alone');
+
+    // 🔡 Fifth-round review, L6 (2026-12-24): the NAME is decoded the way PHP
+    // itself decodes it before being compared, so there is no separate case
+    // for each way of writing the very same name - including one no earlier
+    // list of written-out separators caught at all.
+    assertEquals('/x?%65xternal_ref=[removed]', maskSecretQueryValues('/x?%65xternal_ref=secret'), 'L6: the first letter written out (%65 = "e") still reads as external_ref');
+    assertEquals('/x?+external_ref=[removed]', maskSecretQueryValues('/x?+external_ref=secret'), 'L6: a leading "+" (a space, then dropped, exactly as PHP drops it) still reads as external_ref');
+    assertEquals('/x?%74oken=[removed]', maskSecretQueryValues('/x?%74oken=secret'), 'L6: a name spelled entirely in escapes (%74 = "t") still reads as token');
+    assertTrue(function_exists('queryKeyNameAsPhpWouldRead'), 'L6: the decoding step is its own function');
+    if (function_exists('queryKeyNameAsPhpWouldRead')) {
+        foreach (['external_ref' => 'external_ref', 'EXTERNAL_REF' => 'EXTERNAL_REF', '%65xternal_ref' => 'external_ref', '+external_ref' => 'external_ref', 'external.ref' => 'external_ref', 'external%2Eref' => 'external_ref', '%2Bexternal_ref' => '+external_ref', 'barcode' => 'barcode'] as $lgmRaw => $lgmExpected) {
+            assertEquals($lgmExpected, queryKeyNameAsPhpWouldRead($lgmRaw), 'L6: queryKeyNameAsPhpWouldRead(' . $lgmRaw . ')');
+        }
+    }
+    // 📌 A name that is NOT one of ours (such as "next=") is never swallowed
+    // whole, however long its own value runs on: a boundary written out
+    // further inside it is still found and judged on its own (proved above
+    // by the "next=...%3Ftoken%3D..." case already in this suite).
+    assertEquals('/x?barcode=1&external_ref=[removed]', maskSecretQueryValues('/x?barcode=1&external_ref=keep-this-whole-value'), 'L6: an unrelated name never stops a later boundary being found');
 }
 assertTrue(function_exists('maskLogSecrets'), 'Low 3: one helper does both, for the error log');
 if (function_exists('maskLogSecrets')) {

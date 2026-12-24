@@ -158,7 +158,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <ul>
                             <li>We have to add your app's account to the test site's list of testers. Until then every
                                 call answers <code>403 TEST_SITE_TESTERS_ONLY</code>.</li>
-                            <li>Accounts, keys and limits are the same ones as on the live site.</li>
+                            <li>Accounts and keys are the same ones as on the live site. Rate limits (calls a
+                                minute, calls a day) are the same, or lower: a test site always uses whichever of
+                                live's own limit and its own is the stricter.</li>
                             <li>A search by reference finds only codes made on the site you ask, so your tests never
                                 find a real code.</li>
                         </ul>
@@ -356,13 +358,19 @@ curl -o event-42.svg <?php echo $siteURLEscaped; ?>/api/v1/download/PUT-THE-UUID
                                 <code>new CueRCodeClient($key, $address, 5)</code>.</li>
                             <li><strong>Try again later, not at once.</strong> <code>429</code> means you have made many
                                 calls, <code>503</code> that we are busy or being repaired. Wait as long as the
-                                <code>Retry-After</code> header says. Do not try again after <code>400</code>,
-                                <code>401</code> or <code>403</code>: something has to be put right first.</li>
+                                <code>Retry-After</code> header says; if it is missing, wait a minute. Do not try again
+                                after <code>400</code>, <code>401</code> or <code>403</code>: something has to be put
+                                right first.</li>
                         </ul>
                         <p>
                             When you do try again, send the same <code>Idempotency-Key</code>, so that you do not get a
-                            second code (<a href="/developers/recipes/#repeat-safely">Integration Recipes</a>). The
-                            PHP client does all of this. All codes are on
+                            second code (<a href="/developers/recipes/#repeat-safely">Integration Recipes</a>). The PHP
+                            client does this <strong>for you automatically within one call</strong> to
+                            <code>make()</code> or <code>makeBarcode()</code>: while it is still retrying, every try
+                            carries the same label. That promise ends with the call itself, though - if it still gives
+                            up, or your own program is cut off first, give your own <code>idempotency_key</code> option
+                            to begin with, or catch <code>CueRCodeClientError</code> and read its
+                            <code>idempotencyKey</code> back, so a later try can send that same value. All codes are on
                             <a href="/developers/errors/">Errors &amp; Rate Limits</a>.
                         </p>
 
@@ -376,7 +384,10 @@ curl -o event-42.svg <?php echo $siteURLEscaped; ?>/api/v1/download/PUT-THE-UUID
                             <li>The address of the site is a setting, and it is now the live one.</li>
                             <li>&ldquo;Test connection&rdquo; works, and nothing calls it on a timer.</li>
                             <li>References hold no personal details, and no secret address is ever sent.</li>
-                            <li>You have tried the app with a wrong address in that setting: the pages still open.</li>
+                            <li>You have tried the app with a wrong address in that setting, such as
+                                <code>https://cuercode.invalid</code> (a made-up address kept aside for exactly this,
+                                so it never answers): the pages still open. Never put a real site's address there
+                                by mistake &ndash; it would receive your key.</li>
                             <li>Somebody knows how to replace the key.</li>
                         </ul>
 

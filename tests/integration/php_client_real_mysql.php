@@ -12,7 +12,11 @@
  *   - PNG, SVG and PDF come back as the right bytes, the same as a download;
  *   - finding, changing and deleting;
  *   - an answer that is lost, cut in half or late is asked for again, and
- *     there is ONE code;
+ *     there is ONE code; a make() that still gives up carries the label it
+ *     tried, so a later try can use that same one (#225 review, M1);
+ *   - a delete's 404 counts as "it already worked" only straight after a try
+ *     that gave no clear answer (no answer at all, 502 or 504), never after
+ *     one that did (503, 429) - #225 review, L5;
  *   - 429 and 503 are waited for, within the time limit; 400, 401 and 403 are
  *     not tried again;
  *   - a certificate that is not trusted, a redirect, a huge answer and a web
@@ -274,6 +278,47 @@ pcCheck(count(pcSeen()) === 2 && $pcClient->findByReference('page:pdf') === [], 
 pcCheck(pcError(static function () use ($pcClient, $pcMade): void {
     $pcClient->delete($pcMade['pdf']);
 })?->httpStatus === 404, '...while deleting what is not there is an error');
+
+// 🔎 L5 (#225 review): a real 404 straight after a try that gave no clear
+//    answer (a gateway fault, 502 or 504 - 'drop', just above, already proved
+//    it for NO_ANSWER) is still read as "it already worked"; one straight
+//    after a try that gave a CLEAR answer (503 busy, 429 too many calls) is
+//    a genuine refusal, never masked, because the server already told us
+//    plainly that nothing had been deleted yet.
+foreach (['status 502 -', 'status 504 -'] as $pcAmbiguous) {
+    pcFaults($pcAmbiguous);
+    pcCheck(pcError(static function () use ($pcClient, $pcMade): void {
+        $pcClient->delete($pcMade['pdf']);
+    }) === null, 'L5: ' . $pcAmbiguous . ' then a real 404 (already deleted): read as "it already worked"');
+}
+foreach (['status 503 1', 'status 429 1'] as $pcClear) {
+    pcFaults($pcClear);
+    pcCheck(pcError(static function () use ($pcClient, $pcMade): void {
+        $pcClient->delete($pcMade['pdf']);
+    })?->httpStatus === 404, 'L5: ' . $pcClear . ' then a real 404 (already deleted): a genuine refusal, not masked');
+}
+
+// 🏷️ M1 (#225 review): a make() that gives up still says what label it tried,
+//    so a caller can try again later with that SAME label and still never
+//    get a second code, even though this call itself did not succeed.
+$pcQuick = new CueRCodeClient($pcKey, $pcHttps, 4, $pcTls['caFile']);
+pcFaults('status 503 -', 'status 503 -', 'status 503 -', 'status 503 -', 'status 503 -');
+$pcError = pcError(static function () use ($pcQuick): void {
+    $pcQuick->make('url', ['url' => 'https://example.com/giveup'], [], ['external_ref' => 'giveup:1']);
+});
+pcCheck($pcError?->errorCode === 'TEST_ANSWER' && $pcError->idempotencyKey !== null && preg_match('/^[0-9a-f]{32}$/D', $pcError->idempotencyKey) === 1,
+    'M1: a failed make() carries the label it tried, even one made up for it (' . $pcError?->idempotencyKey . ')');
+pcFaults('status 503 -', 'status 503 -', 'status 503 -', 'status 503 -', 'status 503 -');
+$pcError = pcError(static function () use ($pcQuick): void {
+    $pcQuick->make('url', ['url' => 'https://example.com/giveup'], [], ['external_ref' => 'giveup:2', 'idempotency_key' => 'giveup-own-label']);
+});
+pcCheck($pcError?->idempotencyKey === 'giveup-own-label', 'M1: ...or the caller\'s own label, unchanged');
+pcFaults('status 503 -', 'status 503 -', 'status 503 -', 'status 503 -', 'status 503 -');
+$pcError = pcError(static function () use ($pcQuick): void {
+    $pcQuick->makeWithoutKeeping('url', ['url' => 'https://example.com/giveup']);
+});
+pcCheck($pcError?->idempotencyKey === null, 'M1: ...and never one for makeWithoutKeeping(), which keeps no code to find again');
+
 pcFaults('drop');
 $pcPicture = $pcClient->makeWithoutKeeping('text', ['text' => 'x']);
 pcCheck(count(pcSeen()) === 2 && explode(' ', pcSeen()[0])[2] === '-', 'without keeping there is no label, and it is asked for again too');
@@ -399,6 +444,11 @@ pcCheck(pcError(static function () use ($pcClient): void {
 ob_start();
 var_dump($pcClient);
 pcCheck(!str_contains((string) ob_get_clean(), substr($pcKey, 12)), '...var_dump() too');
+// 🔒 L4 (#225 review): var_export() and (array) read an object's properties
+//    straight, without __debugInfo()'s say in it - so the key itself must be
+//    wrapped (\SensitiveParameterValue), not just hidden by that method.
+pcCheck(!str_contains(var_export($pcClient, true), substr($pcKey, 12)), '...var_export() too');
+pcCheck(!str_contains(print_r((array) $pcClient, true), substr($pcKey, 12)), '...and (array) casting it');
 pcCheck(!str_contains((string) file_get_contents($pcLog) . file_get_contents($pcDir . '/server.log'), substr($pcKey, 12)), 'the servers\' own records hold no key');
 
 // ------------------------------------------------------------------------
