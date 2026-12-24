@@ -48,6 +48,7 @@ $sealReady  = ($sealStatus !== null && $sealStatus['ready'] === true);
 $sealRunWords = [
     'done'    => ['good', 'Finished: nothing readable is left'],
     'gaps'    => ['warning', 'Nothing readable is left, but some codes cannot be opened or have no picture file (see below)'],
+    'pictures' => ['warning', 'Every code\'s contents are encrypted, but some codes name a picture file that is not: it could not be used, or is missing. The error log has the record numbers of those that could not be used'],
     'working' => ['neutral', 'Working through what is left'],
     'off'     => ['neutral', 'Waiting: encryption is switched off, so nothing is changed'],
     'switch'  => ['warning', 'Stopped: the encryption switch could not be read'],

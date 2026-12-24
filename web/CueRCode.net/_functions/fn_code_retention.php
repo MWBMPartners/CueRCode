@@ -576,7 +576,7 @@ function codeRetentionDeleteSaved(int $qrID, int $userID): bool
  * ⏩ When a Global Admin has shortened the time for codes made without an
  *    account, bring the waiting dates forward to match. A longer time changes
  *    nothing here: those people were told the shorter one. Accounts' codes are
- *    never touched.
+ *    never touched, nor is any code with the rule 'chosen'.
  *
  * Only a value that is really saved, and really read, is used. Otherwise
  * nothing is changed. The 7 days promised to old codes that were given a date
@@ -697,11 +697,15 @@ function codeRetentionUndatedSql(): string
  *    than 7 days from now. Nothing is deleted here, and someone can still save
  *    the code in those days.
  *
+ * They get the rule 'chosen', not 'anonymous': a shorter time set later brings
+ * only 'anonymous' dates forward (codeRetentionBringForward()), so nothing can
+ * cut the 7 days short, not even a copy put back to an older program, which
+ * knows nothing of them. When the date passes, every version deletes the code.
+ * ⚠️ So no program may ever bring the date of a 'chosen' code forward.
+ *
  * With a setting that cannot be read, or makes no sense, nothing is dated. The
- * note is written first: without it a shorter time set by an admin could cut
- * the 7 days short (codeRetentionBringForward()). A copy running an older
- * program would cut them too, so the caller first makes sure that none does
- * (contentResealOlderCopies()).
+ * note is written first: it is what the privacy page goes by, and it guards
+ * codes dated before this rule was 'chosen'.
  *
  * @param string $copy The copy acting
  * @return int How many were given a date
@@ -734,7 +738,7 @@ function codeRetentionDateOldCodes(string $copy): int
     $dated = 0;
     foreach (array_chunk($ids, 100) as $chunk) {
         $stmt = dbQuery(
-            "UPDATE `tblQRCodes` SET `keepRule` = 'anonymous', "
+            "UPDATE `tblQRCodes` SET `keepRule` = 'chosen', "
             . '`keepUntil` = GREATEST(DATE_ADD(`createdAt`, INTERVAL ? DAY), DATE_ADD(NOW(), INTERVAL ? DAY)), `updatedAt` = `updatedAt` '
             . 'WHERE `tblQRCodes`.`qrID` IN (' . implode(', ', array_fill(0, count($chunk), '?')) . ') AND ' . codeRetentionUndatedSql() . $own['sql'],
             'ii' . str_repeat('i', count($chunk)) . $own['types'],

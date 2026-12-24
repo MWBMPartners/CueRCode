@@ -358,6 +358,20 @@ function contentResealDamagedSql(): string
 }
 
 /**
+ * 🖼️ The condition "a live code whose contents are encrypted, but whose record
+ *    names a picture file that is not an encrypted one": left because it could
+ *    not be used, not plainly the code's own, or missing. Somebody may still be
+ *    able to read it, so "everything is encrypted" is never said meanwhile. PURE.
+ *
+ * @return string SQL for tblQRCodes, with no values to bind
+ */
+function contentResealReadablePictureSql(): string
+{
+    return "`tblQRCodes`.`deletedAt` IS NULL AND `tblQRCodes`.`contentSealed` IS NOT NULL AND `tblQRCodes`.`qrFilePath` <> '' "
+        . "AND RIGHT(`tblQRCodes`.`qrFilePath`, 7) COLLATE utf8mb4_bin <> '.sealed'";
+}
+
+/**
  * 🧭 Whose dynamic codes this copy may act on: live every copy's, a test copy
  *    only its own (none until upgrade 0042 can tell them apart).
  *
@@ -1294,7 +1308,12 @@ function contentResealRun(
 
         $note = 'working';
         if ($result['left'] === 0 && $result['stuck'] === 0 && $filesClean) {
+            // 🖼️ Asked of the records themselves: the look through the folder
+            //    knows only files named the usual way.
             $note = 'done';
+            if (contentResealCount('SELECT COUNT(*) AS `total` FROM `tblQRCodes` WHERE ' . contentResealReadablePictureSql() . $own['sql'], $own['types'], $own['params']) > 0) {
+                $note = 'pictures';
+            }
         } elseif ($result['stuck'] > 0 && $result['codes'] + $result['styles'] + $result['cleared'] === 0) {
             $note = 'stuck';
         }
@@ -1406,12 +1425,14 @@ function contentResealOpenSome(string $copy, string $keyName, string $folder, ca
     $ids = array_map('intval', array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'qrID'));
     $stmt->close();
 
-    $ended = (count($ids) < CUERCODE_CONTENT_RESEAL_OPEN_BATCH);
+    $ended  = (count($ids) < CUERCODE_CONTENT_RESEAL_OPEN_BATCH);
+    $looked = 0;
     foreach ($ids as $qrID) {
         if (!$goOn()) {
             $ended = false;
             break;
         }
+        $looked++;
         if (!contentResealOpens($qrID, $copy, $folder)) {
             $bad++;
             if (function_exists('logError')) {
@@ -1419,6 +1440,11 @@ function contentResealOpenSome(string $copy, string $keyName, string $folder, ca
             }
         }
         $at = $qrID;
+    }
+    // ⏱️ No time to open even one: writing the note would say that a round
+    //    started now, and put the next look off for another hour.
+    if ($looked === 0 && !$ended) {
+        return max($bad, $before);
     }
     if ($ended) {
         $at     = 0;

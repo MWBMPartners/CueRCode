@@ -805,7 +805,7 @@ What stays on a finished row, for support: the recipient's address and name, the
 > - **One record at a time.** The slow work (open, encrypt, write, read back) is done unlocked; then the row is locked and every column that matters, and the old picture's hash, must still be as read. `updatedAt` is kept. Anything unreadable or odd is "stuck": left alone, counted, numbered in the error log once an hour. A picture that cannot be used is left with its path, but its code's contents are encrypted all the same.
 > - **Copies must agree.** Each copy notes its key names in `tblHumanCheckState` (`job:content_key_now`, `job:content_key:<name>`, never a key). While a copy heard from in the last day writes with another key, nothing is moved: otherwise live and a test copy would move the same code back and forth. Only live records a key's check phrase (`contentStoreKeyReady()`), as soon as its job runs, even with the switch off. Until then a key is "unchecked" on the other copies: they write nothing, and it does not count as agreement.
 > - **Codes younger than 10 minutes wait,** because a record is written before its picture.
-> - **`codeRetentionBringForward()` respects the 7 days** given to old codes dated late (`codeRetentionOldCodesGrace()`); without that, a shorter time set by an admin would delete them at once. An older program does not know this rule, so nothing is dated while a copy runs one (`contentResealOlderCopies()`).
+> - **`codeRetentionBringForward()` respects the 7 days** given to old codes dated late (`codeRetentionOldCodesGrace()`); without that, a shorter time set by an admin would delete them at once. An older program does not know this rule, so nothing is dated while a copy runs one (`contentResealOlderCopies()`), and since 2026-12-24 they carry the rule `chosen`, which no version brings forward. **Never bring a `chosen` date forward.**
 > - **Finished codes are opened again** in rounds at least an hour apart, 25 a run (`contentResealOpenSome()`, noted in `job:content_opened`).
 > - A key change needs nothing in code: see `docs/INSTALL.md`, "Changing the content key".
 
@@ -1487,6 +1487,8 @@ Points that are easy to undo by accident:
   counted one by one and a file works once;
 - the file is removed last, just before the commit; if it cannot be removed,
   everything is undone;
+- the code is checked BEFORE the limit for one address, which is for wrong
+  codes only: a right code must never wait because of what a stranger typed;
 - a success signs the person in, because a broken human check would otherwise
   keep them out of the ordinary sign-in form.
 

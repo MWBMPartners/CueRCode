@@ -21,10 +21,12 @@
  *     could be guessed from its hash is never accepted;
  *   - it lasts an hour at most, counted BOTH from now and from when the file
  *     arrived on the server, so a file dated next year cannot lie waiting;
- *   - 3 wrong codes from one address in 15 minutes pause that address. Wrong
- *     codes never cancel the file: the code is 256 random bits, so it cannot
- *     be guessed, and cancelling would let any stranger keep the owner out.
- *     Only the right code for an account that may not be recovered does;
+ *   - after 3 wrong codes from one address in 15 minutes, more wrong ones from
+ *     it are answered "too many" and not recorded. The right code always
+ *     works, whatever was typed before. Wrong codes never cancel the file: the
+ *     code is 256 random bits, so it cannot be guessed, and cancelling, or
+ *     making a right code wait, would let a stranger keep the owner out. Only
+ *     the right code for an account that may not be recovered cancels it;
  *   - one use: the file is removed before the change is kept, and the hash
  *     of every used or cancelled code stays in the change log, so uploading
  *     the same file again does nothing;
@@ -99,12 +101,12 @@ if (!defined('CUERCODE_ADMIN_RECOVERY_MAX_LOGGED')) {
     define('CUERCODE_ADMIN_RECOVERY_MAX_LOGGED', 20);
 }
 
-/** @var int Wrong codes from one visitor address before that address must wait. */
+/** @var int Wrong codes from one visitor address before more wrong ones are answered "too many" and not recorded. */
 if (!defined('CUERCODE_ADMIN_RECOVERY_ADDRESS_WRONG')) {
     define('CUERCODE_ADMIN_RECOVERY_ADDRESS_WRONG', 3);
 }
 
-/** @var int Minutes that wait lasts. */
+/** @var int Minutes they are counted for. */
 if (!defined('CUERCODE_ADMIN_RECOVERY_ADDRESS_MINUTES')) {
     define('CUERCODE_ADMIN_RECOVERY_ADDRESS_MINUTES', 15);
 }
@@ -607,21 +609,22 @@ function adminRecoveryAttemptLocked(
         return adminRecoveryAnswer('not_found', '');
     }
 
-    // 🚦 The pause for one address comes BEFORE the code is looked at. It holds
-    //    up that address only: whatever strangers type, from however many
-    //    addresses, the file goes on working for its owner.
-    $recentWrong = adminRecoveryRecentWrongFromAddress(getClientIP());
-    if ($recentWrong < 0) {
-        return adminRecoveryAnswer('failed', 'Nothing was changed: the database could not be read. Try again in a minute.');
-    }
-    if ($recentWrong >= CUERCODE_ADMIN_RECOVERY_ADDRESS_WRONG) {
-        return adminRecoveryAnswer(
-            'limited',
-            'Nothing was checked: too many wrong codes came from your connection. Wait ' . CUERCODE_ADMIN_RECOVERY_ADDRESS_MINUTES . ' minutes, then try again.'
-        );
-    }
-
+    // 🔐 The code comes first: the right one always works, whatever strangers
+    //    (perhaps on the owner's own network) typed before it.
     if (!adminRecoveryCodeMatches($code, $offer['hash'])) {
+        // 🚦 The limit for one address is for wrong codes only.
+        $recentWrong = adminRecoveryRecentWrongFromAddress(getClientIP());
+        if ($recentWrong < 0) {
+            return adminRecoveryAnswer('failed', 'Nothing was changed: the database could not be read. Try again in a minute.');
+        }
+        if ($recentWrong >= CUERCODE_ADMIN_RECOVERY_ADDRESS_WRONG) {
+            return adminRecoveryAnswer(
+                'limited',
+                'That recovery code is not right. Nothing was changed. Too many wrong codes came from your connection, so for up to ' . CUERCODE_ADMIN_RECOVERY_ADDRESS_MINUTES
+                    . ' minutes more wrong ones are not recorded. The right code still works: use the one made with the file you uploaded last.'
+            );
+        }
+
         // 📌 The file is never cancelled here. A guess has no chance (256
         //    random bits), but a stranger could cancel every file the owner
         //    uploads. Past the limit nothing more is written, so strangers
@@ -634,8 +637,7 @@ function adminRecoveryAttemptLocked(
 
         return adminRecoveryAnswer(
             'wrong',
-            'That recovery code is not right. Nothing was changed. After ' . CUERCODE_ADMIN_RECOVERY_ADDRESS_WRONG . ' wrong codes from one connection you must wait '
-                . CUERCODE_ADMIN_RECOVERY_ADDRESS_MINUTES . ' minutes.'
+            'That recovery code is not right. Nothing was changed. Use the code made with the file you uploaded last.'
         );
     }
 

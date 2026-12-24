@@ -646,6 +646,17 @@ foreach ($rsOdd as $rsOddOne) {
 rsSet((string) $rsYoung['uuid'], '`createdAt` = DATE_SUB(NOW(), INTERVAL 1 HOUR)');
 $rsDb->query("DELETE FROM `tblHumanCheckState` WHERE `stateKey` IN ('job:content_files', 'job:content_opened')");
 rsFinish(rsStart($rsOne));
+// 🖼️ Nothing readable is left in the records, but one names a readable picture
+//    under a name the look through the folder does not know, one a missing file.
+$rsDbPath = rsRow($rsMade['uuid'])['qrFilePath'];
+file_put_contents($rsQr . 'my old code.png', $rsMade['bytes']);
+rsSet($rsLost['uuid'], '`qrFilePath` = NULL, `updatedAt` = `updatedAt`');
+rsSet($rsMade['uuid'], "`qrFilePath` = 'qrcodes/my old code.png', `updatedAt` = `updatedAt`");
+$rsRun = rsFinish(rsStart($rsOne));
+rsCheck($rsRun['left'] === 0 && $rsRun['stuck'] === 0 && contentResealStatus()['lastRun']['value'] === 'pictures' && contentResealPrivacyFacts()['allEncrypted'] === false, 'a readable picture under an odd name: not "finished", and the privacy page does not say that everything is encrypted');
+rsSet($rsMade['uuid'], "`qrFilePath` = '" . $rsDbPath . "', `updatedAt` = `updatedAt`");
+unlink($rsQr . 'my old code.png');
+rsFinish(rsStart($rsOne));
 $rsBefore = rsPicture();
 $rsRun    = rsFinish(rsStart($rsOne));
 $rsStatus = contentResealStatus();
@@ -659,6 +670,10 @@ rsSet($rsSaved['uuid'], "`contentSealed` = CONCAT(LEFT(`contentSealed`, 60), 'AA
 $rsRun = rsFinish(rsStart($rsOne));
 rsCheck($rsRun['unopened'] === 0, 'a round through the finished codes starts at most once an hour');
 $rsDb->query("UPDATE `tblHumanCheckState` SET `checkedAt` = DATE_SUB(NOW(), INTERVAL 2 HOUR) WHERE `stateKey` = 'job:content_opened'");
+contentResealOpenSome('live', 'main', rtrim($rsQr, DIRECTORY_SEPARATOR), static function (): bool {
+    return false;
+});
+rsCheck(codeRetentionReadNote(CUERCODE_JOB_CONTENT_OPEN_KEY, 'live')['ago'] >= 7200, 'a run with no time left to open any does not count as a round');
 $rsHurtNow = rsRow($rsSaved['uuid']);
 $rsRun     = rsFinish(rsStart($rsOne));
 rsCheck($rsRun['unopened'] === 1 && rsRow($rsSaved['uuid']) === $rsHurtNow && (int) $rsDb->query("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorDetail` LIKE 'qrID: " . (int) $rsHurt['qrID'] . "%'")->fetch_row()[0] > 0, 'then it is counted, its number logged, and it is left alone');
@@ -702,13 +717,20 @@ $rsLeft = static function (string $rsUuid): ?int {
     }
     return (int) $rsFound;
 };
-rsCheck(in_array($rsLeft($rsAnon['uuid']), [166, 167, 168], true) && rsRow($rsAnon['uuid'])['keepRule'] === 'anonymous', 'made 40 days ago: 7 days from now, not at once');
+rsCheck(in_array($rsLeft($rsAnon['uuid']), [166, 167, 168], true) && rsRow($rsAnon['uuid'])['keepRule'] === 'chosen', 'made 40 days ago: 7 days from now, not at once, and under a rule whose date nothing brings forward');
 rsCheck(in_array($rsLeft($rsRecent['uuid']), [478, 479, 480], true), 'made 10 days ago: 30 days after it was made');
 rsCheck($rsLeft($rsSaved['uuid']) === null && $rsLeft($rsMade['uuid']) === null && $rsLeft($rsPic['uuid']) === null, 'saved, made by an account, or a dynamic picture: no date');
 rsSetting('code_keep_anonymous_days', '15');
 $rsRun = codeRetentionRun();
 rsCheck($rsRun['ok'] && $rsRun['deleted'] === 0 && in_array($rsLeft($rsAnon['uuid']), [166, 167, 168], true), 'a shorter time does not cut the 7 days ' . json_encode($rsRun));
-rsCheck($rsLeft($rsRecent['uuid']) >= 166 && $rsLeft($rsRecent['uuid']) <= 168, 'nor bring another old code nearer than that');
+rsCheck(in_array($rsLeft($rsRecent['uuid']), [478, 479, 480], true), 'nor the date of another old code');
+// 🕰️ A copy put back to the version before old codes were dated: its own
+//    statement, as it was then, with no knowledge of the 7 days.
+$rsDb->query("UPDATE `tblQRCodes` SET `keepUntil` = DATE_ADD(`createdAt`, INTERVAL 1 DAY), `updatedAt` = `updatedAt` WHERE `keepRule` = 'anonymous' AND `userID` IS NULL AND `deletedAt` IS NULL AND `keepUntil` > NOW() AND `keepUntil` > DATE_ADD(`createdAt`, INTERVAL 1 DAY)");
+rsCheck(in_array($rsLeft($rsAnon['uuid']), [166, 167, 168], true), 'a copy running an older program cannot cut the 7 days either');
+rsSet($rsAnon['uuid'], '`keepUntil` = DATE_SUB(NOW(), INTERVAL 1 MINUTE), `updatedAt` = `updatedAt`');
+rsCheck(codeRetentionCountDue('live') === 1, 'and once the 7 days are over the code goes');
+rsSet($rsAnon['uuid'], '`keepUntil` = DATE_ADD(NOW(), INTERVAL 7 DAY), `updatedAt` = `updatedAt`');
 $rsFresh = generateQRCode('url', ['url' => 'https://example.com/fresh'], buildCustomizationFromRequest(['format' => 'png']));
 rsSet((string) $rsFresh['uuid'], '`createdAt` = DATE_ADD(NOW(), INTERVAL 1 MINUTE), `keepUntil` = DATE_ADD(NOW(), INTERVAL 30 DAY)');
 rsSetting('code_keep_anonymous_days', '2');

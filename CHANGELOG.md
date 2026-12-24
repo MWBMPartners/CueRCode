@@ -7,10 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Second review of the older-code encryption and of admin recovery (#232, #234, 2026-12-24)
+
+- **The 7 days promised to old codes hold whatever version a copy runs.** Old codes given a last day now carry the rule `chosen`, whose date no version brings forward. Before, a copy put back to an older version within the hour could delete them early.
+- **The privacy page no longer says that every picture is encrypted while a code names one that is not** (for example a file with an unusual name). **Admin > Code encryption** then says so instead of "Finished". A code whose picture file is missing counts too, until it is deleted.
+- **The right recovery code always works at `/admin-recovery/`.** It is checked first; the limit of 3 wrong codes from one address now applies to wrong codes only. The page no longer promises a wait that did not always happen.
+- The hourly check that encrypted codes still open is no longer put off by a run that had no time to open any.
+- No database upgrade.
+
 ### Fixed - A stranger could cancel an emergency recovery file (#234, 2026-12-24)
 
 - Wrong codes at `/admin-recovery/` no longer cancel the file. Five from anyone used to, so a stranger with two internet addresses could keep a locked-out owner out for good. The code is 256 random bits and cannot be guessed.
-- Unchanged: the one-hour limit, single use, and the 15-minute wait for an address after 3 wrong codes. A right code for an account that may not be recovered still cancels the file.
+- Unchanged: the one-hour limit and single use. A right code for an account that may not be recovered still cancels the file.
 - If a wrong code cannot be written to the change log, the page says to try again and keeps the file. At most 20 wrong codes are written for each file; later ones are refused without a row.
 
 ### Fixed - Review of the encryption of older codes (#232, 2026-12-24)

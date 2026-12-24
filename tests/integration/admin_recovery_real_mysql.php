@@ -12,8 +12,8 @@
  *      HTTPS and on a test copy, and a POST then changes nothing;
  *   B. with a good file: the page, its headers, the form's security token,
  *      another site's form, a weak or mistyped password (not counted);
- *   C. wrong codes: counted, a pause for one address, never cancelling the
- *      file, and at most 20 written to the change log;
+ *   C. wrong codes: counted, a limit for one address that never holds up the
+ *      right code, never cancelling the file, and at most 20 written to the change log;
  *   D. an address that is not a working Global Admin: one answer for all, the
  *      file cancelled, and refused if uploaded again;
  *   E. a real recovery, with the human check broken and the email queue
@@ -400,10 +400,13 @@ raCheck(raValue($raDb, "SELECT COUNT(*) FROM `tblAdminAuditLog` WHERE `entityTyp
 echo 'C. Wrong codes' . PHP_EOL;
 // ==============================================================================
 foreach ([1, 2, 3] as $raTry) {
-    raCheck(raSend($raJar, raSecret(), $raNew)['status'] === 403, 'wrong code ' . $raTry . ' is refused');
+    $raAnswer = raSend($raJar, raSecret(), $raNew);
+    raCheck($raAnswer['status'] === 403 && !str_contains($raAnswer['body'], 'minutes'), 'wrong code ' . $raTry . ' is refused, with no wait promised');
 }
-$raAnswer = raSend($raJar, $raCode, $raNew);
-raCheck($raAnswer['status'] === 429 && is_file($raFile), 'after three, this address must wait, even with the right code');
+$raAnswer = raSend($raJar, raSecret(), $raNew);
+raCheck($raAnswer['status'] === 429 && is_file($raFile) && str_contains($raAnswer['body'], 'The right code still works'), 'after three, a fourth wrong one from this address is told "too many"');
+raCheck(raValue($raDb, "SELECT COUNT(*) FROM `tblAdminAuditLog` WHERE `entityType` = 'recovery_file'") === '3', 'and is not written to the change log');
+raCheck(raSend($raJar, $raCode, 'short')['status'] === 422 && is_file($raFile), 'but the right code is accepted from the same address at once');
 // 🧍 Strangers at seven more addresses, three wrong codes each: 24 in all.
 $raRefused = 0;
 for ($raFrom = 21; $raFrom <= 27; $raFrom++) {
