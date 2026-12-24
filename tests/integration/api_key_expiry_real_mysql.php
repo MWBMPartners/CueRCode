@@ -614,10 +614,111 @@ $keAge('13 MONTH', '`apiKeyID` = ' . $keFresh['id']);
 $keStep = apiKeyExpiryRun();
 keCheck($keStep['skipped'] === 'setting' && $keStep['marked'] === 0, 'a setting that makes no sense marks nothing');
 keCheck(!$keGate($keFresh['raw']), '...but the key is refused all the same');
+// 🛑 A new number is saved over it: the key's date had passed, so it stays ended.
+$keAnswer = $keSave('24', '7', false);
+keCheck(in_array($keAnswer['status'], [302, 303], true) && $keTry($keFresh['raw']) === '401 API_KEY_EXPIRED' && keValue('SELECT `endedReason` FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keFresh['id']) === 'unused', 'a longer time does not wake a key whose date passed while the setting made no sense');
 $keDb->query("UPDATE `tblSettings` SET `settingValue` = '12' WHERE `settingKey` = 'api_key_unused_months'");
 clearConfigCache();
 
+echo 'G2. A database clock that is wrong ends no key for good' . PHP_EOL;
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_admin_settings.php';
+$keGood = $keMakeKey($keMember, 30, 2000);
+$keTry($keGood['raw']);
+$keDates = 'SELECT CONCAT_WS(\'|\', `isActive`, `expiredAt`, `deactivatedAt`, `endedReason`, `unusedExpiresAt`) FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keGood['id'];
+$keWas   = keValue($keDates);
+$keAdmin = ['userID' => $keUsers['admin'], 'email' => 'admin@example.test'];
+getDB()->query('SET timestamp = ' . (time() + 63072000));
+$keRow   = apiKeyLookup(hashAPIKey($keGood['raw']));
+$keState = apiKeyRowState($keRow);
+apiKeyNoteRefusedUse($keRow, $keState);
+$keDirect = apiKeyMarkEnded();
+$keBefore = apiKeyMarkEndedBeforeChange();
+$keAgain  = apiKeyRestateEnds();
+$keForms  = adminSettingsProcessSection('api-keys', ['f' => ['api_key_unused_months' => '24']], []);
+$keSaved  = adminSaveSetting(adminSettingsRegistry()['api_key_unused_months'], '24', $keAdmin);
+getDB()->query('SET timestamp = DEFAULT');
+clearConfigCache();
+keCheck($keState === 'expired', 'two years ahead: the key is refused by its date');
+keCheck(keValue($keDates) === $keWas && $keDirect === null, '...but it is not marked, and its date does not move, whichever way it was tried');
+keCheck($keBefore === false && $keAgain === false && $keSaved['ok'] === false && keValue("SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = 'api_key_unused_months'") === '12', '...and the number of months cannot be saved');
+keCheck($keForms['changes'] === [] && str_contains($keForms['errors']['api_key_unused_months'], 'clock'), '...and the settings screen says why');
+keCheck($keTry($keGood['raw']) === '200', 'once the clock is right the key works again');
+
+echo 'G3. An old secret keeps its promised days, or stops when it should' . PHP_EOL;
+$keSetTwo = static function (string $keMonths, string $keDays) use ($keDb): void {
+    $keDb->query("DELETE FROM `tblSettings` WHERE `settingKey` IN ('api_key_unused_months', 'api_key_overlap_days')");
+    $keDb->query("INSERT INTO `tblSettings` (`settingKey`, `settingValue`, `settingType`) VALUES ('api_key_unused_months', '" . $keMonths . "', 'integer'), ('api_key_overlap_days', '" . $keDays . "', 'integer')");
+    clearConfigCache();
+};
+// 📅 One month can be 28 days: put that shortest month in place of today's.
+$keSetTwo('1', '30');
+$keTwo   = $kePair();
+$keOldId = keValue('SELECT MAX(`apiKeyID`) FROM `tblAPIKeys` WHERE `replacedByKeyID` = ' . $keTwo['id']);
+$keHolds = 'SELECT (SELECT `unusedExpiresAt` FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keTwo['id'] . ') >= (SELECT `expiresAt` FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keOldId . ')';
+keCheck(keValue($keHolds) === '1', 'keys end after 1 month and old secrets after 30 days: the key does not end first');
+$keDb->query('UPDATE `tblAPIKeys` SET `unusedExpiresAt` = DATE_ADD(NOW(), INTERVAL 28 DAY) WHERE `apiKeyID` = ' . $keTwo['id']);
+apiKeyReplacedKeepEnd($keTwo['id']);
+keCheck(keValue($keHolds) === '1', '...also in February (28 days)');
+$keDb->query('UPDATE `tblAPIKeys` SET `unusedExpiresAt` = DATE_ADD(NOW(), INTERVAL 40 DAY) WHERE `apiKeyID` = ' . $keTwo['id']);
+apiKeyReplacedKeepEnd($keTwo['id']);
+keCheck(keValue('SELECT ABS(TIMESTAMPDIFF(HOUR, `unusedExpiresAt`, DATE_ADD(NOW(), INTERVAL 40 DAY))) < 2 FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keTwo['id']) === '1', '...and a later date is left alone');
+// 🗓️ In February the first use must not bring it back to 28 days either.
+$keFeb = (int) keValue("SELECT UNIX_TIMESTAMP('2027-02-10 12:00:00')");
+$keDb->query("UPDATE `tblAPIKeys` SET `unusedExpiresAt` = '2027-03-12 12:00:00' WHERE `apiKeyID` = " . $keTwo['id']);
+getDB()->query('SET timestamp = ' . $keFeb);
+apiKeyNoteUse(apiKeyLookup(hashAPIKey($keTwo['new'])));
+getDB()->query('SET timestamp = DEFAULT');
+keCheck(keValue('SELECT `unusedExpiresAt` FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keTwo['id']) === '2027-03-12 12:00:00', '...and using it on 10 February does not bring 12 March forward to 10 March');
+$keSetTwo('12', '7');
+$keTwo   = $kePair();
+$keDb->query("UPDATE `tblSettings` SET `settingValue` = '0' WHERE `settingKey` = 'api_key_overlap_days'");
+$keNext  = $keApi('POST', '/keys/' . $keTwo['id'] . '/rotate', [], $keJar);
+keCheck($keNext['status'] === 200 && $keTry($keTwo['new']) === '401 INVALID_API_KEY' && $keTry($keTwo['old']) === '401 INVALID_API_KEY' && $keTry($keNext['json']['data']['api_key']) === '200', '0 days: an old secret from an earlier replacement stops too');
+$keSetTwo('12', '7');
+$keAnswer = $keApi('POST', '/keys/' . $keTwo['id'] . '/rotate', ['stop_old_key' => null], $keJar);
+keCheck($keAnswer['status'] === 400 && $keTry($keNext['json']['data']['api_key']) === '200', '"stop_old_key": null is refused and nothing is replaced (' . $keAnswer['status'] . ')');
+
+echo 'G4. Two new keys at the same moment, one place free' . PHP_EOL;
+$keClear();
+$keDb->query('DELETE FROM `tblAPIRateLog`');
+$kePlaces = limitFor('api_keys', $keMember);
+for ($keFill = 1; $keFill < $kePlaces; $keFill++) {
+    $keMakeKey($keMember, 30, 2000);
+}
+// 🔒 Hold the account, so that all three get past the first count and wait.
+$keDb->begin_transaction();
+$keDb->query('SELECT `userID` FROM `tblUsers` WHERE `userID` = ' . $keMember . ' FOR UPDATE')->free();
+$keCode = 'date_default_timezone_set("UTC");';
+foreach (['DB_HOST' => DB_HOST, 'DB_PORT' => DB_PORT, 'DB_USER' => DB_USER, 'DB_PASS' => DB_PASS, 'DB_NAME' => DB_NAME, 'ENCRYPTION_KEY' => ENCRYPTION_KEY] as $keName => $keConstant) {
+    $keCode .= 'define(' . var_export($keName, true) . ', ' . var_export($keConstant, true) . ');';
+}
+$keCode .= 'require ' . var_export(CUERCODE_INCLUDES_DIR . 'bootstrap.php', true) . '; require_once CUERCODE_FUNCTIONS_DIR . "fn_api_keys.php";'
+    . 'session_start(); $_SESSION[CUERCODE_SESSION_TOKEN_KEY] = $argv[1]; $made = createApiKeyForUser(' . $keMember . ', "Race", ["generate"]); fwrite(STDOUT, "RESULT:" . $made["httpCode"]);';
+$keSessionId = (string) keValue('SELECT `sessionID` FROM `tblUserSessions` WHERE `userID` = ' . $keMember . ' AND `revokedAt` IS NULL ORDER BY `createdAt` DESC LIMIT 1');
+$keRacers    = [];
+for ($keRacer = 0; $keRacer < 3; $keRacer++) {
+    $kePipes    = [];
+    $keProcess  = proc_open([PHP_BINARY, '-r', $keCode, '--', $keSessionId], [1 => ['pipe', 'w'], 2 => ['redirect', 1]], $kePipes);
+    $keRacers[] = ['process' => $keProcess, 'out' => $kePipes[1]];
+}
+sleep(3);
+$keDb->commit();
+$keResults = [];
+$keOutput  = '';
+foreach ($keRacers as $keRacer) {
+    $keText    = (string) stream_get_contents($keRacer['out']);
+    $keOutput .= $keText;
+    preg_match('/RESULT:(\d+)/', $keText, $keMatch);
+    $keResults[] = ($keMatch[1] ?? 'none');
+    fclose($keRacer['out']);
+    proc_close($keRacer['process']);
+}
+sort($keResults);
+keCheck($keResults === ['201', '402', '402'] && countActiveApiKeysForUser($keMember) === $kePlaces, 'three requests, one place: one key is made (' . implode(', ', $keResults) . ')' . substr($keOutput, 0, 300));
+
 echo 'H. The every-minute step, erasure and test sites' . PHP_EOL;
+$keFresh = $keMakeKey($keMember, 30, 2000);
+$keAge('13 MONTH', '`apiKeyID` = ' . $keFresh['id']);
 siteCopyValuesPretend('alpha');
 keCheck(apiKeyExpiryRun()['skipped'] === 'not_live' && keValue('SELECT `expiredAt` IS NULL FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keFresh['id']) === '1', 'a test site marks nothing');
 siteCopyValuesPretend(null);

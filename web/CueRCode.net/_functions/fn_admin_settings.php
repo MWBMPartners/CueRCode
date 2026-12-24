@@ -2337,6 +2337,12 @@ function adminSettingsProcessSection(string $sectionId, #[\SensitiveParameter] a
             if ($needsConfirm) {
                 $keysEnding = adminSettingsKeysEndingWords(apiKeyCountEndingAt((int) $checked['value']));
             }
+            // 🕰️ Checked again when it is saved; asked here to say why.
+            $monthsRefusal = apiKeyMonthsChangeRefusal();
+            if ($monthsRefusal !== '') {
+                $outcome['errors'][$key] = $monthsRefusal;
+                continue;
+            }
         }
         if ($field['confirmText'] !== '' && $needsConfirm) {
             if (!isset($confirmTicks[$key]) || $confirmTicks[$key] !== '1') {

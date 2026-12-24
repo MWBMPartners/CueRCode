@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Review fixes for when API keys end (#236, 2026-12-24)
+
+- **A database clock that is wrong no longer ends good keys for good.** While the database's and the web server's clocks are more than an hour apart, no key is marked as ended, whichever way that is reached, and the number of months cannot be saved (the settings screen says why). Keys that look ended by that clock are refused meanwhile, and work again once it is right.
+- **Changing the number of months never wakes a key whose end date has passed**, also when it was not marked yet.
+- **Two requests at the same moment can no longer make more API keys than the plan allows.** The keys are counted again once the account is locked.
+- **When old keys are set to stop at once (0 days), old secrets from earlier replacements stop too.**
+- **An old secret always gets its promised days.** With keys ending after 1 month and old secrets kept for 30 days, the new key could end first, in February, and take the old one with it.
+- `"stop_old_key": null` is refused (400) instead of being read as "no".
+- `docs/INSTALL.md`: upgrade `0060` may be applied only when every copy of the site, live included, runs this version or a later one.
+
 ### Added - Reminders before an API key ends, and an admin list of every key, stage 4 (#236, decision 0117, 2026-12-24)
 
 - **Emails before an API key ends:** 30, 7 and 1 days before, and once when it has ended. Each goes once; using the key cancels the rest and starts a new round next time. After missed days only the latest goes. They name the key by its name and first characters, never the secret.

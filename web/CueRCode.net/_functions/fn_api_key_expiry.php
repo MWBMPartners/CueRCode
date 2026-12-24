@@ -384,6 +384,11 @@ function apiKeyExpiredMessage(string $cause): string
  *    if it is not used again. An old secret in its last days is counted, but its
  *    end does not move. A database problem throws.
  *
+ * A use never brings the end forward to before the promised last day of an old
+ * secret: a month can be shorter than the 30 days an old secret may have, and
+ * the old secret stops with the key (apiKeyReplacedKeepEnd()). Nothing later
+ * than those 30 days is kept, so a date from a wrong clock does not last.
+ *
  * The same statement checks that the key has not been switched off, marked as
  * ended or given another secret since it was looked up. `updatedAt` keeps its
  * value: it says when the key was last CHANGED, and lastUsedAt says when it was
@@ -402,10 +407,37 @@ function apiKeyNoteUse(array $row): void
 
     $stmt = dbQuery(
         'UPDATE `tblAPIKeys` SET `updatedAt` = `updatedAt`, `lastUsedAt` = NOW(), `requestCount` = `requestCount` + 1, '
-        . '`unusedExpiresAt` = CASE WHEN `replacedByKeyID` IS NULL THEN DATE_ADD(NOW(), INTERVAL ? MONTH) ELSE `unusedExpiresAt` END '
+        . '`unusedExpiresAt` = CASE WHEN `replacedByKeyID` IS NULL THEN '
+        . 'GREATEST(DATE_ADD(NOW(), INTERVAL ? MONTH), LEAST(COALESCE(`unusedExpiresAt`, NOW()), DATE_ADD(NOW(), INTERVAL ' . CUERCODE_API_KEY_OVERLAP_DAYS_MAX . ' DAY))) ELSE `unusedExpiresAt` END '
         . 'WHERE `apiKeyID` = ? AND `apiKeyHash` = ? AND `isActive` = 1 AND `expiredAt` IS NULL',
         'iis',
         [apiKeyUnusedMonths(), (int) $row['apiKeyID'], (string) $row['apiKeyHash']]
+    );
+    $stmt->close();
+}
+
+/**
+ * 🤝 A key has just been replaced (in the caller's transaction): it must not end
+ *    before the last day promised to an old secret of it, because an old secret
+ *    never outlives it. That can happen when keys end after 1 month (28 days in
+ *    February) and old secrets go on for 30 days. A database problem throws.
+ *
+ * @param int $keyId The key, which now has the new secret
+ * @return void
+ */
+function apiKeyReplacedKeepEnd(int $keyId): void
+{
+    $stmt = dbQuery('SELECT MAX(`expiresAt`) AS `lastDay` FROM `tblAPIKeys` WHERE `replacedByKeyID` = ? AND `isActive` = 1 AND `expiredAt` IS NULL', 'i', [$keyId]);
+    $row  = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!is_array($row) || $row['lastDay'] === null) {
+        return;
+    }
+
+    $stmt = dbQuery(
+        'UPDATE `tblAPIKeys` SET `updatedAt` = `updatedAt`, `unusedExpiresAt` = ? WHERE `apiKeyID` = ? AND `unusedExpiresAt` < ?',
+        'sis',
+        [$row['lastDay'], $keyId, $row['lastDay']]
     );
     $stmt->close();
 }
@@ -458,15 +490,35 @@ function apiKeyCopyMarksEnded(): bool
 }
 
 /**
+ * 🕰️ Is the database's clock clearly wrong? Marking a key as ended is for good,
+ *    so nothing is marked, and no end date worked out again, while it is. A
+ *    failed read throws: "cannot tell" is never "they agree".
+ *
+ * @return bool
+ */
+function apiKeyClockIsWrong(): bool
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+
+    return codeRetentionClockIsWrong(codeRetentionClockGap());
+}
+
+/**
  * ⌛ Mark keys whose end has passed: when, why, and switched off for good. The
  *    date is the day they ended, not today. A database problem throws.
  *
  * @param int|null $onlyKeyId One key (null = every key)
  * @return int|null How many were marked; null when the setting could not be
- *         read (nothing is marked then; they are still refused by date)
+ *         read or the clocks disagree (nothing is marked then; the keys are
+ *         still refused by date, and work again if only the clock was wrong)
  */
 function apiKeyMarkEnded(?int $onlyKeyId = null): ?int
 {
+    // 🕰️ Checked HERE, so that no way in can forget it: a call with a refused
+    //    key, the every-minute job and the settings screen all end up here.
+    if (apiKeyClockIsWrong()) {
+        return null;
+    }
     $months = apiKeyUnusedMonthsStrict();
     if ($months === null) {
         return null;
@@ -558,9 +610,9 @@ function apiKeyExpiryRun(): array
     }
 
     try {
-        // 🕰️ Marking is for good, so not while a clock is clearly wrong.
-        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
-        if (codeRetentionClockIsWrong(codeRetentionClockGap())) {
+        // 🕰️ apiKeyMarkEnded() checks this too; asked here to say why, and so
+        //    that no missing end date is stored from a wrong clock.
+        if (apiKeyClockIsWrong()) {
             $result['skipped'] = 'clock';
             return $result;
         }
@@ -585,6 +637,31 @@ function apiKeyExpiryRun(): array
 // ==============================================================================
 // ⚙️ When a Global Admin changes the number of months
 // ==============================================================================
+
+/**
+ * 🚫 Why the number of months cannot be changed now, in words ('' = it can).
+ *    Saving it works out every key's end date again and marks what has ended,
+ *    so it waits until the clocks agree.
+ *
+ * @return string
+ */
+function apiKeyMonthsChangeRefusal(): string
+{
+    if (apiKeyExpiryReady() !== true) {
+        // 🧱 Nothing is stored or marked before upgrade 0060.
+        return '';
+    }
+    try {
+        $wrong = apiKeyClockIsWrong();
+    } catch (\Throwable $e) {
+        $wrong = true;
+    }
+    if ($wrong) {
+        return 'This cannot be changed now: the database\'s clock and the web server\'s clock disagree by more than an hour, or could not be compared. Saving could end working keys for good. Ask the hosting company to correct the clock, then try again.';
+    }
+
+    return '';
+}
 
 /**
  * 🔢 How many working keys would end at once with this number of months.
@@ -618,8 +695,9 @@ function apiKeyCountEndingAt(int $months): ?int
  * 🗓️ The number of months has just been saved (in the caller's transaction):
  *    store every working key's new end date. One that has been unused for
  *    longer than a shorter time ends now, and is dated now: it worked until
- *    this moment. A key that had already ended stays ended. A database problem
- *    throws.
+ *    this moment. A key that had already ended stays ended, marked or not (one
+ *    is not marked while a clock is wrong or the stored number makes no sense):
+ *    a date that has passed is never moved. A database problem throws.
  *
  * @return bool False when it could not be done (the save is then refused)
  */
@@ -630,14 +708,14 @@ function apiKeyRestateEnds(): bool
         return ($ready === false);
     }
     $months = apiKeyUnusedMonthsStrict();
-    if ($months === null) {
+    if ($months === null || apiKeyClockIsWrong()) {
         return false;
     }
 
     $stmt = dbQuery(
         'UPDATE `tblAPIKeys` SET `updatedAt` = `updatedAt`, '
         . '`unusedExpiresAt` = GREATEST(NOW(), DATE_ADD(GREATEST(`unusedCountFrom`, COALESCE(`lastUsedAt`, `unusedCountFrom`)), INTERVAL ? MONTH)) '
-        . 'WHERE `isActive` = 1 AND `expiredAt` IS NULL AND `replacedByKeyID` IS NULL',
+        . 'WHERE `isActive` = 1 AND `expiredAt` IS NULL AND `replacedByKeyID` IS NULL AND (`unusedExpiresAt` IS NULL OR `unusedExpiresAt` > NOW())',
         'i',
         [$months]
     );
@@ -658,10 +736,23 @@ function apiKeyMarkEndedBeforeChange(): bool
     if ($ready !== true) {
         return ($ready === false);
     }
+    if (apiKeyMonthsChangeRefusal() !== '') {
+        return false;
+    }
     try {
-        // 📌 A stored number that makes no sense is being put right: by date
-        //    alone nothing more can be said, so carry on.
-        apiKeyMarkEnded();
+        if (apiKeyMarkEnded() === null) {
+            // 📌 A stored number that makes no sense is being put right. Until
+            //    now keys were refused by the default number, so store that date
+            //    for the ones that have none: a date that has passed is never
+            //    moved (apiKeyRestateEnds()), so such a key does not wake.
+            $stmt = dbQuery(
+                'UPDATE `tblAPIKeys` SET `updatedAt` = `updatedAt`, `unusedExpiresAt` = ' . apiKeyUnusedEndSql('', apiKeyUnusedMonths())
+                . ' WHERE `isActive` = 1 AND `expiredAt` IS NULL AND `replacedByKeyID` IS NULL AND `unusedExpiresAt` IS NULL',
+                '',
+                []
+            );
+            $stmt->close();
+        }
     } catch (\Throwable $e) {
         return false;
     }

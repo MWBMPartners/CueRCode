@@ -513,15 +513,22 @@ function fetchApiKeyRowById(int $apiKeyId): ?array
  * A key that has ended takes none, and neither does the old secret of a
  * replaced key in its last days (#236).
  *
- * @param int $userId The tblUsers.userID to count for.
+ * @param int  $userId   The tblUsers.userID to count for.
+ * @param bool $deciding True inside the transaction that makes a key, after the
+ *                       account has been locked: the newest rows are read and
+ *                       locked, and a failed count THROWS, so it can never
+ *                       pass for "no keys yet".
  *
- * @return int The live count (0 if the DB is unavailable or the query fails -
- *             fail-open on the COUNT itself; the actual create is still gated
- *             by limitFor() immediately afterwards).
+ * @return int The live count (0 if the DB is unavailable or the query fails,
+ *             except when $deciding: this is then only an early answer, and
+ *             the count is made again before a key is stored).
  */
-function countActiveApiKeysForUser(int $userId): int
+function countActiveApiKeysForUser(int $userId, bool $deciding = false): int
 {
     if (!function_exists('dbQuery')) {
+        if ($deciding) {
+            throw new \RuntimeException('The keys could not be counted.');
+        }
         return 0;
     }
 
@@ -530,8 +537,12 @@ function countActiveApiKeysForUser(int $userId): int
         if (apiKeyExpiryReady() === true) {
             $stillWorks = ' AND `replacedByKeyID` IS NULL AND NOT ' . apiKeyHasEndedSql('', apiKeyUnusedMonths());
         }
+        $lock = '';
+        if ($deciding) {
+            $lock = ' FOR UPDATE';
+        }
         $stmt = dbQuery(
-            'SELECT COUNT(*) AS `activeCount` FROM `tblAPIKeys` WHERE `userID` = ? AND `isActive` = 1' . $stillWorks,
+            'SELECT COUNT(*) AS `activeCount` FROM `tblAPIKeys` WHERE `userID` = ? AND `isActive` = 1' . $stillWorks . $lock,
             'i',
             [$userId]
         );
@@ -544,6 +555,9 @@ function countActiveApiKeysForUser(int $userId): int
 
         return 0;
     } catch (\Throwable $e) {
+        if ($deciding) {
+            throw $e;
+        }
         if (function_exists('logError')) {
             logError('error', 'Active API key count failed', 'userID: ' . $userId . ' | ' . $e->getMessage());
         }
@@ -674,17 +688,21 @@ function createApiKeyForUser(int $userId, mixed $rawName, mixed $rawScopes): arr
     $limit       = function_exists('limitFor') ? limitFor('api_keys', $userId) : 0;
     $activeCount = countActiveApiKeysForUser($userId);
 
-    if ($limit !== -1 && $activeCount >= $limit) {
-        $upgradeUrl = function_exists('resolveUpgradeUrl') ? resolveUpgradeUrl() : '/pricing';
+    $upgradeUrl = '/pricing';
+    if (function_exists('resolveUpgradeUrl')) {
+        $upgradeUrl = resolveUpgradeUrl();
+    }
+    $limitReached = [
+        'success'   => false,
+        'httpCode'  => 402,
+        'errorCode' => 'API_KEY_LIMIT_REACHED',
+        'message'   => 'You have reached your plan\'s API key limit (' . $limit . '). '
+            . 'Upgrade your plan to create more keys.',
+        'data'      => ['plan_limit' => $limit, 'upgrade_url' => $upgradeUrl],
+    ];
 
-        return [
-            'success'   => false,
-            'httpCode'  => 402,
-            'errorCode' => 'API_KEY_LIMIT_REACHED',
-            'message'   => 'You have reached your plan\'s API key limit (' . $limit . '). '
-                . 'Upgrade your plan to create more keys.',
-            'data'      => ['plan_limit' => $limit, 'upgrade_url' => $upgradeUrl],
-        ];
+    if ($limit !== -1 && $activeCount >= $limit) {
+        return $limitReached;
     }
 
     // ------------------------------------------------------------------
@@ -746,6 +764,13 @@ function createApiKeyForUser(int $userId, mixed $rawName, mixed $rawScopes): arr
                 'message'   => 'Your session has ended (for example because the password was reset). Please sign in again; no API key was created.',
                 'data'      => [],
             ];
+        }
+
+        // 📏 Counted again now that the account is locked: two requests at the
+        //    same moment could both have found a free place above.
+        if ($limit !== -1 && countActiveApiKeysForUser($userId, true) >= $limit) {
+            $keyDb->rollback();
+            return $limitReached;
         }
 
         $insertStmt = dbQuery(
@@ -1141,7 +1166,7 @@ function rotateApiKeyForUser(int $callerUserId, int $apiKeyId, bool $stopOldNow 
         $hasEnded = ((int) $old['hasEnded'] !== 0);
         if ($hasEnded) {
             // 📏 An ended key takes no place in the plan, so there must be one free.
-            if ($keyPlaces !== -1 && countActiveApiKeysForUser($callerUserId) >= $keyPlaces) {
+            if ($keyPlaces !== -1 && countActiveApiKeysForUser($callerUserId, true) >= $keyPlaces) {
                 $keyDb->rollback();
                 $upgradeUrl = '/pricing';
                 if (function_exists('resolveUpgradeUrl')) {
@@ -1187,8 +1212,9 @@ function rotateApiKeyForUser(int $callerUserId, int $apiKeyId, bool $stopOldNow 
         }
 
         if ($ready) {
-            // 🛑 "Stop now" also stops old secrets left from earlier replacements.
-            if ($stopOldNow || $hasEnded) {
+            // 🛑 "Stop now" also stops old secrets left from earlier replacements,
+            //    also when it is the setting (0 days) that says so.
+            if ($stopNow) {
                 $earlierStmt = dbQuery(
                     'UPDATE `tblAPIKeys` SET ' . recordKeyOffSql('replaced') . '`isActive` = 0 WHERE `replacedByKeyID` = ? AND `userID` = ? AND `isActive` = 1',
                     'ii',
@@ -1235,6 +1261,7 @@ function rotateApiKeyForUser(int $callerUserId, int $apiKeyId, bool $stopOldNow 
             $oldKeyId = (int) $oldStmt->insert_id;
             $oldStmt->close();
 
+            apiKeyReplacedKeepEnd($apiKeyId);
             $endsAt = apiKeyEndDate($apiKeyId);
             if ($oldActive === 1) {
                 $worksUntil = apiKeyEndDate($oldKeyId);
@@ -1566,7 +1593,11 @@ function handleRotateApiKey(string $id, array $auth, array $requestBody = []): v
 
     // 🛑 Only a real true or false: a mistyped "stop it now" must not quietly
     //    leave a secret working that somebody else may have.
-    $stopOldNow = $requestBody['stop_old_key'] ?? false;
+    //    An empty value (null) is a mistake too, not the same as leaving it out.
+    $stopOldNow = false;
+    if (array_key_exists('stop_old_key', $requestBody)) {
+        $stopOldNow = $requestBody['stop_old_key'];
+    }
     if (!is_bool($stopOldNow)) {
         errorResponse('Field "stop_old_key" must be true or false.', 400, 'INVALID_REQUEST');
         return;
