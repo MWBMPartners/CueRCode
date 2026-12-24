@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - A Global Admin can raise any plan limit for one person, and existing API keys follow at once (#236, 2026-12-24)
+
+- **Admin > People's own limits** lists every limit the plans have (API calls a minute and a day, API keys, saved codes, codes in one bulk request, dynamic codes), each with the plan's number, the person's own number and the number that applies. A limit added to a plan appears by itself. It used to offer dynamic codes only. The longest time an unsaved code is kept belongs to the plan and is shown but cannot be set for one person.
+- **API keys follow their account.** A key's limits are read from its account's plan and own number on every call, not fixed when the key was made. The limits kept on the key are used only when the plan cannot be read.
+- **Behaviour change:** a key whose stored limits differ from its plan's now has the plan's (higher or lower), and an account whose payment is overdue has the starting plan's limits on its keys until it is paid.
+- **A removed number is kept as a record** (decision 0120): the row stays, marked as removed, with who, when and why. It used to be deleted.
+- No database upgrade.
+
 ### Fixed - A "save" only API key could change codes already saved (#232, 2026-12-24)
 
 - **Security:** an API key with the `save` scope but not `qrcodes:write` could, through `POST /save` on a code already saved, give it a keeping time (so it was later deleted for good), rename it or make it public. Such a change now answers `403` `INSUFFICIENT_SCOPE`. Saving again with nothing to change still answers `200`; first saves and signed-in people are unaffected.

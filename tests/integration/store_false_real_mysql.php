@@ -99,6 +99,8 @@ require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATO
 // 🧱 install.sql is the starting point; the upgrades add the newer columns.
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_migrations.php';
 $sfUpgrade = migrationRun(getDB(), 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+// 🔑 #236: a key follows its account's plan, so give the Free plan room for the calls below.
+$sfDb->query("UPDATE `tblSubscriptionPlans` SET `limitsJSON` = JSON_SET(`limitsJSON`, '$.api_rate_limit_per_min', 500, '$.api_rate_limit_per_day', 5000) WHERE `planKey` = 'free'");
 if (($sfUpgrade['status'] ?? '') !== 'ok') {
     fwrite(STDERR, 'The database upgrades did not apply: ' . json_encode($sfUpgrade) . PHP_EOL);
     exit(1);

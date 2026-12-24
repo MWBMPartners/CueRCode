@@ -281,10 +281,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <ul class="mb-0">
                             <li><strong>Anonymous</strong> (by IP address): 10 requests/minute, 100 requests/day.</li>
                             <li><strong>Session CSRF</strong> (by session): 30 requests/minute, 1,000 requests/day.</li>
-                            <li><strong>API key</strong>: each key carries its own per-minute and per-day limits
-                                (set when the key is issued - see
-                                <a href="/developers/authentication/">Authentication</a>), independent of the
-                                anonymous/CSRF defaults above.</li>
+                            <li><strong>API key</strong>: each key has its own per-minute and per-day allowance,
+                                set by the plan of the account it belongs to (see
+                                <a href="/developers/authentication/">Authentication</a>). A change of plan
+                                applies to existing keys from their next call.</li>
                             <li><strong>Refused API keys</strong> (by IP address): counted on their own, with the
                                 same limits as anonymous requests. A wrong or expired key answers
                                 <code>401</code> (<code>403</code> on <code>/auth/*</code>) until that is used up,

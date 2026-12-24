@@ -17,12 +17,12 @@
  *   Decision 0045: the number only ever RAISES the plan's number (the person
  *   gets the higher of the two) and is ignored while a payment is overdue.
  *
- *   Any limit that some plan has can be set this way (not only
- *   dynamic_codes), so no commercial rule is fixed in code; a name no plan
- *   has is refused. The function checks itself that the caller is a working
- *   Global Admin. The screen that calls it is /admin/limits/ (WP4c, #166),
- *   which also uses adminLimitsFindPerson() and adminLimitsListOverrides()
- *   below to show who has their own number.
+ *   Any limit that some plan has can be set this way (plan 1.4: the screen
+ *   lists them all, except the few in adminLimitsPlanOnly()), so no
+ *   commercial rule is fixed in code; a name no plan has is refused. The
+ *   function checks itself that the caller is a working Global Admin. The
+ *   screen that calls it is /admin/limits/ (WP4c, #166), which also uses
+ *   adminLimitsPersonOverview() and adminLimitsListOverrides() below.
  *
  * House rules: full multi-line PHP; MySQLi prepared statements (through
  * dbQuery()); back-quoted SQL names. Loading defines functions only.
@@ -59,6 +59,18 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 // 👥 #210 package B: siteCopyMemberLimitRefusal() (decision 0078).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_plans.php';
 
+/**
+ * @var int The number a REMOVED own limit is kept with (decision 0120: a record
+ *          is flagged, not deleted). A person can never be given 0, and 0
+ *          raises nothing, so an older program reads it correctly too. The
+ *          row keeps when it was first set (createdAt), when it was removed
+ *          (updatedAt), who removed it and why; the number it held is in the
+ *          admin change log.
+ */
+if (!defined('CUERCODE_ADMIN_LIMIT_REMOVED')) {
+    define('CUERCODE_ADMIN_LIMIT_REMOVED', 0);
+}
+
 /** @var int The largest number a person's own limit may be (-1 means no limit). */
 if (!defined('CUERCODE_ADMIN_LIMIT_OVERRIDE_MAX')) {
     define('CUERCODE_ADMIN_LIMIT_OVERRIDE_MAX', 1000000);
@@ -67,7 +79,7 @@ if (!defined('CUERCODE_ADMIN_LIMIT_OVERRIDE_MAX')) {
 /**
  * ✅ Check what an admin typed for one person's limit. PURE.
  *
- *   - the limit name: lower-case letters and underscores (a plan limit key);
+ *   - the limit name: lower-case letters, digits and underscores (a plan limit key);
  *   - the number: empty = remove the person's own number (back to the plan),
  *     -1 = no limit, or a whole number 1 to 1,000,000 written plainly (0 is
  *     refused: decision 0045 makes it a raise only, and 0 raises nothing);
@@ -84,7 +96,7 @@ function adminUserLimitOverrideCheck(string $limitKey, string $valueText, string
         return ['ok' => false, 'value' => null, 'reason' => '', 'error' => $message];
     };
 
-    if (preg_match('/^[a-z][a-z_]{0,63}$/D', $limitKey) !== 1) {
+    if (preg_match('/^[a-z][a-z0-9_]{0,63}$/D', $limitKey) !== 1) {
         return $refuse('That limit was not recognised.');
     }
 
@@ -108,14 +120,104 @@ function adminUserLimitOverrideCheck(string $limitKey, string $valueText, string
 }
 
 /**
- * 🏷️ Does any plan (tblSubscriptionPlans.limitsJSON) have this limit? The
- *    list comes from the plans themselves, so a new limit an admin adds to
- *    a plan is recognised with no code change.
+ * 🏷️ Plain names for the limits this program knows, in the order the screen
+ *    shows them, each with a short explanation. A plan limit that is not
+ *    listed here still appears, under a name made from its key
+ *    (adminLimitsDescribe()). PURE.
  *
- * @param string $limitKey Already checked by adminUserLimitOverrideCheck()
- * @return bool|null Null when the plans could not be read
+ * @return array<string, array{name: string, help: string}>
  */
-function adminLimitKeyIsKnown(string $limitKey): ?bool
+function adminLimitsNames(): array
+{
+    return [
+        'api_rate_limit_per_min' => ['name' => 'API calls a minute', 'help' => 'For each of their API keys. Keys they already have follow it from their next call.'],
+        'api_rate_limit_per_day' => ['name' => 'API calls a day', 'help' => 'For each of their API keys. Keys they already have follow it from their next call.'],
+        'api_keys'               => ['name' => 'API keys', 'help' => 'How many working keys they may have at once.'],
+        'saved_codes'            => ['name' => 'Saved codes', 'help' => 'How many codes they may keep in their account.'],
+        'bulk_batch_size'        => ['name' => 'Codes in one bulk request', 'help' => 'How many codes they may ask for in one go.'],
+        'dynamic_codes'          => ['name' => 'Dynamic codes', 'help' => 'Codes they can change after printing. Every code counts except one that was never made; switched-off codes count.'],
+        'analytics_days'         => ['name' => 'Days of scan history', 'help' => 'Not used yet: scan history is not built.'],
+    ];
+}
+
+/**
+ * 🚫 Plan limits that a person's own number cannot raise, with the reason.
+ *    They are shown on the screen but cannot be set there. PURE.
+ *
+ * @return array<string, string> limit key => plain reason
+ */
+function adminLimitsPlanOnly(): array
+{
+    return [
+        // 🗓️ codeKeepPlanLongest() reads the plan alone (fn_code_retention.php).
+        'code_keep_longest_days' => 'This is a length of time that belongs to the plan, so it cannot be set for one person.',
+    ];
+}
+
+/**
+ * 🏷️ One limit's name and explanation for the screen. PURE.
+ *
+ * @param string $limitKey A plan limit key
+ * @return array{name: string, help: string}
+ */
+function adminLimitsDescribe(string $limitKey): array
+{
+    $names = adminLimitsNames();
+    if (isset($names[$limitKey])) {
+        return $names[$limitKey];
+    }
+
+    $planOnly = adminLimitsPlanOnly();
+    if ($limitKey === 'code_keep_longest_days') {
+        return ['name' => 'Longest time an unsaved code is kept (days)', 'help' => $planOnly[$limitKey]];
+    }
+
+    return ['name' => ucfirst(str_replace('_', ' ', $limitKey)), 'help' => 'A limit added to a plan ("' . $limitKey . '").'];
+}
+
+/**
+ * 🔤 The limits found in the plans, in the order the screen shows them: the
+ *    known ones first (adminLimitsNames()), then any other by name. PURE.
+ *
+ * @param array<int, string|null> $limitsJsonList Each plan's limitsJSON
+ * @return array<int, string>
+ */
+function adminLimitsKeysFrom(array $limitsJsonList): array
+{
+    $found = [];
+    foreach ($limitsJsonList as $limitsJson) {
+        $limits = json_decode((string) $limitsJson, true);
+        if (!is_array($limits)) {
+            continue;
+        }
+        foreach (array_keys($limits) as $limitKey) {
+            // 🔒 Only a name that could also be saved.
+            if (preg_match('/^[a-z][a-z0-9_]{0,63}$/D', (string) $limitKey) === 1) {
+                $found[(string) $limitKey] = true;
+            }
+        }
+    }
+    ksort($found);
+
+    $ordered = [];
+    foreach (array_keys(adminLimitsNames()) as $limitKey) {
+        if (isset($found[$limitKey])) {
+            $ordered[] = $limitKey;
+            unset($found[$limitKey]);
+        }
+    }
+
+    return array_merge($ordered, array_keys($found));
+}
+
+/**
+ * 📋 Every limit any plan has (tblSubscriptionPlans.limitsJSON). The list
+ *    comes from the plans themselves, so a new limit added to a plan
+ *    appears with no code change.
+ *
+ * @return array<int, string>|null Null when the plans could not be read
+ */
+function adminLimitsKnownKeys(): ?array
 {
     try {
         $stmt = dbQuery('SELECT `limitsJSON` FROM `tblSubscriptionPlans`', '', []);
@@ -128,19 +230,29 @@ function adminLimitKeyIsKnown(string $limitKey): ?bool
         return null;
     }
 
-    foreach ($rows as $row) {
-        $limits = json_decode((string) $row['limitsJSON'], true);
-        if (is_array($limits) && array_key_exists($limitKey, $limits)) {
-            return true;
-        }
+    return adminLimitsKeysFrom(array_column($rows, 'limitsJSON'));
+}
+
+/**
+ * 🏷️ Does any plan have this limit?
+ *
+ * @param string $limitKey Already checked by adminUserLimitOverrideCheck()
+ * @return bool|null Null when the plans could not be read
+ */
+function adminLimitKeyIsKnown(string $limitKey): ?bool
+{
+    $known = adminLimitsKnownKeys();
+    if ($known === null) {
+        return null;
     }
 
-    return false;
+    return in_array($limitKey, $known, true);
 }
 
 /**
  * 💾 Save (or, with null, remove) one person's own number for one limit,
- *    with its audit row, in one transaction.
+ *    with its audit row, in one transaction. A removed number's row is kept,
+ *    marked as removed (CUERCODE_ADMIN_LIMIT_REMOVED).
  *
  * @param array<string, mixed> $admin    From requireGlobalAdminPage()
  * @param int                  $userID   The person
@@ -192,6 +304,11 @@ function adminSetUserLimitOverride(array $admin, int $userID, string $limitKey, 
     if ($known === false) {
         return ['ok' => false, 'message' => 'That limit was not recognised: no plan has a limit called "' . $limitKey . '", so nothing was saved.'];
     }
+    // 🚫 Never save a number that would do nothing (removing one is fine).
+    $planOnly = adminLimitsPlanOnly();
+    if ($checked['value'] !== null && isset($planOnly[$limitKey])) {
+        return ['ok' => false, 'message' => $planOnly[$limitKey] . ' Nothing was saved.'];
+    }
 
     try {
         getDB()->begin_transaction();
@@ -214,7 +331,7 @@ function adminSetUserLimitOverride(array $admin, int $userID, string $limitKey, 
         $oldRow  = $oldStmt->get_result()->fetch_assoc();
         $oldStmt->close();
         $oldValue = null;
-        if (is_array($oldRow)) {
+        if (is_array($oldRow) && (int) $oldRow['limitValue'] !== CUERCODE_ADMIN_LIMIT_REMOVED) {
             $oldValue = (int) $oldRow['limitValue'];
         }
 
@@ -224,7 +341,11 @@ function adminSetUserLimitOverride(array $admin, int $userID, string $limitKey, 
         }
 
         if ($checked['value'] === null) {
-            $writeStmt = dbQuery('DELETE FROM `tblUserLimitOverrides` WHERE `userID` = ? AND `limitKey` = ?', 'is', [$userID, $limitKey]);
+            $writeStmt = dbQuery(
+                'UPDATE `tblUserLimitOverrides` SET `limitValue` = ?, `reason` = ?, `setByUserID` = ? WHERE `userID` = ? AND `limitKey` = ?',
+                'isiis',
+                [CUERCODE_ADMIN_LIMIT_REMOVED, $checked['reason'], (int) $admin['userID'], $userID, $limitKey]
+            );
         } else {
             $writeStmt = dbQuery(
                 'INSERT INTO `tblUserLimitOverrides` (`userID`, `limitKey`, `limitValue`, `reason`, `setByUserID`) VALUES (?, ?, ?, ?, ?)'
@@ -264,11 +385,20 @@ function adminSetUserLimitOverride(array $admin, int $userID, string $limitKey, 
         featuresCacheStore('clear', 'limit_override:' . $userID . ':' . $limitKey);
     }
 
-    if ($checked['value'] === null) {
-        return ['ok' => true, 'message' => 'Saved: this person uses their plan\'s number again.'];
+    // 🔑 Plan 1.4: their keys already follow the new number (it is read on each
+    //    call). The copy on the key rows is refreshed too, for a copy of the
+    //    site still running an older program and for when the plan cannot be
+    //    read. A failure is logged there and does not undo the save.
+    if (in_array($limitKey, ['api_rate_limit_per_min', 'api_rate_limit_per_day'], true) && function_exists('syncApiKeyLimitsForUser')) {
+        syncApiKeyLimitsForUser($userID);
     }
 
-    return ['ok' => true, 'message' => 'Saved: this person\'s own limit is now ' . $checked['value'] . '.'];
+    $limitName = adminLimitsDescribe($limitKey)['name'];
+    if ($checked['value'] === null) {
+        return ['ok' => true, 'message' => 'Saved: this person uses their plan\'s number again (' . $limitName . ').'];
+    }
+
+    return ['ok' => true, 'message' => 'Saved: this person\'s own limit is now ' . $checked['value'] . ' (' . $limitName . ').'];
 }
 
 // ==============================================================================
@@ -302,7 +432,8 @@ function adminLimitsFindPerson(int $userID, string $limitKey = 'dynamic_codes'):
         return null;
     }
 
-    $own = null;
+    $own     = null;
+    $removed = null;
     if (adminTableExists('tblUserLimitOverrides')) {
         try {
             $ownStmt = dbQuery(
@@ -317,13 +448,18 @@ function adminLimitsFindPerson(int $userID, string $limitKey = 'dynamic_codes'):
             return null;
         }
         if (is_array($ownRow)) {
-            $own = $ownRow;
+            if ((int) $ownRow['limitValue'] === CUERCODE_ADMIN_LIMIT_REMOVED) {
+                $removed = $ownRow;
+            } else {
+                $own = $ownRow;
+            }
         }
     }
 
     $plan = effectivePlanForGating($userID);
     $planNumber = 0;
-    if (array_key_exists($limitKey, $plan['limits'])) {
+    $planHas    = array_key_exists($limitKey, $plan['limits']);
+    if ($planHas) {
         $planNumber = (int) $plan['limits'][$limitKey];
     }
 
@@ -351,10 +487,46 @@ function adminLimitsFindPerson(int $userID, string $limitKey = 'dynamic_codes'):
         'planName'   => (string) $plan['planName'],
         'pastDue'    => ($plan['subscriptionStatus'] === 'past_due'),
         'planNumber' => $planNumber,
+        // 🕳️ False = the plan says nothing about this limit (counted as 0).
+        'planHas'    => $planHas,
         'own'        => $own,
+        // 🗂️ The kept record of a number that was removed (reason, when, by whom).
+        'removed'    => $removed,
         'applies'    => limitFor($limitKey, $userID),
         'held'       => $held,
     ];
+}
+
+/**
+ * 👤 One person with EVERY plan limit, for the limits screen (plan 1.4).
+ *
+ * @param int                $userID
+ * @param array<int, string> $limitKeys From adminLimitsKnownKeys()
+ * @return array{person: array<string, mixed>, limits: array<string, array<string, mixed>>}|null
+ *         Null when the person is not found, or something could not be read
+ *         (numbers that may be wrong are never shown)
+ */
+function adminLimitsPersonOverview(int $userID, array $limitKeys): ?array
+{
+    $person = adminLimitsFindPerson($userID, 'dynamic_codes');
+    if ($person === null) {
+        return null;
+    }
+
+    $limits = [];
+    foreach ($limitKeys as $limitKey) {
+        $one = adminLimitsFindPerson($userID, $limitKey);
+        if ($one === null) {
+            return null;
+        }
+        $limits[$limitKey] = $one;
+    }
+
+    if (featuresReadFailed()) {
+        return null;
+    }
+
+    return ['person' => $person, 'limits' => $limits];
 }
 
 /**
@@ -379,24 +551,34 @@ function adminLimitsFindUserIdByEmail(string $email): ?int
 }
 
 /**
- * 📋 Everyone with their own number for this limit, newest change first
- *    (at most 200), with the reason and when it was set.
+ * 📋 Everyone with their own number, newest change first (at most 200),
+ *    with the reason and when it was set.
  *
- * @param string $limitKey
+ * @param string|null $limitKey One limit, or null for all of them
  * @return array<int, array<string, mixed>>|null Null when it could not be read
  */
-function adminLimitsListOverrides(string $limitKey = 'dynamic_codes'): ?array
+function adminLimitsListOverrides(?string $limitKey = null): ?array
 {
     if (!adminTableExists('tblUserLimitOverrides')) {
         return [];
     }
 
+    // 🗂️ Not the ones removed since (their rows are kept as records).
+    $where  = 'WHERE `o`.`limitValue` <> ? ';
+    $types  = 'i';
+    $values = [CUERCODE_ADMIN_LIMIT_REMOVED];
+    if ($limitKey !== null) {
+        $where   .= 'AND `o`.`limitKey` = ? ';
+        $types   .= 's';
+        $values[] = $limitKey;
+    }
+
     try {
         $stmt = dbQuery(
-            'SELECT `o`.`userID`, `o`.`limitValue`, `o`.`reason`, `o`.`updatedAt`, `u`.`email` FROM `tblUserLimitOverrides` AS `o` '
-            . 'INNER JOIN `tblUsers` AS `u` ON `u`.`userID` = `o`.`userID` WHERE `o`.`limitKey` = ? ORDER BY `o`.`updatedAt` DESC, `o`.`userID` LIMIT 200',
-            's',
-            [$limitKey]
+            'SELECT `o`.`userID`, `o`.`limitKey`, `o`.`limitValue`, `o`.`reason`, `o`.`updatedAt`, `u`.`email` FROM `tblUserLimitOverrides` AS `o` '
+            . 'INNER JOIN `tblUsers` AS `u` ON `u`.`userID` = `o`.`userID` ' . $where . 'ORDER BY `o`.`updatedAt` DESC, `o`.`userID`, `o`.`limitKey` LIMIT 200',
+            $types,
+            $values
         );
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
@@ -419,5 +601,5 @@ function adminLimitsNumberText(int $number): string
         return 'no limit';
     }
 
-    return (string) $number;
+    return number_format($number);
 }

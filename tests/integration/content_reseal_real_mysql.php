@@ -435,6 +435,8 @@ $rsSwitch = CUERCODE_SETTING_CONTENT_ENCRYPT;
 echo 'A. When nothing may be changed' . PHP_EOL;
 rsCheck(contentResealRun()['skipped'] === 'upgrade', 'before upgrade 0047 the job does nothing');
 $rsUpgrade = migrationRun(getDB(), 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+// 🔑 #236: a key follows its account's plan, so give the Free plan room for the calls below.
+$rsDb->query("UPDATE `tblSubscriptionPlans` SET `limitsJSON` = JSON_SET(`limitsJSON`, '$.api_rate_limit_per_min', 500, '$.api_rate_limit_per_day', 5000) WHERE `planKey` = 'free'");
 rsCheck(($rsUpgrade['status'] ?? '') === 'ok', 'the upgrades apply');
 foreach (['contentStoreReady', 'qrSiteCopyColumnReady', 'qrMadeByColumnReady', 'siteCopyRowsReady'] as $rsAskAgain) {
     $rsAskAgain(true);

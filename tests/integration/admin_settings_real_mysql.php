@@ -1357,7 +1357,7 @@ asCheck('Q', $asResult['ok'] === false && limitFor('dynamic_codes', $asLimitUser
 $asResult = adminSetUserLimitOverride($asAdmin, 999999, 'dynamic_codes', 20, 'No such person');
 asCheck('Q', $asResult['ok'] === false && asCount($asServer, 'SELECT COUNT(*) FROM `tblUserLimitOverrides` WHERE `userID` = 999999') === 0, 'a person who does not exist: nothing is saved');
 $asResult = adminSetUserLimitOverride($asAdmin, $asLimitUserID, 'dynamic_codes', null, 'Pilot finished');
-asCheck('Q', $asResult['ok'] === true && limitFor('dynamic_codes', $asLimitUserID) === 3 && asCount($asServer, 'SELECT COUNT(*) FROM `tblUserLimitOverrides`') === 0, 'removing it: the plan\'s 3 applies again and the row is gone');
+asCheck('Q', $asResult['ok'] === true && limitFor('dynamic_codes', $asLimitUserID) === 3 && asCount($asServer, 'SELECT COUNT(*) FROM `tblUserLimitOverrides` WHERE `limitValue` = 0') === 1, 'removing it: the plan\'s 3 applies again, and the row is kept, marked as removed (0120)');
 asCheck('Q', count(asAuditRows($asServer, 'entitlement.update', (string) $asLimitUserID)) === 2, '... and that is in the change log too');
 
 // 🎚️ Decision 0045: a raise only, ignored while a payment is overdue.

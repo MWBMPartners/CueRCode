@@ -137,7 +137,10 @@ assertContains('$entityType, siteCopyAuditKey($entityKey)', $scpAdmin, 'the chan
 $scpAuth     = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_auth.php');
 $scpKeys     = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_keys.php');
 $scpFeatures = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_features.php');
-assertContains('apiKeyCopyRateLimits((int) $row[\'userID\']', $scpAuth, 'round 27 L2: a key\'s limits are held to the test copy\'s stricter own when it is used');
+assertContains('apiKeyRateLimitsNow((int) $row[\'userID\']', $scpAuth, 'plan 1.4: a key\'s limits are the account\'s limits now');
+assertContains('return apiKeyCopyRateLimits($userID, $now[0], $now[1]);', $scpFeatures, 'round 27 L2: a key\'s limits are held to the test copy\'s stricter own when it is used');
 assertContains("\$perMin = liveLimitFor('api_rate_limit_per_min', \$userId);", $scpKeys, 'round 27 L2: a new key is stored with live\'s numbers, on any copy');
 $scpSync = substr($scpFeatures, (int) strpos($scpFeatures, 'function syncApiKeyLimitsForUser('), 1500);
+assertContains('$planLimits = apiKeyPlanRateLimits($userID);', $scpSync, 'plan 1.4: a re-sync uses the same rule as a call');
+$scpSync = substr($scpFeatures, (int) strpos($scpFeatures, 'function apiKeyPlanRateLimits('), 700);
 assertContains("\$perMin = liveLimitFor('api_rate_limit_per_min', \$userID);", $scpSync, 'round 27 L2: a re-sync writes live\'s numbers, on any copy');

@@ -184,6 +184,30 @@ function featuresCacheStore(string $op, ?string $key = null, mixed $value = null
     }
 }
 
+/**
+ * 🧾 Note that a plan, a subscription or a person's own number could not be
+ *    READ in this request (plan 1.4). The functions here then answer with
+ *    the starting plan or "none set", which is right for a yes/no gate but
+ *    would cut a paying customer's API key to the smallest limits, so
+ *    apiKeyRateLimitsNow() asks featuresReadFailed() first.
+ *
+ * @return void
+ */
+function featuresReadFailureNote(): void
+{
+    featuresCacheStore('set', 'read_failed', true);
+}
+
+/**
+ * 🧾 Could something about plans not be read in this request?
+ *
+ * @return bool
+ */
+function featuresReadFailed(): bool
+{
+    return featuresCacheStore('get', 'read_failed') === true;
+}
+
 // ==============================================================================
 // 📋 planByKey() - Fetch + decode a single plan row by its planKey
 // ==============================================================================
@@ -241,6 +265,7 @@ function planByKey(string $planKey): ?array
         if (function_exists('logError')) {
             logError('error', 'Subscription plan lookup failed', 'planKey: ' . $planKey . ' | ' . $e->getMessage());
         }
+        featuresReadFailureNote();
         return null;
     }
 
@@ -264,6 +289,8 @@ function planByKey(string $planKey): ?array
     $limitsDecoded = json_decode((string) $row['limitsJSON'], true);
     if (!is_array($limitsDecoded)) {
         $limitsDecoded = [];
+        // 🔑 1.4: damaged limits are "not readable", not "no allowance", for a key.
+        featuresReadFailureNote();
     }
 
     $plan = [
@@ -362,6 +389,7 @@ function resolveActiveSubscription(?int $userID, ?int $orgID): ?array
         if (function_exists('logError')) {
             logError('error', 'Subscription lookup failed', $e->getMessage());
         }
+        featuresReadFailureNote();
         return null;
     }
 
@@ -776,6 +804,7 @@ function userLimitOverrideFor(int $userID, string $limitKey): ?int
             $tableThere = (is_array($tableRow) && (int) $tableRow['found'] === 1);
         } catch (\Throwable $e) {
             $tableThere = false;
+            featuresReadFailureNote();
         }
         featuresCacheStore('set', 'limit_override_table', $tableThere);
     }
@@ -792,11 +821,14 @@ function userLimitOverrideFor(int $userID, string $limitKey): ?int
         );
         $row = $stmt->get_result()->fetch_assoc();
         $stmt->close();
-        if (is_array($row) && isset($row['limitValue'])) {
+        // 🗂️ 0 = set once and since removed: the row is kept as a record
+        //    (decision 0120) and counts as "none set".
+        if (is_array($row) && isset($row['limitValue']) && (int) $row['limitValue'] !== 0) {
             $override = (int) $row['limitValue'];
         }
     } catch (\Throwable $e) {
         $override = null;
+        featuresReadFailureNote();
     }
 
     featuresCacheStore('set', $cacheKey, $override);
@@ -958,20 +990,20 @@ function resolveUserIdFromAuth(array $auth): ?int
 // ==============================================================================
 
 /**
- * 🔄 Sync a user's current plan's rate limits onto their active API keys.
+ * 🔄 Refresh the copy of a user's rate limits kept on their active API keys.
  *
- * tblAPIKeys.rateLimitPerMin/PerDay are the columns checkRateLimit()
- * (fn_api_auth.php) actually enforces - they are NOT read live from
- * tblSubscriptionPlans on every request (that would mean an extra join on
- * the request's hot path). Instead, this function pushes the CURRENT plan's
- * 'api_rate_limit_per_min'/'api_rate_limit_per_day' limits onto every active
- * key the user owns whenever their plan changes (see
- * onSubscriptionPlanChanged() below) - so no new rate-limit CODE path is
- * ever needed, exactly per PROJECT_ROADMAP.md "Enforcement design" point 4.
+ * Since plan 1.4 a key's limits are read from its account's plan and own
+ * number on every call (apiKeyRateLimitsNow()). The copy in
+ * tblAPIKeys.rateLimitPerMin/PerDay is used only when the plan cannot be
+ * read, and by a copy of the site still running an older program. It is
+ * refreshed when a Global Admin saves a person's own number
+ * (adminSetUserLimitOverride()) and when their plan changes
+ * (onSubscriptionPlanChanged() below). When the plan cannot be read, nothing
+ * is written: the last good copy is kept.
  *
  * @param int $userID The user whose active API keys should be re-synced.
  *
- * @return bool True on success, false on failure (DB unavailable or query error).
+ * @return bool True on success, false on failure (DB unavailable, plan not readable or query error).
  */
 function syncApiKeyLimitsForUser(int $userID): bool
 {
@@ -982,20 +1014,11 @@ function syncApiKeyLimitsForUser(int $userID): bool
     // 🔑 Round 27 L2: the key rows are shared by every copy, so they always
     //    hold LIVE's numbers (liveLimitFor()); a test copy applies its own
     //    stricter number when the key is used (apiKeyCopyRateLimits()).
-    $perMin = liveLimitFor('api_rate_limit_per_min', $userID);
-    $perDay = liveLimitFor('api_rate_limit_per_day', $userID);
-
-    // 📌 tblAPIKeys.rateLimitPerMin/PerDay are INT UNSIGNED columns with no
-    // "unlimited" sentinel (unlike the -1 convention used in limitsJSON) -
-    // clamp -1 (unlimited) to a very large-but-finite ceiling so the column
-    // stays a valid unsigned value while remaining effectively unlimited for
-    // any realistic traffic volume.
-    if ($perMin < 0) {
-        $perMin = 1000000;
+    $planLimits = apiKeyPlanRateLimits($userID);
+    if ($planLimits === null) {
+        return false;
     }
-    if ($perDay < 0) {
-        $perDay = 100000000;
-    }
+    [$perMin, $perDay] = $planLimits;
 
     try {
         $stmt = dbQuery(
@@ -1051,16 +1074,76 @@ function liveLimitFor(string $limitKey, int $userID): int
 }
 
 /**
+ * 🔑 Plan 1.4: the rate limits an account's plan and own number give its API
+ *    keys right now, as LIVE counts them (liveLimitFor()), or null when that
+ *    could not be read. Null also covers a missing plan row (the starting
+ *    data is not loaded): "no such plan" is not "no allowance".
+ *
+ *    The key columns have no "no limit" value (unlike the -1 in a plan's
+ *    limits), so -1 becomes a very large number.
+ *
+ * @param int $userID The key's owner
+ * @return array{0: int, 1: int}|null [perMin, perDay]
+ */
+function apiKeyPlanRateLimits(int $userID): ?array
+{
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+
+    $plan   = effectivePlanForGating($userID);
+    $perMin = liveLimitFor('api_rate_limit_per_min', $userID);
+    $perDay = liveLimitFor('api_rate_limit_per_day', $userID);
+    if ((int) $plan['planID'] === 0 || featuresReadFailed()) {
+        return null;
+    }
+
+    if ($perMin < 0) {
+        $perMin = 1000000;
+    }
+    if ($perDay < 0) {
+        $perDay = 100000000;
+    }
+
+    return [$perMin, $perDay];
+}
+
+/**
+ * 🔑 Plan 1.4: the rate limits one API key has on THIS copy at this moment.
+ *    The one rule used when a key is checked (validateAPIKey()) and when
+ *    keys are listed, so a change by a Global Admin, a new plan or an
+ *    overdue payment counts from the key's next call.
+ *
+ *    The numbers stored on the key are used only when the plan cannot be
+ *    read; the key is then never cut to the anonymous limits. A test copy
+ *    applies the stricter of live's numbers and its own.
+ *
+ * @param int $userID    The key's owner
+ * @param int $storedMin The per-minute number stored on the key
+ * @param int $storedDay The per-day number stored on the key
+ * @return array{0: int, 1: int} [perMin, perDay]
+ */
+function apiKeyRateLimitsNow(int $userID, int $storedMin, int $storedDay): array
+{
+    $now = apiKeyPlanRateLimits($userID);
+    if ($now === null) {
+        return [$storedMin, $storedDay];
+    }
+
+    return apiKeyCopyRateLimits($userID, $now[0], $now[1]);
+}
+
+/**
  * 🔑 Round 27 L2: the rate limits an API key really has on THIS copy. Live:
- *    the numbers stored on the key, exactly as before. A test copy: for each,
- *    the stricter of the stored number (live's) and this copy's own
+ *    the numbers given, unchanged. A test copy: for each, the stricter of
+ *    the number given (live's) and this copy's own
  *    limitFor() (already the stricter of its plan and live's), so a test
  *    site never lets a key do more than either allows. -1 (no limit) is
  *    read as the same large ceiling the key rows use.
  *
  * @param int $userID The key's owner
- * @param int $perMin The stored per-minute number
- * @param int $perDay The stored per-day number
+ * @param int $perMin Live's per-minute number
+ * @param int $perDay Live's per-day number
  * @return array{0: int, 1: int} [perMin, perDay]
  */
 function apiKeyCopyRateLimits(int $userID, int $perMin, int $perDay): array

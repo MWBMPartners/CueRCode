@@ -1049,9 +1049,11 @@ svCheck('R', limitFor('api_rate_limit_per_min', $svAdminID) === 2, 'alpha\'s own
 svCheck('R', resolveClampedApiKeyRateLimits($svAdminID) === [$svLiveMin, $svLiveDay], 'a key made on alpha is stored with LIVE\'s numbers, never alpha\'s');
 svCheck('R', syncApiKeyLimitsForUser($svAdminID) === true && svCount($svServer, 'SELECT COUNT(*) FROM `tblAPIKeys` WHERE `userID` = ? AND `rateLimitPerMin` = ? AND `rateLimitPerDay` = ?', 'iii', [$svAdminID, $svLiveMin, $svLiveDay]) >= 1, 'a re-sync run on alpha writes live\'s numbers onto the shared key rows');
 svCheck('R', apiKeyCopyRateLimits($svAdminID, $svLiveMin, $svLiveDay) === [2, 2], 'on alpha the key is held to the stricter 2 and 2');
+svCheck('R', apiKeyRateLimitsNow($svAdminID, 9, 9) === [2, 2], 'plan 1.4: ...and that is what a call with the key gets there');
 siteCopyValuesPretend('live');
 featuresCacheStore('clear', 'user:' . $svAdminID);
 svCheck('R', apiKeyCopyRateLimits($svAdminID, $svLiveMin, $svLiveDay) === [$svLiveMin, $svLiveDay], 'on live the same key has live\'s numbers: alpha\'s never reach live');
+svCheck('R', apiKeyRateLimitsNow($svAdminID, 9, 9) === [$svLiveMin, $svLiveDay], 'plan 1.4: ...whatever was stored on the key');
 $svServer->query("DELETE FROM `tblSiteCopyValues` WHERE `siteCopy` = 'alpha' AND `dataKind` = 'plan'");
 
 // ==============================================================================

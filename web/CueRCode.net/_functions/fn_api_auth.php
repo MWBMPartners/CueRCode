@@ -12,7 +12,8 @@
  *   1. API Key Authentication (X-API-Key header)
  *      - For external consumers (third-party integrations, mobile apps)
  *      - Keys are hashed with HMAC-SHA256 and stored in tblAPIKeys
- *      - Per-key rate limits defined in tblAPIKeys columns
+ *      - Per-key rate limits, read from the account's plan and own number
+ *        on each call (apiKeyRateLimitsNow()); the copy in tblAPIKeys is the fallback
  *      - Per-key SCOPE enforcement (Epic E7 stage 1, #54): a key's
  *        tblAPIKeys.permissions JSON is decoded by validateAPIKey() into
  *        $result['scopes'] and surfaced on authenticateAPIRequest()'s
@@ -566,10 +567,11 @@ function validateAPIKey(string $apiKey): array
     }
     $result['rateLimitPerMin'] = (int) $row['rateLimitPerMin'];
     $result['rateLimitPerDay'] = (int) $row['rateLimitPerDay'];
-    // 🔑 Round 27 L2: on a test copy the stricter of the key's stored
-    //    numbers (live's) and the test copy's own; live: unchanged.
-    if (function_exists('apiKeyCopyRateLimits') && isset($row['userID'])) {
-        [$result['rateLimitPerMin'], $result['rateLimitPerDay']] = apiKeyCopyRateLimits((int) $row['userID'], $result['rateLimitPerMin'], $result['rateLimitPerDay']);
+    // 🔑 Plan 1.4: the limits of the account's plan and own number as they are
+    //    now, not as they were when the key was made (the numbers on the key
+    //    are the fallback). On a test copy the stricter of live's and its own.
+    if (function_exists('apiKeyRateLimitsNow') && isset($row['userID'])) {
+        [$result['rateLimitPerMin'], $result['rateLimitPerDay']] = apiKeyRateLimitsNow((int) $row['userID'], $result['rateLimitPerMin'], $result['rateLimitPerDay']);
     }
     $result['scopes']          = $normalizedScopes;
 

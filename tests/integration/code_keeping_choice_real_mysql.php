@@ -250,6 +250,8 @@ function kcPlanLimit(?int $kcDays): void
 
 echo 'A. Set-up' . PHP_EOL;
 $kcUpgrade = migrationRun(getDB(), 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+// 🔑 #236: a key follows its account's plan, so give the Free plan room for the calls below.
+$kcDb->query("UPDATE `tblSubscriptionPlans` SET `limitsJSON` = JSON_SET(`limitsJSON`, '$.api_rate_limit_per_min', 500, '$.api_rate_limit_per_day', 5000) WHERE `planKey` = 'free'");
 kcCheck(($kcUpgrade['status'] ?? '') === 'ok', 'the upgrades apply');
 
 // 👥 Two accounts with a key each, and a key that belongs to nobody.

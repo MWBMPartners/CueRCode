@@ -1,20 +1,22 @@
 <?php
 /**
  * ==============================================================================
- * 🎚️ CueRCode - Admin: one person's own dynamic-code limit (Global Admins only)
+ * 🎚️ CueRCode - Admin: one person's own limits (Global Admins only)
  * ==============================================================================
  *
  * Path: public_html/admin/limits/index.php
  *
  * WHAT IT IS (plain English):
- *   Everyone may make their plan's number of dynamic QR codes (3 on Free). A
- *   Global Admin can approve more for one named person (decision 0031). On
- *   this page they can:
+ *   Every plan has limits: API calls, API keys, saved codes, codes in one
+ *   bulk request, dynamic codes. A Global Admin can approve more for one
+ *   named person (decision 0031; every limit since plan 1.4). On this page
+ *   they can:
  *     - SEE everyone who has their own number, with the reason;
- *     - FIND one person by their exact email address and see their plan's
- *       number, their own number, the number that applies and how many codes
- *       count against it;
- *     - SET their own number (with a written reason) or REMOVE it.
+ *     - FIND one person by their exact email address and see, for every
+ *       limit the plans have, their plan's number, their own number and the
+ *       number that applies (a limit added to a plan appears by itself);
+ *     - SET their own number for one limit (with a written reason) or REMOVE
+ *       it. Their existing API keys follow at their next call.
  *   Decision 0045: the own number only ever RAISES the plan's number (the
  *   person gets the higher of the two) and is ignored while a payment is
  *   overdue. The saving is adminSetUserLimitOverride() (fn_admin_limits.php),
@@ -23,7 +25,8 @@
  * Safety: requireGlobalAdminPage() first; every POST checks the CSRF token
  * and the same-site Origin; a save also needs a fresh password confirmation.
  * An email address is never put in an address bar: finding is a POST, and the
- * page then shows the person by their account number (?person=<number>).
+ * page then shows the person by their account number (?person=<number>), and
+ * the limit being changed by its key (&limit=<key>).
  *
  * @package     CueRCode
  * @subpackage  Admin
@@ -46,7 +49,22 @@ require_once CUERCODE_FUNCTIONS_DIR . 'fn_admin_limits.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
 
 $limitsMessages = [];
-$limitsKey      = 'dynamic_codes';
+
+// 📋 Every limit the plans have (null = the plans could not be read).
+$limitsKeys     = adminLimitsKnownKeys();
+$limitsPlanOnly = adminLimitsPlanOnly();
+
+// 🎯 The one being changed: only a limit from that list, '' = none chosen.
+$limitsKey      = '';
+$limitsKeyAsked = null;
+if (isset($_POST['limit_key'])) {
+    $limitsKeyAsked = $_POST['limit_key'];
+} elseif (isset($_GET['limit'])) {
+    $limitsKeyAsked = $_GET['limit'];
+}
+if (is_string($limitsKeyAsked) && $limitsKeys !== null && in_array($limitsKeyAsked, $limitsKeys, true)) {
+    $limitsKey = $limitsKeyAsked;
+}
 
 // ==============================================================================
 // 📤 POST: find a person, or save their own number
@@ -96,6 +114,10 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
         $limitsChecked = adminUserLimitOverrideCheck($limitsKey, $limitsValueText, $limitsReason);
         if ($limitsPerson === 0) {
             $limitsMessages[] = ['type' => 'danger', 'text' => 'That person was not recognised, so nothing was saved.'];
+        } elseif ($limitsKeys === null) {
+            $limitsMessages[] = ['type' => 'danger', 'text' => 'The plans could not be read, so nothing was saved. Please try again.'];
+        } elseif ($limitsKey === '') {
+            $limitsMessages[] = ['type' => 'danger', 'text' => 'That limit was not recognised, so nothing was saved.'];
         } elseif (!$limitsChecked['ok']) {
             $limitsMessages[] = ['type' => 'danger', 'text' => $limitsChecked['error']];
         } else {
@@ -124,14 +146,22 @@ if ($limitsPersonId === 0 && isset($_POST['person']) && is_string($_POST['person
 }
 
 $limitsPerson = null;
-if ($limitsPersonId > 0) {
-    $limitsPerson = adminLimitsFindPerson($limitsPersonId, $limitsKey);
-    if ($limitsPerson === null) {
-        $limitsMessages[] = ['type' => 'warning', 'text' => 'That person was not found.'];
+$limitsAll    = [];
+if ($limitsPersonId > 0 && $limitsKeys !== null) {
+    $limitsOverview = adminLimitsPersonOverview($limitsPersonId, $limitsKeys);
+    if ($limitsOverview === null) {
+        $limitsMessages[] = ['type' => 'warning', 'text' => 'That person was not found, or their limits could not be read just now.'];
+    } else {
+        $limitsPerson = $limitsOverview['person'];
+        $limitsAll    = $limitsOverview['limits'];
     }
 }
+if ($limitsKeys === null) {
+    $limitsMessages[] = ['type' => 'warning', 'text' => 'The plans could not be read just now. Please reload the page.'];
+}
 
-$limitsList       = adminLimitsListOverrides($limitsKey);
+$limitsOnTest     = siteCopyIsTest(siteCopyValuesCopy());
+$limitsList       = adminLimitsListOverrides();
 $limitsCanEdit    = adminReauthIsCurrent($adminUser);
 $limitsReady      = adminTableExists('tblUserLimitOverrides');
 $limitsTimezone   = adminDisplayTimezone();
@@ -141,7 +171,7 @@ $limitsTimezoneTx = adminTimezoneLabel($limitsTimezone);
 // 📄 Page variables
 // ==============================================================================
 $pageTitle       = 'People\'s own limits';
-$pageDescription = 'Private screen for CueRCode Global Admins: approve more dynamic codes for one person.';
+$pageDescription = 'Private screen for CueRCode Global Admins: raise a plan limit for one person.';
 $pageNoIndex     = true;
 $bodyClass       = 'page-admin page-admin-limits';
 $pageCSS         = [];
@@ -163,9 +193,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                 <div class="col-lg-9">
                     <h1 class="h2 fw-bold mb-3">People's own limits</h1>
                     <p class="text-body-secondary mb-4">
-                        Everyone may make their plan's number of dynamic QR codes. Here you can approve more for one person.
+                        Every plan has limits, for example API calls a minute or saved codes. Here you can approve more for one person.
                         Their own number only ever raises their plan's number (they get the higher of the two), and it is
                         ignored while a payment is overdue. Every change needs a reason and is kept in the admin change log.
+                        API keys follow a change from their next call.
                     </p>
 
                     <?php echo adminRenderMessages($limitsMessages); ?>
@@ -200,60 +231,107 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     </div>
 
                     <?php if ($limitsPerson !== null) { ?>
-                    <?php
-                    $limitsOwnText = 'None (the plan\'s number applies)';
-                    $limitsOwnValue = '';
-                    if ($limitsPerson['own'] !== null) {
-                        $limitsOwnValue = (string) (int) $limitsPerson['own']['limitValue'];
-                        $limitsOwnText  = adminLimitsNumberText((int) $limitsPerson['own']['limitValue']);
-                    }
-                    $limitsHeldText = 'Not known';
-                    if ($limitsPerson['held'] !== null) {
-                        $limitsHeldText = (string) (int) $limitsPerson['held'];
-                    }
-                    ?>
+                    <?php $limitsUserNumber = (int) $limitsPerson['user']['userID']; ?>
                     <div class="card shadow-sm mb-4" id="person">
                         <div class="card-header bg-transparent">
-                            <h2 class="h5 mb-0"><i class="fa-solid fa-user me-2" aria-hidden="true"></i><?php echo adminEscape($limitsPerson['user']['email']); ?></h2>
+                            <h2 class="h5 mb-0 text-break"><i class="fa-solid fa-user me-2" aria-hidden="true"></i><?php echo adminEscape($limitsPerson['user']['email']); ?></h2>
                         </div>
                         <div class="card-body">
                             <dl class="row mb-3">
-                                <dt class="col-sm-5">Account number</dt>
-                                <dd class="col-sm-7"><?php echo (int) $limitsPerson['user']['userID']; ?></dd>
-                                <dt class="col-sm-5">Account status</dt>
-                                <dd class="col-sm-7"><?php echo adminEscape($limitsPerson['user']['status']); ?><?php if ($limitsPerson['user']['emailVerifiedAt'] === null) { ?> (email not confirmed - they cannot make dynamic codes yet)<?php } ?></dd>
-                                <dt class="col-sm-5">Plan</dt>
-                                <dd class="col-sm-7"><?php echo adminEscape($limitsPerson['planName']); ?><?php if ($limitsPerson['pastDue']) { ?> (payment overdue - their own number is ignored until it is paid)<?php } ?></dd>
-                                <dt class="col-sm-5">Plan's number of dynamic codes</dt>
-                                <dd class="col-sm-7"><?php echo adminEscape(adminLimitsNumberText((int) $limitsPerson['planNumber'])); ?><?php
-                                    // 🧪 #210 package B: on a test site, this site's number (the stricter of its plan and live's) and live's.
-                                    if (siteCopyIsTest(siteCopyValuesCopy())) { ?> on this test site (the stricter of its plan and live's); live: <?php echo adminEscape(adminLimitsNumberText((int) $limitsPerson['livePlanNumber'])); ?><?php } ?></dd>
-                                <dt class="col-sm-5">Their own number</dt>
-                                <dd class="col-sm-7"><?php echo adminEscape($limitsOwnText); ?></dd>
-                                <?php if ($limitsPerson['own'] !== null) { ?>
-                                <dt class="col-sm-5">Reason</dt>
-                                <dd class="col-sm-7 text-break"><?php echo adminEscape((string) $limitsPerson['own']['reason']); ?></dd>
-                                <dt class="col-sm-5">Last set</dt>
-                                <dd class="col-sm-7">
-                                    <?php echo adminEscape(adminFormatUtcForDisplay((string) $limitsPerson['own']['updatedAt'], $limitsTimezone)); ?>
-                                    (<?php echo adminEscape($limitsTimezoneTx); ?>)<?php if ($limitsPerson['own']['setByEmail'] !== null) { ?>, by <?php echo adminEscape($limitsPerson['own']['setByEmail']); ?><?php } ?>
-                                </dd>
-                                <?php } ?>
-                                <dt class="col-sm-5">Number that applies now</dt>
-                                <dd class="col-sm-7 fw-semibold"><?php echo adminEscape(adminLimitsNumberText((int) $limitsPerson['applies'])); ?></dd>
-                                <dt class="col-sm-5">Dynamic codes that count now</dt>
-                                <dd class="col-sm-7"><?php echo adminEscape($limitsHeldText); ?> (every code except one that was never made; switched-off codes count)</dd>
+                                <dt class="col-sm-4">Account number</dt>
+                                <dd class="col-sm-8"><?php echo $limitsUserNumber; ?></dd>
+                                <dt class="col-sm-4">Account status</dt>
+                                <dd class="col-sm-8"><?php echo adminEscape($limitsPerson['user']['status']); ?><?php if ($limitsPerson['user']['emailVerifiedAt'] === null) { ?> (email not confirmed - they cannot make dynamic codes yet)<?php } ?></dd>
+                                <dt class="col-sm-4">Plan</dt>
+                                <dd class="col-sm-8"><?php echo adminEscape($limitsPerson['planName']); ?><?php if ($limitsPerson['pastDue']) { ?> (payment overdue - these are the numbers until it is paid, and their own numbers are ignored)<?php } ?></dd>
                             </dl>
 
+                            <?php if ($limitsOnTest) { ?>
+                            <p class="small text-body-secondary">On this test site the plan's number is the stricter of its own plan and live's; live's is shown beside it.</p>
+                            <?php } ?>
+
+                            <h3 class="h6">Their limits</h3>
+                            <ul class="list-group list-group-flush mb-0">
+                                <?php foreach ($limitsAll as $limitsRowKey => $limitsOne) { ?>
+                                <?php
+                                $limitsName     = adminLimitsDescribe((string) $limitsRowKey);
+                                $limitsPlanText = adminLimitsNumberText((int) $limitsOne['planNumber']);
+                                if (!$limitsOne['planHas']) {
+                                    $limitsPlanText = 'not set';
+                                }
+                                $limitsLocked   = isset($limitsPlanOnly[$limitsRowKey]);
+                                ?>
+                                <li class="list-group-item px-0" id="limit-<?php echo adminEscape((string) $limitsRowKey); ?>">
+                                    <div class="d-flex flex-wrap justify-content-between align-items-baseline gap-2">
+                                        <h4 class="h6 mb-0"><?php echo adminEscape($limitsName['name']); ?></h4>
+                                        <?php if (!$limitsLocked) { ?>
+                                        <a href="/admin/limits/?person=<?php echo $limitsUserNumber; ?>&amp;limit=<?php echo rawurlencode((string) $limitsRowKey); ?>#change-limit"<?php if ($limitsRowKey === $limitsKey) { ?> aria-current="true"<?php } ?>>Change<span class="visually-hidden"> <?php echo adminEscape($limitsName['name']); ?></span></a>
+                                        <?php } ?>
+                                    </div>
+                                    <p class="small text-body-secondary mb-1"><?php echo adminEscape($limitsName['help']); ?></p>
+                                    <?php if ($limitsLocked) { ?>
+                                    <p class="mb-0">Plan's number: <?php echo adminEscape($limitsPlanText); ?></p>
+                                    <?php } else { ?>
+                                    <p class="mb-0">
+                                        Number that applies now: <strong><?php echo adminEscape(adminLimitsNumberText((int) $limitsOne['applies'])); ?></strong>
+                                        <span class="d-block">Plan's number: <?php echo adminEscape($limitsPlanText); ?><?php if ($limitsOnTest) { ?> (live: <?php echo adminEscape(adminLimitsNumberText((int) $limitsOne['livePlanNumber'])); ?>)<?php } ?></span>
+                                        <?php if ($limitsOne['own'] !== null) { ?>
+                                        <span class="d-block text-break">
+                                            Their own number: <?php echo adminEscape(adminLimitsNumberText((int) $limitsOne['own']['limitValue'])); ?>
+                                            - <?php echo adminEscape((string) $limitsOne['own']['reason']); ?>
+                                            (<?php echo adminEscape(adminFormatUtcForDisplay((string) $limitsOne['own']['updatedAt'], $limitsTimezone)); ?>
+                                            <?php echo adminEscape($limitsTimezoneTx); ?><?php if ($limitsOne['own']['setByEmail'] !== null) { ?>, by <?php echo adminEscape($limitsOne['own']['setByEmail']); ?><?php } ?>)
+                                        </span>
+                                        <?php } else { ?>
+                                        <span class="d-block text-break">Their own number: none<?php if ($limitsOne['removed'] !== null) { ?>
+                                            - removed: <?php echo adminEscape((string) $limitsOne['removed']['reason']); ?>
+                                            (<?php echo adminEscape(adminFormatUtcForDisplay((string) $limitsOne['removed']['updatedAt'], $limitsTimezone)); ?>
+                                            <?php echo adminEscape($limitsTimezoneTx); ?><?php if ($limitsOne['removed']['setByEmail'] !== null) { ?>, by <?php echo adminEscape($limitsOne['removed']['setByEmail']); ?><?php } ?>)<?php } ?></span>
+                                        <?php } ?>
+                                        <?php if ($limitsOne['held'] !== null) { ?>
+                                        <span class="d-block">Codes that count now: <?php echo adminEscape(number_format((int) $limitsOne['held'])); ?></span>
+                                        <?php } ?>
+                                    </p>
+                                    <?php } ?>
+                                </li>
+                                <?php } ?>
+                            </ul>
+                        </div>
+                    </div>
+
+                    <?php if ($limitsKey !== '' && !isset($limitsPlanOnly[$limitsKey]) && isset($limitsAll[$limitsKey])) { ?>
+                    <?php
+                    $limitsChosen     = adminLimitsDescribe($limitsKey);
+                    $limitsOwnValue   = '';
+                    if ($limitsAll[$limitsKey]['own'] !== null) {
+                        $limitsOwnValue = (string) (int) $limitsAll[$limitsKey]['own']['limitValue'];
+                    }
+                    $limitsReasonBack = '';
+                    // ✍️ After a refused save, give back what was typed.
+                    if (isset($_POST['limits_action']) && $_POST['limits_action'] === 'save') {
+                        if (isset($_POST['own_number']) && is_string($_POST['own_number'])) {
+                            $limitsOwnValue = mb_substr($_POST['own_number'], 0, 8, 'UTF-8');
+                        }
+                        if (isset($_POST['reason']) && is_string($_POST['reason'])) {
+                            $limitsReasonBack = mb_substr($_POST['reason'], 0, 500, 'UTF-8');
+                        }
+                    }
+                    ?>
+                    <div class="card shadow-sm mb-4" id="change-limit">
+                        <div class="card-header bg-transparent">
+                            <h2 class="h5 mb-0"><i class="fa-solid fa-pen me-2" aria-hidden="true"></i>Change: <?php echo adminEscape($limitsChosen['name']); ?></h2>
+                        </div>
+                        <div class="card-body">
                             <?php if (!$limitsReady) { ?>
                                 <p class="mb-0"><?php echo adminStatusHtml('warning', 'Apply the waiting database upgrades first.'); ?></p>
                             <?php } elseif ($limitsCanEdit) { ?>
-                            <form method="POST" action="/admin/limits/?person=<?php echo (int) $limitsPerson['user']['userID']; ?>" novalidate>
+                            <form method="POST" action="/admin/limits/?person=<?php echo $limitsUserNumber; ?>&amp;limit=<?php echo rawurlencode($limitsKey); ?>" novalidate>
                                 <?php echo csrfField(); ?>
                                 <input type="hidden" name="limits_action" value="save">
-                                <input type="hidden" name="person" value="<?php echo (int) $limitsPerson['user']['userID']; ?>">
+                                <input type="hidden" name="person" value="<?php echo $limitsUserNumber; ?>">
+                                <input type="hidden" name="limit_key" value="<?php echo adminEscape($limitsKey); ?>">
                                 <div class="mb-3">
-                                    <label class="form-label" for="limits-number">Their own number of dynamic codes</label>
+                                    <label class="form-label" for="limits-number">Their own number (<?php echo adminEscape($limitsChosen['name']); ?>)</label>
                                     <input class="form-control" type="text" inputmode="numeric" id="limits-number" name="own_number" maxlength="8"
                                            value="<?php echo adminEscape($limitsOwnValue); ?>" aria-describedby="limits-number-help">
                                     <div class="form-text" id="limits-number-help">
@@ -267,7 +345,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 </div>
                                 <div class="mb-3">
                                     <label class="form-label" for="limits-reason">Reason (required)</label>
-                                    <input class="form-control" type="text" id="limits-reason" name="reason" maxlength="500" required aria-describedby="limits-reason-help">
+                                    <input class="form-control" type="text" id="limits-reason" name="reason" maxlength="500" required
+                                           value="<?php echo adminEscape($limitsReasonBack); ?>" aria-describedby="limits-reason-help">
                                     <div class="form-text" id="limits-reason-help">One line, up to 500 characters. It is kept in the admin change log.</div>
                                 </div>
                                 <button type="submit" class="btn btn-primary">
@@ -276,12 +355,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </form>
                             <?php } else { ?>
                             <p class="mb-3"><?php echo adminStatusHtml('locked', 'Editing is locked. Confirm your password to change this person\'s number.'); ?></p>
-                            <a class="btn btn-primary" href="/admin/reauth/?next=<?php echo rawurlencode('/admin/limits/?person=' . (int) $limitsPerson['user']['userID']); ?>">
+                            <a class="btn btn-primary" href="/admin/reauth/?next=<?php echo rawurlencode('/admin/limits/?person=' . $limitsUserNumber . '&limit=' . $limitsKey); ?>">
                                 <i class="fa-solid fa-unlock me-1" aria-hidden="true"></i> Unlock editing - confirm your password
                             </a>
                             <?php } ?>
                         </div>
                     </div>
+                    <?php } ?>
                     <?php } ?>
 
                     <?php /* 📋 Everyone with their own number */ ?>
@@ -293,13 +373,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php if ($limitsList === null) { ?>
                                 <p class="mb-0"><?php echo adminStatusHtml('warning', 'The list could not be read just now. Please reload the page.'); ?></p>
                             <?php } elseif ($limitsList === []) { ?>
-                                <p class="mb-0 text-body-secondary">Nobody has their own number yet: everyone has their plan's number.</p>
+                                <p class="mb-0 text-body-secondary">Nobody has their own number yet: everyone has their plan's numbers.</p>
                             <?php } else { ?>
                             <ul class="list-unstyled mb-0">
                                 <?php foreach ($limitsList as $limitsRow) { ?>
                                 <li class="mb-3">
-                                    <a class="fw-semibold text-break" href="/admin/limits/?person=<?php echo (int) $limitsRow['userID']; ?>#person"><?php echo adminEscape(adminMaskEmail((string) $limitsRow['email'])); ?></a>
+                                    <a class="fw-semibold text-break" href="/admin/limits/?person=<?php echo (int) $limitsRow['userID']; ?>#limit-<?php echo adminEscape((string) $limitsRow['limitKey']); ?>"><?php echo adminEscape(adminMaskEmail((string) $limitsRow['email'])); ?></a>
                                     (account <?php echo (int) $limitsRow['userID']; ?>):
+                                    <?php echo adminEscape(adminLimitsDescribe((string) $limitsRow['limitKey'])['name']); ?>,
                                     <?php echo adminEscape(adminLimitsNumberText((int) $limitsRow['limitValue'])); ?>
                                     <br><span class="small text-body-secondary text-break">
                                         <?php echo adminEscape((string) $limitsRow['reason']); ?> -

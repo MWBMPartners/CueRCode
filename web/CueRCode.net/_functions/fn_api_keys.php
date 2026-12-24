@@ -706,6 +706,12 @@ function createApiKeyForUser(int $userId, mixed $rawName, mixed $rawScopes): arr
         );
     }
 
+    // 🔑 Plan 1.4: tell the maker the limits that apply here (on a test copy
+    //    the stricter ones), as the list does.
+    if (function_exists('apiKeyRateLimitsNow')) {
+        [$perMin, $perDay] = apiKeyRateLimitsNow($userId, $perMin, $perDay);
+    }
+
     // ⚠️ #113 B9 (finding 9): a key with no scopes is allowed (fail-closed by
     //    design - the default is NOT widened) but every scoped call is refused,
     //    so say so plainly in the creation message rather than let it surprise
@@ -797,14 +803,21 @@ function listApiKeysForUser(int $userId): array
             }
         }
 
+        // 🔑 Plan 1.4: the limits the key has now (the same rule as when it is used).
+        $itemPerMin = (int) $row['rateLimitPerMin'];
+        $itemPerDay = (int) $row['rateLimitPerDay'];
+        if (function_exists('apiKeyRateLimitsNow')) {
+            [$itemPerMin, $itemPerDay] = apiKeyRateLimitsNow($userId, $itemPerMin, $itemPerDay);
+        }
+
         $items[] = [
             'id'           => (int) $row['apiKeyID'],
             'prefix'       => (string) $row['apiKeyPrefix'],
             'name'         => $row['apiKeyName'],
             'scopes'       => $normalizedScopes,
             'rate_limits'  => [
-                'per_min' => (int) $row['rateLimitPerMin'],
-                'per_day' => (int) $row['rateLimitPerDay'],
+                'per_min' => $itemPerMin,
+                'per_day' => $itemPerDay,
             ],
             'is_active'    => ((int) $row['isActive']) === 1,
             'last_used_at' => $row['lastUsedAt'],

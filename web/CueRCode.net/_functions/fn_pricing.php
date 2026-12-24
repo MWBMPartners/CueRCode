@@ -1172,9 +1172,8 @@ function pricingAllowedDisplayKeys(): array
         ],
 
         // ✅ AVAILABLE - API rate limits (#54). Genuinely enforced per-key:
-        // fn_api_auth.php reads tblAPIKeys.rateLimitPerMin/PerDay, which is
-        // set from limitFor('api_rate_limit_per_min'/'_per_day') at
-        // key-creation time in fn_api_keys.php.
+        // fn_api_auth.php reads them from the account's plan and own number
+        // on each call (apiKeyRateLimitsNow()).
         'api_rate_limit_per_min' => [
             'label'  => 'API rate limit (per minute)',
             'status' => 'available',

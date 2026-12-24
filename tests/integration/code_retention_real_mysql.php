@@ -329,6 +329,8 @@ echo 'A. Before upgrade 0047, and the dates new codes get' . PHP_EOL;
 $rtDb->query('DROP TABLE IF EXISTS `tblContentKeys`');
 rtCheck(codeRetentionRun()['skipped'] === 'upgrade', 'before the upgrade the job does nothing');
 $rtUpgrade = migrationRun(getDB(), 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
+// 🔑 #236: a key follows its account's plan, so give the Free plan room for the calls below.
+$rtDb->query("UPDATE `tblSubscriptionPlans` SET `limitsJSON` = JSON_SET(`limitsJSON`, '$.api_rate_limit_per_min', 500, '$.api_rate_limit_per_day', 5000) WHERE `planKey` = 'free'");
 rtCheck(($rtUpgrade['status'] ?? '') === 'ok', 'the upgrades apply');
 
 $rtHash = password_hash(bin2hex(random_bytes(16)), PASSWORD_ARGON2ID);

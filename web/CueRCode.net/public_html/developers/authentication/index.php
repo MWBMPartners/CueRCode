@@ -114,9 +114,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             suspended), and works again once the account is active.
                         </p>
                         <p>
-                            Each key carries its own per-minute and per-day rate limits (independent of the
-                            anonymous/CSRF defaults - see <a href="/developers/errors/">Errors &amp; Rate
-                            Limits</a>), and the time each key was last used is shown in your account.
+                            Each key has its own per-minute and per-day allowance, set by your plan and
+                            separate from the anonymous and website ones (see
+                            <a href="/developers/errors/">Errors &amp; Rate Limits</a>). When your plan
+                            changes, your existing keys follow from their next call. Your account shows
+                            each key's limits and when it was last used.
                         </p>
 
                         <h3 class="h6 mt-3">Mode B - Session CSRF token (<code>X-CSRF-Token</code> header)</h3>

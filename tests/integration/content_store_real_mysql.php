@@ -247,6 +247,8 @@ array_map('unlink', (array) glob($csEarlier . DIRECTORY_SEPARATOR . '*'));
 rmdir($csEarlier);
 
 $csHashed = hashAPIKey($csRaw);
+// 🔑 #236: a key follows its account's plan, so give the Free plan room for the calls below.
+$csDb->query("UPDATE `tblSubscriptionPlans` SET `limitsJSON` = JSON_SET(`limitsJSON`, '$.api_rate_limit_per_min', 500, '$.api_rate_limit_per_day', 5000) WHERE `planKey` = 'free'");
 $csStmt   = $csDb->prepare('INSERT INTO `tblAPIKeys` (`apiKeyHash`, `apiKeyPrefix`, `userID`, `permissions`, `rateLimitPerMin`, `rateLimitPerDay`) VALUES (?, ?, ?, ?, 500, 5000)');
 $csStmt->bind_param('ssis', $csHashed, $csPrefix, $csUserId, $csScopes);
 $csStmt->execute();
