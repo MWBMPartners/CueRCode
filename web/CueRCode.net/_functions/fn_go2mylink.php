@@ -331,6 +331,28 @@ if (!defined('CUERCODE_TAKEDOWN_STUCK_ALERT_GAP_SECONDS')) {
     define('CUERCODE_TAKEDOWN_STUCK_ALERT_GAP_SECONDS', 21600);
 }
 
+/**
+ * ⏸️ Web-link plan: after this many failed calls in a row
+ *    ("go2mylink_failures_before_pause", 0 to 20, 3 by default; 0 = never),
+ *    no new short link is asked for during this many seconds
+ *    ("go2mylink_failure_pause_seconds", 10 to 600, 120 by default), so that
+ *    while Go2My.Link is down, people do not each wait for it. Takedowns,
+ *    dynamic codes and the scheduled jobs carry on trying. Not above 600
+ *    seconds: the calls are remembered for ten minutes.
+ */
+if (!defined('CUERCODE_SETTING_GO2MYLINK_FAILURES')) {
+    define('CUERCODE_SETTING_GO2MYLINK_FAILURES', 'go2mylink_failures_before_pause');
+}
+if (!defined('CUERCODE_GO2MYLINK_FAILURES_DEFAULT')) {
+    define('CUERCODE_GO2MYLINK_FAILURES_DEFAULT', 3);
+}
+if (!defined('CUERCODE_SETTING_GO2MYLINK_FAILURE_PAUSE')) {
+    define('CUERCODE_SETTING_GO2MYLINK_FAILURE_PAUSE', 'go2mylink_failure_pause_seconds');
+}
+if (!defined('CUERCODE_GO2MYLINK_FAILURE_PAUSE_DEFAULT')) {
+    define('CUERCODE_GO2MYLINK_FAILURE_PAUSE_DEFAULT', 120);
+}
+
 /** @var array<int, string> The three kinds of call the pacing tells apart (#212 H1). */
 if (!defined('CUERCODE_GO2MYLINK_PACE_KINDS')) {
     define('CUERCODE_GO2MYLINK_PACE_KINDS', ['priority', 'member', 'background']);
@@ -703,7 +725,7 @@ function go2mylinkReasonFacts(string $reason): array
         'bad_request'        => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'CueRCode could not make a request Go2My.Link would accept. This is a fault in CueRCode; the error log has the details.', 500],
         'auth_failed'        => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link did not accept the API key (it is wrong, has expired or was switched off). Make a new key on the Go2My.Link dashboard and enter it here.', 503],
         'integration_off'    => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link has its CueRCode connection switched off (its setting cuercode.integration_enabled).', 503],
-        'missing_permission' => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'The Go2My.Link API key is missing a permission CueRCode needs (qr:link, urls:read and urls:write).', 503],
+        'missing_permission' => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'The Go2My.Link API key is missing a permission CueRCode needs (qr:link, urls:read and urls:write; and urls:erase, to erase a link that has ended).', 503],
         'link_limit'         => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link\'s link limit for the CueRCode organisation has been reached. Raise the organisation\'s limit on Go2My.Link.', 503],
         'forbidden'          => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link refused the request for a reason CueRCode does not recognise (status 403).', 503],
         // 🆕 #209 M1: refusals Go2My.Link added after the first connection was built.
@@ -714,6 +736,10 @@ function go2mylinkReasonFacts(string $reason): array
         'code_taken'         => ['That did not work just now. Please try again.', 'Go2My.Link already has a link with this short code, so a new code has to be chosen.', 409],
         'already_linked'     => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link already has a link for this QR code, under a short code CueRCode does not know. An admin needs to look at it before it is tried again.', 409],
         'rejected'           => ['The link service could not accept this code just now. Please check the web address, or try again later.', 'Go2My.Link refused the request (status 422). Its 422 means one of several things it does not tell apart: the destination address failed its check, the code is one it reserves, it could not make a code, or its own database refused the row.', 422],
+        // 🆕 Web-link plan: the address is itself a short link of Go2My.Link's.
+        'own_domain'       => ['That address is already a short link, so it cannot be shortened again. Please use the address it leads to.', 'Go2My.Link refused the address because it is on one of its own short domains, or a customer\'s.', 422],
+        // 🆕 Web-link plan: erasing a link its staff have blocked.
+        'erase_refused'    => [CUERCODE_GO2MYLINK_MEMBER_UNAVAILABLE, 'Go2My.Link would not erase this link just now, usually because its staff have blocked it. It is asked again later.', 409],
         'rate_limited'       => ['The link service is busy just now. Please try again in a few minutes.', 'Go2My.Link\'s request limit for this API key has been reached.', 429],
         // ⏳ #209 Medium: CueRCode held the call back itself; nothing was sent.
         'paced'              => ['The link service is busy just now. Please try again in a few minutes.', 'CueRCode held this call back, so nothing was sent: the calls to Go2My.Link allowed a minute ("Most calls to Go2My.Link a minute" on the settings page) were used up, or Go2My.Link had asked CueRCode to wait.', 429],
@@ -1086,7 +1112,8 @@ function go2mylinkSend(#[\SensitiveParameter] array $settings, string $method, s
 {
     // ⏳ #209 Medium: every call is paced, across every PHP process, before
     //    anything is sent (go2mylinkPaceTake()). Held back = nothing sent.
-    $paced = go2mylinkPaceApplies($options);
+    $paced  = go2mylinkPaceApplies($options);
+    $callId = 0;
     if ($paced) {
         // 🔑 #210 P3 (round 21 L7): whose count - live's, or a test copy's
         //    own key's (go2mylinkPaceTag()). A test may hand in its own.
@@ -1096,6 +1123,9 @@ function go2mylinkSend(#[\SensitiveParameter] array $settings, string $method, s
         $pace = go2mylinkPaceTake(go2mylinkPaceKind($options), $options);
         if ($pace['ok'] !== true) {
             return go2mylinkNormaliseReply(['ok' => false, 'paced' => true, 'retryAfter' => $pace['waitSeconds'], 'sent' => false]);
+        }
+        if (isset($pace['callID'])) {
+            $callId = (int) $pace['callID'];
         }
     }
 
@@ -1122,8 +1152,15 @@ function go2mylinkSend(#[\SensitiveParameter] array $settings, string $method, s
     $normal = go2mylinkNormaliseReply($reply);
 
     // ⏳ #209: Go2My.Link said "too many" - every process waits as long as it asks.
-    if ($paced && $normal['ok'] === true && $normal['status'] === 429) {
+    //    (Erasing has a daily number of its own, so its 429 says nothing
+    //    about the other calls.)
+    $ownAllowance = (isset($options['ownAllowance']) && $options['ownAllowance'] === true);
+    if ($paced && !$ownAllowance && $normal['ok'] === true && $normal['status'] === 429) {
         go2mylinkPaceNoteRetryAfter($normal['retryAfter'], $options);
+    }
+    if ($callId > 0) {
+        // ⏸️ Web-link plan: did it answer at all (see go2mylinkIsFailing())?
+        go2mylinkNoteOutcome($callId, $normal['ok'] !== true || $normal['status'] >= 500);
     }
 
     return $normal;
@@ -1540,6 +1577,7 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
         return ['ok' => false, 'waitSeconds' => 60, 'reason' => 'busy'];
     }
 
+    $callId = 0;
     try {
         $lockStmt = dbQuery('SELECT GET_LOCK(?, 2) AS `got`', 's', [CUERCODE_GO2MYLINK_PACE_LOCK]);
         $lockRow  = $lockStmt->get_result()->fetch_assoc();
@@ -1613,6 +1651,7 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
         } else {
             $insert = dbQuery('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`) VALUES (UTC_TIMESTAMP(), ?)', 'i', [$forMember]);
         }
+        $callId = (int) $insert->insert_id;
         $insert->close();
         if ($tag === '') {
             go2mylinkPaceNoteHour($kind === 'priority');
@@ -1636,7 +1675,83 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
         }
     }
 
-    return ['ok' => true, 'waitSeconds' => 0, 'reason' => ''];
+    return ['ok' => true, 'waitSeconds' => 0, 'reason' => '', 'callID' => $callId];
+}
+
+/**
+ * ⏸️ Web-link plan: note whether a call got a proper answer.
+ *
+ * An answer that refuses something (4xx) is still an answer; no answer, or a
+ * 5xx, is a failure. Before upgrade 0065 nothing is noted.
+ *
+ * @param int  $callId From go2mylinkPaceTake()
+ * @param bool $failed
+ * @return void
+ */
+function go2mylinkNoteOutcome(int $callId, bool $failed): void
+{
+    if (!function_exists('linkAddressReady') || !linkAddressReady()) {
+        return;
+    }
+    $value = 0;
+    if ($failed) {
+        $value = 1;
+    }
+
+    try {
+        $stmt = dbQuery('UPDATE `tblGo2MyLinkCalls` SET `failed` = ? WHERE `callID` = ?', 'ii', [$value, $callId]);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        go2mylinkPaceFailOpen($e);
+    }
+}
+
+/**
+ * ⏸️ Web-link plan: is Go2My.Link failing, so that it is not worth asking now?
+ *
+ * True while the last few calls (3 by default) all failed and the newest was
+ * made less than the pause (2 minutes by default) ago. After the pause one
+ * more call is tried: if it fails too, the pause starts again at once; any
+ * proper answer ends it. A database fault never pauses anything.
+ *
+ * @param array $options As for go2mylinkSend()
+ * @return bool
+ */
+function go2mylinkIsFailing(#[\SensitiveParameter] array $options = []): bool
+{
+    if (!function_exists('dbQuery') || !function_exists('linkAddressReady') || !linkAddressReady() || !go2mylinkPaceApplies($options)) {
+        return false;
+    }
+    $most   = go2mylinkPaceNumber('humanCheckSiteConfig', CUERCODE_SETTING_GO2MYLINK_FAILURES, CUERCODE_GO2MYLINK_FAILURES_DEFAULT, 0, 20);
+    $pause  = go2mylinkPaceNumber('humanCheckSiteConfig', CUERCODE_SETTING_GO2MYLINK_FAILURE_PAUSE, CUERCODE_GO2MYLINK_FAILURE_PAUSE_DEFAULT, 10, 600);
+    $clause = go2mylinkPaceTagClause(go2mylinkPaceTagOf($options));
+    if ($most === 0 || $clause === null) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT `failed`, TIMESTAMPDIFF(SECOND, `calledAt`, UTC_TIMESTAMP()) AS `age` FROM `tblGo2MyLinkCalls` '
+            . 'WHERE `failed` IS NOT NULL' . $clause['sql'] . ' ORDER BY `callID` DESC LIMIT ' . $most,
+            $clause['types'],
+            $clause['params']
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        go2mylinkPaceFailOpen($e);
+        return false;
+    }
+    if (count($rows) < $most || (int) $rows[0]['age'] >= $pause) {
+        return false;
+    }
+    foreach ($rows as $row) {
+        if ((int) $row['failed'] !== 1) {
+            return false;
+        }
+    }
+
+    return true;
 }
 
 /**
@@ -1911,6 +2026,33 @@ function go2mylinkForbiddenReason(string $remoteMessage, string $remoteField = '
 }
 
 /**
+ * 🏷️ Web-link plan: the stable name Go2My.Link gives an error, if any.
+ *
+ * Wording can change; a name such as "own_domain" or "link_limit_reached"
+ * does not. The name is looked for in the few places an API usually puts it,
+ * and only in the shape of a name, so nothing else can be mistaken for one.
+ *
+ * @param array $decoded The error answer
+ * @return string '' when it has none
+ */
+function go2mylinkStableReason(array $decoded): string
+{
+    $places = [$decoded];
+    if (isset($decoded['error']) && is_array($decoded['error'])) {
+        array_unshift($places, $decoded['error']);
+    }
+    foreach ($places as $place) {
+        foreach (['reason', 'error_code', 'errorCode', 'name', 'type', 'code'] as $key) {
+            if (isset($place[$key]) && is_string($place[$key]) && preg_match('/^[a-z][a-z_]{2,60}$/D', $place[$key]) === 1) {
+                return $place[$key];
+            }
+        }
+    }
+
+    return '';
+}
+
+/**
  * 🧠 Turn a normalised reply into a result. On success, data is Go2My.Link's
  *    "data" object (still to be checked by the caller). PURE.
  *
@@ -1961,6 +2103,17 @@ function go2mylinkResultFromReply(array $reply, array $expected, bool $mayChange
         }
     }
     $extra = ['httpStatus' => $status, 'field' => $remoteField];
+
+    // 🏷️ Web-link plan: a stable name wins over the wording.
+    if ($status >= 400 && $status < 500) {
+        $stable = go2mylinkStableReason($decoded);
+        if ($stable === 'own_domain') {
+            return go2mylinkFailure('own_domain', false, $extra);
+        }
+        if ($stable === 'link_limit_reached') {
+            return go2mylinkFailure('link_limit', false, $extra);
+        }
+    }
 
     if ($status === 400) {
         return go2mylinkFailure('bad_request', false, $extra);
@@ -2385,6 +2538,65 @@ function go2mylinkUpdateDestination(string $shortCode, string $destinationUrl, #
 }
 
 /**
+ * 🧹 Web-link plan: erase a link on Go2My.Link for good, with its scan history
+ *    (POST /api/v1/erasures/{code}; the key needs the permission urls:erase).
+ *
+ * This cannot be undone, so the link is looked up first: it is erased only
+ * when Go2My.Link says it belongs to OUR QR id. The id is sent with the
+ * request as well. "Erased" is reported only when Go2My.Link confirms
+ * history_erased. A link it no longer has counts as erased.
+ *
+ * @param string $shortCode
+ * @param string $redirectUuid tblQRRedirects.redirectUUID
+ * @param array  $options      As for the other calls
+ * @return array data on success: alreadyGone (bool). Reasons of its own:
+ *               link_not_proven (another QR id, or none) and erase_refused.
+ */
+function go2mylinkEraseLink(string $shortCode, string $redirectUuid, #[\SensitiveParameter] array $options = []): array
+{
+    // 🔢 Erasing has a daily number of its own at Go2My.Link.
+    $options['ownAllowance'] = true;
+
+    $found = go2mylinkLookupLink($shortCode, $options);
+    if (!$found['ok']) {
+        if ($found['reason'] === 'not_found') {
+            return go2mylinkSuccess(['alreadyGone' => true], $found['httpStatus']);
+        }
+        return $found;
+    }
+    $remoteUuid = '';
+    if (isset($found['data']['qrUuid']) && is_string($found['data']['qrUuid'])) {
+        $remoteUuid = $found['data']['qrUuid'];
+    }
+    if ($redirectUuid === '' || $remoteUuid === '' || strcasecmp($remoteUuid, $redirectUuid) !== 0) {
+        $notOurs = go2mylinkFailure('link_not_proven', false, ['httpStatus' => $found['httpStatus'], 'remoteExists' => true]);
+        go2mylinkLogFailure($options, 'erase', $notOurs);
+        return $notOurs;
+    }
+
+    $settings = go2mylinkSettingsFromOptions($options);
+    $reply    = go2mylinkSend($settings, 'POST', 'erasures/' . rawurlencode($shortCode), ['qr_external_uuid' => $redirectUuid], $options);
+    $result   = go2mylinkResultFromReply($reply, [200], true);
+    if (!$result['ok']) {
+        if ($result['reason'] === 'not_found') {
+            return go2mylinkSuccess(['alreadyGone' => true], $result['httpStatus']);
+        }
+        if (in_array($result['httpStatus'], [409, 422, 423], true)) {
+            $result = go2mylinkFailure('erase_refused', false, ['httpStatus' => $result['httpStatus'], 'remoteExists' => true]);
+        }
+        go2mylinkLogFailure($options, 'erase', $result);
+        return $result;
+    }
+    if (!isset($result['data']['history_erased']) || $result['data']['history_erased'] !== true) {
+        $odd = go2mylinkFailure('bad_reply', true, ['httpStatus' => $result['httpStatus']]);
+        go2mylinkLogFailure($options, 'erase', $odd);
+        return $odd;
+    }
+
+    return go2mylinkSuccess(['alreadyGone' => false], $result['httpStatus']);
+}
+
+/**
  * 🔁 Make the link, safely (lead choice L1). The caller has already stored
  *    the chosen code on its tblQRRedirects row, so:
  *
@@ -2718,6 +2930,9 @@ function go2mylinkTestConnection(#[\SensitiveParameter] array $options = []): ar
             $lines[] = 'The key is missing a permission CueRCode needs: ' . implode(', ', $missing) . '. Make a key with it on the Go2My.Link dashboard.';
         } else {
             $lines[] = 'The key has every permission CueRCode needs (qr:link, urls:read, urls:write).';
+        }
+        if (!in_array('urls:erase', $account['data']['scopes'], true)) {
+            $lines[] = 'The key may not erase links (urls:erase). That is needed once the short links of ordinary web-link codes are switched on, so that a deleted account\'s links can be erased.';
         }
         if ($later !== []) {
             $lines[] = 'Not needed yet, but planned: ' . implode(', ', $later) . '.';

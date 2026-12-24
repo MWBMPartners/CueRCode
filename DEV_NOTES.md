@@ -919,6 +919,11 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Keys:** the same content keys as codes; `contentStoreKeyNamesInUse()` counts addresses, and `contentResealRun()` moves them to a new key. A test site moves only its own links; the live site does the check queue, flags, harmful addresses and log lines.
 - **Not encrypted, on purpose:** the unkeyed fingerprints of harmful and earlier addresses (needed to recognise them), and the addresses written "defanged" in emails already queued.
 
+### Go2My.Link: error names, erasing, and the pause (web-link plan stage 2, 2026-12-24)
+
+- `go2mylinkEraseLink()` looks the link up first; without a matching QR id nothing is erased. Its `429` is about its own daily number, so it never makes the other calls wait (`ownAllowance`).
+- `go2mylinkSend()` notes for each paced call whether a proper answer came (`tblGo2MyLinkCalls.failed`; a refusal is a proper answer). `go2mylinkIsFailing()` is asked only before making an automatic link: never add it to takedowns.
+
 ### The integration guide (app integration plan stage 4, 2026-12-24)
 
 - `public_html/developers/integration/index.php`. `php_client_real_mysql.php` takes the program in section 3 from the page and runs it against the real API, so keep the ids `guide-first-code` and `guide-first-run`.

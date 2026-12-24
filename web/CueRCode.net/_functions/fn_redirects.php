@@ -1955,7 +1955,7 @@ function dynamicQrServiceErrorFacts(array $result, string $occasion = 'create'):
         return ['httpCode' => 429, 'errorCode' => 'LINK_SERVICE_BUSY', 'message' => $message, 'retryAfter' => $retryAfter];
     }
 
-    if ($reason === 'rejected') {
+    if ($reason === 'rejected' || $reason === 'own_domain') {
         return ['httpCode' => 422, 'errorCode' => 'LINK_SERVICE_REJECTED', 'message' => $message, 'retryAfter' => 0];
     }
 

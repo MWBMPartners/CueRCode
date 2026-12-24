@@ -669,13 +669,14 @@ function itLaterUpgrades(): array
             'tblQRCodes' => ['externalRef', 'idx_qrcodes_maker_reference', 'idx_qrcodes_owner_reference'],
         ]],
         // 🔗 #27: two kinds of link, and encrypted addresses.
-        '0065_web_links' => ['steps' => 16, 'redirectPieces' => [
+        '0065_web_links' => ['steps' => 17, 'redirectPieces' => [
             'linkKind', 'endedAt', 'endedReason', 'endTriedAt', 'endAppliedAt', 'stopCodeHash', 'remoteErasedAt', 'remoteEraseTriedAt',
             'idx_redirect_kind_state', 'idx_redirect_kind_owner', 'idx_redirect_ended',
         ], 'tables' => ['tblLinkAddresses'], 'otherPieces' => [
             'tblQRCodes' => ['webLinkID', 'idx_qrcodes_web_link'],
             'tblAPIRetryLabels' => ['redirectID'],
             'tblUsers' => ['linksAlreadyShort'],
+            'tblGo2MyLinkCalls' => ['failed'],
         ]],
     ];
 }

@@ -252,4 +252,35 @@ linkAddressTidy();
 ldCheck((int) ldValue("SELECT COUNT(*) FROM `tblLinkAddresses` WHERE (`userID` = ? OR `redirectID` IN (SELECT `redirectID` FROM `tblQRRedirects` WHERE `ownerUserID` = ?)) AND `emptiedAt` IS NULL", 'ii', [$laAmy, $laAmy]) === 0, 'once they are switched off, no address of theirs is left');
 ldCheck((int) ldValue('SELECT COUNT(*) FROM `tblLinkAddresses`') > 10, 'the emptied records themselves are kept');
 
+// ==============================================================================
+echo PHP_EOL . 'I. A pause after failed calls in a row (stage 2)' . PHP_EOL;
+LinkServices::calm();
+$laPaced = LinkServices::options(['go2mylink' => ['pace' => true, 'paceTag' => '']]);
+$laCall  = static function (string $laMode) use ($laPaced): array {
+    LinkServices::$modes = array_values(array_filter([$laMode]));
+    return go2mylinkLookupLink('Zz9Yy8X', $laPaced['go2mylink']);
+};
+ldRun('UPDATE `tblGo2MyLinkCalls` SET `failed` = NULL');
+$laCall('down');
+$laCall('down');
+ldCheck(go2mylinkIsFailing($laPaced['go2mylink']) === false, 'two failures do not pause');
+$laCall('down');
+ldCheck(go2mylinkIsFailing($laPaced['go2mylink']) === true, 'three do');
+ldCheck((int) ldValue('SELECT COUNT(*) FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` IS NOT NULL') === 0 && $laCall('')['reason'] === 'not_found', 'the other calls (takedowns, dynamic codes, the jobs) are not held back');
+ldCheck(go2mylinkIsFailing($laPaced['go2mylink']) === false, 'any proper answer, even a refusal, ends the pause');
+foreach ([1, 2, 3] as $laTurn) {
+    $laCall('down');
+}
+ldRun('UPDATE `tblGo2MyLinkCalls` SET `calledAt` = DATE_SUB(`calledAt`, INTERVAL 121 SECOND)');
+ldCheck(go2mylinkIsFailing($laPaced['go2mylink']) === false, 'after 2 minutes one more call is tried');
+$laCall('down');
+ldCheck(go2mylinkIsFailing($laPaced['go2mylink']) === true, '...and a failure pauses again at once');
+ldSetting('go2mylink_failures_before_pause', '0');
+ldCheck(go2mylinkIsFailing($laPaced['go2mylink']) === false, 'the setting 0 never pauses');
+$laStored = (int) ldValue('SELECT COUNT(*) FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` IS NOT NULL');
+$laAsk    = go2mylinkSend($laPaced['go2mylink']['settings'], 'POST', 'erasures/Zz9Yy8X', [], array_merge($laPaced['go2mylink'], ['ownAllowance' => true, 'transport' => static function (array $laRequest, int $laTimeout): array {
+    return ['ok' => true, 'status' => 429, 'body' => '{}', 'retryAfter' => 80000, 'errno' => 0, 'tooLarge' => false, 'sent' => true];
+}]));
+ldCheck($laAsk['status'] === 429 && (int) ldValue('SELECT COUNT(*) FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` IS NOT NULL') === $laStored, 'reaching the day\'s number of erasures does not stop every other call');
+
 ldFinish($laName);

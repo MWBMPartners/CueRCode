@@ -907,7 +907,7 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => 'go2mylink_api_key', 'section' => 'dynamic', 'kind' => 'secret', 'group' => 'redirects', 'type' => 'string',
         'label' => 'Go2My.Link API key',
-        'help' => 'Made on the Go2My.Link dashboard for the CueRCode organisation, with the permissions qr:link, urls:read and urls:write (urls:delete and analytics:read are planned; account:read lets "Test connection" list them). It starts with g2ml_. Stored encrypted and never shown again.',
+        'help' => 'Made on the Go2My.Link dashboard for the CueRCode organisation, with the permissions qr:link, urls:read, urls:write and, for the short links of ordinary web-link codes, urls:erase (urls:delete and analytics:read are planned; account:read lets "Test connection" list them). It starts with g2ml_. Stored encrypted and never shown again.',
         'secretFormat' => 'go2mylink_key',
         'description' => 'Go2My.Link API key (scopes qr:link, urls:read, urls:write) - stored encrypted and never shown back',
     ]);
@@ -962,6 +962,21 @@ function adminSettingsRegistry(): array
         'help' => 'Whole minutes, 1 to 60. The default is ' . CUERCODE_GO2MYLINK_TAKEDOWN_MAX_WAIT_DEFAULT . '. When Go2My.Link answers "too many calls" it says how long to wait - a whole day once its daily number is reached. Members and the scheduled jobs wait all of it; a takedown is tried again after this many minutes, then at most the calls a minute kept for takedowns, and each new "wait" answer starts this time again, so Go2My.Link is never flooded.',
         'min' => 1, 'max' => 60, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_TAKEDOWN_MAX_WAIT_DEFAULT,
         'description' => 'Go2My.Link: minutes a takedown waits at most after a "too many calls" answer (#212)',
+    ]);
+    // ⏸️ Web-link plan: do not make everybody wait for a service that is down.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_GO2MYLINK_FAILURES, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Failed calls in a row before new web-link codes stop asking Go2My.Link',
+        'help' => 'Whole number, 0 to 20. The default is ' . CUERCODE_GO2MYLINK_FAILURES_DEFAULT . '; 0 means never stop. When Go2My.Link did not answer this many times in a row, web-link codes hold their address directly for the time below, so that nobody waits for a service that is down. Takedowns, dynamic codes and the scheduled jobs carry on trying.',
+        'min' => 0, 'max' => 20, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_FAILURES_DEFAULT,
+        'description' => 'Go2My.Link: failed calls in a row before new automatic short links pause',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_GO2MYLINK_FAILURE_PAUSE, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'How long they then stop asking (seconds)',
+        'help' => 'Whole seconds, 10 to 600. The default is ' . CUERCODE_GO2MYLINK_FAILURE_PAUSE_DEFAULT . '. Afterwards one call is tried: a proper answer ends the pause, another failure starts it again.',
+        'min' => 10, 'max' => 600, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_FAILURE_PAUSE_DEFAULT,
+        'description' => 'Go2My.Link: seconds new automatic short links pause after failures in a row',
     ]);
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_GO2MYLINK_PAUSE_ALERT, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',

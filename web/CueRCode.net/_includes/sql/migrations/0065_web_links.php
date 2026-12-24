@@ -136,6 +136,12 @@ return [
             'sql'   => "ALTER TABLE `tblUsers` ADD COLUMN `linksAlreadyShort` TINYINT(1) NOT NULL DEFAULT 0 COMMENT '1 = the addresses this account sends are already short, so they are never shortened again'",
         ],
         [
+            'type'  => 'add_column',
+            'table' => 'tblGo2MyLinkCalls',
+            'name'  => 'failed',
+            'sql'   => "ALTER TABLE `tblGo2MyLinkCalls` ADD COLUMN `failed` TINYINT(1) NULL COMMENT '1 = no proper answer came, 0 = one did, NULL = not known (yet)'",
+        ],
+        [
             'type'  => 'create_table',
             'table' => 'tblLinkAddresses',
             'sql'   => 'CREATE TABLE IF NOT EXISTS `tblLinkAddresses` ('

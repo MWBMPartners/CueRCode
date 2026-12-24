@@ -37,6 +37,10 @@
  *     reject      POST and PUT: 422 destination refused
  *     ratelimit   every call: 429 with Retry-After: 60
  *     unavailable every call: 503
+ *     owndomain, linklimit   a create is refused with that stable name
+ *     proof       the look-up gives the QR id
+ *     eraseblocked, eraselimit, eraseunsure   an erasure is refused, over its
+ *                 daily number, or answered without confirming it
  *     slow        waits 3 seconds before answering
  *     html        answers 200 with a web page, not JSON
  *     shape       answers 200 with JSON of the wrong shape
@@ -126,11 +130,16 @@ function standinSuccess(mixed $data): string
  * @param int         $code
  * @param string      $message
  * @param string|null $field
+ * @param string      $reason The stable name (web-link plan), '' = none
  * @return string
  */
-function standinError(int $code, string $message, ?string $field = null): string
+function standinError(int $code, string $message, ?string $field = null, string $reason = ''): string
 {
-    return (string) json_encode(['status' => 'error', 'error' => ['code' => $code, 'message' => $message, 'field' => $field]]);
+    $error = ['code' => $code, 'message' => $message, 'field' => $field];
+    if ($reason !== '') {
+        $error['reason'] = $reason;
+    }
+    return (string) json_encode(['status' => 'error', 'error' => $error]);
 }
 
 /**
@@ -389,7 +398,7 @@ while (true) {
         if ($standinScenario === 'slowurl' || $standinScenario === 'slowproof') {
             $standinFound['short_url'] = 'https://QRmy.Link/' . $standinFound['short_code'];
         }
-        if ($standinScenario === 'slowproof' && isset($standinLinks[strtolower($standinCode)]['qr_uuid'])) {
+        if (in_array($standinScenario, ['slowproof', 'proof', 'eraseblocked', 'eraselimit', 'eraseunsure'], true) && isset($standinLinks[strtolower($standinCode)]['qr_uuid'])) {
             $standinFound['qr_code_external_uuid'] = $standinLinks[strtolower($standinCode)]['qr_uuid'];
         }
         standinSend($standinClient, 200, standinSuccess($standinFound));
@@ -419,7 +428,39 @@ while (true) {
         continue;
     }
 
+    // 🧹 Erasing (web-link plan): refused while blocked, and always confirmed.
+    if ($standinMethod === 'POST' && str_starts_with($standinRoute, 'erasures/')) {
+        $standinErase = strtolower(substr($standinRoute, 9));
+        if (!isset($standinLinks[$standinErase])) {
+            standinSend($standinClient, 404, standinError(404, 'No such short URL in this account.'));
+            continue;
+        }
+        if ($standinScenario === 'eraseblocked') {
+            standinSend($standinClient, 409, standinError(409, 'This link is blocked by our staff.', null, 'link_blocked'));
+            continue;
+        }
+        if ($standinScenario === 'eraselimit') {
+            standinSend($standinClient, 429, standinError(429, 'Too many erasures today.'), ['Retry-After: 3600']);
+            continue;
+        }
+        if ($standinScenario === 'eraseunsure') {
+            standinSend($standinClient, 200, standinSuccess(['short_code' => $standinErase, 'history_erased' => false]));
+            continue;
+        }
+        unset($standinLinks[$standinErase]);
+        standinSend($standinClient, 200, standinSuccess(['short_code' => $standinErase, 'history_erased' => true]));
+        continue;
+    }
+
     if ($standinMethod === 'POST' && $standinRoute === 'urls') {
+        if ($standinScenario === 'owndomain') {
+            standinSend($standinClient, 422, standinError(422, 'Reworded one day.', 'destination_url', 'own_domain'));
+            continue;
+        }
+        if ($standinScenario === 'linklimit') {
+            standinSend($standinClient, 403, standinError(403, 'Reworded one day.', null, 'link_limit_reached'));
+            continue;
+        }
         if ($standinScenario === 'conflict') {
             standinSend($standinClient, 409, standinError(409, 'That alias is already taken. Please choose another.', 'custom_code'));
             continue;

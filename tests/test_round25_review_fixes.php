@@ -92,7 +92,7 @@ assertEquals(['source' => 'live', 'group' => 'stricter', 'row' => ['settingValue
 //    cannot be added without deciding how test sites treat it.
 $r25NotLimits = [
     'bot_protection_timeout_seconds', 'go2mylink_timeout_seconds', 'link_safety_timeout_seconds',
-    'go2mylink_takedown_max_wait_minutes', 'go2mylink_pause_alert_minutes', 'takedown_stuck_alert_minutes',
+    'go2mylink_takedown_max_wait_minutes', 'go2mylink_failures_before_pause', 'go2mylink_failure_pause_seconds', 'go2mylink_pause_alert_minutes', 'takedown_stuck_alert_minutes',
     // 💷 Commercial: each test site's own (#210 package B)
     'billing_vat_rate_percent', 'billing_refund_window_days', 'billing_price_promise_default_months', 'billing_trial_days',
 ];

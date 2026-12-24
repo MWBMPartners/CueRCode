@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Web-link short links, stage 2: the Go2My.Link connection (#27, #225, 2026-12-24)
+
+- **CueRCode recognises Go2My.Link's stable error names** `own_domain` and `link_limit_reached`, whatever the wording. Giving a dynamic code an address that is itself a Go2My.Link short link now says so.
+- **CueRCode can ask Go2My.Link to erase a link for good**, with its scan history. The link is looked up first and erased only when it carries our QR id, and it counts as erased only once Go2My.Link confirms it. Nothing calls this yet. The API key needs a further permission, `urls:erase`; "Test connection" says when it is missing.
+- **A pause after 3 failed calls in a row, for 2 minutes** (both are Global Admin settings), so that people making ordinary web-link codes will not each wait for a service that is down. Takedowns, dynamic codes and the scheduled jobs are not held back.
+
 ### Added - Web-link short links, stage 1: groundwork (#27, #225, #232, 2026-12-24)
 
 Nothing changes for anybody yet. Plan: `.claude/plans/web-link-short-links-plan.md`.

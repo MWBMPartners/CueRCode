@@ -821,6 +821,31 @@ if ($g2Port > 0) {
     assertTrue(!$g2Result['ok'] && $g2Result['remoteExists'] === true, 'real HTTPS, H1: the same row tried again is NOT accepted as a QRmy.Link link: ' . $g2Result['reason']);
     assertFalse(isset($g2Result['data']['shortUrl']) && str_contains((string) $g2Result['data']['shortUrl'], 'QRmy.Link'), 'real HTTPS, H1: ...and no QRmy.Link address is offered for printing');
 
+    // 🏷️ Web-link plan: the stable names, whatever the wording and status.
+    $g2New    = array_merge($g2Link, ['redirectUUID' => '4fa85f64-5717-4562-b3fc-2c963f66afa4', 'shortCode' => 'Eras777']);
+    $g2Result = go2mylinkCreateLink($g2New, $g2Real('owndomain'));
+    assertTrue(!$g2Result['ok'] && $g2Result['reason'] === 'own_domain' && $g2Result['outcomeUnknown'] === false, 'real HTTPS: own_domain is recognised by its name');
+    $g2Result = go2mylinkCreateLink($g2New, $g2Real('linklimit'));
+    assertTrue(!$g2Result['ok'] && $g2Result['reason'] === 'link_limit', 'real HTTPS: link_limit_reached is recognised by its name');
+    assertEquals('', go2mylinkStableReason(['error' => ['code' => 422, 'message' => 'own_domain']]), 'the wording is never taken for a name');
+
+    // 🧹 Erasing: only a link proved to be ours, and only "done" when confirmed.
+    go2mylinkCreateLink($g2New, $g2Real('ok'));
+    foreach ([['proof', '99999999-5717-4562-b3fc-2c963f66afa4', 'another QR id'], ['ok', $g2New['redirectUUID'], 'a look-up that gives no QR id']] as $g2Wrong) {
+        $g2ClearLog();
+        $g2Result  = go2mylinkEraseLink('Eras777', $g2Wrong[1], $g2Real($g2Wrong[0]));
+        $g2Methods = array_column($g2Requests(), 'method');
+        assertTrue(!$g2Result['ok'] && $g2Result['reason'] === 'link_not_proven' && $g2Methods === ['GET'], 'real HTTPS: nothing is erased with ' . $g2Wrong[2]);
+    }
+    foreach (['eraseblocked' => 'erase_refused', 'eraselimit' => 'rate_limited', 'eraseunsure' => 'bad_reply'] as $g2Scenario => $g2Reason) {
+        $g2Result = go2mylinkEraseLink('Eras777', $g2New['redirectUUID'], $g2Real($g2Scenario));
+        assertTrue(!$g2Result['ok'] && $g2Result['reason'] === $g2Reason, 'real HTTPS: ' . $g2Scenario . ' is not reported as erased (' . $g2Result['reason'] . ')');
+    }
+    $g2Result = go2mylinkEraseLink('Eras777', strtoupper($g2New['redirectUUID']), $g2Real('proof'));
+    assertTrue($g2Result['ok'] && $g2Result['data']['alreadyGone'] === false, 'real HTTPS: with our QR id, and history_erased confirmed, it is erased');
+    $g2Result = go2mylinkEraseLink('Eras777', $g2New['redirectUUID'], $g2Real('proof'));
+    assertTrue($g2Result['ok'] && $g2Result['data']['alreadyGone'] === true, 'real HTTPS: asked again, it is already gone');
+
     // 🔌 Test connection for real: it passes, and nothing was created or switched off.
     $g2ClearLog();
     $g2Test = go2mylinkTestConnection($g2Real('ok'));
