@@ -21,8 +21,10 @@
  *     could be guessed from its hash is never accepted;
  *   - it lasts an hour at most, counted BOTH from now and from when the file
  *     arrived on the server, so a file dated next year cannot lie waiting;
- *   - 3 wrong codes from one address in 15 minutes pause that address, and
- *     5 wrong codes in all cancel the file;
+ *   - 3 wrong codes from one address in 15 minutes pause that address. Wrong
+ *     codes never cancel the file: the code is 256 random bits, so it cannot
+ *     be guessed, and cancelling would let any stranger keep the owner out.
+ *     Only the right code for an account that may not be recovered does;
  *   - one use: the file is removed before the change is kept, and the hash
  *     of every used or cancelled code stays in the change log, so uploading
  *     the same file again does nothing;
@@ -32,7 +34,8 @@
  * One database "named lock" lets one attempt run at a time, so wrong codes
  * sent at the same moment are all counted and a code cannot be used twice.
  * The tries are counted in tblAdminAuditLog (never updated or deleted by any
- * code), so no database upgrade is needed.
+ * code), so no database upgrade is needed. Only the first 20 for each file are
+ * written there, so strangers cannot fill it.
  *
  * It uses no email, no Google/Microsoft sign-in and no human check, so it
  * works when those are broken, and it signs the admin in at the end because
@@ -91,9 +94,9 @@ if (!defined('CUERCODE_ADMIN_RECOVERY_MAX_BYTES')) {
     define('CUERCODE_ADMIN_RECOVERY_MAX_BYTES', 2048);
 }
 
-/** @var int Wrong codes that cancel the file. */
-if (!defined('CUERCODE_ADMIN_RECOVERY_MAX_WRONG')) {
-    define('CUERCODE_ADMIN_RECOVERY_MAX_WRONG', 5);
+/** @var int Most wrong codes written to the change log for one file. Later ones are refused all the same. */
+if (!defined('CUERCODE_ADMIN_RECOVERY_MAX_LOGGED')) {
+    define('CUERCODE_ADMIN_RECOVERY_MAX_LOGGED', 20);
 }
 
 /** @var int Wrong codes from one visitor address before that address must wait. */
@@ -308,8 +311,8 @@ function adminRecoveryRemoveFile(string $path): bool
 // ==============================================================================
 
 /**
- * 🔎 Has this code been used or cancelled, and how many wrong tries has its
- *    file had?
+ * 🔎 Has this code been used or cancelled, and how many wrong tries for its
+ *    file are in the change log?
  *
  * @param string $hash The SHA-256 in the file
  * @return array{finished: bool, wrong: int}|null Null when the database could not say
@@ -339,7 +342,7 @@ function adminRecoveryHistory(string $hash): ?array
 
 /**
  * 🚦 How many wrong codes came from this visitor address lately, whatever
- *    file they were for? Each file allows only a few, so there are few rows.
+ *    file they were for? Only a few are written for each file, so there are few rows.
  *
  * @param string $ip getClientIP()
  * @return int The number, or -1 when it could not be read
@@ -491,7 +494,7 @@ function adminRecoveryOffer(array $server): array
 
         if ($history === null) {
             $reason = 'database';
-        } elseif ($history['finished'] || $history['wrong'] >= CUERCODE_ADMIN_RECOVERY_MAX_WRONG) {
+        } elseif ($history['finished']) {
             $reason = 'already_closed';
         } else {
             $wrong = $history['wrong'];
@@ -604,8 +607,9 @@ function adminRecoveryAttemptLocked(
         return adminRecoveryAnswer('not_found', '');
     }
 
-    // 🚦 The pause for one address comes BEFORE the code is looked at, and is
-    //    not counted against the file: one stranger cannot cancel it alone.
+    // 🚦 The pause for one address comes BEFORE the code is looked at. It holds
+    //    up that address only: whatever strangers type, from however many
+    //    addresses, the file goes on working for its owner.
     $recentWrong = adminRecoveryRecentWrongFromAddress(getClientIP());
     if ($recentWrong < 0) {
         return adminRecoveryAnswer('failed', 'Nothing was changed: the database could not be read. Try again in a minute.');
@@ -618,15 +622,21 @@ function adminRecoveryAttemptLocked(
     }
 
     if (!adminRecoveryCodeMatches($code, $offer['hash'])) {
-        $counted = adminRecoveryAudit('admin.recovery_failed', $offer['hash'], 'refused', 'A wrong recovery code was typed');
-
-        // 🛑 A try that cannot be counted would be a free guess, so stop here.
-        if (!$counted || $offer['wrong'] + 1 >= CUERCODE_ADMIN_RECOVERY_MAX_WRONG) {
-            adminRecoveryCancel($offer['hash'], $path, 'Too many wrong recovery codes, or a wrong one could not be counted');
-            return adminRecoveryAnswer('closed', 'That recovery code is not right, and the recovery file has now been cancelled. Nothing was changed. Make and upload a new file to try again.');
+        // 📌 The file is never cancelled here. A guess has no chance (256
+        //    random bits), but a stranger could cancel every file the owner
+        //    uploads. Past the limit nothing more is written, so strangers
+        //    cannot fill the change log either.
+        if ($offer['wrong'] < CUERCODE_ADMIN_RECOVERY_MAX_LOGGED
+            && !adminRecoveryAudit('admin.recovery_failed', $offer['hash'], 'refused', 'A wrong recovery code was typed')
+        ) {
+            return adminRecoveryAnswer('failed', 'Nothing was changed: the database could not be written to. Try again in a minute.');
         }
 
-        return adminRecoveryAnswer('wrong', 'That recovery code is not right. Nothing was changed. After a few wrong codes the recovery file is cancelled.');
+        return adminRecoveryAnswer(
+            'wrong',
+            'That recovery code is not right. Nothing was changed. After ' . CUERCODE_ADMIN_RECOVERY_ADDRESS_WRONG . ' wrong codes from one connection you must wait '
+                . CUERCODE_ADMIN_RECOVERY_ADDRESS_MINUTES . ' minutes.'
+        );
     }
 
     // 📏 The site's own password rules, as at sign-up.

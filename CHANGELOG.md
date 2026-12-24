@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - A stranger could cancel an emergency recovery file (#234, 2026-12-24)
+
+- Wrong codes at `/admin-recovery/` no longer cancel the file. Five from anyone used to, so a stranger with two internet addresses could keep a locked-out owner out for good. The code is 256 random bits and cannot be guessed.
+- Unchanged: the one-hour limit, single use, and the 15-minute wait for an address after 3 wrong codes. A right code for an account that may not be recovered still cancels the file.
+- If a wrong code cannot be written to the change log, the page says to try again and keeps the file. At most 20 wrong codes are written for each file; later ones are refused without a row.
+
 ### Fixed - Review of the encryption of older codes (#232, 2026-12-24)
 
 - **A mistyped content key on a test copy can no longer lock the live site out.** Only the live copy now records the phrase that keys are compared with. It does so when its every-minute job runs, before encryption is switched on, or at the latest as the switch is turned on. Any other copy stores no code until its key is shown to be the same, and "not compared yet" no longer counts as agreement between the copies.
@@ -21,7 +27,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added - Emergency recovery for a locked-out Global Admin, without a command line (#234, 2026-12-24)
 
 - A Global Admin who can upload files to the hosting can set a new password at `/admin-recovery/`, even when email, Microsoft or Google sign-in and the human check are all broken (decision 0116). Steps: `docs/INSTALL.md`, section 5c.
-- The page is an ordinary 404 unless a valid one-time file is in the live copy's private `_auth_keys/` folder. The file lasts an hour at most, works once, holds only a fingerprint (SHA-256) of the secret code, and is cancelled at the fifth wrong code. HTTPS only.
+- The page is an ordinary 404 unless a valid one-time file is in the live copy's private `_auth_keys/` folder. The file lasts an hour at most, works once, and holds only a fingerprint (SHA-256) of the secret code. HTTPS only.
 - It only works for an active Global Admin with a checked email address, and never makes an admin. It removes every other way into the account, all or nothing with a change-log row; every Global Admin is then emailed.
 - `tools/admin-recovery-file-maker.html` makes the code and the file offline. It is never uploaded to the website.
 - No database upgrade.

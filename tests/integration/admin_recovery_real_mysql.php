@@ -12,9 +12,10 @@
  *      HTTPS and on a test copy, and a POST then changes nothing;
  *   B. with a good file: the page, its headers, the form's security token,
  *      another site's form, a weak or mistyped password (not counted);
- *   C. wrong codes: counted, a pause for one address, the file cancelled at
- *      the fifth, the same file uploaded again refused;
- *   D. an address that is not a working Global Admin: one answer for all;
+ *   C. wrong codes: counted, a pause for one address, never cancelling the
+ *      file, and at most 20 written to the change log;
+ *   D. an address that is not a working Global Admin: one answer for all, the
+ *      file cancelled, and refused if uploaded again;
  *   E. a real recovery, with the human check broken and the email queue
  *      missing: password, lock, every other way in, the change log, signed
  *      in, other accounts untouched, the file gone and refused if uploaded
@@ -22,7 +23,7 @@
  *   F. nothing is kept when the change log cannot be written or the file
  *      cannot be removed;
  *   G. at the same moment (separate processes): one right code works once;
- *      eight wrong ones are counted exactly to five;
+ *      eight wrong ones are all counted and the file stays;
  *   H. no code or password is in any log.
  *
  * It puts a recovery file in this checkout's own _auth_keys/ folder (never
@@ -403,13 +404,21 @@ foreach ([1, 2, 3] as $raTry) {
 }
 $raAnswer = raSend($raJar, $raCode, $raNew);
 raCheck($raAnswer['status'] === 429 && is_file($raFile), 'after three, this address must wait, even with the right code');
+// 🧍 Strangers at seven more addresses, three wrong codes each: 24 in all.
+$raRefused = 0;
+for ($raFrom = 21; $raFrom <= 27; $raFrom++) {
+    $raJar2 = [];
+    for ($raTry = 1; $raTry <= 3; $raTry++) {
+        $raAnswer = raSend($raJar2, raSecret(), $raNew, $raFrom);
+        if ($raAnswer['status'] === 403 && str_contains($raAnswer['body'], 'not right') && str_contains($raAnswer['body'], $raFormMark)) {
+            $raRefused++;
+        }
+    }
+}
+raCheck($raRefused === 21 && is_file($raFile), 'wrong codes from many addresses are all refused, and the file stays (' . $raRefused . ')');
+raCheck(raValue($raDb, "SELECT CONCAT(COUNT(*), ' ', MIN(`action`), ' ', MAX(`action`)) FROM `tblAdminAuditLog` WHERE `entityType` = 'recovery_file'") === '20 admin.recovery_failed admin.recovery_failed', 'the change log holds the first 20 of them and no cancelling');
 $raJar2 = [];
-raCheck(raSend($raJar2, raSecret(), $raNew, 2)['status'] === 403 && is_file($raFile), 'the fourth, from another address');
-$raAnswer = raSend($raJar2, raSecret(), $raNew, 2);
-raCheck($raAnswer['status'] === 403 && !str_contains($raAnswer['body'], $raFormMark) && !file_exists($raFile), 'the fifth cancels the file and deletes it');
-raPut($raCode, 'owner@example.test');
-raCheck($raIsMissing(raRequest($raUrl . '/admin-recovery/', $raJar2, null, 3)) && $raIsMissing(raSend($raJar2, $raCode, $raNew, 3)), 'the cancelled file uploaded again: 404');
-raCheck(raValue($raDb, "SELECT GROUP_CONCAT(`action` ORDER BY `auditID`) FROM `tblAdminAuditLog` WHERE `entityType` = 'recovery_file'") === str_repeat('admin.recovery_failed,', 5) . 'admin.recovery_cancelled', 'the change log holds five wrong tries and the cancelling');
+raCheck(raSend($raJar2, $raCode, 'short', 28)['status'] === 422 && is_file($raFile), 'the owner\'s right code is still accepted, from another address');
 raCheck(raAccounts($raDb) === $raBefore, 'no account changed');
 
 // ==============================================================================
@@ -425,6 +434,10 @@ foreach (['nobody', 'member', 'role-two', 'suspended', 'deleted', 'waiting'] as 
     $raBodies[] = $raAnswer['status'] . ($raMatch[0] ?? 'no message');
     raCheck(!file_exists($raFile) && raAccounts($raDb) === $raBefore, $raWho . ': refused, nothing changed, the file is cancelled');
 }
+raCheck(raValue($raDb, "SELECT COUNT(*) FROM `tblAdminAuditLog` WHERE `action` = 'admin.recovery_cancelled'") === '6', 'each cancelling is in the change log');
+raPut($raCode, 'waiting@example.test');
+$raJarD = [];
+raCheck($raIsMissing(raRequest($raUrl . '/admin-recovery/', $raJarD, null, 4)) && $raIsMissing(raSend($raJarD, $raCode, $raNew, 4)), 'a cancelled file uploaded again: 404');
 raCheck(count(array_unique($raBodies)) === 1 && str_starts_with($raBodies[0], '403Nothing'), 'the answer is the same for all six');
 
 // ==============================================================================
@@ -477,8 +490,10 @@ raPut($raCode, 'second-admin@example.test');
 $raDb->query("CREATE TRIGGER `raRefuse` BEFORE INSERT ON `tblAdminAuditLog` FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'refused by the test'");
 $raJarF = [];
 raCheck(raSend($raJarF, $raCode, $raNew, 7)['status'] === 503 && raAccounts($raDb) === $raBefore && raWaysLeft($raDb, $raOther) === $raWays, 'the change log cannot be written: nothing is kept');
-raCheck(raSend($raJarF, raSecret(), $raNew, 7)['status'] === 403 && !file_exists($raFile), 'a wrong code that cannot be counted ends the file');
+$raAnswer = raSend($raJarF, raSecret(), $raNew, 7);
+raCheck($raAnswer['status'] === 503 && str_contains($raAnswer['body'], 'Try again in a minute') && is_file($raFile), 'a wrong code that cannot be counted: try again, and the file stays');
 $raDb->query('DROP TRIGGER `raRefuse`');
+raCheck(raSend($raJarF, $raCode, 'short', 7)['status'] === 422, 'and the right code is accepted once the change log works again');
 
 $raStuck = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuer-recovery-stuck-' . bin2hex(random_bytes(6));
 mkdir($raStuck);
@@ -526,7 +541,8 @@ $raCode = raSecret();
 raPut($raCode, 'second-admin@example.test');
 $raOutcomes = $raTogether([raSecret(), raSecret(), raSecret(), raSecret(), raSecret(), raSecret(), raSecret(), raSecret()]);
 $raCounted  = raValue($raDb, "SELECT COUNT(*) FROM `tblAdminAuditLog` WHERE `action` = 'admin.recovery_failed' AND `entityKey` = '" . hash('sha256', $raCode) . "'");
-raCheck($raCounted === '5' && !file_exists($raFile) && !in_array('done', $raOutcomes, true), 'eight wrong codes: five counted, then the file is gone (' . implode(' ', $raOutcomes) . ')');
+raCheck($raCounted === '8' && is_file($raFile) && $raOutcomes === array_fill(0, 8, 'wrong'), 'eight wrong codes: all counted, and the file stays (' . implode(' ', $raOutcomes) . ')');
+unlink($raFile);
 
 // ==============================================================================
 echo 'H. No secret in any log' . PHP_EOL;

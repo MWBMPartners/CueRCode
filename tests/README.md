@@ -72,7 +72,7 @@ each script and how to run one on its own.
 
 ## Emergency admin recovery (#234)
 
-`tests/test_admin_recovery.php` (no database) covers how the recovery file, the code and the account are judged, that the file is never committed or uploaded, and that the offline file maker makes a file the site accepts (needs Node.js). `tests/integration/admin_recovery_real_mysql.php` (real database, over HTTP, 58 checks) covers the 404s, wrong codes, a full recovery with the human check and email queue broken, nothing kept after a failure, and tries at the same moment. It puts a file in this checkout's `_auth_keys/` and removes it; it refuses to start if one is there.
+`tests/test_admin_recovery.php` (no database) covers how the recovery file, the code and the account are judged, that the file is never committed or uploaded, and that the offline file maker makes a file the site accepts (needs Node.js). `tests/integration/admin_recovery_real_mysql.php` (real database, over HTTP, 60 checks) covers the 404s, wrong codes, a full recovery with the human check and email queue broken, nothing kept after a failure, and tries at the same moment. It puts a file in this checkout's `_auth_keys/` and removes it; it refuses to start if one is there.
 
 ## Who owns a code (#228)
 
