@@ -2555,7 +2555,7 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
         // 🖼️ Pictures of their dynamic codes drawn before makers were kept.
         //    Only a code that is nobody else's: a link alone does not make
         //    another account's code theirs.
-        $sql    = 'SELECT `q`.`qrID` FROM `tblQRRedirects` AS `r` INNER JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `r`.`qrID` '
+        $sql    = 'SELECT `q`.`qrID` FROM `tblQRRedirects` /* any kind of link */ AS `r` INNER JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `r`.`qrID` '
             . 'WHERE `r`.`ownerUserID` = ? AND (`q`.`userID` IS NULL OR `q`.`userID` = ?)';
         $values = [$userID, $userID];
         if ($madeByReady) {

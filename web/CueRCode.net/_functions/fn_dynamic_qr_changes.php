@@ -512,7 +512,7 @@ function adminDynamicCodeEndCoolingOff(array $admin, int $redirectId, string $re
     try {
         getDB()->begin_transaction();
         $lockStmt = dbQuery(
-            'SELECT `c`.`lockedUntil`, `r`.`redirectUUID` FROM `tblDynamicCodeCoolingOff` AS `c` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `c`.`redirectID` '
+            'SELECT `c`.`lockedUntil`, `r`.`redirectUUID` FROM `tblDynamicCodeCoolingOff` AS `c` INNER JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `c`.`redirectID` '
             . 'WHERE `c`.`redirectID` = ? AND `c`.`lockedUntil` > UTC_TIMESTAMP() FOR UPDATE',
             'i',
             [$redirectId]
@@ -563,7 +563,7 @@ function adminDynamicCodeCoolingOffList(): ?array
     try {
         $stmt = dbQuery(
             'SELECT `c`.`redirectID`, `c`.`lockedUntil`, `c`.`startedAt`, `r`.`shortCode`, `r`.`ownerUserID`, `u`.`email` FROM `tblDynamicCodeCoolingOff` AS `c` '
-            . 'INNER JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `c`.`redirectID` LEFT JOIN `tblUsers` AS `u` ON `u`.`userID` = `r`.`ownerUserID` '
+            . 'INNER JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `c`.`redirectID` LEFT JOIN `tblUsers` AS `u` ON `u`.`userID` = `r`.`ownerUserID` '
             . 'WHERE `c`.`lockedUntil` > UTC_TIMESTAMP() ORDER BY `c`.`lockedUntil`, `c`.`redirectID` LIMIT 200',
             '',
             []

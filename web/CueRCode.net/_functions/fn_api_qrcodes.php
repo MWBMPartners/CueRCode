@@ -482,7 +482,7 @@ function fetchQrCodeRowByUuid(string $uuid): ?array
             . '`q`.`qrOptions`, `q`.`qrOutputFormat`, `q`.`qrFilePath`, `q`.`qrFileSize`, '
             . $makerColumn . $contentColumns . '`q`.`apiKeyID`, `q`.`userID`, `q`.`isPublic`, `q`.`qrLabel`, `q`.`downloadCount`, '
             . '`q`.`createdAt`, `q`.`updatedAt`, '
-            . '(SELECT COUNT(*) FROM `tblQRRedirects` AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` '
+            . '(SELECT COUNT(*) FROM `tblQRRedirects` /* any kind of link */ AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` '
             . 'FROM `tblQRCodes` AS `q` '
             . 'LEFT JOIN `tblQRCodeTypes` AS `t` ON `q`.`qrTypeID` = `t`.`typeID` '
             . 'WHERE `q`.`qrUUID` = ? AND `q`.`deletedAt` IS NULL '

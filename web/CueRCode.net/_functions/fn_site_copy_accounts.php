@@ -502,7 +502,7 @@ function siteCopyOwnerFrom(string $sql, int $id): ?int
  */
 function siteCopyOwnerOfRedirect(int $redirectId): ?int
 {
-    return siteCopyOwnerFrom('SELECT `ownerUserID` AS `owner` FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1', $redirectId);
+    return siteCopyOwnerFrom('SELECT `ownerUserID` AS `owner` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? LIMIT 1', $redirectId);
 }
 
 /**
@@ -515,7 +515,7 @@ function siteCopyOwnerOfRedirect(int $redirectId): ?int
 function siteCopyOwnerOfReport(int $reportId): ?int
 {
     return siteCopyOwnerFrom(
-        'SELECT `r`.`ownerUserID` AS `owner` FROM `tblAbuseReports` AS `a` JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `a`.`redirectID` WHERE `a`.`reportID` = ? LIMIT 1',
+        'SELECT `r`.`ownerUserID` AS `owner` FROM `tblAbuseReports` AS `a` JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `a`.`redirectID` WHERE `a`.`reportID` = ? LIMIT 1',
         $reportId
     );
 }
@@ -581,7 +581,7 @@ function siteCopyCodeActionRefusal(?int $redirectId, ?string $copy = null): stri
             $columns = '`siteCopy`';
         }
         try {
-            $stmt = dbQuery('SELECT ' . $columns . ', `ownerUserID` FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
+            $stmt = dbQuery('SELECT ' . $columns . ', `ownerUserID` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
             $row  = $stmt->get_result()->fetch_assoc();
             $stmt->close();
         } catch (\Throwable $e) {

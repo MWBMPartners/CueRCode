@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Web-link short links, stage 1: groundwork (#27, #225, #232, 2026-12-24)
+
+Nothing changes for anybody yet. Plan: `.claude/plans/web-link-short-links-plan.md`.
+
+- **The addresses that links lead to can now be stored encrypted** (decision 0132): the current and previous address of a dynamic code, one waiting for its safety check, one in a review flag, one listed as harmful, and those in the activity log. While code encryption is on, new addresses are encrypted and the every-minute job moves the older ones; while it is off, everything stays as it was. `/admin/code-encryption/` shows how many are left and which key they need.
+- **Database upgrade `0065_web_links`** makes room for a second kind of link, the short link of an ordinary web-link code, and for ending a link. It only adds things. **Update the code on every copy of the site before applying it.** Until it is applied, everything works as before.
+- Every query on the table of links now says which kind it means, and a test fails on one that does not.
+- An address that cannot be decrypted never stops a link being taken down; it only stops the takedown being lifted.
+- Erasing an account now also empties the addresses in its older log lines, which used to stay.
+
 ### Fixed - Erasing an account now reaches the error log too (#237, 2026-12-24)
 
 - **Erasing an account, and emptying one that was never confirmed, now also empties the internet address and browser name in its error log lines**, as was already done in the activity log. The kept request headers go too, because they repeat both. What went wrong, where and when stays, with the date the details were removed.

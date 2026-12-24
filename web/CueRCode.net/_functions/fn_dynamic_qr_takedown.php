@@ -476,7 +476,7 @@ function dynamicQrLoadTakedownRow(int $redirectId, bool $forUpdate = false): ?ar
         return null;
     }
 
-    $sql = 'SELECT ' . dynamicQrTakedownRowColumns() . ' FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1';
+    $sql = 'SELECT ' . dynamicQrTakedownRowColumns() . ' FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? LIMIT 1';
     if ($forUpdate) {
         $sql .= ' FOR UPDATE';
     }
@@ -489,7 +489,9 @@ function dynamicQrLoadTakedownRow(int $redirectId, bool $forUpdate = false): ?ar
         return null;
     }
 
-    return $row;
+    // 🚨 A link must be stoppable even when its address cannot be opened
+    //    (addressUnreadable is then true); only lifting needs the address.
+    return linkAddressOpenRow($row, ['destinationURL', 'previousDestinationURL'], true);
 }
 
 /**
@@ -502,7 +504,7 @@ function dynamicQrLoadTakedownRow(int $redirectId, bool $forUpdate = false): ?ar
 function dynamicQrMarkSuspensionApplied(int $redirectId): void
 {
     $stmt = dbQuery(
-        'UPDATE `tblQRRedirects` SET `suspensionAppliedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL',
+        'UPDATE `tblQRRedirects` /* any kind of link */ SET `suspensionAppliedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL',
         'i',
         [$redirectId]
     );
@@ -528,9 +530,9 @@ function dynamicQrMarkSuspensionUnapplied(int $redirectId): void
     //    here, not from a suspension that may be days old (upgrade 0041).
     //    MySQL and MariaDB assign left to right, so suspensionAppliedAt is
     //    read before it is emptied; a takedown already waiting keeps its time.
-    $sql = 'UPDATE `tblQRRedirects` SET `suspensionAppliedAt` = NULL WHERE `redirectID` = ? AND `suspendedAt` IS NOT NULL';
+    $sql = 'UPDATE `tblQRRedirects` /* any kind of link */ SET `suspensionAppliedAt` = NULL WHERE `redirectID` = ? AND `suspendedAt` IS NOT NULL';
     if (dynamicQrUpgrade0041Ready()) {
-        $sql = 'UPDATE `tblQRRedirects` SET `suspensionWaitingSince` = IF(`suspensionAppliedAt` IS NULL, `suspensionWaitingSince`, UTC_TIMESTAMP()), '
+        $sql = 'UPDATE `tblQRRedirects` /* any kind of link */ SET `suspensionWaitingSince` = IF(`suspensionAppliedAt` IS NULL, `suspensionWaitingSince`, UTC_TIMESTAMP()), '
             . '`suspensionAppliedAt` = NULL WHERE `redirectID` = ? AND `suspendedAt` IS NOT NULL';
     }
 
@@ -696,7 +698,7 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
         }
 
         $update = dbQuery(
-            'UPDATE `tblQRRedirects` SET `suspendedAt` = UTC_TIMESTAMP(), `suspendedByUserID` = ?, `suspensionNote` = ?, `suspensionAppliedAt` = ' . $appliedSql . ' '
+            'UPDATE `tblQRRedirects` /* any kind of link */ SET `suspendedAt` = UTC_TIMESTAMP(), `suspendedByUserID` = ?, `suspensionNote` = ?, `suspensionAppliedAt` = ' . $appliedSql . ' '
             . 'WHERE `redirectID` = ? AND `suspendedAt` IS NULL',
             'isi',
             [$adminUserId, $note, $redirectId]
@@ -1011,6 +1013,9 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
     $shortCode    = (string) $row['shortCode'];
     $target       = dynamicQrUnavailablePageUrl((string) humanCheckText(humanCheckSiteConfig('site_url', '')), $shortCode);
     if ($ownerHadItOn) {
+        if (isset($row['addressUnreadable'])) {
+            return ['ok' => false, 'outcome' => 'failed', 'message' => 'Its stored address could not be opened (the key it was encrypted with is missing here), so the suspension cannot be lifted. Nothing was changed. Ask a developer to check the content keys.'];
+        }
         $target = (string) $row['destinationURL'];
 
         // 🎯 #186 Info 5: today's destination rules first - for example a
@@ -1089,7 +1094,7 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
         // 🧮 #183 Medium 1: no report up to $reportsUpTo counts again,
         //    whatever its status (an earlier lift's number is never lowered).
         $update = dbQuery(
-            'UPDATE `tblQRRedirects` SET `suspendedAt` = NULL, `suspendedByUserID` = NULL, `suspensionNote` = NULL, `suspensionAppliedAt` = NULL, `suspensionTriedAt` = NULL, `lastSyncError` = NULL, '
+            'UPDATE `tblQRRedirects` /* any kind of link */ SET `suspendedAt` = NULL, `suspendedByUserID` = NULL, `suspensionNote` = NULL, `suspensionAppliedAt` = NULL, `suspensionTriedAt` = NULL, `lastSyncError` = NULL, '
             . '`reportsCountAfterID` = GREATEST(COALESCE(`reportsCountAfterID`, 0), ?)' . $clearDisabled . ' '
             . 'WHERE `redirectID` = ? AND (`suspendedAt` IS NOT NULL OR `disabledReason` IN (\'abuse\', \'admin\'))',
             'ii',
@@ -1125,6 +1130,7 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
             return ['ok' => false, 'outcome' => 'failed', 'message' => 'Not lifted: it could not be recorded in the admin change log. The code stays suspended.'];
         }
         getDB()->commit();
+        linkAddressForgetUnusedQuietly($redirectId);
     } catch (\Throwable $e) {
         adminRollbackQuietly(getDB());
         if ($remoteChanged) {
@@ -1446,7 +1452,7 @@ function dynamicQrApplyPendingSuspensions(#[\SensitiveParameter] array $options 
 
     try {
         $stmt = dbQuery(
-            'SELECT `redirectID`' . $triedSql . ' FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL '
+            'SELECT `redirectID`' . $triedSql . ' FROM `tblQRRedirects` /* any kind of link */ WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL '
             . "AND NOT (`syncState` = 'unconfirmed' AND COALESCE(`lastSyncError`, '') NOT IN (" . $placeholders . ')) '
             . $backOffSql
             . ltrim($ownCopy['sql']) . ' '
@@ -1562,9 +1568,9 @@ function dynamicQrNoteSuspensionTried(int $redirectId, ?string $previous = null,
     //    every minute was never settled.
     try {
         if ($restore) {
-            $stmt = dbQuery('UPDATE `tblQRRedirects` SET `suspensionTriedAt` = ?, `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'si', [$previous, $redirectId]);
+            $stmt = dbQuery('UPDATE `tblQRRedirects` /* any kind of link */ SET `suspensionTriedAt` = ?, `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'si', [$previous, $redirectId]);
         } else {
-            $stmt = dbQuery('UPDATE `tblQRRedirects` SET `suspensionTriedAt` = UTC_TIMESTAMP(), `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'i', [$redirectId]);
+            $stmt = dbQuery('UPDATE `tblQRRedirects` /* any kind of link */ SET `suspensionTriedAt` = UTC_TIMESTAMP(), `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'i', [$redirectId]);
         }
         $stmt->close();
     } catch (\Throwable $e) {
@@ -1635,7 +1641,7 @@ function dynamicQrStuckTakedownAlert(array $options = []): array
     //    suspension is not "stuck" the moment it starts waiting again).
     $clock = dynamicQrTakedownClockSql();
     $stmt  = dbQuery(
-        'SELECT COUNT(*) AS `stuck`, MIN(' . $clock . ') AS `oldest` FROM `tblQRRedirects` '
+        'SELECT COUNT(*) AS `stuck`, MIN(' . $clock . ') AS `oldest` FROM `tblQRRedirects` /* any kind of link */ '
         . 'WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL AND ' . $clock . ' <= UTC_TIMESTAMP() - INTERVAL ? MINUTE',
         'i',
         [$minutes]
@@ -1834,11 +1840,11 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
 
     try {
         $stmt = dbQuery(
-            'SELECT `redirectID`, `redirectUUID`, `ownerUserID`, `destinationURL`, `lastSyncError` FROM `tblQRRedirects` WHERE ' . $due . ' ORDER BY `safetyCheckedAt`, `redirectID` LIMIT ?',
+            'SELECT `redirectID`, `redirectUUID`, `ownerUserID`, `destinationURL`, `lastSyncError` FROM `tblQRRedirects` /* any kind of link */ WHERE ' . $due . ' ORDER BY `safetyCheckedAt`, `redirectID` LIMIT ?',
             'i' . $copySql['types'] . 'i',
             array_merge([$afterHours], $copySql['params'], [$batch])
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
@@ -1876,6 +1882,16 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
     $unansweredInARow = 0;
     foreach ($rows as $row) {
         $redirectId = (int) $row['redirectID'];
+        // 🔑 An address that cannot be opened here cannot be checked. Dated as
+        //    "unchecked", so that it waits its turn (the error log says why).
+        if (isset($row['addressUnreadable'])) {
+            $noteStmt = dbQuery("UPDATE `tblQRRedirects` /* any kind of link */ SET `safetyVerdict` = 'unchecked', `safetyCheckedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?", 'i', [$redirectId]);
+            $noteStmt->close();
+            $summary['checked']++;
+            $summary['unchecked']++;
+            $summary['notCheckable']++;
+            continue;
+        }
         $safetyOptions = $safetyBase;
         $safetyOptions['redirectID'] = $redirectId;
         if ($row['ownerUserID'] !== null) {
@@ -2056,7 +2072,7 @@ function dynamicQrRecheckCopySql(): array
 function dynamicQrRecheckCountDue(string $due, int $afterHours, array $copySql = ['types' => '', 'params' => []]): int
 {
     try {
-        $stmt = dbQuery('SELECT COUNT(*) AS `due` FROM `tblQRRedirects` WHERE ' . $due, 'i' . $copySql['types'], array_merge([$afterHours], $copySql['params']));
+        $stmt = dbQuery('SELECT COUNT(*) AS `due` FROM `tblQRRedirects` /* any kind of link */ WHERE ' . $due, 'i' . $copySql['types'], array_merge([$afterHours], $copySql['params']));
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {
@@ -2231,7 +2247,7 @@ function dynamicQrCopyJobsWatch(array $options = []): array
                 . "COALESCE(SUM(`syncState` = 'active' AND `isActive` = 1 AND `suspendedAt` IS NULL), 0) AS `working`, "
                 . "COALESCE(SUM(`syncState` = 'pending'), 0) AS `pending`, "
                 . "COALESCE(SUM(`syncState` = 'unconfirmed'), 0) AS `held` "
-                . 'FROM `tblQRRedirects` WHERE `siteCopy` = ?',
+                . 'FROM `tblQRRedirects` /* any kind of link */ WHERE `siteCopy` = ?',
                 $types,
                 $params
             );
@@ -2242,7 +2258,7 @@ function dynamicQrCopyJobsWatch(array $options = []): array
             if ($waitingCheckSql) {
                 $checkStmt = dbQuery(
                     "SELECT COUNT(*) AS `waiting` FROM `tblLinkCheckQueue` WHERE `status` = 'waiting' AND `wentLive` = 1 AND `queuedAt` <= UTC_TIMESTAMP() - INTERVAL 1 HOUR "
-                    . 'AND `redirectID` IN (SELECT `redirectID` FROM `tblQRRedirects` WHERE `siteCopy` = ?)',
+                    . 'AND `redirectID` IN (SELECT `redirectID` FROM `tblQRRedirects` /* any kind of link */ WHERE `siteCopy` = ?)',
                     's',
                     [$copy]
                 );

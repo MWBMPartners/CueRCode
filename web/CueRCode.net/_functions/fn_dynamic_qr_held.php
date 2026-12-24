@@ -224,11 +224,11 @@ function dynamicQrHeldList(int $limit = CUERCODE_HELD_CODES_LIST_MAX): ?array
             // 🏷️ #210 P4: with which copy made each code (dynamicQrRowColumns()).
             'SELECT ' . dynamicQrRowColumns('r') . ', ' . $extra . ', `u`.`email` AS `ownerEmail`, `u`.`status` AS `ownerStatus` '
             . 'FROM `tblQRRedirects` AS `r` LEFT JOIN `tblUsers` AS `u` ON `u`.`userID` = `r`.`ownerUserID` '
-            . "WHERE `r`.`syncState` = 'unconfirmed' ORDER BY `r`.`createdAt`, `r`.`redirectID` LIMIT ?",
+            . "WHERE `r`.`syncState` = 'unconfirmed' AND " . linkKindSql('editable', 'r') . " ORDER BY `r`.`createdAt`, `r`.`redirectID` LIMIT ?",
             'i',
             [$limit]
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL', 'previousDestinationURL'], true);
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
@@ -252,7 +252,7 @@ function dynamicQrHeldCount(): ?int
     }
 
     try {
-        $stmt = dbQuery("SELECT COUNT(*) AS `held` FROM `tblQRRedirects` WHERE `syncState` = 'unconfirmed'", '', []);
+        $stmt = dbQuery("SELECT COUNT(*) AS `held` FROM `tblQRRedirects` WHERE `syncState` = 'unconfirmed' AND " . linkKindSql('editable'), '', []);
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {
@@ -331,7 +331,7 @@ function dynamicQrHeldNoteResult(int $redirectId, string $result): void
 
     try {
         $stmt = dbQuery(
-            'UPDATE `tblQRRedirects` SET `heldCheckedAt` = UTC_TIMESTAMP(), `heldCheckResult` = ? WHERE `redirectID` = ?',
+            'UPDATE `tblQRRedirects` /* any kind of link */ SET `heldCheckedAt` = UTC_TIMESTAMP(), `heldCheckResult` = ? WHERE `redirectID` = ?',
             'si',
             [substr($result, 0, 40), $redirectId]
         );
@@ -534,7 +534,7 @@ function dynamicQrHeldConfirm(int $redirectId, array $admin, string $reason, #[\
         getDB()->begin_transaction();
         try {
             $update = dbQuery(
-                "UPDATE `tblQRRedirects` SET `syncState` = 'active', `lastSyncError` = NULL, `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unconfirmed'",
+                "UPDATE `tblQRRedirects` /* any kind of link */ SET `syncState` = 'active', `lastSyncError` = NULL, `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unconfirmed'",
                 'i',
                 [$redirectId]
             );
@@ -702,7 +702,7 @@ function dynamicQrHeldMarkNotMade(int $redirectId, array $admin, string $reason,
         getDB()->begin_transaction();
         try {
             $update = dbQuery(
-                "UPDATE `tblQRRedirects` SET `syncState` = 'failed', `lastSyncError` = ?, `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unconfirmed'",
+                "UPDATE `tblQRRedirects` /* any kind of link */ SET `syncState` = 'failed', `lastSyncError` = ?, `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unconfirmed'",
                 'si',
                 [CUERCODE_HELD_MARKED_NOT_MADE, $redirectId]
             );

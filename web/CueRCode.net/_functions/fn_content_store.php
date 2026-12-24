@@ -48,6 +48,9 @@ if (isset($_SERVER['SCRIPT_FILENAME']) && realpath((string) $_SERVER['SCRIPT_FIL
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_encryption.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+// 🔗 Decision 0132: link addresses are encrypted with the same keys, so a key
+//    counts as "in use" while any of them needs it.
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_address.php';
 
 /**
  * 🚨 Stored contents that cannot be opened (or sealed). Its message never
@@ -333,10 +336,18 @@ function contentStoreKeyNamesInUse(): array
     if (contentStoreStyleColumnReady()) {
         $stmt = dbQuery(
             "SELECT DISTINCT SUBSTRING_INDEX(SUBSTRING(`styleJSON`, 5), ':', 1) AS `keyName` "
-            . 'FROM `tblQRRedirects` WHERE `styleJSON` LIKE ?',
+            . 'FROM `tblQRRedirects` /* any kind of link */ WHERE `styleJSON` LIKE ?',
             's',
             [CUERCODE_SEALED_STYLE_PREFIX . '%']
         );
+        foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+            $names[(string) $row['keyName']] = true;
+        }
+        $stmt->close();
+    }
+    // 🔗 Decision 0132: the addresses links lead to (upgrade 0065).
+    if (linkAddressReady()) {
+        $stmt = dbQuery('SELECT DISTINCT `contentKeyID` AS `keyName` FROM `tblLinkAddresses` WHERE `contentKeyID` IS NOT NULL');
         foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
             $names[(string) $row['keyName']] = true;
         }
@@ -559,7 +570,7 @@ function contentStoreKeyOpensStored(string $name, #[\SensitiveParameter] string 
     $styles = [];
     if (contentStoreStyleColumnReady()) {
         $stmt = dbQuery(
-            'SELECT `redirectUUID`, `styleJSON` FROM `tblQRRedirects` WHERE `styleJSON` LIKE ? ORDER BY `redirectID` ASC LIMIT 5',
+            'SELECT `redirectUUID`, `styleJSON` FROM `tblQRRedirects` /* any kind of link */ WHERE `styleJSON` LIKE ? ORDER BY `redirectID` ASC LIMIT 5',
             's',
             // 📌 "_" is a wildcard in LIKE and is allowed in a key name.
             [CUERCODE_SEALED_STYLE_PREFIX . str_replace('_', '\\_', $name) . ':%']
@@ -568,7 +579,15 @@ function contentStoreKeyOpensStored(string $name, #[\SensitiveParameter] string 
         $stmt->close();
     }
 
-    if ($rows === [] && $styles === []) {
+    // 🔗 ...and a few link addresses (decision 0132).
+    $addresses = [];
+    if (linkAddressReady()) {
+        $stmt = dbQuery('SELECT `addressRef`, `addressText` FROM `tblLinkAddresses` WHERE `contentKeyID` = ? ORDER BY `addressID` ASC LIMIT 5', 's', [$name]);
+        $addresses = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    }
+
+    if ($rows === [] && $styles === [] && $addresses === []) {
         return true;
     }
     foreach ($rows as $row) {
@@ -577,6 +596,15 @@ function contentStoreKeyOpensStored(string $name, #[\SensitiveParameter] string 
             return true;
         } catch (ContentStoreException $e) {
             // 📌 The next one is tried.
+            continue;
+        }
+    }
+    foreach ($addresses as $address) {
+        try {
+            contentStoreOpenStyle((string) $address['addressText'], linkAddressBinding((string) $address['addressRef']), [$name => $key]);
+            return true;
+        } catch (ContentStoreException $e) {
+            // 🔁 Damaged, or another key: try the next one.
             continue;
         }
     }

@@ -430,7 +430,7 @@ function dynamicQrForgetStylesOfFailedCodes(?int $redirectId = null, ?int $owner
 
     try {
         $stmt = dbQuery(
-            "UPDATE `tblQRRedirects` SET `styleJSON` = NULL WHERE `syncState` = 'failed' AND `styleJSON` IS NOT NULL" . $where . ' LIMIT ?',
+            "UPDATE `tblQRRedirects` /* any kind of link */ SET `styleJSON` = NULL WHERE `syncState` = 'failed' AND `styleJSON` IS NOT NULL" . $where . ' LIMIT ?',
             $types,
             $params
         );
@@ -483,7 +483,7 @@ function dynamicQrStyleTextOf(int $redirectId): ?string
     }
 
     try {
-        $stmt = dbQuery('SELECT `styleJSON`, `redirectUUID` FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
+        $stmt = dbQuery('SELECT `styleJSON`, `redirectUUID` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {

@@ -461,7 +461,11 @@ if ($dqChange !== '') {
     $dqPlanAt = strpos($dqChange, 'dynamicQrPlanChange(');
     $dqHook   = strpos($dqChange, 'dynamicQrCheckDestinationSafety(');
     $dqRemote = strpos($dqChange, 'go2mylinkUpdateDestination(');
-    $dqLocal  = strpos($dqChange, 'UPDATE `tblQRRedirects` SET');
+    // 🏷️ The body is read without comments, and so without the kind of link.
+    $dqLocal  = false;
+    if (preg_match('/UPDATE `tblQRRedirects`\s+SET/', $dqChange, $dqLocalAt, PREG_OFFSET_CAPTURE) === 1) {
+        $dqLocal = $dqLocalAt[0][1];
+    }
     assertTrue($dqOwner !== false && $dqPlanAt !== false && $dqOwner < $dqPlanAt, 'change: ownership is checked before anything in the request is read');
     assertTrue($dqHook !== false && $dqRemote !== false && $dqHook < $dqRemote, 'change: the link-safety hook runs before Go2My.Link is called');
     assertTrue($dqRemote !== false && $dqLocal !== false && $dqRemote < $dqLocal, 'change: Go2My.Link is changed FIRST, then the row here');

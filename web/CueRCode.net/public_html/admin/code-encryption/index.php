@@ -158,6 +158,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <dd class="col-sm-5" id="left-codes"><?php echo (int) $sealStatus['plain']; ?></dd>
                                 <dt class="col-sm-7">Dynamic codes whose style is stored readable</dt>
                                 <dd class="col-sm-5" id="left-styles"><?php echo (int) $sealStatus['styles']; ?></dd>
+                                <dt class="col-sm-7">Link addresses stored readable (links, waiting checks, review flags and harmful addresses)</dt>
+                                <dd class="col-sm-5" id="left-addresses"><?php echo (int) $sealStatus['addresses']; ?></dd>
                                 <dt class="col-sm-7">Picture files stored readable</dt>
                                 <dd class="col-sm-5" id="left-files">
                                     <?php if ($sealStatus['files'] === null) { ?>
@@ -243,7 +245,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <p class="mb-2"><?php echo adminStatusHtml($sealKeyKinds[$sealKeyWords['state']], $sealKeyWords['words']); ?></p>
                                     <p class="small mb-0">
                                         Used by <?php echo (int) $sealKeyUse['codes']; ?> code(s),
-                                        <?php echo (int) $sealKeyUse['styles']; ?> saved style(s) and
+                                        <?php echo (int) $sealKeyUse['styles']; ?> saved style(s),
+                                        <?php echo (int) $sealKeyUse['addresses']; ?> link address(es) and
                                         <?php echo (int) $sealKeyUse['files']; ?> picture file(s).
                                     </p>
                                 </li>

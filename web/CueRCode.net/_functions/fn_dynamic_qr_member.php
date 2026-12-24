@@ -67,6 +67,8 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_dates.php';
 // 🗓️ #237: the dates kept with records (upgrade 0062).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+// 🔐 Decision 0132: kinds of link, and encrypted addresses (upgrade 0065).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_address.php';
 unset($dynamicMemberScriptFilename);
 
 // ==============================================================================
@@ -202,12 +204,12 @@ function dynamicQrMemberListCodes(int $userId, int $limit, int $offset): ?array
             'SELECT ' . dynamicQrRowColumns('r') . ', ' . $scanColumns . ', `q`.`qrUUID` AS `pictureUUID`, `q`.`qrOutputFormat` AS `pictureFormat` '
             . 'FROM `tblQRRedirects` AS `r` '
             . 'LEFT JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `r`.`qrID` AND `q`.`deletedAt` IS NULL '
-            . "WHERE `r`.`ownerUserID` = ? AND `r`.`syncState` <> 'failed' "
+            . "WHERE `r`.`ownerUserID` = ? AND `r`.`syncState` <> 'failed' AND " . linkKindSql('editable', 'r') . ' '
             . 'ORDER BY `r`.`createdAt` DESC, `r`.`redirectID` DESC LIMIT ? OFFSET ?',
             'iii',
             [$userId, $limit, $offset]
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC));
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
@@ -293,11 +295,11 @@ function dynamicQrMemberExportCodesEach(int $userId, \ArrayObject $logos): \Gene
 
     try {
         $stmt = dbQuery(
-            'SELECT ' . dynamicQrRowColumns() . ', ' . implode(', ', $extra) . ' FROM `tblQRRedirects` WHERE `ownerUserID` = ? ORDER BY `createdAt`, `redirectID`',
+            'SELECT ' . dynamicQrRowColumns() . ', ' . implode(', ', $extra) . ' FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND ' . linkKindSql('editable') . ' ORDER BY `createdAt`, `redirectID`',
             'i',
             [$userId]
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC));
         $stmt->close();
     } catch (\Throwable $e) {
         readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
@@ -622,13 +624,13 @@ function dynamicQrNoteScanTotal(int $redirectId, int $total, string $since = '')
                 $sinceValue = $since;
             }
             $stmt = dbQuery(
-                'UPDATE `tblQRRedirects` SET `scanTotal` = ?, `scanTotalAt` = UTC_TIMESTAMP(), `scanTotalSince` = ? WHERE `redirectID` = ?',
+                'UPDATE `tblQRRedirects` /* any kind of link */ SET `scanTotal` = ?, `scanTotalAt` = UTC_TIMESTAMP(), `scanTotalSince` = ? WHERE `redirectID` = ?',
                 'isi',
                 [$total, $sinceValue, $redirectId]
             );
         } else {
             $stmt = dbQuery(
-                'UPDATE `tblQRRedirects` SET `scanTotal` = ?, `scanTotalAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?',
+                'UPDATE `tblQRRedirects` /* any kind of link */ SET `scanTotal` = ?, `scanTotalAt` = UTC_TIMESTAMP() WHERE `redirectID` = ?',
                 'ii',
                 [$total, $redirectId]
             );
@@ -780,7 +782,7 @@ function dynamicQrRefreshScanTotals(int $userId, #[\SensitiveParameter] array $o
 
     try {
         $stmt = dbQuery(
-            "SELECT `redirectID`, `shortCode` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `syncState` = 'active' AND `suspendedAt` IS NULL "
+            "SELECT `redirectID`, `shortCode` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `syncState` = 'active' AND `suspendedAt` IS NULL AND " . linkKindSql('editable') . ' '
             . 'AND (`scanTotalAt` IS NULL OR `scanTotalAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? MINUTE))' . $ownCopy['sql'] . ' '
             . 'ORDER BY `scanTotalAt` IS NOT NULL, `scanTotalAt`, `redirectID` LIMIT ?',
             'ii' . $ownCopy['types'] . 'i',
@@ -984,7 +986,7 @@ function dynamicQrPicturesDrawnLastHour(int $userId): ?int
     try {
         $stmt = dbQuery(
             "SELECT COUNT(*) AS `drawn` FROM `tblActivityLog` AS `a` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `a`.`entityID` "
-            . "WHERE `a`.`activityType` = 'dynamic_code_picture' AND `a`.`entityType` = 'redirect' AND `r`.`ownerUserID` = ? AND `a`.`createdAt` >= DATE_SUB(NOW(), INTERVAL 1 HOUR)",
+            . "WHERE `a`.`activityType` = 'dynamic_code_picture' AND `a`.`entityType` = 'redirect' AND `r`.`ownerUserID` = ? AND `a`.`createdAt` >= DATE_SUB(NOW(), INTERVAL 1 HOUR) AND " . linkKindSql('editable', 'r'),
             'i',
             [$userId]
         );
@@ -1328,7 +1330,7 @@ function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
     }
 
     $stmt = dbQuery(
-        'UPDATE `tblQRRedirects` SET `ownerErasedAt` = ?, `erasureChoice` = ?, '
+        'UPDATE `tblQRRedirects` /* any kind of link */ SET `ownerErasedAt` = ?, `erasureChoice` = ?, '
         . "`erasureSwitchOffDueAt` = CASE WHEN ? = 1 OR (`isActive` = 0 AND `suspendedAt` IS NULL AND COALESCE(`disabledReason`, '') = 'owner') "
         . "OR `syncState` NOT IN ('active', 'pending', 'unconfirmed') THEN UTC_TIMESTAMP() ELSE ? END, "
         . '`previousDestinationURL` = NULL' . $styleSql . ' '
@@ -1342,7 +1344,7 @@ function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
     // 🖼️ Only pictures that are nobody else's (the same rule as
     //    accountEraseCodeContent()).
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
-    $sql    = 'UPDATE `tblQRCodes` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`qrID` = `q`.`qrID` '
+    $sql    = 'UPDATE `tblQRCodes` AS `q` INNER JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`qrID` = `q`.`qrID` '
         . 'SET `q`.`deletedAt` = NOW() WHERE `r`.`ownerUserID` = ? AND `q`.`deletedAt` IS NULL '
         . 'AND (`q`.`userID` IS NULL OR `q`.`userID` = ?)';
     $values = [$userId, $userId];
@@ -1376,6 +1378,12 @@ function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
         $trust = dbQuery('UPDATE `tblLinkTrust` SET ' . $removedAt . "`status` = 'removed', `reason` = 'The account was erased', `changedByUserID` = NULL WHERE `subjectType` = 'user' AND `subjectID` = ?", 'i', [$userId]);
         $trust->close();
     }
+
+    // 🔐 Decision 0132: empty the encrypted addresses kept for this member,
+    //    except those their links still need until they are switched off; and
+    //    the plain ones in log lines written before addresses were encrypted.
+    linkAddressForgetForUser($userId);
+    linkAddressEmptyLogLinesOf($userId);
 
     return $marked;
 }
@@ -1440,13 +1448,15 @@ function dynamicQrErasureMarkSwitchedOff(int $redirectId, bool $removeDestinatio
     }
 
     $stmt = dbQuery(
-        'UPDATE `tblQRRedirects` SET ' . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner'), `erasureSwitchedOffAt` = UTC_TIMESTAMP()" . $extra . ' '
+        'UPDATE `tblQRRedirects` /* any kind of link */ SET ' . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner'), `erasureSwitchedOffAt` = UTC_TIMESTAMP()" . $extra . ' '
         . 'WHERE `redirectID` = ? AND `erasureSwitchedOffAt` IS NULL',
         'i',
         [$redirectId]
     );
     $changed = ($stmt->affected_rows === 1);
     $stmt->close();
+    // 🧹 Decision 0132: and the encrypted copies nothing refers to any more.
+    linkAddressForgetUnusedQuietly($redirectId);
 
     return $changed;
 }
@@ -1462,7 +1472,7 @@ function dynamicQrLoadErasureRow(int $redirectId): ?array
     $stmt = dbQuery(
         'SELECT ' . dynamicQrRowColumns() . ', `ownerErasedAt`, `erasureChoice`, `erasureSwitchOffDueAt`, `erasureSwitchedOffAt`, '
         . '(`erasureSwitchOffDueAt` IS NOT NULL AND `erasureSwitchOffDueAt` <= UTC_TIMESTAMP()) AS `erasureDue` '
-        . 'FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1',
+        . 'FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? LIMIT 1',
         'i',
         [$redirectId]
     );
@@ -1624,14 +1634,14 @@ function dynamicQrApplyErasureSwitchOffs(#[\SensitiveParameter] array $options =
 
     try {
         $stmt = dbQuery(
-            'SELECT `redirectID`, `ownerUserID` FROM `tblQRRedirects` WHERE ' . $dueSql . $movableSql . $orderSql . ' LIMIT ?',
+            'SELECT `redirectID`, `ownerUserID` FROM `tblQRRedirects` /* any kind of link */ WHERE ' . $dueSql . $movableSql . $orderSql . ' LIMIT ?',
             $types . str_repeat('s', count($proved)) . 'i',
             array_merge($parameters, $proved, [$batch])
         );
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
 
-        $countStmt = dbQuery('SELECT COUNT(*) AS `due` FROM `tblQRRedirects` WHERE ' . $dueSql, $types, $parameters);
+        $countStmt = dbQuery('SELECT COUNT(*) AS `due` FROM `tblQRRedirects` /* any kind of link */ WHERE ' . $dueSql, $types, $parameters);
         $dueCount  = (int) $countStmt->get_result()->fetch_assoc()['due'];
         $countStmt->close();
     } catch (\Throwable $e) {
@@ -1744,7 +1754,7 @@ function dynamicQrUpgrade0014Ready(bool $forget = false): bool
 function dynamicQrNoteErasureTried(int $redirectId): void
 {
     try {
-        $stmt = dbQuery('UPDATE `tblQRRedirects` SET `erasureSwitchOffTriedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `erasureSwitchedOffAt` IS NULL', 'i', [$redirectId]);
+        $stmt = dbQuery('UPDATE `tblQRRedirects` /* any kind of link */ SET `erasureSwitchOffTriedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `erasureSwitchedOffAt` IS NULL', 'i', [$redirectId]);
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {

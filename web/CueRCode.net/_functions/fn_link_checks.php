@@ -88,6 +88,8 @@ if (basename($linkChecksScriptFilename) === basename(__FILE__)) {
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
 // 🗓️ #237: the dates kept with records (upgrade 0062).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+// 🔐 Decision 0132: kinds of link, and encrypted addresses (upgrade 0065).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_address.php';
 unset($linkChecksScriptFilename);
 
 // ==============================================================================
@@ -1494,10 +1496,11 @@ function linkCheckEnqueue(int $redirectId, string $destination, string $occasion
         $wentLiveValue = 1;
     }
 
+    // 🔐 Decision 0132: while encryption is on, a reference to the address.
     $insert = dbQuery(
         "INSERT INTO `tblLinkCheckQueue` (`redirectID`, `destinationURL`, `occasion`, `wantActive`, `wentLive`, `requestedByUserID`, `status`, `queuedAt`) VALUES (?, ?, ?, ?, ?, ?, 'waiting', UTC_TIMESTAMP())",
         'issiii',
-        [$redirectId, substr($destination, 0, 2048), $occasion, $wantActiveValue, $wentLiveValue, $requestedBy]
+        [$redirectId, linkAddressStore(substr($destination, 0, 2048), 'check', $redirectId, $requestedBy), $occasion, $wantActiveValue, $wentLiveValue, $requestedBy]
     );
     $queueId = (int) $insert->insert_id;
     $insert->close();
@@ -1551,7 +1554,7 @@ function linkCheckCancelWaiting(string $by, int $id, string $reason): int
 
     if ($by === 'owner') {
         $stmt = dbQuery(
-            "UPDATE `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `q`.`redirectID` "
+            "UPDATE `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `q`.`redirectID` "
             . "SET `q`.`status` = 'cancelled', `q`.`decidedAt` = UTC_TIMESTAMP(), `q`.`lastReason` = ? WHERE `r`.`ownerUserID` = ? AND `q`.`status` = 'waiting' AND `q`.`wentLive` = 0",
             'si',
             [$reason, $id]
@@ -1674,7 +1677,7 @@ function linkCheckForgetClosedForErasedOwners(int $limit = 5000, ?int $ownerUser
 
     if ($ownerUserId !== null) {
         $stmt = dbQuery(
-            "DELETE `q` FROM `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `q`.`redirectID` WHERE `r`.`ownerUserID` = ? AND `q`.`status` <> 'waiting'",
+            "DELETE `q` FROM `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `q`.`redirectID` WHERE `r`.`ownerUserID` = ? AND `q`.`status` <> 'waiting'",
             'i',
             [$ownerUserId]
         );
@@ -1688,7 +1691,7 @@ function linkCheckForgetClosedForErasedOwners(int $limit = 5000, ?int $ownerUser
     }
     try {
         $idsStmt = dbQuery(
-            "SELECT `q`.`queueID` FROM `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `q`.`redirectID` WHERE `r`.`ownerErasedAt` IS NOT NULL AND `q`.`status` <> 'waiting' LIMIT ?",
+            "SELECT `q`.`queueID` FROM `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `q`.`redirectID` WHERE `r`.`ownerErasedAt` IS NOT NULL AND `q`.`status` <> 'waiting' LIMIT ?",
             'i',
             [$limit]
         );
@@ -1737,7 +1740,7 @@ function linkCheckWaitingFor(array $redirectIds): array
             str_repeat('i', count($ids)),
             $ids
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL']);
         $stmt->close();
     } catch (\Throwable $e) {
         readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
@@ -2037,7 +2040,7 @@ function linkCheckProcessQueueLocked(#[\SensitiveParameter] array $options, #[\S
             'i' . $ownCopy['types'] . 'i',
             array_merge([CUERCODE_TAKEDOWN_RECHECK_AFTER_HOURS], $ownCopy['params'], [$batch])
         );
-        $entries = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $entries = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
@@ -2060,6 +2063,13 @@ function linkCheckProcessQueueLocked(#[\SensitiveParameter] array $options, #[\S
     $unansweredInARow = 0;
     foreach ($entries as $entry) {
         $summary['looked']++;
+        // 🔑 An address that cannot be opened here waits (its key may come
+        //    back); the problem is already in the error log.
+        if (isset($entry['addressUnreadable'])) {
+            linkCheckNoteTry((int) $entry['queueID'], 'address_unreadable');
+            $summary['waiting']++;
+            continue;
+        }
         $step = linkCheckProcessEntry($entry, $safetyBase, $go2Options, $options);
         if (isset($summary[$step['count']])) {
             $summary[$step['count']]++;
@@ -2448,11 +2458,15 @@ function linkCheckCodeCheckedSafeSinceChange(int $redirectId, string $current): 
     }
 
     try {
+        $stored = dynamicQrStoredAddressIs($redirectId, $current);
+        if ($stored === null) {
+            return false;
+        }
         $stmt = dbQuery(
-            "SELECT COUNT(*) AS `fresh` FROM `tblQRRedirects` WHERE `redirectID` = ? AND `destinationURL` = ? AND `safetyVerdict` = 'safe' "
+            "SELECT COUNT(*) AS `fresh` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? AND `destinationURL` = ? AND `safetyVerdict` = 'safe' "
             . 'AND `safetyCheckedAt` IS NOT NULL AND (`destinationUpdatedAt` IS NULL OR `safetyCheckedAt` >= `destinationUpdatedAt`)',
             'is',
-            [$redirectId, $current]
+            [$redirectId, $stored]
         );
         $row = $stmt->get_result()->fetch_assoc();
         $stmt->close();
@@ -2534,7 +2548,7 @@ function linkReviewFlagRaise(array $row, string $harmful, string $current, array
             $insert = dbQuery(
                 'INSERT INTO `tblLinkReviewFlags` (`userID`, `redirectID`, `destinationURL`, `threatTypes`, `raisedAt`) VALUES (?, ?, ?, ?, UTC_TIMESTAMP())',
                 'iiss',
-                [$ownerId, $redirectId, substr($harmful, 0, 2048), substr($threats, 0, 255)]
+                [$ownerId, $redirectId, linkAddressStoreQuietly(substr($harmful, 0, 2048), 'flag', $redirectId, $ownerId), substr($threats, 0, 255)]
             );
             $insert->close();
             $audited = adminAuditWrite([
@@ -2624,7 +2638,7 @@ function linkReviewFlagsOpenFor(int $userId): array
 
     try {
         $stmt = dbQuery('SELECT `flagID`, `redirectID`, `destinationURL`, `threatTypes`, `raisedAt` FROM `tblLinkReviewFlags` WHERE `userID` = ? AND `reviewedAt` IS NULL ORDER BY `raisedAt` DESC, `flagID` DESC LIMIT 50', 'i', [$userId]);
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
         $stmt->close();
     } catch (\Throwable $e) {
         return [];
@@ -2651,7 +2665,7 @@ function linkReviewFlagsForExport(int $userId): array
 
     try {
         $stmt = dbQuery('SELECT `raisedAt`, `destinationURL`, `threatTypes`, `reviewedAt` FROM `tblLinkReviewFlags` WHERE `userID` = ? ORDER BY `raisedAt`, `flagID`', 'i', [$userId]);
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL']);
         $stmt->close();
     } catch (\Throwable $e) {
         readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
@@ -2681,12 +2695,12 @@ function adminLinkReviewFlagsOpen(): ?array
     try {
         $stmt = dbQuery(
             'SELECT `f`.`flagID`, `f`.`userID`, `f`.`destinationURL`, `f`.`threatTypes`, `f`.`raisedAt`, `u`.`email`, `r`.`shortCode` FROM `tblLinkReviewFlags` AS `f` '
-            . 'LEFT JOIN `tblUsers` AS `u` ON `u`.`userID` = `f`.`userID` LEFT JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `f`.`redirectID` '
+            . 'LEFT JOIN `tblUsers` AS `u` ON `u`.`userID` = `f`.`userID` LEFT JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `f`.`redirectID` '
             . 'WHERE `f`.`reviewedAt` IS NULL ORDER BY `f`.`raisedAt`, `f`.`flagID` LIMIT 200',
             '',
             []
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
         $stmt->close();
     } catch (\Throwable $e) {
         return null;
@@ -2812,7 +2826,7 @@ function linkCheckWaitingEntriesTo(int $redirectId, string $destination, bool $w
         'ii',
         [$redirectId, $wentLiveValue]
     );
-    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL']);
     $stmt->close();
 
     $same = [];
@@ -2990,10 +3004,14 @@ function linkCheckApplyWaitingCreate(array $row, string $destination, array $saf
         $notErasedSql = ' AND `ownerErasedAt` IS NULL';
     }
 
+    $stored = dynamicQrStoredAddressIs((int) $row['redirectID'], $destination);
+    if ($stored === null) {
+        return ['ok' => false, 'retry' => false, 'reason' => 'not_waiting'];
+    }
     $claim = dbQuery(
-        "UPDATE `tblQRRedirects` SET `syncState` = 'pending', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked' AND `suspendedAt` IS NULL AND `destinationURL` = ?" . $notErasedSql,
+        "UPDATE `tblQRRedirects` /* any kind of link */ SET `syncState` = 'pending', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked' AND `suspendedAt` IS NULL AND `destinationURL` = ?" . $notErasedSql,
         'is',
-        [(int) $row['redirectID'], $destination]
+        [(int) $row['redirectID'], $stored]
     );
     $claimed = ($claim->affected_rows === 1);
     $claim->close();
@@ -3037,7 +3055,7 @@ function linkCheckDropForAccount(array $row, string $occasion, string $destinati
     if ($occasion === 'create') {
         try {
             $failed = dbQuery(
-                "UPDATE `tblQRRedirects` SET `syncState` = 'failed', `lastSyncError` = 'account_not_able', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked'",
+                "UPDATE `tblQRRedirects` /* any kind of link */ SET `syncState` = 'failed', `lastSyncError` = 'account_not_able', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked'",
                 'i',
                 [(int) $row['redirectID']]
             );
@@ -3077,7 +3095,7 @@ function linkCheckRefuseWaiting(array $row, string $occasion, string $why): void
     if ($occasion === 'create') {
         try {
             $failed = dbQuery(
-                "UPDATE `tblQRRedirects` SET `syncState` = 'failed', `lastSyncError` = 'link_check_refused', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked'",
+                "UPDATE `tblQRRedirects` /* any kind of link */ SET `syncState` = 'failed', `lastSyncError` = 'link_check_refused', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked'",
                 'i',
                 [(int) $row['redirectID']]
             );

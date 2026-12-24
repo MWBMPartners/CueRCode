@@ -292,7 +292,7 @@ function siteCopyRowOwnRedirectSqlFor(string $copy, bool $ready, string $column)
     }
 
     return [
-        'sql'    => ' AND ' . $column . ' IN (SELECT `redirectID` FROM `tblQRRedirects` WHERE `siteCopy` = ?)',
+        'sql'    => ' AND ' . $column . ' IN (SELECT `redirectID` FROM `tblQRRedirects` /* any kind of link */ WHERE `siteCopy` = ?)',
         'types'  => 's',
         'params' => [siteCopyRowValue($copy)],
     ];

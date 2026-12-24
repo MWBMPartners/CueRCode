@@ -230,6 +230,14 @@ if (linkCheckPurgeClosedEntries() === null) {
     $dailyProblems[] = 'Link-check waiting list: the closed entries could not be deleted (database problem, see the error log).';
     $dailyExit = 3;
 }
+// 🧹 Decision 0132: encrypted link addresses nothing refers to any more.
+try {
+    linkAddressTidy();
+} catch (\Throwable $dailyError) {
+    logError('error', 'Link addresses no longer used could not be emptied', get_class($dailyError));
+    $dailyProblems[] = 'Link addresses: those no longer used could not be emptied (database problem, see the error log).';
+    $dailyExit = 3;
+}
 // 🧹 Decision 0059: dynamic codes' change history older than any limit looks back.
 if (dynamicQrPurgeOldChangeHistory() === null) {
     $dailyProblems[] = 'Dynamic-code change history: the old rows could not be deleted (database problem, see the error log).';

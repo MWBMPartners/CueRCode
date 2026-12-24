@@ -123,6 +123,8 @@ unset($urlReputationScriptFilename);
 if (!function_exists('go2mylinkHttpTransport')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_go2mylink.php';
 }
+// 🔐 Decision 0132: encrypted addresses (upgrade 0065).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_address.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -1097,11 +1099,14 @@ function urlReputationFillPageHashes(string $scope, int $userId = 0, int $window
                 [CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN]
             );
         }
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
         $stmt->close();
 
         $thisBatch = 0;
         foreach ($rows as $row) {
+            if (isset($row['addressUnreadable'])) {
+                continue;
+            }
             $update = dbQuery(
                 'UPDATE `tblLinkSafetyHits` SET `pageHash` = ? WHERE `hitID` = ? AND `pageHash` IS NULL',
                 'si',
@@ -1143,7 +1148,9 @@ function urlReputationRecordHit(string $url, array $verdict, string $occasion, ?
 
     $values = [
         hash('sha256', $url),
-        substr($url, 0, 2048),
+        // 🔐 Decision 0132: a reference while encryption is on ('' when it
+        //    could not be stored; the fingerprints still find the answer).
+        (string) linkAddressStoreQuietly(substr($url, 0, 2048), 'hit', $redirectId, $userId),
         substr((string) $verdict['provider'], 0, 32),
         substr(implode(',', $verdict['threatTypes']), 0, 255),
         substr($occasion, 0, 16),
@@ -1292,7 +1299,7 @@ function urlReputationOlderHitFor(string $url): ?array
             'ii',
             [$after, CUERCODE_URL_REPUTATION_OLDER_HITS_SCAN]
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
         $stmt->close();
 
         foreach ($rows as $row) {

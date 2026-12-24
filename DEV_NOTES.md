@@ -911,6 +911,14 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Changing the client needs a new fingerprint, as before:** `tests/test_php_client.php`'s `$phcKnown` array.
 - **Tests:** `tests/test_php_client.php` (offline: reflection on `CueRCodeClientError`, source-text checks for L1/L4/L5, `queryKeyNameAsPhpWouldRead()` moved to `test_log_mask.php`), `tests/test_log_mask.php` (the three L6 encodings, plus the "unrelated name never swallows a later boundary" case), `tests/integration/php_client_real_mysql.php` (M1 end to end with a real server that gives up; L5's four combinations, ambiguous and clear, against a real `DELETE`; L4's `var_export()`/`(array)` cast on a real client holding a real key).
 
+### Kinds of link, and encrypted link addresses (web-link plan stage 1, 2026-12-24)
+
+- **Two kinds share `tblQRRedirects`:** `editable` (dynamic codes) and `automatic` (short links of web-link codes). Every query says which: `linkKindSql('editable')` / `linkKindSql('automatic')`, or `/* any kind of link */` after the table name. A picture points at its automatic link (`tblQRCodes.webLinkID`); `tblQRRedirects.qrID` stays empty for those, so the 30-day deletion does not skip their pictures.
+- **Addresses (decision 0132):** never write one to a column directly. `linkAddressStore()` gives the value to store (a reference `la1:...` while encryption is on, else the address); pass rows through `linkAddressOpenRows()` right after reading. To compare in SQL, use `dynamicQrStoredAddressIs()` and put the STORED value in the `WHERE`. After blanking a column call `linkAddressForgetUnused()`.
+- **Why a separate table:** an encrypted address does not fit the old `VARCHAR(2048)` columns, and an upgrade may only add things.
+- **Keys:** the same content keys as codes; `contentStoreKeyNamesInUse()` counts addresses, and `contentResealRun()` moves them to a new key. A test site moves only its own links; the live site does the check queue, flags, harmful addresses and log lines.
+- **Not encrypted, on purpose:** the unkeyed fingerprints of harmful and earlier addresses (needed to recognise them), and the addresses written "defanged" in emails already queued.
+
 ### The integration guide (app integration plan stage 4, 2026-12-24)
 
 - `public_html/developers/integration/index.php`. `php_client_real_mysql.php` takes the program in section 3 from the page and runs it against the real API, so keep the ids `guide-first-code` and `guide-first-run`.

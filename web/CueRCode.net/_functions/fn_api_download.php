@@ -212,7 +212,7 @@ function handleDownload(string $uuid, array $auth = []): void
             "SELECT `q`.`qrID`, `q`.`qrUUID`, `t`.`typeName`, "
             . "`q`.`qrOutputFormat`, `q`.`qrFilePath`, "
             . $makerColumn . "`q`.`apiKeyID`, `q`.`userID`, `q`.`isPublic`, `q`.`deletedAt`, "
-            . "(SELECT COUNT(*) FROM `tblQRRedirects` AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` "
+            . "(SELECT COUNT(*) FROM `tblQRRedirects` /* any kind of link */ AS `r` WHERE `r`.`qrID` = `q`.`qrID`) AS `linkedDynamicCodes` "
             . "FROM `tblQRCodes` AS `q` "
             . "LEFT JOIN `tblQRCodeTypes` AS `t` ON `q`.`qrTypeID` = `t`.`typeID` "
             . "WHERE `q`.`qrUUID` = ? "

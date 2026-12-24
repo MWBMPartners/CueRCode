@@ -164,6 +164,8 @@ Sections G-K of `tests/integration/dynamic_qr_abuse_real_mysql.php`: storing rep
 
 `tests/test_store_false.php` (no database) and `tests/integration/store_false_real_mysql.php` (over real HTTP) prove that `"store": false` on `/generate` and `/barcode`, and every bulk request, keep no record, picture file or content and log no code id.
 
+`tests/test_link_kinds.php` (no database) fails when a query on `tblQRRedirects` does not say which kind of link it means. `tests/integration/link_address_real_mysql.php` proves that the addresses links lead to are encrypted everywhere while code encryption is on, that everything about a dynamic code still works, that the key can be changed, and that erasing the account leaves no address. `tests/lib/link_database.php` and `tests/lib/link_services_in_process.php` (a pretend Go2My.Link and Google) are shared by the scripts about links.
+
 `tests/test_content_store.php` (no database) and `tests/integration/content_store_real_mysql.php` (over real HTTP) check upgrade `0047` and that plain and encrypted code records both download, preview, redraw and export, and that a wrong key, damage or a swap is refused.
 
 `tests/test_code_retention.php` (no database) and `tests/integration/code_retention_real_mysql.php` (over real HTTP, with the real job in its own PHP and a temporary picture folder of its own) check how long codes are kept: which codes are deleted and which never are, settings that cannot be read, pictures that cannot be removed, a save at the same moment as a deletion, test copies, a member's own delete, clocks that disagree, and the daily sweep of leftover pictures (including a database that only partly matches the pictures, as after restoring an older backup).

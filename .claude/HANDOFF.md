@@ -5,6 +5,10 @@
 
 ## 0. ⚡ LATEST — 2026-12-24
 
+**Web-link short links: stage 1 (groundwork) built** (`.claude/plans/web-link-short-links-plan.md`; decisions 0127-0133; #27, #225, #232). Upgrade `0065_web_links` (only adds; **update the code on every copy before applying it**). `_functions/fn_link_address.php`: kinds of link (`linkKindSql()`) and encrypted addresses (`linkAddressStore()` / `linkAddressOpenRows()`; other tables hold a reference, `tblLinkAddresses` the encrypted text). `tests/test_link_kinds.php` fails on a query that names no kind. Real-database test: `link_address`.
+
+**Erasing an account now empties its error log lines too (#237, `a65f8b6`)**: the `tblErrorLog` gap described under "Also asked to look into" below is fixed. `logError()` had never recorded which account a request belonged to; it does now. Lines from before the fix name no account and go with the log's normal keeping time. Issue update owed.
+
 **Ten review findings on the app integration work fixed (#225).** PHP client bumped to **1.1.0** (fingerprint in `tests/test_php_client.php`):
 - **M1** `make()`/`makeBarcode()` carries the label it tried on `CueRCodeClientError::$idempotencyKey` (new, optional 5th constructor argument) when the whole call still gives up, so a caller who did not choose their own label can still try again later with the one that was used, and never get a second code - the no-second-code promise only ever held WITHIN one call; losing the label on giving up broke it otherwise. File header, `/developers/php-client/` and `/developers/integration/` corrected to say so.
 - **M2** the integration guide's "try a wrong address" step now names `https://cuercode.invalid` (an RFC 2606 address reserved so it can never resolve) and warns plainly that a real site there would receive your key.

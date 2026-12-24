@@ -967,7 +967,7 @@ rsCheck(rsIsSealed($rsBig, 'second', $rsKeyTwo), 'and the 14 MB one');
 rsFinish(rsStart($rsTurn));
 rsFinish(rsStart($rsTurn));
 $rsStatus = contentResealStatus();
-rsCheck($rsStatus['keys']['main'] === ['codes' => 0, 'styles' => 0, 'files' => 0] && $rsStatus['keys']['second']['codes'] > 40 && $rsStatus['keys']['second']['styles'] === 1, 'the admin page shows 0 left under the old key ' . json_encode($rsStatus['keys']));
+rsCheck($rsStatus['keys']['main'] === ['codes' => 0, 'styles' => 0, 'addresses' => 0, 'files' => 0] && $rsStatus['keys']['second']['codes'] > 40 && $rsStatus['keys']['second']['styles'] === 1, 'the admin page shows 0 left under the old key ' . json_encode($rsStatus['keys']));
 $rsStatus['current'] = 'second';
 rsCheck(contentResealKeyWords($rsStatus, 'main')['state'] === 'unused', 'and that it is no longer needed');
 $rsNewOnly = ['second' => $rsKeyTwo];

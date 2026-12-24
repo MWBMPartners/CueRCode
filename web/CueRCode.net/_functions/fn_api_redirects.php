@@ -134,6 +134,8 @@ if (!function_exists('urlReputationCheck')) {
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
 // 🗓️ #237: the dates kept with records (upgrade 0062).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+// 🔐 Decision 0132: kinds of link, and encrypted addresses (upgrade 0065).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_address.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -232,6 +234,9 @@ function dynamicQrRowColumns(string $alias = ''): string
     } else {
         $columns[] = 'NULL AS `monitorDifference`';
     }
+
+    // 🏷️ The kind of link, and whether it has ended (upgrade 0065).
+    $columns[] = linkKindColumnSql($alias);
 
     return implode(', ', $columns) . ', ' . siteCopyRowRedirectColumns($alias);
 }
@@ -442,8 +447,8 @@ function dynamicQrOwnerHasSuspendedSameWebsite(int $ownerUserId, string $destina
     }
 
     try {
-        $stmt = dbQuery('SELECT `destinationURL` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `suspendedAt` IS NOT NULL', 'i', [$ownerUserId]);
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt = dbQuery('SELECT `destinationURL` FROM `tblQRRedirects` /* any kind of link */ WHERE `ownerUserID` = ? AND `suspendedAt` IS NOT NULL', 'i', [$ownerUserId]);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC));
         $stmt->close();
     } catch (\Throwable $e) {
         return null;
@@ -532,12 +537,12 @@ function dynamicQrOwnersWorkingCodes(array $ownerUserIds): ?array
 
     try {
         $stmt = dbQuery(
-            "SELECT `redirectID`, `ownerUserID`, `shortCode`, `destinationURL` FROM `tblQRRedirects` WHERE `ownerUserID` IN (" . implode(', ', array_fill(0, count($ids), '?')) . ") "
+            "SELECT `redirectID`, `ownerUserID`, `shortCode`, `destinationURL` FROM `tblQRRedirects` /* any kind of link */ WHERE `ownerUserID` IN (" . implode(', ', array_fill(0, count($ids), '?')) . ") "
             . "AND `syncState` = 'active' AND `isActive` = 1 AND `suspendedAt` IS NULL AND (`disabledReason` IS NULL OR `disabledReason` = '') ORDER BY `ownerUserID`, `redirectID`",
             str_repeat('i', count($ids)),
             array_values($ids)
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC));
         $stmt->close();
     } catch (\Throwable $e) {
         return null;
@@ -622,12 +627,15 @@ function fetchRedirectRowByUuid(string $uuid): ?array
 
     try {
         $stmt = dbQuery(
-            'SELECT ' . dynamicQrRowColumns() . ' FROM `tblQRRedirects` WHERE `redirectUUID` = ? LIMIT 1',
+            'SELECT ' . dynamicQrRowColumns() . ' FROM `tblQRRedirects` WHERE `redirectUUID` = ? AND ' . linkKindSql('editable') . ' LIMIT 1',
             's',
             [strtolower($uuid)]
         );
         $row = $stmt->get_result()->fetch_assoc();
         $stmt->close();
+        if (is_array($row)) {
+            $row = linkAddressOpenRow($row);
+        }
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'Dynamic code look-up by UUID failed', get_class($e));
@@ -656,12 +664,15 @@ function fetchRedirectRowById(int $redirectId): ?array
 
     try {
         $stmt = dbQuery(
-            'SELECT ' . dynamicQrRowColumns() . ' FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1',
+            'SELECT ' . dynamicQrRowColumns() . ' FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? LIMIT 1',
             'i',
             [$redirectId]
         );
         $row = $stmt->get_result()->fetch_assoc();
         $stmt->close();
+        if (is_array($row)) {
+            $row = linkAddressOpenRow($row);
+        }
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'Dynamic code look-up by number failed', get_class($e));
@@ -743,7 +754,8 @@ function dynamicQrCountHeldCodes(int $userId): ?int
 
     try {
         $stmt = dbQuery(
-            "SELECT COUNT(*) AS `heldCount` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `syncState` <> 'failed'",
+            // 🏷️ Automatic short links use none of the member's editable codes.
+            "SELECT COUNT(*) AS `heldCount` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `syncState` <> 'failed' AND " . linkKindSql('editable'),
             'i',
             [$userId]
         );
@@ -857,7 +869,7 @@ function dynamicQrSaveCreateState(int $redirectId, string $state, string $reason
 
     try {
         $stmt = dbQuery(
-            "UPDATE `tblQRRedirects` SET `syncState` = ?, `lastSyncError` = ?, `shortCode` = ?, `updatedAt` = NOW() "
+            "UPDATE `tblQRRedirects` /* any kind of link */ SET `syncState` = ?, `lastSyncError` = ?, `shortCode` = ?, `updatedAt` = NOW() "
             . "WHERE `redirectID` = ? AND `syncState` = 'pending'",
             'sssi',
             [$state, $lastError, $shortCode, $redirectId]
@@ -907,7 +919,7 @@ function dynamicQrNoteSyncError(int $redirectId, string $reason): void
 {
     try {
         $stmt = dbQuery(
-            'UPDATE `tblQRRedirects` SET `lastSyncError` = ? WHERE `redirectID` = ?',
+            'UPDATE `tblQRRedirects` /* any kind of link */ SET `lastSyncError` = ? WHERE `redirectID` = ?',
             'si',
             [substr($reason, 0, 64), $redirectId]
         );
@@ -940,7 +952,7 @@ function dynamicQrLinkImage(int $redirectId, string $qrUuid): bool
         }
 
         $stmt = dbQuery(
-            'UPDATE `tblQRRedirects` SET `qrID` = ? WHERE `redirectID` = ?',
+            'UPDATE `tblQRRedirects` /* any kind of link */ SET `qrID` = ? WHERE `redirectID` = ?',
             'ii',
             [(int) $found['qrID'], $redirectId]
         );
@@ -1080,7 +1092,7 @@ function dynamicQrDrawPictureLocked(array $codeRow, array $customization): array
             require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
             $retire = dbQuery(
                 'UPDATE `tblQRCodes` SET `deletedAt` = NOW(), ' . codeRetentionBlankSql() . ' WHERE `qrID` = ? AND `qrUUID` <> ? AND `deletedAt` IS NULL '
-                . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)',
+                . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` /* any kind of link */ AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)',
                 'is',
                 [$oldPictureId, (string) $result['uuid']]
             );
@@ -1118,7 +1130,7 @@ function dynamicQrUnlinkedPictureIsLinkedAfterAll(int $redirectId, string $qrUui
         }
         $newId = (int) $new['qrID'];
 
-        $stmt = dbQuery('SELECT `qrID` FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
+        $stmt = dbQuery('SELECT `qrID` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
         $code = $stmt->get_result()->fetch_assoc();
         $stmt->close();
         if (is_array($code) && $code['qrID'] !== null && (int) $code['qrID'] === $newId) {
@@ -1134,7 +1146,7 @@ function dynamicQrUnlinkedPictureIsLinkedAfterAll(int $redirectId, string $qrUui
         }
         $stmt = dbQuery(
             "UPDATE `tblQRCodes` SET `deletedAt` = COALESCE(`deletedAt`, NOW()), `qrPayload` = '', `qrOptions` = '{}'" . $clearSealed
-            . ' WHERE `qrID` = ? AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)',
+            . ' WHERE `qrID` = ? AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` /* any kind of link */ AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)',
             'i',
             [$newId]
         );
@@ -1389,7 +1401,7 @@ function dynamicQrRemoveOwnerPictureFiles(int $userId): int
         $stmt = dbQuery(
             'SELECT `q`.`qrID` FROM `tblQRCodes` AS `q` LEFT JOIN `tblQRCodeTypes` AS `t` ON `t`.`typeID` = `q`.`qrTypeID` '
             . 'WHERE `q`.`deletedAt` IS NOT NULL AND `q`.`qrFilePath` IS NOT NULL '
-            . "AND (`q`.`qrID` IN (SELECT `r`.`qrID` FROM `tblQRRedirects` AS `r` WHERE `r`.`ownerUserID` = ? AND `r`.`qrID` IS NOT NULL) OR (`q`.`userID` = ? AND `t`.`typeName` = 'dynamic_url'))",
+            . "AND (`q`.`qrID` IN (SELECT `r`.`qrID` FROM `tblQRRedirects` /* any kind of link */ AS `r` WHERE `r`.`ownerUserID` = ? AND `r`.`qrID` IS NOT NULL) OR (`q`.`userID` = ? AND `t`.`typeName` = 'dynamic_url'))",
             'ii',
             [$userId, $userId]
         );
@@ -1671,7 +1683,7 @@ function dynamicQrErasureStateOf(int $redirectId): string
     try {
         $stmt = dbQuery(
             'SELECT `ownerErasedAt`, `erasureSwitchedOffAt`, (`erasureSwitchOffDueAt` IS NOT NULL AND `erasureSwitchOffDueAt` <= UTC_TIMESTAMP()) AS `due` '
-            . 'FROM `tblQRRedirects` WHERE `redirectID` = ? LIMIT 1',
+            . 'FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? LIMIT 1',
             'i',
             [$redirectId]
         );
@@ -1715,10 +1727,14 @@ function dynamicQrNoteSafety(int $redirectId, string $verdict, string $checkedDe
     }
 
     try {
+        $stored = dynamicQrStoredAddressIs($redirectId, $checkedDestination);
+        if ($stored === null) {
+            return;
+        }
         $stmt = dbQuery(
-            'UPDATE `tblQRRedirects` SET `safetyVerdict` = ?, `safetyCheckedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `destinationURL` = ?',
+            'UPDATE `tblQRRedirects` /* any kind of link */ SET `safetyVerdict` = ?, `safetyCheckedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `destinationURL` = ?',
             'sis',
-            [$verdict, $redirectId, $checkedDestination]
+            [$verdict, $redirectId, $stored]
         );
         $stmt->close();
     } catch (\Throwable $e) {
@@ -1751,7 +1767,13 @@ function dynamicQrLogChangeTarget(string $activity, array $row, string $target, 
             'Dynamic code ' . (string) $row['redirectUUID'] . ': Go2My.Link may now point somewhere CueRCode has not saved',
             'redirect',
             (int) $row['redirectID'],
-            ['uuid' => (string) $row['redirectUUID'], 'remoteTarget' => $target, 'savedDestination' => (string) $row['destinationURL'], 'reason' => $reason]
+            // 🔐 Decision 0132: references to encrypted copies, not addresses.
+            [
+                'uuid'             => (string) $row['redirectUUID'],
+                'remoteTarget'     => linkAddressStoreQuietly($target, 'log', (int) $row['redirectID'], dynamicQrOwnerOf($row)),
+                'savedDestination' => linkAddressStoreQuietly((string) $row['destinationURL'], 'log', (int) $row['redirectID'], dynamicQrOwnerOf($row)),
+                'reason'           => $reason,
+            ]
         );
     } catch (\Throwable $e) {
         // 📝 Logging must never break the answer.
@@ -1770,6 +1792,30 @@ function dynamicQrLogChangeTarget(string $activity, array $row, string $target, 
 function dynamicQrRowIsOutOfStep(array $row): bool
 {
     return isset($row['lastSyncError']) && in_array($row['lastSyncError'], [CUERCODE_DYNAMIC_OUT_OF_STEP, CUERCODE_DYNAMIC_CHANGE_UNCONFIRMED], true);
+}
+
+/**
+ * 🔎 The value stored in destinationURL while it stands for exactly this
+ *    address (the address itself, or the reference to its encrypted copy), or
+ *    null when the link now leads somewhere else. For an UPDATE that may only
+ *    happen while the address is still the one that was looked at.
+ *
+ * @param int    $redirectId
+ * @param string $address
+ * @return string|null
+ *
+ * @throws \Throwable When it cannot be read
+ */
+function dynamicQrStoredAddressIs(int $redirectId, #[\SensitiveParameter] string $address): ?string
+{
+    $stmt = dbQuery('SELECT `destinationURL` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? LIMIT 1', 'i', [$redirectId]);
+    $row  = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!is_array($row) || linkAddressOpen((string) $row['destinationURL']) !== $address) {
+        return null;
+    }
+
+    return (string) $row['destinationURL'];
 }
 
 /**
@@ -1799,11 +1845,20 @@ function dynamicQrOutOfStepTarget(int $redirectId): string
         return '';
     }
     $data = json_decode((string) $row['additionalData'], true);
-    if (!is_array($data) || !isset($data['remoteTarget']) || !is_string($data['remoteTarget']) || !str_starts_with($data['remoteTarget'], 'https://')) {
+    if (!is_array($data) || !isset($data['remoteTarget']) || !is_string($data['remoteTarget'])) {
+        return '';
+    }
+    // 🔐 A reference is opened first; an older line holds the address itself.
+    try {
+        $target = linkAddressOpen($data['remoteTarget']);
+    } catch (\Throwable $e) {
+        return '';
+    }
+    if (!str_starts_with($target, 'https://')) {
         return '';
     }
 
-    return $data['remoteTarget'];
+    return $target;
 }
 
 /**
@@ -2364,7 +2419,7 @@ function dynamicQrCreateOnGo2MyLink(array $row, string $destination, array $safe
     if ($keepWaitingIfNotSent && go2mylinkResultMeansTryLater($result)) {
         $back = false;
         try {
-            $backStmt = dbQuery("UPDATE `tblQRRedirects` SET `syncState` = 'unlinked', `lastSyncError` = ? WHERE `redirectID` = ? AND `syncState` = 'pending'", 'si', [substr((string) $result['reason'], 0, 64), (int) $row['redirectID']]);
+            $backStmt = dbQuery("UPDATE `tblQRRedirects` /* any kind of link */ SET `syncState` = 'unlinked', `lastSyncError` = ? WHERE `redirectID` = ? AND `syncState` = 'pending'", 'si', [substr((string) $result['reason'], 0, 64), (int) $row['redirectID']]);
             $back = ($backStmt->affected_rows === 1);
             $backStmt->close();
         } catch (\Throwable $e) {
@@ -2552,7 +2607,12 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, ?string $def
             return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => 'Dynamic codes cannot be made just now, because their settings could not be stored safely. No dynamic code was made. Please try again later.']);
         }
     }
+    // 🔐 Decision 0132: the same for its address.
+    if (linkAddressMode() === 'none') {
+        return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'DYNAMIC_QR_UNAVAILABLE', 'message' => 'Dynamic codes cannot be made just now, because their address could not be stored safely. No dynamic code was made. Please try again later.']);
+    }
     for ($attempt = 0; $attempt < 3; $attempt++) {
+        $storedAddress = '';
         $uuid      = dynamicQrNewUuid();
         $shortCode = go2mylinkGenerateShortCode();
 
@@ -2571,27 +2631,29 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, ?string $def
                 $state = 'unlinked';
             }
 
+            $storedAddress = linkAddressStore($destination, 'link', null, $ownerUserId);
             if ($styleText !== null) {
                 $storedStyle = $styleText;
                 if ($styleWrite['mode'] === 'sealed') {
                     $storedStyle = contentStoreSealStyle($styleText, $uuid, $styleWrite['name'], $styleWrite['key']);
                 }
                 $insert = dbQuery(
-                    "INSERT INTO `tblQRRedirects` (" . $copyTag['column'] . $baseColumn . "`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) "
+                    "INSERT INTO `tblQRRedirects` /* an editable link */ (" . $copyTag['column'] . $baseColumn . "`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `styleJSON`) "
                     . "VALUES (" . $copyTag['mark'] . $baseMark . "?, ?, '" . $state . "', ?, ?, 1, ?)",
                     $copyTag['types'] . $baseTypes . 'ssiss',
-                    array_merge($copyTag['params'], $baseParams, [$uuid, $shortCode, $ownerUserId, $destination, $storedStyle])
+                    array_merge($copyTag['params'], $baseParams, [$uuid, $shortCode, $ownerUserId, $storedAddress, $storedStyle])
                 );
             } else {
                 $insert = dbQuery(
-                    "INSERT INTO `tblQRRedirects` (" . $copyTag['column'] . $baseColumn . "`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
+                    "INSERT INTO `tblQRRedirects` /* an editable link */ (" . $copyTag['column'] . $baseColumn . "`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) "
                     . "VALUES (" . $copyTag['mark'] . $baseMark . "?, ?, '" . $state . "', ?, ?, 1)",
                     $copyTag['types'] . $baseTypes . 'ssis',
-                    array_merge($copyTag['params'], $baseParams, [$uuid, $shortCode, $ownerUserId, $destination])
+                    array_merge($copyTag['params'], $baseParams, [$uuid, $shortCode, $ownerUserId, $storedAddress])
                 );
             }
             $newId = (int) $insert->insert_id;
             $insert->close();
+            linkAddressBelongsTo($storedAddress, $newId);
             if ($queued) {
                 // ⏳ Waiting (not live), or #193 L2: a trusted member's code
                 //    that goes live first, counted at once as live and waiting.
@@ -2612,6 +2674,8 @@ function dynamicQrReserveRow(int $ownerUserId, string $destination, ?string $def
                 $liveFirst    = false;
                 $waitForCheck = false;
             }
+            // 🧹 The address stored for the row that was not written.
+            linkAddressEmptyStored($storedAddress);
             if (dynamicQrIsDuplicateKey($e)) {
                 continue;
             }
@@ -2649,7 +2713,7 @@ function dynamicQrReplaceShortCode(int $redirectId): string
         $newCode = go2mylinkGenerateShortCode();
         try {
             $stmt = dbQuery(
-                "UPDATE `tblQRRedirects` SET `shortCode` = ?, `lastSyncError` = 'code_taken' WHERE `redirectID` = ? AND `syncState` = 'pending'",
+                "UPDATE `tblQRRedirects` /* any kind of link */ SET `shortCode` = ?, `lastSyncError` = 'code_taken' WHERE `redirectID` = ? AND `syncState` = 'pending'",
                 'si',
                 [$newCode, $redirectId]
             );
@@ -3007,6 +3071,12 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
             }
         }
 
+        // 🔐 Decision 0132: is there somewhere safe to keep the new address?
+        //    Asked BEFORE Go2My.Link is told, so the two cannot come apart.
+        if ($plan['destinationChanged'] === true && linkAddressMode() === 'none') {
+            return dynamicQrOutcome(false, ['httpCode' => 503, 'errorCode' => 'SERVICE_UNAVAILABLE', 'message' => 'The new address could not be stored safely just now. Nothing was changed. Please try again later.']);
+        }
+
         // 🌐 Go2My.Link FIRST, and only a confirmed change counts.
         $remoteChanged = false;
         $target        = '';
@@ -3060,10 +3130,18 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
         $types      = '';
         $values     = [];
         if ($plan['destinationChanged'] === true) {
+            try {
+                $newStored = linkAddressStore((string) $plan['newDestination'], 'link', $redirectId, dynamicQrOwnerOf($row));
+            } catch (ContentStoreException $e) {
+                if (!$remoteChanged) {
+                    throw $e;
+                }
+                return dynamicQrMarkOutOfStep($row, $target);
+            }
             $setClauses[] = '`previousDestinationURL` = `destinationURL`';
             $setClauses[] = '`destinationURL` = ?';
             $types       .= 's';
-            $values[]     = $plan['newDestination'];
+            $values[]     = $newStored;
             $setClauses[] = '`destinationUpdatedAt` = NOW()';
             $setClauses[] = '`updatedByUserID` = ?';
             $types       .= 'i';
@@ -3097,7 +3175,7 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
 
         try {
             $stmt = dbQuery(
-                'UPDATE `tblQRRedirects` SET ' . implode(', ', $setClauses)
+                'UPDATE `tblQRRedirects` /* any kind of link */ SET ' . implode(', ', $setClauses)
                 . " WHERE `redirectID` = ? AND `ownerUserID` = ? AND `syncState` = 'active' AND `suspendedAt` IS NULL"
                 . " AND (`disabledReason` IS NULL OR `disabledReason` = 'owner')",
                 $types,
@@ -3116,6 +3194,9 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
             }
             return dynamicQrMarkOutOfStep($row, $target);
         }
+
+        // 🧹 The address before last, or the new one when nothing was saved.
+        linkAddressForgetUnusedQuietly($redirectId);
 
         $fresh = fetchRedirectRowById($redirectId);
         if ($fresh === null) {
@@ -3185,8 +3266,9 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
             $previousDestination = null;
             $newDestination      = null;
             if ($plan['destinationChanged'] === true) {
-                $previousDestination = (string) $row['destinationURL'];
-                $newDestination      = $plan['newDestination'];
+                // 🔐 Decision 0132: references to encrypted copies.
+                $previousDestination = linkAddressStoreQuietly((string) $row['destinationURL'], 'log', $redirectId, dynamicQrOwnerOf($row));
+                $newDestination      = linkAddressStoreQuietly((string) $plan['newDestination'], 'log', $redirectId, dynamicQrOwnerOf($row));
             }
             logActivity(
                 'redirect_destination_changed',
@@ -3292,7 +3374,7 @@ function dynamicQrQueueChangeForCheck(int $callerUserId, int $redirectId, array 
     }
 
     if (function_exists('logActivity')) {
-        logActivity('redirect_change_waiting_check', 'Dynamic code change waiting for its link-safety check', 'redirect', $redirectId, ['occasion' => $occasion, 'newDestination' => (string) $plan['checkDestination'], 'wantActive' => $wantActive, 'reason' => $reason]);
+        logActivity('redirect_change_waiting_check', 'Dynamic code change waiting for its link-safety check', 'redirect', $redirectId, ['occasion' => $occasion, 'newDestination' => linkAddressStoreQuietly((string) $plan['checkDestination'], 'log', $redirectId, $callerUserId), 'wantActive' => $wantActive, 'reason' => $reason]);
     }
 
     $fresh = fetchRedirectRowById($redirectId);
@@ -3324,9 +3406,12 @@ function dynamicQrImageGate(int $qrId, ?int $callerUserId): array
     }
 
     try {
-        $stmt = dbQuery('SELECT ' . dynamicQrRowColumns() . ' FROM `tblQRRedirects` WHERE `qrID` = ? LIMIT 1', 'i', [$qrId]);
+        $stmt = dbQuery('SELECT ' . dynamicQrRowColumns() . ' FROM `tblQRRedirects` WHERE `qrID` = ? AND ' . linkKindSql('editable') . ' LIMIT 1', 'i', [$qrId]);
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
+        if (is_array($row)) {
+            $row = linkAddressOpenRow($row);
+        }
     } catch (\Throwable $e) {
         return $hidden;
     }
@@ -3432,14 +3517,14 @@ function dynamicQrTidyPendingRows(#[\SensitiveParameter] array $options = []): a
         $stmt = dbQuery(
             // 🚨 #212 round 23 L2: suspended codes first (their settling is a takedown).
             'SELECT ' . dynamicQrRowColumns() . $triedSql . ', (`suspendedAt` IS NOT NULL AND ' . $due['sql'] . ') AS `takedownDue`'
-            . " FROM `tblQRRedirects` WHERE `syncState` = 'pending' "
+            . " FROM `tblQRRedirects` WHERE `syncState` = 'pending' AND " . linkKindSql('editable') . ' '
             // ⏳ #214 L4: and among them, those whose back-off allows a try now
             //    (so one waiting out its back-off never holds the others back).
             . 'AND `updatedAt` <= DATE_SUB(NOW(), INTERVAL ? MINUTE)' . $ownCopy['sql'] . ' ORDER BY `suspendedAt` IS NULL, `takedownDue` DESC, `redirectID` LIMIT ?',
             $due['types'] . 'i' . $ownCopy['types'] . 'i',
             array_merge($due['params'], [$staleMinutes], $ownCopy['params'], [$batch])
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL', 'previousDestinationURL'], true);
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
@@ -3645,6 +3730,9 @@ function dynamicQrSettleTargetFor(array $row): array
         if ($answer['target'] === '') {
             $answer['wait'] = 'no_site_url';
         }
+    } elseif (isset($row['addressUnreadable'])) {
+        // 🔑 Its own address is wanted, and cannot be opened here.
+        $answer['wait'] = 'address_unreadable';
     }
 
     return $answer;
@@ -3662,7 +3750,7 @@ function dynamicQrTidyMarkOff(int $redirectId): void
 {
     try {
         $stmt = dbQuery(
-            'UPDATE `tblQRRedirects` SET ' . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner') WHERE `redirectID` = ?",
+            'UPDATE `tblQRRedirects` /* any kind of link */ SET ' . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner') WHERE `redirectID` = ?",
             'i',
             [$redirectId]
         );

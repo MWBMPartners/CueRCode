@@ -95,6 +95,8 @@ unset($abuseReportsScriptFilename);
 // 🏷️ #210 P4: siteCopyRowTag() - every report says which copy of the site it
 //    was made on (upgrade 0042). Pure on loading.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
+// 🔐 Decision 0132: kinds of link, and encrypted addresses (upgrade 0065).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_address.php';
 
 // 🌍 The one counting rule for visitor addresses (pure on loading).
 if (!function_exists('clientAddressCountingKey')) {
@@ -563,7 +565,7 @@ function abuseReportPageAvailable(bool $forget = false): bool
     }
 
     try {
-        $stmt = dbQuery('SELECT EXISTS(SELECT 1 FROM `tblQRRedirects`) AS `any`', '', []);
+        $stmt = dbQuery('SELECT EXISTS(SELECT 1 FROM `tblQRRedirects` /* any kind of link */) AS `any`', '', []);
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
         $known = (is_array($row) && (int) $row['any'] === 1);
@@ -728,7 +730,7 @@ function abuseReportCopyRefusal(string $code, ?string $copy = null): string
     $redirectId = null;
     if (function_exists('dbQuery')) {
         try {
-            $stmt = dbQuery('SELECT `redirectID` FROM `tblQRRedirects` WHERE `shortCode` = ? LIMIT 1', 's', [$code]);
+            $stmt = dbQuery('SELECT `redirectID` FROM `tblQRRedirects` /* any kind of link */ WHERE `shortCode` = ? LIMIT 1', 's', [$code]);
             $row  = $stmt->get_result()->fetch_assoc();
             $stmt->close();
             if (is_array($row)) {
@@ -800,11 +802,12 @@ function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context)
     // 🔎 Which code (if any). A short code is unique without regard to capitals.
     $row = null;
     try {
-        $stmt = dbQuery('SELECT `redirectID`, `redirectUUID`, `shortCode`, `ownerUserID`, `suspendedAt`, `destinationURL` FROM `tblQRRedirects` WHERE `shortCode` = ? LIMIT 1', 's', [$report['code']]);
+        $stmt = dbQuery('SELECT `redirectID`, `redirectUUID`, `shortCode`, `ownerUserID`, `suspendedAt`, `destinationURL` FROM `tblQRRedirects` /* any kind of link */ WHERE `shortCode` = ? LIMIT 1', 's', [$report['code']]);
         $found = $stmt->get_result()->fetch_assoc();
         $stmt->close();
         if (is_array($found)) {
-            $row = $found;
+            // 🚨 A report is taken even when the address cannot be opened.
+            $row = linkAddressOpenRow($found, ['destinationURL'], true);
         }
     } catch (\Throwable $e) {
         $row = null;
@@ -905,7 +908,7 @@ function abuseReportEvaluate(int $redirectId, bool $mayCount, array $settings, #
             . 'COUNT(DISTINCT CASE WHEN `a`.`countedForSuspension` = 1 THEN `a`.`reporterAddressHash` END) AS `people`, '
             . 'COUNT(DISTINCT CASE WHEN `a`.`countedForSuspension` = 1 THEN `a`.`reporterNetworkHash` END) AS `networks`, '
             . 'MAX(`r`.`suspendedAt`) AS `suspendedAt` '
-            . 'FROM `tblQRRedirects` AS `r` LEFT JOIN `tblAbuseReports` AS `a` ON `a`.`redirectID` = `r`.`redirectID` '
+            . 'FROM `tblQRRedirects` /* any kind of link */ AS `r` LEFT JOIN `tblAbuseReports` AS `a` ON `a`.`redirectID` = `r`.`redirectID` '
             . "AND `a`.`status` <> 'dismissed' AND `a`.`createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR) "
             . 'AND `a`.`reportID` > COALESCE(`r`.`reportsCountAfterID`, 0) '
             . 'WHERE `r`.`redirectID` = ?',
@@ -1067,13 +1070,13 @@ function abuseReportList(bool $open, int $limit, int $offset = 0): ?array
             'SELECT `a`.`reportID`, `a`.`redirectID`, `a`.`shortCode`, `a`.`category`, `a`.`details`, `a`.`reporterEmailEncrypted`, `a`.`countedForSuspension`, '
             . '`a`.`status`, `a`.`handledAt`, `a`.`personalDetailsRemovedAt`, `a`.`createdAt`, `h`.`email` AS `handledByEmail`, '
             . '`r`.`redirectUUID`, `r`.`shortCode` AS `matchedCode`, `r`.`ownerUserID`, `r`.`destinationURL`, `r`.`suspendedAt`, ' . $openForCodeSql . ' '
-            . 'FROM `tblAbuseReports` AS `a` LEFT JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `a`.`redirectID` '
+            . 'FROM `tblAbuseReports` AS `a` LEFT JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `a`.`redirectID` '
             . 'LEFT JOIN `tblUsers` AS `h` ON `h`.`userID` = `a`.`handledByUserID` ' . $groupSql
             . 'WHERE ' . $statusSql . ' ORDER BY ' . $orderSql . ' LIMIT ? OFFSET ?',
             'ii',
             [$limit, max(0, $offset)]
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
         $stmt->close();
     } catch (\Throwable $e) {
         return null;
@@ -1279,13 +1282,13 @@ function abuseSuspendedList(int $limit): ?array
             'SELECT `r`.`redirectID`, `r`.`redirectUUID`, `r`.`shortCode`, `r`.`ownerUserID`, `r`.`destinationURL`, `r`.`isActive`, `r`.`disabledReason`, `r`.`syncState`, `r`.`lastSyncError`, '
             . '`r`.`suspendedAt`, `r`.`suspensionNote`, `r`.`suspensionAppliedAt`, `r`.`suspendedByUserID`, `s`.`email` AS `suspendedByEmail`, `o`.`email` AS `ownerEmail`, '
             . '(SELECT COALESCE(MAX(`x`.`reportID`), 0) FROM `tblAbuseReports` AS `x` WHERE `x`.`redirectID` = `r`.`redirectID`) AS `lastReportID` '
-            . 'FROM `tblQRRedirects` AS `r` LEFT JOIN `tblUsers` AS `s` ON `s`.`userID` = `r`.`suspendedByUserID` '
+            . 'FROM `tblQRRedirects` /* any kind of link */ AS `r` LEFT JOIN `tblUsers` AS `s` ON `s`.`userID` = `r`.`suspendedByUserID` '
             . 'LEFT JOIN `tblUsers` AS `o` ON `o`.`userID` = `r`.`ownerUserID` '
             . 'WHERE `r`.`suspendedAt` IS NOT NULL ORDER BY `r`.`suspendedAt` DESC, `r`.`redirectID` DESC LIMIT ?',
             'i',
             [$limit]
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
         $stmt->close();
     } catch (\Throwable $e) {
         return null;
@@ -1308,7 +1311,7 @@ function abuseFindRedirectIdByCode(string $typed): ?int
     }
 
     try {
-        $stmt = dbQuery('SELECT `redirectID` FROM `tblQRRedirects` WHERE `shortCode` = ? LIMIT 1', 's', [$code]);
+        $stmt = dbQuery('SELECT `redirectID` FROM `tblQRRedirects` /* any kind of link */ WHERE `shortCode` = ? LIMIT 1', 's', [$code]);
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
     } catch (\Throwable $e) {

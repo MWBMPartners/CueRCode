@@ -109,6 +109,8 @@ const CUERCODE_JOB_CONTENT_FILES_KEY  = 'job:content_files';
 const CUERCODE_JOB_CONTENT_CLEAR_KEY  = 'job:content_clear';
 const CUERCODE_JOB_CONTENT_OPEN_KEY   = 'job:content_opened';
 const CUERCODE_JOB_CONTENT_NOW_KEY    = 'job:content_key_now';
+/** 🧾 Older log lines about links, looked through once an hour. */
+const CUERCODE_JOB_CONTENT_LINES_KEY  = 'job:content_log_lines';
 /** 🏷️ Followed by a key's name (at most 32 characters; the column holds 64). */
 const CUERCODE_JOB_CONTENT_HELD_KEY   = 'job:content_key:';
 
@@ -314,7 +316,7 @@ function contentResealToClearSql(): string
     return '(`tblQRCodes`.`contentSealed` IS NOT NULL OR `tblQRCodes`.`contentKeyID` IS NOT NULL OR `tblQRCodes`.`qrLabel` IS NOT NULL OR ' . $reference . contentResealReadableSql() . ') '
         . 'AND (`tblQRCodes`.`deletedAt` IS NOT NULL OR ' . $erased('`tblQRCodes`.`userID`') . $made
         . ' OR (`tblQRCodes`.`userID` IS NULL' . $unmade . ' AND EXISTS (SELECT 1 FROM `tblAPIKeys` AS `used` WHERE `used`.`apiKeyID` = `tblQRCodes`.`apiKeyID` AND ' . $erased('`used`.`userID`') . '))'
-        . ' OR EXISTS (SELECT 1 FROM `tblQRRedirects` AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID` AND ' . $erased('`linked`.`ownerUserID`')
+        . ' OR EXISTS (SELECT 1 FROM `tblQRRedirects` /* any kind of link */ AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID` AND ' . $erased('`linked`.`ownerUserID`')
         . ' AND (`tblQRCodes`.`userID` IS NULL OR `tblQRCodes`.`userID` = `linked`.`ownerUserID`)' . $picture . '))';
 }
 
@@ -873,7 +875,7 @@ function contentResealStyle(int $redirectId, string $copy, #[\SensitiveParameter
     try {
         $read = static function () use ($redirectId, $own, $erased): ?array {
             $stmt = dbQuery(
-                'SELECT `redirectUUID`, `styleJSON`, ' . $erased . ' AS `erased` FROM `tblQRRedirects` WHERE `tblQRRedirects`.`redirectID` = ?' . $own['sql'] . ' FOR UPDATE',
+                'SELECT `redirectUUID`, `styleJSON`, ' . $erased . ' AS `erased` FROM `tblQRRedirects` /* any kind of link */ WHERE `tblQRRedirects`.`redirectID` = ?' . $own['sql'] . ' FOR UPDATE',
                 'i' . $own['types'],
                 array_merge([$redirectId], $own['params'])
             );
@@ -905,7 +907,7 @@ function contentResealStyle(int $redirectId, string $copy, #[\SensitiveParameter
             }
         }
 
-        $stmt = dbQuery('UPDATE `tblQRRedirects` SET `styleJSON` = ?, `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'si', [$new, $redirectId]);
+        $stmt = dbQuery('UPDATE `tblQRRedirects` /* any kind of link */ SET `styleJSON` = ?, `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'si', [$new, $redirectId]);
         $stmt->close();
         // 🔎 Stored whole, exactly as it was proven to open.
         $stored = $read();
@@ -1157,7 +1159,7 @@ function contentResealRun(
     bool $logStuck = false,
     int $seconds = CUERCODE_CONTENT_RESEAL_SECONDS
 ): array {
-    $result = ['ok' => true, 'skipped' => '', 'why' => '', 'codes' => 0, 'noPicture' => 0, 'pictureLeft' => 0, 'styles' => 0, 'cleared' => 0, 'dated' => 0, 'stuck' => 0, 'left' => 0, 'unopened' => 0, 'clockGap' => 0];
+    $result = ['ok' => true, 'skipped' => '', 'why' => '', 'codes' => 0, 'noPicture' => 0, 'pictureLeft' => 0, 'styles' => 0, 'addresses' => 0, 'cleared' => 0, 'dated' => 0, 'stuck' => 0, 'left' => 0, 'unopened' => 0, 'clockGap' => 0];
     if ($copy === null) {
         $copy = siteCopyValuesCopy();
     }
@@ -1302,6 +1304,25 @@ function contentResealRun(
             }
         }
 
+        // 🔗 The addresses links lead to (decision 0132), and once an hour the
+        //    ones in older log lines.
+        $addressStep         = linkAddressReseal($copy, $write, $limit, $goOn);
+        $result['addresses'] = $addressStep['done'];
+        if ($logStuck && $addressStep['stuck'] > 0 && function_exists('logError')) {
+            logError('error', 'Stored link addresses cannot be opened, so they were left as they are', 'count: ' . $addressStep['stuck']);
+        }
+        $linesNote  = codeRetentionReadNote(CUERCODE_JOB_CONTENT_LINES_KEY, $copy);
+        $linesFresh = ($linesNote !== null && $linesNote['value'] === 'done' && $linesNote['ago'] >= 0 && $linesNote['ago'] < CUERCODE_CONTENT_RESEAL_FILES_EVERY);
+        if (!$linesFresh && $addressStep['left'] === $addressStep['stuck'] && $goOn()) {
+            $lineStep             = linkAddressResealLogLines($copy, $write, $goOn);
+            $result['addresses'] += $lineStep['done'];
+            $linesWord            = 'working';
+            if ($lineStep['finished']) {
+                $linesWord = 'done';
+            }
+            codeRetentionNote(CUERCODE_JOB_CONTENT_LINES_KEY, $linesWord, $copy);
+        }
+
         // 🔢 e. What is left.
         $toClear = contentResealCount('SELECT COUNT(*) AS `total` FROM `tblQRCodes` WHERE ' . $clearSql . $own['sql'], $own['types'], $own['params']);
         if ($clearFull) {
@@ -1309,8 +1330,9 @@ function contentResealRun(
         }
         $result['left'] = contentResealCount('SELECT COUNT(*) AS `total` FROM `tblQRCodes` WHERE ' . $waiting, $types, $values) + $toClear;
         if ($styleWhere !== '') {
-            $result['left'] += contentResealCount('SELECT COUNT(*) AS `total` FROM `tblQRRedirects` WHERE ' . $styleWhere, $styleTypes, $styleValues);
+            $result['left'] += contentResealCount('SELECT COUNT(*) AS `total` FROM `tblQRRedirects` /* any kind of link */ WHERE ' . $styleWhere, $styleTypes, $styleValues);
         }
+        $result['left'] += $addressStep['left'];
 
         // 📂 f. Once the records are done: files that are not, once an hour.
         //    A note about an earlier key says nothing about this one.
@@ -1320,10 +1342,10 @@ function contentResealRun(
             && ($filesNote['value'] === $write['name'] || str_starts_with($filesNote['value'], '(')));
         if ($filesFresh) {
             $filesClean = ($filesNote['value'] === $write['name']);
-        } elseif ($result['left'] === count($stuckCodes) + $stuckStyles && $goOn()) {
+        } elseif ($result['left'] === count($stuckCodes) + $stuckStyles + $addressStep['stuck'] && $goOn()) {
             $filesClean = contentResealFilesStep($copy, $write['name'], (int) max(1, $stopAt - microtime(true)), $handle);
         }
-        $result['stuck'] = count($stuckCodes) + $stuckStyles;
+        $result['stuck'] = count($stuckCodes) + $stuckStyles + $addressStep['stuck'];
 
         // 🔎 g. Do finished codes still open?
         $result['unopened'] = contentResealOpenSome($copy, $write['name'], $folder, $goOn);
@@ -1336,7 +1358,7 @@ function contentResealRun(
             if (contentResealCount('SELECT COUNT(*) AS `total` FROM `tblQRCodes` WHERE ' . contentResealReadablePictureSql() . $own['sql'], $own['types'], $own['params']) > 0) {
                 $note = 'pictures';
             }
-        } elseif ($result['stuck'] > 0 && $result['codes'] + $result['styles'] + $result['cleared'] === 0) {
+        } elseif ($result['stuck'] > 0 && $result['codes'] + $result['styles'] + $result['addresses'] + $result['cleared'] === 0) {
             $note = 'stuck';
         }
         codeRetentionNote(CUERCODE_JOB_CONTENT_RESEAL_KEY, $note, $copy);
@@ -1561,7 +1583,7 @@ function contentResealLines(array $result): array
         $words['problems'][] = $prefix . (int) $result['unopened'] . ' encrypted code(s), or their pictures, cannot be opened. Their numbers are in the error log.';
     }
     if ($result['stuck'] > 0) {
-        $words['problems'][] = $prefix . (int) $result['stuck'] . ' code(s) or style(s) cannot be opened or do not make sense, so they were left as they are. Their numbers are in the error log.';
+        $words['problems'][] = $prefix . (int) $result['stuck'] . ' code(s), style(s) or link address(es) cannot be opened or do not make sense, so they were left as they are. Their numbers are in the error log.';
     }
 
     return $words;
@@ -1602,6 +1624,7 @@ function contentResealStatus(?string $copy = null): ?array
             'damaged'  => contentResealCount($codes . contentResealDamagedSql()),
             'undated'  => 0,
             'styles'   => 0,
+            'addresses' => 0,
             'files'    => contentResealCountFiles(CUERCODE_CONTENT_RESEAL_COUNT_SECONDS),
             'keys'     => [],
             'missing'  => null,
@@ -1626,7 +1649,7 @@ function contentResealStatus(?string $copy = null): ?array
         // 🔑 For each key: how much still needs it.
         $count = static function (string $name, string $what, int $total) use (&$status): void {
             if (!isset($status['keys'][$name])) {
-                $status['keys'][$name] = ['codes' => 0, 'styles' => 0, 'files' => 0];
+                $status['keys'][$name] = ['codes' => 0, 'styles' => 0, 'addresses' => 0, 'files' => 0];
             }
             $status['keys'][$name][$what] += $total;
         };
@@ -1647,17 +1670,28 @@ function contentResealStatus(?string $copy = null): ?array
         $stmt->close();
         if (contentStoreStyleColumnReady()) {
             $status['styles'] = contentResealCount(
-                'SELECT COUNT(*) AS `total` FROM `tblQRRedirects` WHERE ' . contentResealStyleSql(),
+                'SELECT COUNT(*) AS `total` FROM `tblQRRedirects` /* any kind of link */ WHERE ' . contentResealStyleSql(),
                 's',
                 [CUERCODE_SEALED_STYLE_PREFIX . '%']
             );
             $stmt = dbQuery(
-                "SELECT SUBSTRING_INDEX(SUBSTRING(`styleJSON`, 5), ':', 1) AS `keyName`, COUNT(*) AS `total` FROM `tblQRRedirects` WHERE `styleJSON` LIKE ? GROUP BY `keyName`",
+                "SELECT SUBSTRING_INDEX(SUBSTRING(`styleJSON`, 5), ':', 1) AS `keyName`, COUNT(*) AS `total` FROM `tblQRRedirects` /* any kind of link */ WHERE `styleJSON` LIKE ? GROUP BY `keyName`",
                 's',
                 [CUERCODE_SEALED_STYLE_PREFIX . '%']
             );
             foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
                 $count((string) $row['keyName'], 'styles', (int) $row['total']);
+            }
+            $stmt->close();
+        }
+        // 🔗 Decision 0132: the addresses links lead to.
+        if (linkAddressReady()) {
+            foreach (linkAddressColumns() as $place) {
+                $status['addresses'] += contentResealCount('SELECT COUNT(*) AS `total` FROM `' . $place['table'] . '` /* any kind of link */ WHERE ' . linkAddressPlainSql($place['column']));
+            }
+            $stmt = dbQuery('SELECT `contentKeyID` AS `keyName`, COUNT(*) AS `total` FROM `tblLinkAddresses` WHERE `contentKeyID` IS NOT NULL GROUP BY `contentKeyID`');
+            foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+                $count((string) $row['keyName'], 'addresses', (int) $row['total']);
             }
             $stmt->close();
         }
@@ -1703,6 +1737,9 @@ function contentResealKeyWords(array $status, string $name): array
 {
     $use  = $status['keys'][$name];
     $left = $use['codes'] + $use['styles'] + $use['files'];
+    if (isset($use['addresses'])) {
+        $left += $use['addresses'];
+    }
     if ($status['current'] === $name) {
         return ['state' => 'current', 'words' => 'New codes are written with it on this copy.'];
     }

@@ -866,7 +866,7 @@ function codeRetentionTimeUpSql(): string
         . "AND ((`tblQRCodes`.`userID` IS NULL AND `tblQRCodes`.`keepRule` IN ('anonymous', 'account', 'chosen')) "
         . "OR (`tblQRCodes`.`userID` IS NOT NULL AND `tblQRCodes`.`keepRule` = 'saved')) "
         . "AND `tblQRCodes`.`qrTypeID` NOT IN (SELECT `typeID` FROM `tblQRCodeTypes` WHERE `typeName` = 'dynamic_url') "
-        . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)';
+        . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` /* any kind of link */ AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)';
 }
 
 /**
@@ -938,7 +938,7 @@ function codeRetentionSetAside(int $qrID, string $copy): bool
         //    locked no dynamic code can be linked to it.
         $linked = null;
         if (is_array($row)) {
-            $stmt   = dbQuery('SELECT `redirectID` FROM `tblQRRedirects` WHERE `qrID` = ? LIMIT 1 LOCK IN SHARE MODE', 'i', [$qrID]);
+            $stmt   = dbQuery('SELECT `redirectID` FROM `tblQRRedirects` /* any kind of link */ WHERE `qrID` = ? LIMIT 1 LOCK IN SHARE MODE', 'i', [$qrID]);
             $linked = $stmt->get_result()->fetch_assoc();
             $stmt->close();
         }
@@ -1061,7 +1061,7 @@ function codeUnsavedMadeBySql(int $userID): array
     return [
         'sql' => '(' . $made . ') AND `tblQRCodes`.`userID` IS NULL AND `tblQRCodes`.`deletedAt` IS NULL '
             . "AND `tblQRCodes`.`qrTypeID` NOT IN (SELECT `typeID` FROM `tblQRCodeTypes` WHERE `typeName` = 'dynamic_url') "
-            . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)',
+            . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` /* any kind of link */ AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)',
         'types'  => $types,
         'params' => $params,
     ];
@@ -1305,7 +1305,7 @@ function codeRetentionUndatedSql(): string
     return '`tblQRCodes`.`keepRule` IS NULL AND `tblQRCodes`.`keepUntil` IS NULL AND `tblQRCodes`.`deletedAt` IS NULL '
         . 'AND `tblQRCodes`.`userID` IS NULL AND `tblQRCodes`.`madeByUserID` IS NULL AND `tblQRCodes`.`apiKeyID` IS NULL '
         . "AND `tblQRCodes`.`qrTypeID` NOT IN (SELECT `typeID` FROM `tblQRCodeTypes` WHERE `typeName` = 'dynamic_url') "
-        . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)';
+        . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` /* any kind of link */ AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID`)';
 }
 
 /**

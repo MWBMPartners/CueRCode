@@ -274,7 +274,7 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
 
     try {
         $countStmt = dbQuery(
-            "SELECT COUNT(*) AS `total`, COALESCE(SUM(`monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR)), 0) AS `today` FROM `tblQRRedirects` WHERE `syncState` = 'active'" . $ownCopy['sql'],
+            "SELECT COUNT(*) AS `total`, COALESCE(SUM(`monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR)), 0) AS `today` FROM `tblQRRedirects` WHERE `syncState` = 'active' AND " . linkKindSql('editable') . $ownCopy['sql'],
             $ownCopy['types'],
             $ownCopy['params']
         );
@@ -292,13 +292,13 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         if ($cap > 0) {
             $stmt = dbQuery(
                 // 🔍 #183 Low 5: the codes compared longest ago (never: first).
-                'SELECT ' . dynamicQrTakedownRowColumns() . " FROM `tblQRRedirects` WHERE `syncState` = 'active' "
+                'SELECT ' . dynamicQrTakedownRowColumns() . " FROM `tblQRRedirects` WHERE `syncState` = 'active' AND " . linkKindSql('editable') . ' '
                 . 'AND (`monitorComparedAt` IS NULL OR `monitorComparedAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR))' . $ownCopy['sql'] . ' '
                 . 'ORDER BY `monitorComparedAt`, `redirectID` LIMIT ?',
                 'i' . $ownCopy['types'] . 'i',
                 array_merge([CUERCODE_MONITOR_COMPARE_AGAIN_HOURS], $ownCopy['params'], [$cap])
             );
-            $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+            $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
             $stmt->close();
         }
     } catch (\Throwable $e) {
@@ -335,6 +335,12 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         if ($index > 0 && microtime(true) > $deadline) {
             $summary['timeUp'] = true;
             break;
+        }
+        // 🔑 Its address cannot be opened here, so there is nothing to compare
+        //    with (the error log says so). Dated, so that it waits its turn.
+        if (isset($row['addressUnreadable'])) {
+            dynamicQrMonitorNoteCompared((int) $row['redirectID']);
+            continue;
         }
         $shortCode = (string) $row['shortCode'];
         $lookup    = go2mylinkLookupLink($shortCode, $go2Options);
@@ -407,11 +413,12 @@ function dynamicQrMonitorNoteCompared(int $redirectId, ?string $difference = nul
 {
     try {
         $stmt = dbQuery(
-            'UPDATE `tblQRRedirects` SET `monitorComparedAt` = UTC_TIMESTAMP(), `monitorDifference` = ?, `monitorRemoteURL` = ? WHERE `redirectID` = ?',
+            'UPDATE `tblQRRedirects` /* any kind of link */ SET `monitorComparedAt` = UTC_TIMESTAMP(), `monitorDifference` = ?, `monitorRemoteURL` = ? WHERE `redirectID` = ?',
             'ssi',
-            [$difference, $remote, $redirectId]
+            [$difference, linkAddressStoreQuietly($remote, 'compare', $redirectId, null), $redirectId]
         );
         $stmt->close();
+        linkAddressForgetUnusedQuietly($redirectId);
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('warning', 'A comparison time could not be noted', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
@@ -471,7 +478,7 @@ function dynamicQrMonitorRows(string $sql, string $types = '', array $params = [
 {
     try {
         $stmt = dbQuery($sql, $types, $params);
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL', 'previousDestinationURL', 'monitorRemoteURL'], true);
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
@@ -537,7 +544,7 @@ function dynamicQrMonitorReport(array $runs): array
     // 🆕 1. New codes and changed destinations.
     $new = dynamicQrMonitorRows(
         'SELECT `shortCode`, `ownerUserID`, `destinationURL`, `syncState` FROM `tblQRRedirects` '
-        . "WHERE `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND `syncState` <> 'failed' ORDER BY `redirectID`"
+        . "WHERE `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND `syncState` <> 'failed' AND " . linkKindSql('editable') . ' ORDER BY `redirectID`'
     );
     $lines = [];
     if ($new === null) {
@@ -552,7 +559,7 @@ function dynamicQrMonitorReport(array $runs): array
 
     $changed = dynamicQrMonitorRows(
         'SELECT `shortCode`, `ownerUserID`, `destinationURL`, `previousDestinationURL` FROM `tblQRRedirects` '
-        . 'WHERE `destinationUpdatedAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) ORDER BY `destinationUpdatedAt`'
+        . 'WHERE `destinationUpdatedAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND ' . linkKindSql('editable') . ' ORDER BY `destinationUpdatedAt`'
     );
     $lines = [];
     if ($changed === null) {
@@ -577,7 +584,7 @@ function dynamicQrMonitorReport(array $runs): array
             $sinceColumn = '`scanTotalSince`';
         }
         $busiest = dynamicQrMonitorRows(
-            'SELECT `shortCode`, `ownerUserID`, `scanTotal`, ' . $sinceColumn . " FROM `tblQRRedirects` WHERE `syncState` = 'active' AND `scanTotal` IS NOT NULL "
+            'SELECT `shortCode`, `ownerUserID`, `scanTotal`, ' . $sinceColumn . " FROM `tblQRRedirects` WHERE `syncState` = 'active' AND `scanTotal` IS NOT NULL AND " . linkKindSql('editable') . ' '
             . 'ORDER BY `scanTotal` DESC, `redirectID` LIMIT 10'
         );
     }
@@ -613,10 +620,10 @@ function dynamicQrMonitorReport(array $runs): array
     // 🛡️ 3. Link safety.
     $hits = dynamicQrMonitorRows(
         'SELECT `h`.`destinationURL`, `h`.`threatTypes`, `h`.`occasion`, `h`.`userID`, `r`.`shortCode` FROM `tblLinkSafetyHits` AS `h` '
-        . 'LEFT JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `h`.`redirectID` WHERE `h`.`createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) ORDER BY `h`.`hitID`'
+        . 'LEFT JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `h`.`redirectID` WHERE `h`.`createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) ORDER BY `h`.`hitID`'
     );
     $unchecked = dynamicQrMonitorRows(
-        "SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `syncState` = 'active' AND `isActive` = 1 AND `suspendedAt` IS NULL AND (`safetyVerdict` IS NULL OR `safetyVerdict` = 'unchecked')"
+        "SELECT COUNT(*) AS `c` FROM `tblQRRedirects` /* any kind of link */ WHERE `syncState` = 'active' AND `isActive` = 1 AND `suspendedAt` IS NULL AND (`safetyVerdict` IS NULL OR `safetyVerdict` = 'unchecked')"
     );
     $lines = [];
     if (!urlReputationHasUsableProvider(urlReputationReadSettings())) {
@@ -680,11 +687,11 @@ function dynamicQrMonitorReport(array $runs): array
     //    still reported (the code's own columns are cleared by the lift).
     $suspended = dynamicQrMonitorRows(
         'SELECT `a`.`action`, `a`.`actorType`, `a`.`actorLabel`, `a`.`reason`, `r`.`shortCode`, `r`.`ownerUserID`, `r`.`suspendedAt` FROM `tblAdminAuditLog` AS `a` '
-        . 'LEFT JOIN `tblQRRedirects` AS `r` ON `r`.`redirectUUID` = `a`.`entityKey` '
+        . 'LEFT JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectUUID` = `a`.`entityKey` '
         . "WHERE `a`.`action` IN ('dynamic_code.suspend', 'dynamic_code.restore') AND `a`.`outcome` = 'success' AND `a`.`createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) "
         . 'ORDER BY `a`.`auditID`'
     );
-    $waiting = dynamicQrMonitorRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL');
+    $waiting = dynamicQrMonitorRows('SELECT COUNT(*) AS `c` FROM `tblQRRedirects` /* any kind of link */ WHERE `suspendedAt` IS NOT NULL AND `suspensionAppliedAt` IS NULL');
     $lines = [];
     $suspendedCount = 0;
     if ($suspended === null || $waiting === null) {
@@ -722,7 +729,7 @@ function dynamicQrMonitorReport(array $runs): array
     // 🧭 Round-seven review, Low 4 (#182): codes whose change Go2My.Link
     //    confirmed but this database did not save, whatever state they are in.
     $outOfStep = dynamicQrMonitorRows(
-        'SELECT `shortCode`, `ownerUserID`, `lastSyncError` FROM `tblQRRedirects` WHERE `lastSyncError` IN (?, ?) ORDER BY `redirectID`',
+        'SELECT `shortCode`, `ownerUserID`, `lastSyncError` FROM `tblQRRedirects` /* any kind of link */ WHERE `lastSyncError` IN (?, ?) ORDER BY `redirectID`',
         'ss',
         [CUERCODE_DYNAMIC_OUT_OF_STEP, CUERCODE_DYNAMIC_CHANGE_UNCONFIRMED]
     );
@@ -752,10 +759,10 @@ function dynamicQrMonitorReport(array $runs): array
         // 🔍 #209: every code compared in the last 24 hours, a few at a time.
         $found = dynamicQrMonitorRows(
             'SELECT `shortCode`, `ownerUserID`, `monitorDifference`, `monitorRemoteURL`, `suspendedAt` FROM `tblQRRedirects` '
-            . "WHERE `syncState` = 'active' AND `monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND `monitorDifference` IS NOT NULL ORDER BY `redirectID`"
+            . "WHERE `syncState` = 'active' AND `monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND `monitorDifference` IS NOT NULL AND " . linkKindSql('editable') . ' ORDER BY `redirectID`'
         );
         $tally = dynamicQrMonitorRows(
-            "SELECT COUNT(*) AS `total`, COALESCE(SUM(`monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR)), 0) AS `compared` FROM `tblQRRedirects` WHERE `syncState` = 'active'"
+            "SELECT COUNT(*) AS `total`, COALESCE(SUM(`monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR)), 0) AS `compared` FROM `tblQRRedirects` WHERE `syncState` = 'active' AND " . linkKindSql('editable')
         );
         if ($found === null || $tally === null) {
             $ok = false;
@@ -888,7 +895,7 @@ function dynamicQrMonitorErasureSection(): ?array
 
     $title = 'Codes of deleted accounts still to switch off';
     $rows  = dynamicQrMonitorRows(
-        'SELECT `shortCode`, `redirectUUID`, `ownerUserID`, `syncState`, `lastSyncError`, `suspendedAt`, `disabledReason`, `erasureSwitchOffDueAt` FROM `tblQRRedirects` '
+        'SELECT `shortCode`, `redirectUUID`, `ownerUserID`, `syncState`, `lastSyncError`, `suspendedAt`, `disabledReason`, `erasureSwitchOffDueAt` FROM `tblQRRedirects` /* any kind of link */ '
         . 'WHERE `erasureSwitchOffDueAt` IS NOT NULL AND `erasureSwitchOffDueAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 HOUR) AND `erasureSwitchedOffAt` IS NULL '
         . 'ORDER BY `erasureSwitchOffDueAt`, `redirectID`'
     );

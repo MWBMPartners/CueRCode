@@ -156,7 +156,7 @@ assertTrue(str_contains($r16Risk, 'if (count($rows) < CUERCODE_URL_REPUTATION_OL
 requireFn('fn_api_redirects.php');
 $r16Api      = r16Source('_functions/fn_api_redirects.php');
 $r16Takedown = r16Source('_functions/fn_dynamic_qr_takedown.php');
-assertTrue(str_contains($r16Api, 'function dynamicQrNoteSafety(int $redirectId, string $verdict, string $checkedDestination): void') && str_contains($r16Api, "'UPDATE `tblQRRedirects` SET `safetyVerdict` = ?, `safetyCheckedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `destinationURL` = ?'"), 'I3: a verdict is written only while the code still has the destination that was checked (the address is required)');
+assertTrue(str_contains($r16Api, 'function dynamicQrNoteSafety(int $redirectId, string $verdict, string $checkedDestination): void') && str_contains($r16Api, "'UPDATE `tblQRRedirects` /* any kind of link */ SET `safetyVerdict` = ?, `safetyCheckedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `destinationURL` = ?'"), 'I3: a verdict is written only while the code still has the destination that was checked (the address is required)');
 $r16AllNotes = $r16Api . $r16Links . $r16Takedown;
 $r16TwoArgCalls = preg_match_all('/dynamicQrNoteSafety\((?:[^(),]|\([^()]*\))*,(?:[^(),]|\([^()]*\))*\);/', $r16AllNotes);
 $r16ThreeArgCalls = preg_match_all('/dynamicQrNoteSafety\((?:[^(),]|\([^()]*\))*,(?:[^(),]|\([^()]*\))*,(?:[^(),]|\([^()]*\))*\);/', $r16AllNotes);
