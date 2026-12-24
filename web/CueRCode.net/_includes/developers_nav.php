@@ -17,7 +17,7 @@
  *   require_once CUERCODE_INCLUDES_DIR . 'developers_nav.php';
  *
  * Recognised $developersActive values: 'overview', 'quickstart',
- * 'authentication', 'reference', 'errors', 'samples', 'recipes', 'partners'.
+ * 'authentication', 'reference', 'errors', 'samples', 'recipes', 'php-client', 'partners'.
  * An unrecognised or missing value simply leaves every link inactive.
  *
  * @package     CueRCode
@@ -61,6 +61,7 @@ $devNavLinks = [
     'errors'         => ['Errors &amp; Rate Limits', '/developers/errors/',       'fa-solid fa-triangle-exclamation'],
     'samples'        => ['Code Samples',           '/developers/samples/',        'fa-solid fa-code'],
     'recipes'        => ['Integration Recipes',    '/developers/recipes/',        'fa-solid fa-flask'],
+    'php-client'     => ['PHP Client',              '/developers/php-client/',     'fa-brands fa-php'],
     'partners'       => ['Planned integrations',   '/developers/partners/',       'fa-solid fa-handshake'],
 ];
 ?>

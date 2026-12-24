@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - A PHP client and a sample app: app integration plan, stage 3 (2026-12-24)
+
+- **One PHP file that makes, finds, downloads, changes and deletes codes**, handed out from the new page `/developers/php-client/` with its version (1.0.0) and fingerprint. Nothing else to install; PHP 8.4 to 8.6.
+- **A picture always comes back as its bytes and its type**, whatever the format, so an app never meets the difference between our SVG answer (text) and the others (encoded).
+- **A lost answer never makes a second code**: the same request goes out again with the same label. 429 and 503 are waited for as long as we ask, within one time limit the app sets; 400, 401 and 403 are not tried again.
+- https only, the certificate always checked, no redirect followed, the size of an answer limited, and the key in no error message or dump.
+- A sample app shows it all, and how to keep pictures in a folder of your own so that pages never wait for CueRCode.
+- It does not make dynamic codes yet.
+
 ### Added - `GET /me`, for a "Test connection" button: app integration plan, stage 2 (2026-12-24)
 
 - **An app can test its API key without making a code.** The answer gives the key's name, first characters and permissions, when it ends, whether it is the old secret of a replaced key (and its last day), the calls left in the last minute and day, the saved codes used and allowed, how long codes may be kept, whether dynamic codes are on, and which copy of the site answered.

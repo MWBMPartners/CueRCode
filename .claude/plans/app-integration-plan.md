@@ -110,7 +110,7 @@ Accept when (real database):
 **Stage 2 - `GET /me`. Size S. No upgrade. Sonnet.** **BUILT 2026-12-24** (review owed).
 Accept when: numbers match the limits screen and the real count; an old secret says so; a website session, a wrong key and plain HTTP are refused; no email address appears; the contract test calls it.
 
-**Stage 3 - PHP client and sample app. Size M. Sonnet; Opus checks retries and key safety.**
+**Stage 3 - PHP client and sample app. Size M. Sonnet; Opus checks retries and key safety.** **BUILT 2026-12-24** (review owed; run on PHP 8.3.6 only, so PHP 8.4, 8.5 and 8.6 are a written gap).
 Accept when, against the real API: PNG, SVG and PDF all come back as correct bytes; an answer lost on the way, then retried, leaves **one** code; 429 and 503 are waited for, 400, 401 and 403 are not retried; an http address or bad certificate is refused; no error text holds the key. Run on PHP 8.4, 8.5 and 8.6.
 
 **Stage 4 - Integration guide. Size S. Sonnet.** New `/developers/integration/`: account and key set-up, test site, references, keeping times, what never to send, replacing a key, what to do when CueRCode is down. "Planned integrations" is corrected to match.

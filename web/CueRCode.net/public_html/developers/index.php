@@ -161,6 +161,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         spreadsheet, accessible QR via API, and <?php if ($developersDynamicOn) { ?>dynamic QR codes<?php } else { ?>a "coming soon" dynamic QR recipe<?php } ?>.</div>
                                 </li>
                                 <li>
+                                    <a href="/developers/php-client/" class="fw-semibold text-decoration-none">
+                                        <i class="fa-brands fa-php me-1" aria-hidden="true"></i>PHP Client</a>
+                                    <div class="small text-body-secondary">One file for your server, with a sample
+                                        app. It tries again safely and never makes a second code.</div>
+                                </li>
+                                <li>
                                     <a href="/developers/partners/" class="fw-semibold text-decoration-none">
                                         <i class="fa-solid fa-handshake me-1" aria-hidden="true"></i>Planned integrations</a>
                                     <div class="small text-body-secondary">What we are planning with

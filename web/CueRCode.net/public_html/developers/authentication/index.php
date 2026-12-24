@@ -325,8 +325,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             apply), but it cannot reach any of the scoped endpoints listed above. A
                             zero-scope key can still call the handful of routes that need no scope at all:
                             the <code>/auth/*</code> JSON routes (sign in, sign out, verify email, reset
-                            password), <code>GET /types</code>, <code>GET /formats</code> and
-                            <code>GET /health</code>.
+                            password), <code>GET /types</code>, <code>GET /formats</code>,
+                            <code>GET /health</code> and <code>GET /me</code>.
                         </p>
                         <p>
                             One route is different: <code>POST /bulk-generate</code> can be called with

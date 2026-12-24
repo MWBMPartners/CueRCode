@@ -899,6 +899,13 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Reminders go out a few accounts at a time** (`CUERCODE_API_KEY_REMINDER_ACCOUNTS`), and `findDueEmailQueueIDs()` weaves password-reset, sign-in and confirmation emails with the oldest-due emails of any kind, three of the first to one of the second (`CUERCODE_EMAIL_QUEUE_FIRST_PER_OLDEST`, `emailQueueInterleaveDueIDs()`) - review fix, #236: the list used to put every urgent email before every other one, which only ever reserved PLACES, not a TURN to be sent; a long enough run of urgent mail used up the whole time budget before it ever reached a notice placed near the end.
 - **A Global Admin ending a key** (`adminApiKeyEnd()` in `fn_admin_api_keys.php`) also stops its old secret, writes the reason `ended_by_admin`, and does nothing when the change log cannot be written.
 
+### The PHP client (app integration plan stage 3, 2026-12-24)
+
+- **Master copies:** `_includes/downloads/php-client/` (`CueRCodeClient.php`, `sample-app.php`), outside the web folder so the server cannot run them. `/developers/php-client/?file=client|sample` hands them out and works out the version and fingerprint from the files.
+- **Changing the client:** raise `VERSION`, add a line to "Versions" on the page, and put the new fingerprint in `tests/test_php_client.php`, which fails otherwise. It must stay one file that uses none of our own functions.
+- **What is tried again:** no answer, a cut-off answer, 429, 502, 503, 504 and `IDEMPOTENCY_IN_PROGRESS`. One try gets at most half the total time.
+- **Tests over real https:** `tests/lib/tls_front_server.php` is a small https front for PHP's own web server that can lose, cut or delay an answer on purpose.
+
 ### `GET /me` (app integration plan stage 2, 2026-12-24)
 
 - `_functions/fn_api_me.php`. It reads the row of the secret that was SENT; the router's `$auth['apiKeyId']` is the key that took over, whose allowance both share.
