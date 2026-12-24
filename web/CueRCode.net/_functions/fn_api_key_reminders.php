@@ -105,6 +105,12 @@ const CUERCODE_API_KEY_OVERLAP_USED_DAYS = 2;
 /** @var int Seconds one run may take. */
 const CUERCODE_API_KEY_REMINDER_SECONDS = 20;
 
+/** @var int The most accounts one run emails. Many keys can end close together
+ *  (every key from before upgrade 0060 has the same date), and all their emails
+ *  at once would fill the queue that password resets use too. The rest follow
+ *  in the next minutes, the soonest end first. */
+const CUERCODE_API_KEY_REMINDER_ACCOUNTS = 5;
+
 /** @var int Most keys listed in one email to the admins. */
 const CUERCODE_API_KEY_REMINDER_ADMIN_LINES = 50;
 
@@ -740,15 +746,22 @@ function apiKeyReminderRun(): array
             }
         }
         $stopAt = microtime(true) + CUERCODE_API_KEY_REMINDER_SECONDS;
+        $emailed = 0;
         foreach ($accounts as $userID) {
-            if (microtime(true) >= $stopAt) {
+            if (microtime(true) >= $stopAt || $emailed >= CUERCODE_API_KEY_REMINDER_ACCOUNTS) {
                 break;
             }
             if ($userID !== null) {
                 $userID = (int) $userID;
             }
             try {
-                $result['keys'] += apiKeyReminderForAccount($userID, $settings);
+                $noted           = apiKeyReminderForAccount($userID, $settings);
+                $result['keys'] += $noted;
+                // 📌 Only emails count: an account that fails, or a key that is
+                //    only noted for the Global Admins, takes nobody's turn.
+                if ($noted > 0 && $userID !== null && $settings['owner']) {
+                    $emailed++;
+                }
             } catch (\Throwable $e) {
                 // 🛡️ One account that fails never holds up the others. By
                 //    number only, never the address.

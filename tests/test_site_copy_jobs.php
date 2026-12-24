@@ -100,7 +100,7 @@ $sjBody = static function (string $file, string $name): string {
 
 $sjOwn = [
     ['fn_email.php', 'findStuckEmailQueueRows', 'siteCopyRowOwnSql()'],
-    ['fn_email.php', 'findDueEmailQueueIDs', 'siteCopyRowOwnSql()'],
+    ['fn_email.php', 'findDueEmailQueueRows', 'siteCopyRowOwnSql()'],
     ['fn_email.php', 'claimEmailQueueRow', 'siteCopyRowOwnSql()'],
     ['fn_email.php', 'countDueEmailQueueRows', 'siteCopyRowOwnSql()'],
     ['fn_email.php', 'countOverdueEmailQueueRows', 'siteCopyRowOwnSql()'],

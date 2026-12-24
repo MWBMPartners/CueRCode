@@ -739,6 +739,13 @@ function createApiKeyForUser(int $userId, mixed $rawName, mixed $rawScopes): arr
     //    transaction). "Cannot tell" is safe too: the every-minute job stores a
     //    missing date.
     $expiryReady = apiKeyExpiryReady();
+    if ($expiryReady === true) {
+        // 🕰️ No date from a clock that is wrong.
+        $clockRefusal = apiKeyClockRefusal();
+        if ($clockRefusal !== null) {
+            return $clockRefusal;
+        }
+    }
     $endColumn   = '';
     $endValue    = '';
     $keyTypes    = 'sssisii';
@@ -1085,6 +1092,15 @@ function rotateApiKeyForUser(int $callerUserId, int $apiKeyId, bool $stopOldNow 
             'message'   => 'API key not found.',
             'data'      => [],
         ];
+    }
+
+    // 🕰️ No date from a clock that is wrong. Before upgrade 0060 no date is
+    //    stored, so replacing works as it did.
+    if ($ready) {
+        $clockRefusal = apiKeyClockRefusal();
+        if ($clockRefusal !== null) {
+            return $clockRefusal;
+        }
     }
 
     $rawKey  = generateAPIKey();

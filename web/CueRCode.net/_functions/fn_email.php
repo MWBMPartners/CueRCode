@@ -3672,29 +3672,74 @@ function recoverStuckEmailQueueRow(int $emailID, int $attemptsSeen, int $attempt
 }
 
 /**
- * 📋 List the IDs of rows that are due to be sent now.
+ * 🔑 The emails somebody is waiting for on a screen, each with a link that soon
+ *    stops working: they are sent before notices.
+ *
+ * @var array<int, string> Template keys
+ */
+const CUERCODE_EMAIL_QUEUE_FIRST_TEMPLATES = ['password_reset', 'email_sign_in', 'verification'];
+
+/**
+ * 📋 List the IDs of rows that are due to be sent now: first the emails somebody
+ *    is waiting for (password reset, sign-in, confirmation), so that many
+ *    notices at once cannot hold them up, then the rest, oldest-due first.
+ *
+ * A quarter of the places (at least one) is always left for the oldest-due
+ * emails of any kind, so a flood of the first sort cannot stop notices either.
  *
  * ⚠️ This is only a snapshot: by the time each row is claimed it may have
  * changed, which is why claimEmailQueueRow() re-checks every condition.
  *
  * @param int $limit Most rows to return.
  *
- * @return list<int>|null The IDs (oldest-due first), or null on error.
+ * @return list<int>|null The IDs, in the order to send them, or null on error.
  */
 function findDueEmailQueueIDs(int $limit): ?array
 {
+    $first = findDueEmailQueueRows(max(1, $limit - max(1, intdiv($limit, 4))), CUERCODE_EMAIL_QUEUE_FIRST_TEMPLATES);
+
+    if ($first === null) {
+        return null;
+    }
+
+    $oldest = findDueEmailQueueRows($limit, []);
+
+    if ($oldest === null) {
+        return null;
+    }
+
+    return array_slice(array_values(array_unique(array_merge($first, $oldest))), 0, $limit);
+}
+
+/**
+ * 📋 The due rows, oldest-due first (findDueEmailQueueIDs()).
+ *
+ * @param int                $limit     Most rows to return.
+ * @param array<int, string> $templates Only these templates; none = any.
+ *
+ * @return list<int>|null The IDs, or null on error.
+ */
+function findDueEmailQueueRows(int $limit, array $templates): ?array
+{
     // 🏷️ #210 P5: only this copy's emails (siteCopyRowOwnSql()).
     $ownCopy = siteCopyRowOwnSql();
+    $only    = '';
+
+    if ($templates !== []) {
+        $only = 'AND `templateKey` IN (' . implode(', ', array_fill(0, count($templates), '?')) . ') ';
+    }
+
     $rows = emailQueueFetchRows(
         'SELECT `emailID` '
         . 'FROM `tblEmailQueue` '
         . "WHERE `status` IN ('queued', 'failed') "
         . 'AND (`nextAttemptAt` IS NULL OR `nextAttemptAt` <= NOW()) '
+        . $only
         . 'AND `attempts` < `maxAttempts`' . $ownCopy['sql'] . ' '
         . 'ORDER BY `nextAttemptAt` ASC, `emailID` ASC '
         . 'LIMIT ?',
-        $ownCopy['types'] . 'i',
-        array_merge($ownCopy['params'], [$limit]),
+        str_repeat('s', count($templates)) . $ownCopy['types'] . 'i',
+        array_merge($templates, $ownCopy['params'], [$limit]),
         'Email queue due-row lookup failed'
     );
 

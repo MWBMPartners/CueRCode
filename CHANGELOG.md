@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - API key end dates and reminders: four review findings (#236, 2026-12-24)
+
+- **A database clock that is behind no longer ends working keys.** While the database's clock and the web server's differ by more than an hour, a use of a key is counted but moves neither its last-used date nor its end date, and no key can be made or replaced (503, "try again later").
+- **Many reminders at once no longer hold up password-reset and sign-in emails.** One run emails at most 5 accounts, the soonest end first; the rest follow in the next minutes. Password-reset, sign-in and confirmation emails are now sent before notices, and a quarter of each run's places stays with the emails that have waited longest.
+- **Saving a shorter time without use** no longer ends a replaced key before the last day promised to its old secret.
+- The reminder test that failed at random is put right.
+
 ### Added - Sending an API request again without making a second code, stage 5 (#236, 2026-12-24)
 
 - **An app may label its request.** With the `Idempotency-Key` header on `POST /generate` and `POST /barcode`, sending the same request again gives back the same code (`repeated: true`), for example when the answer was lost on the way. 20 calls at the same moment with one label make one code.

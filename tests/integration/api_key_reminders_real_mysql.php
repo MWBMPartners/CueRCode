@@ -443,7 +443,9 @@ keCheck($keRan['keys'] === 2 && count($keGot) === 1 && $keGot[0]['subject'] === 
 echo 'C. The Global Admins: one email about every key' . PHP_EOL;
 $keSetting('api_key_reminder_to_admins', '1');
 $keSetting('api_key_reminder_to_owner', '0');
-$keDb->query('UPDATE `tblAPIKeys` SET `isActive` = 0');
+// 🧹 Without the dates too: an ended key told about a moment ago would be in the
+//    admins' email when both fall in different seconds.
+$keDb->query('UPDATE `tblAPIKeys` SET `isActive` = 0, `expiryReminderAt` = NULL');
 $keFirst  = $keMakeKey($keMember, 30, 2000);
 $keSecond = $keMakeKey($keUsers['plain'], 30, 2000);
 $keEndIn($keFirst['id'], 5 * $keDayLong);
@@ -538,6 +540,40 @@ keCheck($keRan['ok'] && $keRan['keys'] === 1 && count($keMail()) === 1 && $keNot
 $keDb->query('UPDATE `tblAPIKeys` SET `expiryReminderAt` = NULL, `isActive` = 0 WHERE `apiKeyID` = ' . $keKey['id']);
 $keJob();
 keCheck($keMail() === [], 'a revoked key: nothing');
+
+echo 'E2. Many keys at once do not hold up password resets' . PHP_EOL;
+$keDb->query('UPDATE `tblAPIKeys` SET `isActive` = 0');
+$keWave = [];
+for ($keAt = 1; $keAt <= 12; $keAt++) {
+    $keDb->query("INSERT INTO `tblUsers` (`email`, `passwordHash`, `status`, `emailVerifiedAt`) VALUES ('wave" . $keAt . "@example.test', 'x', 'active', NOW())");
+    $keWave[$keAt] = $keMakeKey((int) $keDb->insert_id, 30, 2000);
+    // 🔢 The last one made ends first.
+    $keEndIn($keWave[$keAt]['id'], 6 * $keDayLong - $keAt * 60);
+}
+$keRan = apiKeyReminderRun();
+keCheck($keRan['keys'] === 5 && array_column($keMail(), 'to') === ['wave12@example.test', 'wave11@example.test', 'wave10@example.test', 'wave9@example.test', 'wave8@example.test'], 'one run emails 5 accounts, the soonest end first');
+$keRan = [apiKeyReminderRun()['keys'], apiKeyReminderRun()['keys'], apiKeyReminderRun()['keys']];
+keCheck($keRan === [5, 2, 0] && count($keMail()) === 7, '...and the others in the next runs, each once');
+$keDb->query("UPDATE `tblEmailQueue` SET `status` = 'sent'");
+$keAdd = static function (string $keTemplate, int $keMinutesAgo) use ($keDb): int {
+    $keDb->query("INSERT INTO `tblEmailQueue` (`toAddress`, `templateKey`, `subject`, `nextAttemptAt`) VALUES ('wave1@example.test', '" . $keTemplate . "', 'IT', DATE_SUB(NOW(), INTERVAL " . $keMinutesAgo . ' MINUTE))');
+    return (int) $keDb->insert_id;
+};
+$keNotices = [];
+for ($keAt = 0; $keAt < 30; $keAt++) {
+    $keNotices[] = $keAdd('dynamic_qr_notice', 60 - $keAt);
+}
+$keResets = [$keAdd('password_reset', 3), $keAdd('email_sign_in', 2), $keAdd('verification', 1)];
+keCheck(findDueEmailQueueIDs(20) === array_merge($keResets, array_slice($keNotices, 0, 17)), '30 notices waiting: a reset, a sign-in and a confirmation go before them');
+for ($keAt = 0; $keAt < 30; $keAt++) {
+    $keAdd('password_reset', 0);
+}
+$keDue = findDueEmailQueueIDs(20);
+keCheck(count($keDue) === 20 && array_slice($keDue, 0, 3) === $keResets && array_slice($keDue, 15) === array_slice($keNotices, 0, 5), 'many resets: the 5 oldest notices still go');
+keCheck(findDueEmailQueueIDs(1) === [$keResets[0]], 'one place: the reset');
+$keDb->query("UPDATE `tblEmailQueue` SET `status` = 'sent'");
+$keMail();
+$keDb->query('UPDATE `tblAPIKeys` SET `isActive` = 0');
 
 echo 'F. The settings' . PHP_EOL;
 $keKey = $keMakeKey($keMember, 30, 2000);

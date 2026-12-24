@@ -644,6 +644,29 @@ keCheck($keBefore === false && $keAgain === false && $keSaved['ok'] === false &&
 keCheck($keForms['changes'] === [] && str_contains($keForms['errors']['api_key_unused_months'], 'clock'), '...and the settings screen says why');
 keCheck($keTry($keGood['raw']) === '200', 'once the clock is right the key works again');
 
+// ⏪ And a clock that is BEHIND: a use must not bring the end forward, or the key
+//    would end the moment the clock is right again.
+$keUses  = 'SELECT CONCAT_WS(\'|\', `lastUsedAt`, `unusedExpiresAt`) FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keGood['id'];
+$keCalls = 'SELECT `requestCount` FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keGood['id'];
+foreach ([-63072000 => 'two years behind', -4000 => 'over an hour behind', 63072000 => 'two years ahead'] as $keGap => $keWords) {
+    $keWas   = keValue($keUses);
+    $keCount = (int) keValue($keCalls);
+    $keRow   = apiKeyLookup(hashAPIKey($keGood['raw']));
+    getDB()->query('SET timestamp = ' . (time() + $keGap));
+    apiKeyNoteUse($keRow);
+    $keMade     = createApiKeyForUser($keUsers['admin'], 'Wrong clock', ['generate']);
+    $keReplaced = rotateApiKeyForUser($keMember, $keGood['id']);
+    getDB()->query('SET timestamp = DEFAULT');
+    keCheck(keValue($keUses) === $keWas && (int) keValue($keCalls) === $keCount + 1, $keWords . ': a use is counted, and neither date moves');
+    keCheck([$keMade['httpCode'], $keReplaced['httpCode']] === [503, 503] && str_contains($keMade['message'], 'clocks') && str_contains($keReplaced['message'], 'clocks')
+        && keValue("SELECT COUNT(*) FROM `tblAPIKeys` WHERE `apiKeyName` = 'Wrong clock'") === '0' && keValue('SELECT COUNT(*) FROM `tblAPIKeys` WHERE `replacedByKeyID` = ' . $keGood['id']) === '0', '...and no key is made or replaced (' . $keMade['httpCode'] . ', ' . $keReplaced['httpCode'] . ')');
+}
+$keDb->query('UPDATE `tblAPIKeys` SET `updatedAt` = `updatedAt`, `lastUsedAt` = DATE_SUB(NOW(), INTERVAL 5 DAY) WHERE `apiKeyID` = ' . $keGood['id']);
+getDB()->query('SET timestamp = ' . (time() - 1800));
+apiKeyNoteUse(apiKeyLookup(hashAPIKey($keGood['raw'])));
+getDB()->query('SET timestamp = DEFAULT');
+keCheck(keValue('SELECT TIMESTAMPDIFF(HOUR, `lastUsedAt`, NOW()) FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keGood['id']) === '0' && $keTry($keGood['raw']) === '200', 'half an hour is within the limit: noted as always');
+
 echo 'G3. An old secret keeps its promised days, or stops when it should' . PHP_EOL;
 $keSetTwo = static function (string $keMonths, string $keDays) use ($keDb): void {
     $keDb->query("DELETE FROM `tblSettings` WHERE `settingKey` IN ('api_key_unused_months', 'api_key_overlap_days')");
@@ -669,6 +692,18 @@ getDB()->query('SET timestamp = ' . $keFeb);
 apiKeyNoteUse(apiKeyLookup(hashAPIKey($keTwo['new'])));
 getDB()->query('SET timestamp = DEFAULT');
 keCheck(keValue('SELECT `unusedExpiresAt` FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keTwo['id']) === '2027-03-12 12:00:00', '...and using it on 10 February does not bring 12 March forward to 10 March');
+// 🗓️ A shorter time saved while an old secret has promised days left.
+$keSetTwo('12', '30');
+$keTwo   = $kePair();
+$keOldId = keValue('SELECT MAX(`apiKeyID`) FROM `tblAPIKeys` WHERE `replacedByKeyID` = ' . $keTwo['id']);
+$keAlone = $keMakeKey($keMember, 30, 2000);
+$keAge('3 MONTH', '`apiKeyID` IN (' . $keTwo['id'] . ', ' . $keAlone['id'] . ')');
+$keEnding = apiKeyCountEndingAt(2);
+$keSetTwo('2', '30');
+$keHolds  = 'SELECT (SELECT `unusedExpiresAt` FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keTwo['id'] . ') = (SELECT `expiresAt` FROM `tblAPIKeys` WHERE `apiKeyID` = ' . $keOldId . ')';
+keCheck(apiKeyRestateEnds() && keValue($keHolds) === '1' && $keTry($keTwo['old']) === '200', '12 months become 2 and the key was unused for 3: it goes on to the last day promised to its old secret');
+keCheck($keTry($keAlone['raw']) === '401 API_KEY_EXPIRED' && $keEnding !== null && $keEnding >= 1, '...while a key without one ends now');
+$keDb->query('UPDATE `tblAPIKeys` SET `isActive` = 0 WHERE `userID` = ' . $keMember);
 $keSetTwo('12', '7');
 $keTwo   = $kePair();
 $keDb->query("UPDATE `tblSettings` SET `settingValue` = '0' WHERE `settingKey` = 'api_key_overlap_days'");

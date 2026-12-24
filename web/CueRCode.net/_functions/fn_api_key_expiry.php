@@ -394,6 +394,11 @@ function apiKeyExpiredMessage(string $cause): string
  * value: it says when the key was last CHANGED, and lastUsedAt says when it was
  * used.
  *
+ * 🕰️ While the database's clock and PHP's are too far apart, only the call is
+ *    counted. A clock that is behind would bring the end of a working key
+ *    forward, and the key would end the moment the clock was put right. The
+ *    comparison is part of the statement, so a call costs no extra question.
+ *
  * @param array<string, mixed> $row From apiKeyLookup()
  * @return void
  */
@@ -405,13 +410,19 @@ function apiKeyNoteUse(array $row): void
         return;
     }
 
+    // 📌 A comparison that gives no answer (NULL) counts as "they disagree".
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+    $phpNow = gmdate('Y-m-d H:i:s');
+    $agree  = 'COALESCE(ABS(TIMESTAMPDIFF(SECOND, NOW(), CAST(? AS DATETIME))) <= ' . CUERCODE_CODE_CLOCK_LIMIT . ', 0)';
+
     $stmt = dbQuery(
-        'UPDATE `tblAPIKeys` SET `updatedAt` = `updatedAt`, `lastUsedAt` = NOW(), `requestCount` = `requestCount` + 1, '
-        . '`unusedExpiresAt` = CASE WHEN `replacedByKeyID` IS NULL THEN '
+        'UPDATE `tblAPIKeys` SET `updatedAt` = `updatedAt`, `requestCount` = `requestCount` + 1, '
+        . '`lastUsedAt` = CASE WHEN ' . $agree . ' THEN NOW() ELSE `lastUsedAt` END, '
+        . '`unusedExpiresAt` = CASE WHEN `replacedByKeyID` IS NULL AND ' . $agree . ' THEN '
         . 'GREATEST(DATE_ADD(NOW(), INTERVAL ? MONTH), LEAST(COALESCE(`unusedExpiresAt`, NOW()), DATE_ADD(NOW(), INTERVAL ' . CUERCODE_API_KEY_OVERLAP_DAYS_MAX . ' DAY))) ELSE `unusedExpiresAt` END '
         . 'WHERE `apiKeyID` = ? AND `apiKeyHash` = ? AND `isActive` = 1 AND `expiredAt` IS NULL',
-        'iis',
-        [apiKeyUnusedMonths(), (int) $row['apiKeyID'], (string) $row['apiKeyHash']]
+        'ssiis',
+        [$phpNow, $phpNow, apiKeyUnusedMonths(), (int) $row['apiKeyID'], (string) $row['apiKeyHash']]
     );
     $stmt->close();
 }
@@ -501,6 +512,34 @@ function apiKeyClockIsWrong(): bool
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
 
     return codeRetentionClockIsWrong(codeRetentionClockGap());
+}
+
+/**
+ * 🚫 The refusal for making or replacing a key while the clocks disagree, or
+ *    cannot be compared; null when it may go ahead. The new end dates would be
+ *    worked out from a wrong clock: a key could stop at once, or an old secret
+ *    long before the day its owner was told.
+ *
+ * @return array{success: bool, httpCode: int, errorCode: string, message: string, data: array<string, mixed>}|null
+ */
+function apiKeyClockRefusal(): ?array
+{
+    try {
+        $wrong = apiKeyClockIsWrong();
+    } catch (\Throwable $e) {
+        $wrong = true;
+    }
+    if (!$wrong) {
+        return null;
+    }
+
+    return [
+        'success'   => false,
+        'httpCode'  => 503,
+        'errorCode' => 'SERVICE_UNAVAILABLE',
+        'message'   => 'API keys cannot be made or replaced right now, because the clocks of our servers disagree. Nothing was changed. Please try again later.',
+        'data'      => [],
+    ];
 }
 
 /**
@@ -678,7 +717,10 @@ function apiKeyCountEndingAt(int $months): ?int
         $stmt = dbQuery(
             'SELECT COUNT(*) AS `ending` FROM `tblAPIKeys` WHERE `isActive` = 1 AND `replacedByKeyID` IS NULL '
             . 'AND NOT ' . apiKeyHasEndedSql('', apiKeyUnusedMonths()) . ' '
-            . 'AND DATE_ADD(GREATEST(`unusedCountFrom`, COALESCE(`lastUsedAt`, `unusedCountFrom`)), INTERVAL ? MONTH) <= NOW()',
+            . 'AND DATE_ADD(GREATEST(`unusedCountFrom`, COALESCE(`lastUsedAt`, `unusedCountFrom`)), INTERVAL ? MONTH) <= NOW() '
+            // 🤝 One with an old secret still in its promised days goes on
+            //    until the last of them (apiKeyRestateEnds()).
+            . 'AND `apiKeyID` NOT IN (SELECT `replacedByKeyID` FROM `tblAPIKeys` WHERE `replacedByKeyID` IS NOT NULL AND `isActive` = 1 AND `expiredAt` IS NULL AND `expiresAt` > NOW())',
             'i',
             [$months]
         );
@@ -697,7 +739,9 @@ function apiKeyCountEndingAt(int $months): ?int
  *    longer than a shorter time ends now, and is dated now: it worked until
  *    this moment. A key that had already ended stays ended, marked or not (one
  *    is not marked while a clock is wrong or the stored number makes no sense):
- *    a date that has passed is never moved. A database problem throws.
+ *    a date that has passed is never moved. A key that was replaced goes on at
+ *    least until the last day promised to its old secret, which stops with it
+ *    (the rule of apiKeyReplacedKeepEnd()). A database problem throws.
  *
  * @return bool False when it could not be done (the save is then refused)
  */
@@ -713,9 +757,13 @@ function apiKeyRestateEnds(): bool
     }
 
     $stmt = dbQuery(
-        'UPDATE `tblAPIKeys` SET `updatedAt` = `updatedAt`, '
-        . '`unusedExpiresAt` = GREATEST(NOW(), DATE_ADD(GREATEST(`unusedCountFrom`, COALESCE(`lastUsedAt`, `unusedCountFrom`)), INTERVAL ? MONTH)) '
-        . 'WHERE `isActive` = 1 AND `expiredAt` IS NULL AND `replacedByKeyID` IS NULL AND (`unusedExpiresAt` IS NULL OR `unusedExpiresAt` > NOW())',
+        'UPDATE `tblAPIKeys` AS `k` LEFT JOIN ('
+        . 'SELECT `replacedByKeyID` AS `keyID`, MAX(`expiresAt`) AS `lastDay` FROM `tblAPIKeys` '
+        . 'WHERE `replacedByKeyID` IS NOT NULL AND `isActive` = 1 AND `expiredAt` IS NULL GROUP BY `replacedByKeyID`'
+        . ') AS `o` ON `o`.`keyID` = `k`.`apiKeyID` '
+        . 'SET `k`.`updatedAt` = `k`.`updatedAt`, `k`.`unusedExpiresAt` = GREATEST(NOW(), COALESCE(`o`.`lastDay`, NOW()), '
+        . 'DATE_ADD(GREATEST(`k`.`unusedCountFrom`, COALESCE(`k`.`lastUsedAt`, `k`.`unusedCountFrom`)), INTERVAL ? MONTH)) '
+        . 'WHERE `k`.`isActive` = 1 AND `k`.`expiredAt` IS NULL AND `k`.`replacedByKeyID` IS NULL AND (`k`.`unusedExpiresAt` IS NULL OR `k`.`unusedExpiresAt` > NOW())',
         'i',
         [$months]
     );
