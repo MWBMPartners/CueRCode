@@ -49,6 +49,9 @@ $authUnusedWords  = $authUnusedMonths . ' months';
 if ($authUnusedMonths === 1) {
     $authUnusedWords = '1 month';
 }
+// 📧 Decision 0117: '' when account owners are not emailed.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_key_reminders.php';
+$authReminderWords = apiKeyReminderPromise();
 
 // ==============================================================================
 // ⚙️ Page Variables
@@ -277,6 +280,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <code>GET /keys</code>. A key that has ended stays in your list and never works
                             again by itself, but you can replace it to get a new secret with the same name,
                             scopes and limits.
+                            <?php echo htmlspecialchars($authReminderWords, ENT_QUOTES, 'UTF-8'); ?>
                         </p>
                         <?php } ?>
                         <p>

@@ -153,6 +153,9 @@ function siteCopySettingSharedKeys(): array
         'link_safety_hits_retention_days', 'link_check_queue_keep_days',
         // ⏳ #236: when an API key ends, and an old one after a replacement
         'api_key_unused_months', 'api_key_overlap_days',
+        // 📧 ...and who is reminded before it does, and when (only live sends these)
+        'api_key_reminder_days', 'api_key_overlap_reminder_days', 'api_key_reminder_to_owner',
+        'api_key_reminder_to_admins', 'api_key_reminder_admin_hours',
         // 🗓️ #232: how long codes are kept (decisions 0108 and 0109)
         'code_keep_anonymous_days', 'code_keep_account_days', 'code_keep_shortest_days',
         'code_keep_longest_days', 'code_keep_until_deleted_allowed',

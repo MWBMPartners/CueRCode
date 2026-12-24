@@ -157,10 +157,37 @@ function accountApiKeyEndWords(array $key): string
         return $words;
     }
     if ($key['status'] === 'revoked' && $key['deactivated_at'] !== null) {
-        return 'Stopped ' . siteFormatDatabaseTime((string) $key['deactivated_at'], 'j M Y');
+        $words = 'Stopped ' . siteFormatDatabaseTime((string) $key['deactivated_at'], 'j M Y');
+        if ($key['ended_reason'] === 'ended_by_admin') {
+            return $words . ' by CueRCode. Contact us if you did not expect this';
+        }
+        return $words;
     }
 
     return '';
+}
+
+/**
+ * 📊 How much an API key is used, in words (#236). The same words as
+ *    apiKeyUseWords() in cuercode-account-dashboard.js.
+ *
+ * @param array<string, mixed> $key One item of listApiKeysForUser()
+ * @return string '' when there is nothing to say
+ */
+function accountApiKeyUseWords(array $key): string
+{
+    $words = [];
+    if ($key['request_count'] !== null) {
+        $words[] = 'Calls: ' . number_format((int) $key['request_count']) . ' in total';
+        if ($key['calls_last_24h'] !== null && $key['is_active']) {
+            $words[] = number_format((int) $key['calls_last_24h']) . ' in the last 24 hours';
+        }
+    }
+    if (!$key['is_active'] && $key['last_refused_at'] !== null) {
+        $words[] = 'A program still tried it on ' . siteFormatDatabaseTime((string) $key['last_refused_at'], 'j M Y H:i') . ', after it had stopped';
+    }
+
+    return implode(' · ', $words);
 }
 
 /**
@@ -634,6 +661,9 @@ $apiKeyOverlapDays = 0;
 if ($apiKeysCanEnd) {
     $apiKeyOverlapDays = apiKeyOverlapDays();
 }
+// 📧 Decision 0117: whether this account is emailed before a key ends.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_key_reminders.php';
+$apiKeyReminderWords = apiKeyReminderPromise();
 $apiKeyOverlapWords = $apiKeyOverlapDays . ' days';
 if ($apiKeyOverlapDays === 1) {
     $apiKeyOverlapWords = '1 day';
@@ -1392,7 +1422,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <p class="text-body-secondary">
                         API keys let external tools (scripts, partner integrations, a future companion app)
                         call the CueRCode API on your behalf. Grant a key only the scopes an integration
-                        actually needs.<?php if ($apiKeysCanEnd) { ?> A key ends when it has not been used for <?php echo htmlspecialchars($apiKeyUnusedWords, ENT_QUOTES, 'UTF-8'); ?>; each use starts that time again.<?php } ?>
+                        actually needs.<?php if ($apiKeysCanEnd) { ?> A key ends when it has not been used for <?php echo htmlspecialchars($apiKeyUnusedWords, ENT_QUOTES, 'UTF-8'); ?>; each use starts that time again.<?php if ($apiKeyReminderWords !== '') { ?> <?php echo htmlspecialchars($apiKeyReminderWords, ENT_QUOTES, 'UTF-8'); ?><?php } ?><?php } ?>
                     </p>
 
                     <?php
@@ -1563,6 +1593,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <?php $apiKeyEndWords = accountApiKeyEndWords($apiKeyItem); ?>
                                     <?php if ($apiKeyEndWords !== '') { ?>
                                     <div class="small text-body-secondary"><?php echo htmlspecialchars($apiKeyEndWords, ENT_QUOTES, 'UTF-8'); ?></div>
+                                    <?php } ?>
+                                    <?php $apiKeyUseWords = accountApiKeyUseWords($apiKeyItem); ?>
+                                    <?php if ($apiKeyUseWords !== '') { ?>
+                                    <div class="small text-body-secondary"><?php echo htmlspecialchars($apiKeyUseWords, ENT_QUOTES, 'UTF-8'); ?></div>
                                     <?php } ?>
                                     <div class="mt-1">
                                         <?php if (empty($apiKeyItem['scopes'])) { ?>

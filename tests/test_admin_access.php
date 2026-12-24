@@ -276,6 +276,8 @@ assertEquals(
         'customer.lookup', 'deal.create', 'deal.start', 'deal.update', 'deal.end', 'payg.pack_create', 'payg.pack_update', 'payg.cap_update',
         // 🧪 #210 P8: test accounts and testers.
         'user.test_marks',
+        // 🔑 #236: ending somebody's API key.
+        'apikeys.end',
     ],
     adminAuditActionNames(),
     'audit action names are exactly the plan §6.7 list, plus the two ".started" rows (final review N-2), "schema.migrate.started" (Codex C2-2) and the Go2My.Link "Test connection" pair (#165), the three dynamic-code takedown actions (#168, #169), the bulk dismissal of reports about unknown codes (#183) the two trust actions (#185, decision 0053) flagging a member for a review and reviewing it (decision 0056), ending a cooling-off early (decision 0059), the three held-code actions (#209), and a test site going back to the live value (#210 P3)'

@@ -62,7 +62,7 @@ const CUERCODE_UNCONFIRMED_ACCOUNT_KEEP_DAYS_DEFAULT = 90;
 const CUERCODE_LINK_END_REASONS = ['used', 'replaced', 'cancelled', 'stopped', 'account_erased', 'account_expired'];
 
 /** @var array<int, string> Why somebody (not the calendar) switched an API key off (upgrade 0060, endedReason). */
-const CUERCODE_KEY_OFF_REASONS = ['revoked', 'replaced', 'access_reset', 'account_erased'];
+const CUERCODE_KEY_OFF_REASONS = ['revoked', 'replaced', 'access_reset', 'account_erased', 'ended_by_admin'];
 
 /**
  * 🧱 Is this column in the database (has the upgrade that adds it been

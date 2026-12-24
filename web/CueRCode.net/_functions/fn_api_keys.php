@@ -570,6 +570,40 @@ function apiKeyEndDate(int $apiKeyId): ?string
     return (string) $row['endsAt'];
 }
 
+/**
+ * 📊 Calls made with each key in the last 24 hours, from the log the limits are
+ *    counted from. Calls made with an old secret count with the key that took
+ *    over. A database problem throws.
+ *
+ * @param array<int, int> $apiKeyIds
+ * @return array<int, int> Every key asked about => its number of calls
+ */
+function apiKeyCallsLastDay(array $apiKeyIds): array
+{
+    $calls = [];
+    foreach ($apiKeyIds as $apiKeyId) {
+        $calls[(int) $apiKeyId] = 0;
+    }
+    if ($calls === []) {
+        return [];
+    }
+
+    $ids  = array_keys($calls);
+    $stmt = dbQuery(
+        'SELECT `apiKeyID`, COUNT(*) AS `calls` FROM `tblAPIRateLog` WHERE `apiKeyID` IN (' . implode(', ', array_fill(0, count($ids), '?')) . ') '
+        . 'AND `requestedAt` >= DATE_SUB(NOW(), INTERVAL 24 HOUR) GROUP BY `apiKeyID`',
+        str_repeat('i', count($ids)),
+        $ids
+    );
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+    foreach ($rows as $row) {
+        $calls[(int) $row['apiKeyID']] = (int) $row['calls'];
+    }
+
+    return $calls;
+}
+
 // ==============================================================================
 // 🧩 Engine functions - framework-agnostic, DB-touching, no HTTP shaping
 // ==============================================================================
@@ -814,8 +848,8 @@ function createApiKeyForUser(int $userId, mixed $rawName, mixed $rawScopes): arr
  * @return array List of key rows: id, prefix, name, scopes, rate_limits,
  *               status, is_active, last_used_at, created_at, updated_at,
  *               expires_at, expired_at, deactivated_at, ended_reason,
- *               replaced_by, request_count (what upgrade 0060 adds is null
- *               without it). Empty array on DB error (fail-closed - never
+ *               replaced_by, request_count, calls_last_24h, last_refused_at
+ *               (what upgrade 0060 adds is null without it). Empty array on DB error (fail-closed - never
  *               fabricates a key).
  */
 function listApiKeysForUser(int $userId): array
@@ -830,7 +864,7 @@ function listApiKeysForUser(int $userId): array
             throw new \RuntimeException('It could not be told whether upgrade 0060 is in place.');
         }
         $endColumns = "`k`.`expiresAt` AS `endsAt`, (`k`.`expiresAt` IS NOT NULL AND `k`.`expiresAt` <= NOW()) AS `hasEnded`, 'end_date' AS `endCause`, "
-            . 'NULL AS `survivorActive`, NULL AS `expiredAt`, NULL AS `deactivatedAt`, NULL AS `endedReason`, NULL AS `replacedByKeyID`, NULL AS `requestCount` ';
+            . 'NULL AS `survivorActive`, NULL AS `expiredAt`, NULL AS `deactivatedAt`, NULL AS `endedReason`, NULL AS `replacedByKeyID`, NULL AS `requestCount`, NULL AS `lastRefusedAt` ';
         $survivor   = '';
         $order      = '`k`.`createdAt` DESC, `k`.`apiKeyID` DESC';
         if ($expiryReady) {
@@ -838,7 +872,7 @@ function listApiKeysForUser(int $userId): array
             $order      = '`k`.`createdAt` DESC, COALESCE(`k`.`replacedByKeyID`, `k`.`apiKeyID`) DESC, `k`.`replacedByKeyID` IS NOT NULL, `k`.`apiKeyID` DESC';
             $endColumns = apiKeyEndSql('k', apiKeyUnusedMonths()) . ' AS `endsAt`, ' . apiKeyHasEndedSql('k', apiKeyUnusedMonths()) . ' AS `hasEnded`, '
                 . apiKeyEndCauseSql('k', apiKeyUnusedMonths()) . ' AS `endCause`, '
-                . '`r`.`isActive` AS `survivorActive`, `k`.`expiredAt`, `k`.`deactivatedAt`, `k`.`endedReason`, `k`.`replacedByKeyID`, `k`.`requestCount` ';
+                . '`r`.`isActive` AS `survivorActive`, `k`.`expiredAt`, `k`.`deactivatedAt`, `k`.`endedReason`, `k`.`replacedByKeyID`, `k`.`requestCount`, `k`.`lastRefusedAt` ';
             $survivor   = 'LEFT JOIN `tblAPIKeys` AS `r` ON `r`.`apiKeyID` = `k`.`replacedByKeyID` ';
         }
         $stmt = dbQuery(
@@ -854,6 +888,7 @@ function listApiKeysForUser(int $userId): array
             $rows[] = $row;
         }
         $stmt->close();
+        $callsLastDay = apiKeyCallsLastDay(array_map('intval', array_column($rows, 'apiKeyID')));
     } catch (\Throwable $e) {
         readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         if (function_exists('logError')) {
@@ -924,6 +959,13 @@ function listApiKeysForUser(int $userId): array
             $requestCount = (int) $row['requestCount'];
         }
 
+        // 📊 The calls of an old secret count with the key that took over (they
+        //    share one allowance), so its own row has no number.
+        $lastDay = null;
+        if ($replacedBy === null && isset($callsLastDay[(int) $row['apiKeyID']])) {
+            $lastDay = $callsLastDay[(int) $row['apiKeyID']];
+        }
+
         $items[] = [
             'id'           => (int) $row['apiKeyID'],
             'prefix'       => (string) $row['apiKeyPrefix'],
@@ -944,6 +986,8 @@ function listApiKeysForUser(int $userId): array
             'ended_reason'   => $endedReason,
             'replaced_by'    => $replacedBy,
             'request_count'  => $requestCount,
+            'calls_last_24h' => $lastDay,
+            'last_refused_at' => $row['lastRefusedAt'],
         ];
     }
 

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Reminders before an API key ends, and an admin list of every key, stage 4 (#236, decision 0117, 2026-12-24)
+
+- **Emails before an API key ends:** 30, 7 and 1 days before, and once when it has ended. Each goes once; using the key cancels the rest and starts a new round next time. After missed days only the latest goes. They name the key by its name and first characters, never the secret.
+- **When a key was replaced and a program still uses the old one,** one email the day before the old one stops.
+- **They go to the account owner and to the Global Admins.** The admins get one email about all the keys, at most once a day, with account numbers and no names or addresses.
+- **Settings > API keys** (live site only) has the days, who is emailed and how often the admins are. Reminders longer than about half the time a key may go unused are left out, because a key in regular use would set them off again and again.
+- Nothing is sent to suspended or erased accounts, from a test site, or while email is switched off. If an email cannot be queued it is tried again a minute later.
+- **New admin page "API keys"** (`/admin/api-keys/`): every key with its account, permissions, limits, calls in total and in the last 24 hours, last use, when and why it ends or ended, and whether a program still tries it. A Global Admin can end a key with a reason and a fresh password; it is written to the admin change log. On a test site it is for looking only, except for test accounts. The admin home page shows how many keys end within 30 days.
+- The account page and `GET /keys` show each key's calls in the last 24 hours (`calls_last_24h`) and when a program last tried it after it stopped (`last_refused_at`). New reason `ended_by_admin`.
+- No database upgrade.
+
+### Fixed - The tick for unconfirmed accounts is now needed (#237, 2026-12-24)
+
+- The settings screen showed an "I understand" tick for a shorter keeping time of accounts that were never confirmed, but saved without it. It now refuses without the tick.
+
 ### Added - API keys end when unused, and a replaced key's old secret has a few last days, stage 3 (#236, decisions 0107 and 0119, 2026-12-24)
 
 - **An API key ends when it has not been used for 12 months.** Every use starts the 12 months again. The date is stored with the key and shown on the account page and in `GET /keys` (`expires_at`). **Keys made before this get the full 12 months from the day upgrade `0060` is applied**, however long they have been unused.
@@ -18,7 +33,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two new settings, "API keys" (live site only): months without use (12) and days the old key keeps working (7; 0 = none). Making the months shorter asks for a tick and says how many keys would end now.
 - **Upgrade `0060_api_key_expiry`** only adds columns and an index. Until it is applied everything works as before.
 - The "No scopes granted" label can be read in dark mode.
-- Not yet: reminder emails and the admin list of keys (stage 4).
 
 ### Fixed - Review fixes for keeping records (#237, 2026-12-24)
 

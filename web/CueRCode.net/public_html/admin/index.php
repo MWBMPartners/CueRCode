@@ -117,6 +117,14 @@ if (function_exists('countOverdueEmailQueueRows')) {
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_code_retention.php';
 $adminCodeKeeping = codeRetentionStatus();
 
+// ⏳ #236: API keys that end soon (null = could not be read).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_admin_api_keys.php';
+$adminKeyCounts = null;
+$adminKeysReady = apiKeyExpiryReady();
+if ($adminKeysReady === true) {
+    $adminKeyCounts = adminApiKeysCounts();
+}
+
 // ==============================================================================
 // 🔐 Sign-in providers (never shows a secret - only "ready" or not)
 // ==============================================================================
@@ -368,6 +376,37 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php } ?>
                             <p class="small text-body-secondary mt-3 mb-0">
                                 The keeping times are on the <a href="/admin/settings/#section-code-keeping">settings screen</a>.
+                            </p>
+                        </div>
+                    </div>
+
+                    <?php /* 🔑 API keys (#236) */ ?>
+                    <div class="card shadow-sm mb-4" id="api-keys">
+                        <div class="card-header bg-transparent">
+                            <h2 class="h5 mb-0"><i class="fa-solid fa-plug me-2" aria-hidden="true"></i>API keys</h2>
+                        </div>
+                        <div class="card-body">
+                            <?php if ($adminKeysReady === false) { ?>
+                                <p class="mb-0"><?php echo adminStatusHtml('warning', 'Keys do not end by themselves yet: database upgrade 0060 has not been applied'); ?></p>
+                            <?php } elseif ($adminKeyCounts === null) { ?>
+                                <p class="mb-0"><?php echo adminStatusHtml('warning', 'Could not be counted'); ?></p>
+                            <?php } else { ?>
+                                <dl class="row mb-0">
+                                    <dt class="col-sm-5">Working</dt>
+                                    <dd class="col-sm-7"><?php echo adminEscape(number_format($adminKeyCounts['working'])); ?></dd>
+                                    <dt class="col-sm-5">End within <?php echo (int) CUERCODE_ADMIN_API_KEYS_SOON_DAYS; ?> days</dt>
+                                    <dd class="col-sm-7">
+                                        <?php if ($adminKeyCounts['ending'] > 0) { ?>
+                                            <?php echo adminStatusHtml('warning', number_format($adminKeyCounts['ending'])); ?>
+                                            <a href="/admin/api-keys/?show=ending">See them</a>
+                                        <?php } else { ?>
+                                            <?php echo adminStatusHtml('good', 'None'); ?>
+                                        <?php } ?>
+                                    </dd>
+                                </dl>
+                            <?php } ?>
+                            <p class="small text-body-secondary mt-3 mb-0">
+                                Who is emailed before a key ends is on the <a href="/admin/settings/#section-api-keys">settings screen</a>.
                             </p>
                         </div>
                     </div>

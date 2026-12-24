@@ -119,6 +119,7 @@ Opus builds each one (security); then an Opus check, then Codex. Each stage also
 6. Without `0060`, all today's key tests pass unchanged.
 
 ### Stage 4 - Seeing and being warned (1.5). No further upgrade. Size M
+**Built 2026-12-24.** Recipients and days are settings (0117); see `DEV_NOTES.md`, "When an API key ends".
 **Files:** new `admin/api-keys/index.php` and `fn_admin_api_keys.php`, `admin_nav.php`, `admin/index.php`, `account/index.php`, `process_email_queue.php` (new step, live only); tests.
 - **Admin page:** every key with account, name, first characters, permissions, limits, calls in the last 24 hours and in total, last used, **end date and why**, and "still being tried after it ended". Filter: ending soon. A Global Admin can end a key, with a reason, a fresh password and a change-log row. The admin home shows how many end within 30 days.
 - **Account page:** the same facts for your own keys, and the old key's last day and last use.

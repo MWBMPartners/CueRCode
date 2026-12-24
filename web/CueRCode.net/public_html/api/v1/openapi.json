@@ -7299,9 +7299,10 @@
                             "revoked",
                             "access_reset",
                             "account_erased",
+                            "ended_by_admin",
                             null
                         ],
-                        "description": "Why it stopped working: unused (not used for a long time), end_date (its end date passed), overlap_ended (it was replaced and its last days are over), replaced (it was replaced and stopped at once), revoked, access_reset (all keys were switched off when the account's password was reset) or account_erased. Null while it works, or when not known."
+                        "description": "Why it stopped working: unused (not used for a long time), end_date (its end date passed), overlap_ended (it was replaced and its last days are over), replaced (it was replaced and stopped at once), revoked, access_reset (all keys were switched off when the account's password was reset), account_erased or ended_by_admin (CueRCode ended it). Null while it works, or when not known."
                     },
                     "replaced_by": {
                         "type": "integer",
@@ -7314,6 +7315,18 @@
                         "nullable": true,
                         "description": "API calls accepted with this secret's record, counted since the site began counting (null before that). After a replacement the number stays with the key itself and the old secret counts its own.",
                         "example": 42
+                    },
+                    "calls_last_24h": {
+                        "type": "integer",
+                        "nullable": true,
+                        "description": "API calls counted towards this key's limits in the last 24 hours. Calls made with an old secret count with the key that took over, so this is null on the old secret.",
+                        "example": 7
+                    },
+                    "last_refused_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "nullable": true,
+                        "description": "The last time somebody tried this key after it had stopped working (to the minute): a program may still be using it. Null when nobody has, or before the site began noting it."
                     }
                 }
             },

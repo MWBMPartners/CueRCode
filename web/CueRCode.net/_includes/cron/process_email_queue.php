@@ -78,7 +78,8 @@
  * codes to a new content key (#232, Step 17 below).
  * Once a day it also empties the addresses in sessions and reset links that
  * ended long ago (#237, Step 18 below).
- * It also marks API keys that have ended (#236, Step 19 below).
+ * It also marks API keys that have ended (#236, Step 19 below), and emails
+ * reminders before one ends (decision 0117, Step 20 below).
  * It also checks the destinations waiting for their link-safety check
  * (decisions 0052 and 0053, #185, Step 12 below).
  * It also compares a few dynamic codes with Go2My.Link each run (#209,
@@ -786,6 +787,43 @@ if ($parsedArguments['check'] !== true && $siteCopyRunsShared) {
         fwrite(STDERR, 'CueRCode API keys: the step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
         if (function_exists('logError')) {
             logError('error', 'API key end-date step crashed', get_class($exception));
+        }
+        if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    }
+}
+
+// ==============================================================================
+// 📧 Step 20 (#236, decision 0117): reminders before an API key ends
+// ==============================================================================
+// Queues an email to the account owner and to the Global Admins (each can be
+// switched off, and the days are a setting). Each reminder goes once; one that
+// could not be queued is tried again on the next run. The next run of this job
+// sends what is queued here. Live only: keys are shared by every copy, so a
+// test site would send everything twice. Nothing while email is switched off.
+// Not on --check.
+// ==============================================================================
+if ($parsedArguments['check'] !== true && $siteCopyRunsShared) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_key_reminders.php';
+        $remindStep = apiKeyReminderRun();
+        if (($remindStep['keys'] > 0 || $remindStep['admins'] > 0) && $parsedArguments['quiet'] !== true) {
+            fwrite(STDOUT, 'CueRCode API keys: reminders for ' . $remindStep['keys'] . ' key(s); ' . $remindStep['admins'] . ' Global Admin(s) emailed.' . PHP_EOL);
+        }
+        if ($remindStep['skipped'] === 'setting') {
+            fwrite(STDERR, 'CueRCode API keys: the reminder settings could not be read or make no sense, so no reminder was sent.' . PHP_EOL);
+        }
+        if ($remindStep['ok'] !== true) {
+            fwrite(STDERR, 'CueRCode API keys: some reminders could not be queued; they are tried again on the next run - see the error log.' . PHP_EOL);
+            if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+                $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+            }
+        }
+    } catch (\Throwable $exception) {
+        fwrite(STDERR, 'CueRCode API keys: the reminder step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
+        if (function_exists('logError')) {
+            logError('error', 'API key reminder step crashed', get_class($exception));
         }
         if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
             $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;

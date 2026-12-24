@@ -610,9 +610,34 @@
             return words;
         }
         if (key.status === 'revoked' && key.deactivated_at) {
-            return 'Stopped ' + keyDate(key.deactivated_at, false);
+            var stopped = 'Stopped ' + keyDate(key.deactivated_at, false);
+            if (key.ended_reason === 'ended_by_admin') {
+                return stopped + ' by CueRCode. Contact us if you did not expect this';
+            }
+            return stopped;
         }
         return '';
+    }
+
+    /**
+     * 📊 How much an API key is used, in words (#236). The same words as
+     *    accountApiKeyUseWords() in account/index.php.
+     *
+     * @param {Object} key One item of GET /keys
+     * @returns {string}
+     */
+    function apiKeyUseWords(key) {
+        var words = [];
+        if (key.request_count !== null && key.request_count !== undefined) {
+            words.push('Calls: ' + Number(key.request_count).toLocaleString('en-GB') + ' in total');
+            if (key.calls_last_24h !== null && key.calls_last_24h !== undefined && key.is_active) {
+                words.push(Number(key.calls_last_24h).toLocaleString('en-GB') + ' in the last 24 hours');
+            }
+        }
+        if (!key.is_active && key.last_refused_at) {
+            words.push('A program still tried it on ' + keyDate(key.last_refused_at, true) + ', after it had stopped');
+        }
+        return words.join(' · ');
     }
 
     /**
@@ -720,6 +745,10 @@
             var endWords = apiKeyEndWords(key);
             if (endWords !== '') {
                 $info.append($('<div class="small text-body-secondary"></div>').text(endWords));
+            }
+            var useWords = apiKeyUseWords(key);
+            if (useWords !== '') {
+                $info.append($('<div class="small text-body-secondary"></div>').text(useWords));
             }
             $info.append($scopes);
             $row.append($info);

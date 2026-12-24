@@ -337,6 +337,8 @@ assertEquals(
         'api_rate_limit_refused_key_per_day',
         // ⏳ #236 (decision 0107): when an API key ends.
         'api_key_unused_months', 'api_key_overlap_days',
+        // 📧 #236 (decision 0117): who is reminded before it does, and when.
+        'api_key_reminder_days', 'api_key_overlap_reminder_days', 'api_key_reminder_to_owner', 'api_key_reminder_to_admins', 'api_key_reminder_admin_hours',
         'logo_max_side_px',
         'picture_max_size_px',
         'content_encryption_every_copy_ready',

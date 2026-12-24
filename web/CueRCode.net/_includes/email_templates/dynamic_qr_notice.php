@@ -8,7 +8,8 @@
  *
  * One plain template for every dynamic-code notice: a code suspended (to its
  * owner and to the abuse mailbox), a report received, a suspension lifted, and
- * the daily monitoring email. It is only words - no image, no tracking, no
+ * the daily monitoring email. Also used for the reminders before an API key
+ * ends (#236, fn_api_key_reminders.php). It is only words - no image, no tracking, no
  * button except the optional one link.
  *
  * Rendered by renderEmailTemplate('dynamic_qr_notice', $params) - never

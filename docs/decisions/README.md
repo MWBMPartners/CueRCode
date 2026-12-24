@@ -103,7 +103,7 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0091](0091-first-global-admin-made-by-a-server-command.md) | 2026-12-01 | Lead (owner may overrule): the first Global Admin is made by a server command | Current (unapproved); built in bdab506, df840b0 |
 | [0105](0105-our-apps-connect-server-to-server-with-their-own-account.md) | 2026-12-23 | Owner: our own apps connect from their own server, each with its own CueRCode account | Current; not built |
 | [0106](0106-code-contents-always-encrypted-with-configurable-keeping-time.md) | 2026-12-23 | Owner: code contents are always encrypted, and how long they are kept is configurable | Current; built (#232) |
-| [0107](0107-api-keys-expire-after-twelve-months-unused-with-reminders.md) | 2026-12-23 | Owner: aPI keys expire 12 months after last use, with a 7-day overlap on replacement and email reminders | Current; expiry and overlap built, reminders not yet (#236) |
+| [0107](0107-api-keys-expire-after-twelve-months-unused-with-reminders.md) | 2026-12-23 | Owner: aPI keys expire 12 months after last use, with a 7-day overlap on replacement and email reminders | Current; built (#236) |
 | [0108](0108-anonymous-codes-are-deleted-after-thirty-days.md) | 2026-12-23 | Owner: anonymous codes are deleted after 30 days; others choose within admin limits | Current; built (#232) |
 | [0109](0109-unsaved-codes-of-account-holders-default-to-thirty-days.md) | 2026-12-23 | Owner: unsaved codes of account holders and apps are kept 30 days unless they choose otherwise | Current; built (#232) |
 | [0110](0110-dynamic-destination-not-encrypted-yet.md) | 2026-12-23 | Owner: a dynamic code's destination address is not encrypted yet (stated exception to 0106) | Current; not built |
@@ -113,7 +113,7 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0114](0114-privacy-page-states-backups-with-a-time-limit.md) | 2026-12-24 | Owner: the privacy page says backups may hold deleted codes, up to a stated limit | Current; built (#232); the owner has still to confirm the period and set it |
 | [0115](0115-erasure-and-download-cover-unsaved-codes.md) | 2026-12-24 | Owner: erasing an account and "Download my data" both cover codes made but never saved | Current; built |
 | [0116](0116-emergency-admin-recovery-by-uploaded-file.md) | 2026-12-24 | Owner: emergency Global Admin recovery is by an uploaded one-time file | Current; built (#234) |
-| [0117](0117-key-expiry-reminder-recipients-are-configurable.md) | 2026-12-24 | Owner: aPI key expiry reminders go to the account owner and Global Admins, configurably | Current; not built |
+| [0117](0117-key-expiry-reminder-recipients-are-configurable.md) | 2026-12-24 | Owner: aPI key expiry reminders go to the account owner and Global Admins, configurably | Current; built (#236) |
 | [0118](0118-routine-api-call-records-are-kept.md) | 2026-12-24 | Owner: routine API call records are kept for ever | Current; built |
 | [0119](0119-expired-api-keys-are-kept-and-flagged.md) | 2026-12-24 | Owner: expired API keys stay in the database, marked as expired | Current; built (#236) |
 | [0120](0120-keep-records-and-flag-them.md) | 2026-12-24 | Owner: keep database records and flag them; do not delete them | Current; being built in stages |

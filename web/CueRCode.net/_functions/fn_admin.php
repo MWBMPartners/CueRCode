@@ -635,6 +635,8 @@ function adminAuditActionNames(): array
         'payg.pack_create', 'payg.pack_update', 'payg.cap_update',
         // 🧪 #210 P8: a Global Admin (on live) marks a test account and ticks testers.
         'user.test_marks',
+        // 🔑 #236: a Global Admin ends somebody's API key.
+        'apikeys.end',
     ];
 }
 

@@ -892,7 +892,8 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Before upgrade 0060** (`apiKeyExpiryReady()`, which asks for the last column): as before. `apiKeyLookup()` tries the new columns first and falls back only on MySQL error 1054 (unknown column); any other fault means "cannot check", never "let in".
 - **Changing the months** marks what had ended under the old number first (`apiKeyMarkEndedBeforeChange()`), then stores every new date in the same transaction (`apiKeyRestateEnds()`).
 - **Release to every copy together:** a copy running an older program uses a key without moving its stored date forward, and does not know the old secrets' last day differs from the key's.
-- `expiryReminderAt` is there for stage 4 and is not written yet.
+- **Reminders** (`_functions/fn_api_key_reminders.php`, Step 20 of `process_email_queue.php`, live copy only): `expiryReminderAt` is the only thing remembered for each key, and every reminder still owed is worked out from it (`apiKeyReminderStage()`), so a new list of days needs no upgrade. The email is queued and the date stored in one transaction: both or neither. The admins' email covers every key whose date was stored since the last one (`job:api_key_admin_email` in `tblHumanCheckState` holds up to when), so it goes one run after the owner's.
+- **A Global Admin ending a key** (`adminApiKeyEnd()` in `fn_admin_api_keys.php`) also stops its old secret, writes the reason `ended_by_admin`, and does nothing when the change log cannot be written.
 
 ### Per-Record Encryption Salt (F-006/G-010/DS-7, Epic E3 stage 1, 2026-07-10)
 

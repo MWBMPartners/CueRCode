@@ -90,6 +90,7 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php'; // ⌛ #237: the number of days for unconfirmed accounts
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_key_expiry.php'; // ⏳ #236: when an API key ends
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_key_reminders.php'; // 📧 #236: who is told before it does
 // 🚦 The API limits (apiLimitSettings()).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_auth.php';
 
@@ -400,7 +401,7 @@ function adminSettingsSections(): array
             'saveLabel' => 'Save API key settings',
             'title' => 'API keys',
             'icon'  => 'fa-solid fa-key',
-            'intro' => 'When an API key ends by itself, and how long the old one works after a key is replaced (decision 0107). An ended key is kept and marked, never deleted, and never works again by itself. These apply to every copy of the site, so they are changed on the live site only. Until database upgrade 0060 is applied, keys do not end by themselves and replacing one stops the old key at once.',
+            'intro' => 'When an API key ends by itself, how long the old one works after a key is replaced (decision 0107), and who is emailed before a key ends (decision 0117). The keys themselves are on the API keys screen. An ended key is kept and marked, never deleted, and never works again by itself. Reminders are sent by the live site\'s scheduled email job, and only while email is switched on. These apply to every copy of the site, so they are changed on the live site only. Until database upgrade 0060 is applied, keys do not end by themselves and replacing one stops the old key at once.',
         ],
         'code-keeping' => [
             'saveLabel' => 'Save keeping times',
@@ -518,6 +519,42 @@ function adminSettingsRegistry(): array
         'help' => 'Whole days, 0 to ' . CUERCODE_API_KEY_OVERLAP_DAYS_MAX . '. The default is ' . CUERCODE_API_KEY_OVERLAP_DAYS_DEFAULT . '; 0 stops the old key at once. The account holder can always choose to stop it at once. A change affects keys replaced from now on.',
         'min' => 0, 'max' => CUERCODE_API_KEY_OVERLAP_DAYS_MAX, 'rowOptional' => true, 'default' => CUERCODE_API_KEY_OVERLAP_DAYS_DEFAULT,
         'description' => 'Days the old secret of a replaced API key keeps working, 0 = none (decision 0107)',
+    ]);
+    // 📧 Decision 0117: who is told before a key ends, and when.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_API_KEY_REMINDER_DAYS, 'section' => 'api-keys', 'kind' => 'day_list', 'group' => 'api', 'type' => 'string', 'maxLength' => 100,
+        'label' => 'Send a reminder this many days before a key ends',
+        'help' => 'Whole days from 0 to ' . CUERCODE_API_KEY_REMINDER_DAYS_MAX . ', separated by commas, at most ' . CUERCODE_API_KEY_REMINDER_COUNT_MAX . '. The default is ' . CUERCODE_API_KEY_REMINDER_DAYS_DEFAULT . '. 0 means "when it has ended". Type ' . CUERCODE_API_KEY_REMINDER_NONE . ' to send none. Each goes once; using the key cancels the rest until next time. A reminder longer than about half the time a key may go unused is left out, or a key in regular use would set it off again and again.',
+        'rowOptional' => true, 'default' => CUERCODE_API_KEY_REMINDER_DAYS_DEFAULT,
+        'description' => 'Days before an API key ends to send a reminder, 0 = when it has ended, none = never (decision 0117)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_API_KEY_OVERLAP_REMINDER_DAYS, 'section' => 'api-keys', 'kind' => 'int', 'group' => 'api', 'type' => 'integer',
+        'label' => 'Remind about a replaced key this many days before the old one stops',
+        'help' => 'Whole days, 0 to ' . CUERCODE_API_KEY_OVERLAP_DAYS_MAX . '. The default is ' . CUERCODE_API_KEY_OVERLAP_REMINDER_DAYS_DEFAULT . '; 0 sends none. It goes once, and only when a program has used the old key since it was replaced and in the last ' . CUERCODE_API_KEY_OVERLAP_USED_DAYS . ' days.',
+        'min' => 0, 'max' => CUERCODE_API_KEY_OVERLAP_DAYS_MAX, 'rowOptional' => true, 'default' => CUERCODE_API_KEY_OVERLAP_REMINDER_DAYS_DEFAULT,
+        'description' => 'Days before the old secret of a replaced API key stops to send a reminder, 0 = none (decision 0117)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_API_KEY_REMIND_OWNER, 'section' => 'api-keys', 'kind' => 'bool', 'group' => 'api', 'type' => 'boolean',
+        'label' => 'Email these reminders to the account the key belongs to',
+        'help' => 'On by default. Goes to the account\'s own email address and names the key by its name and first characters, never the whole key. Nothing goes to a suspended or deleted account.',
+        'rowOptional' => true, 'default' => '1',
+        'description' => 'Email API key reminders to the account owner (decision 0117)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_API_KEY_REMIND_ADMINS, 'section' => 'api-keys', 'kind' => 'bool', 'group' => 'api', 'type' => 'boolean',
+        'label' => 'Email these reminders to every Global Admin',
+        'help' => 'On by default. One email about all the keys, by account number only.',
+        'rowOptional' => true, 'default' => '1',
+        'description' => 'Email API key reminders to the Global Admins (decision 0117)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_API_KEY_REMINDER_ADMIN_HOURS, 'section' => 'api-keys', 'kind' => 'int', 'group' => 'api', 'type' => 'integer',
+        'label' => 'Hours between two of these emails to the Global Admins',
+        'help' => 'Whole hours, 1 to ' . CUERCODE_API_KEY_REMINDER_ADMIN_HOURS_MAX . '. The default is ' . CUERCODE_API_KEY_REMINDER_ADMIN_HOURS_DEFAULT . '. Keys that reach a reminder in between wait for the next one.',
+        'min' => 1, 'max' => CUERCODE_API_KEY_REMINDER_ADMIN_HOURS_MAX, 'rowOptional' => true, 'default' => CUERCODE_API_KEY_REMINDER_ADMIN_HOURS_DEFAULT,
+        'description' => 'Least hours between two API key emails to the Global Admins (decision 0117)',
     ]);
 
     // ------------------------------------------- 0b. Generator (decision 0068)
@@ -1978,6 +2015,15 @@ function adminSettingsValidateValue(array $field, #[\SensitiveParameter] string 
         return ['ok' => true, 'value' => implode(', ', $parsed['entries']), 'error' => ''];
     }
 
+    if ($kind === 'day_list') {
+        // 📧 Decision 0117: days before an API key ends, stored as "30, 7, 1, 0" or "none".
+        $parsed = apiKeyReminderParseDays($text);
+        if (!$parsed['ok']) {
+            return ['ok' => false, 'value' => '', 'error' => $parsed['error']];
+        }
+        return ['ok' => true, 'value' => apiKeyReminderDaysText($parsed['days']), 'error' => ''];
+    }
+
     if ($kind === 'provider_list') {
         // 🛡️ #168: link_safety_providers - known providers only, each once,
         //    stored as "webrisk" or "webrisk,other" (lower case, commas).
@@ -2079,6 +2125,13 @@ function adminSettingsCanonicalCurrent(array $field, ?string $raw): string
         $parsed = moneyParseCurrencyList($raw);
         if ($parsed['ok']) {
             return implode(',', $parsed['codes']);
+        }
+    }
+
+    if ($kind === 'day_list') {
+        $parsed = apiKeyReminderParseDays($raw);
+        if ($parsed['ok']) {
+            return apiKeyReminderDaysText($parsed['days']);
         }
     }
 
@@ -2258,11 +2311,14 @@ function adminSettingsProcessSection(string $sectionId, #[\SensitiveParameter] a
         }
 
         // ✋ "Are you sure?" ticks that the server checks itself (works with JavaScript off).
-        //    A switch asks when it is turned on; the keeping time of codes made
-        //    without an account asks when it is made shorter, because that
-        //    deletes codes already made (#232).
+        //    A switch asks when it is turned on; the keeping times of codes made
+        //    without an account (#232) and of accounts never confirmed (#237)
+        //    ask when they are made shorter, because that empties records
+        //    already made.
         $needsConfirm = ($field['kind'] === 'bool' && $checked['value'] === '1');
-        if ($key === CUERCODE_SETTING_CODE_KEEP_ANONYMOUS_DAYS) {
+        if ($key === CUERCODE_SETTING_CODE_KEEP_ANONYMOUS_DAYS || $key === CUERCODE_SETTING_UNCONFIRMED_ACCOUNT_KEEP_DAYS) {
+            // 📌 No answer (null) means nothing is being emptied now, so any
+            //    number that makes sense starts it: ask.
             $daysNow = codeKeepParseDays($currentCanonical);
             if ($state['exists'] !== true) {
                 $daysNow = (int) $field['default'];
@@ -4572,6 +4628,8 @@ function adminSettingsRenderFieldBox(array $field, array $view): string
         $extra = ' autocomplete="off" spellcheck="false" list="timezone-list"';
     } elseif ($kind === 'currency_list') {
         $extra = ' autocomplete="off" spellcheck="false" autocapitalize="characters"';
+    } elseif ($kind === 'day_list') {
+        $extra = ' autocomplete="off" spellcheck="false" autocapitalize="off"';
     } elseif ($kind === 'provider_list') {
         $extra = ' autocomplete="off" spellcheck="false" autocapitalize="off"';
     }
