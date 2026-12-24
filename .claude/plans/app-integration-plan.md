@@ -97,7 +97,7 @@ For API keys only, any permission. It answers: the key's name and first characte
 ## 4. Stages
 Each stage updates `openapi.json`, developer pages, CHANGELOG, handoff and its issue. Then an Opus check, then Codex.
 
-**Stage 1 - `external_ref`. Size M. Upgrade `0064`. Opus builds it: it touches privacy and erasure.**
+**Stage 1 - `external_ref`. Size M. Upgrade `0064`. Opus builds it: it touches privacy and erasure.** **BUILT 2026-12-24** (review owed; proven on MariaDB 10.11 only, so criterion 6 is a written gap: MySQL 8.0 and 8.4 and MariaDB 10.6 not run). `install.sql` left as it is, like every upgrade since 0046.
 Files: the upgrade, `install.sql`, `fn_qr_generate.php`, `fn_barcode_generate.php`, `fn_api_generate.php`, `fn_api_qrcodes.php`, `fn_code_retention.php`, `fn_api_retry.php`, `fn_api_account.php`, `privacy.php`, tests.
 Accept when (real database):
 1. A code made with a reference is found by it, saved or not. Another account gets an empty list for the same reference.

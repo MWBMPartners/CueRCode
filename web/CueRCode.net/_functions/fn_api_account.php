@@ -1699,11 +1699,12 @@ function accountExportParts(int $userID, bool $streamed): array
     // 🔐 #225: sealed records are decrypted here, for their owner, as the
     //    download is written (accountExportOpenCodeRow()).
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
     try {
         $stmt = dbQuery(
             'SELECT q.`qrID`, q.`qrUUID`, t.`typeName`, q.`qrLabel`, q.`qrPayload`, q.`qrInputData`, ' . contentStoreSelectSql('q')
             . 'q.`qrOptions`, q.`qrOutputFormat`, q.`isPublic`, q.`downloadCount`, '
-            . $keepCodeColumn . 'q.`createdAt`, q.`updatedAt` '
+            . $keepCodeColumn . appReferenceSelectSql('q') . 'q.`createdAt`, q.`updatedAt` '
             . 'FROM `tblQRCodes` q '
             . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
             . 'WHERE q.`userID` = ? AND q.`deletedAt` IS NULL '
@@ -1740,6 +1741,7 @@ function accountExportParts(int $userID, bool $streamed): array
                 'uuid'           => (string) $row['qrUUID'],
                 'type'           => $typeName,
                 'label'          => $row['qrLabel'],
+                'external_ref'   => $row['externalRef'],
                 'payload'        => $row['qrPayload'],
                 'input_data'     => $inputData,
                 'customization'  => $customization,
@@ -2018,11 +2020,12 @@ function accountExportUnsavedCodesEach(int $userID): \Generator
     if (qrSiteCopyColumnReady()) {
         $keepCodeColumn = 'q.`keepUntil`, ';
     }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
     $afterId = 0;
     do {
         try {
             $stmt = dbQuery(
-                'SELECT q.`qrID`, q.`qrUUID`, t.`typeName`, q.`qrPayload`, q.`qrOptions`, q.`qrOutputFormat`, ' . contentStoreSelectSql('q') . $keepCodeColumn . 'q.`createdAt` '
+                'SELECT q.`qrID`, q.`qrUUID`, t.`typeName`, q.`qrPayload`, q.`qrOptions`, q.`qrOutputFormat`, ' . appReferenceSelectSql('q') . contentStoreSelectSql('q') . $keepCodeColumn . 'q.`createdAt` '
                 . 'FROM `tblQRCodes` q '
                 . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
                 . 'WHERE ' . $madeBy . ' AND q.`userID` IS NULL AND q.`deletedAt` IS NULL AND q.`qrID` > ? '
@@ -2062,6 +2065,7 @@ function accountExportUnsavedCodesEach(int $userID): \Generator
             yield [
                 'uuid'          => (string) $row['qrUUID'],
                 'type'          => $row['typeName'],
+                'external_ref'  => $row['externalRef'],
                 'payload'       => $row['qrPayload'],
                 'customization' => $customization,
                 'format'        => (string) $row['qrOutputFormat'],
@@ -2582,6 +2586,9 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
     if (contentStoreReady()) {
         $clearSealed = '`contentSealed` = NULL, `contentKeyID` = NULL, ';
     }
+    // 🔖 And the app's own reference (upgrade 0064).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    $clearSealed .= appReferenceBlankSql();
     // 🗓️ #232: no date still to come either. #237: a date that has PASSED says
     //    when the code expired, so it stays on the record (the job that empties
     //    expired codes never looks at a record with `deletedAt`).

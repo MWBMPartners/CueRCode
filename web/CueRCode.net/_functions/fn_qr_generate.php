@@ -114,6 +114,8 @@ use chillerlan\QRCode\QRCode;
  *                              customisation can never switch it.
  * @param int|null $keepDays    How long its maker asked for it to be kept
  *                              (#232), already checked: codeKeepForNew()
+ * @param string|null $externalRef The app's own reference for it, already
+ *                              checked: appReferenceOrRefuse()
  *
  * @example
  *   $result = generateQRCode('url', ['url' => 'https://example.com'], [
@@ -130,7 +132,7 @@ use chillerlan\QRCode\QRCode;
  *       echo 'Error: ' . $result['error'];
  *   }
  */
-function generateQRCode(string $typeName, array $inputData, array $customization = [], bool $store = true, ?int $keepDays = null): array
+function generateQRCode(string $typeName, array $inputData, array $customization = [], bool $store = true, ?int $keepDays = null, #[\SensitiveParameter] ?string $externalRef = null): array
 {
     // 📌 Initialise the result array with default (error) values
     $result = [
@@ -620,7 +622,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
     $accountGone = false;
     $qrCodeId    = null;
     if ($store) {
-        $qrCodeId = saveQRCodeRecord($uuid, $typeName, $payload, $customization, $format, $accountGone, $write, $keepDays);
+        $qrCodeId = saveQRCodeRecord($uuid, $typeName, $payload, $customization, $format, $accountGone, $write, $keepDays, $externalRef);
         // 🔐 #225: encrypting failed part-way, so nothing was kept: say so
         //    rather than give an id that leads nowhere.
         if ($qrCodeId === null && !$accountGone && $write['mode'] === 'sealed') {
@@ -1413,6 +1415,8 @@ function qrOptionsForStorage(array $customization): array
  *                              contents while encryption is on)
  * @param int|null $keepDays    How long its maker asked for this code to be
  *                              kept (#232), already checked: codeKeepForNew()
+ * @param string|null $externalRef The app's own reference for it, already
+ *                              checked: appReferenceOrRefuse(). Null: none
  *
  * @return int|null The inserted record ID, or null on failure
  *
@@ -1427,7 +1431,8 @@ function saveQRCodeRecord(
     string $format,
     bool   &$accountGone = false,
     #[\SensitiveParameter] ?array $write = null,
-    ?int   $keepDays = null
+    ?int   $keepDays = null,
+    #[\SensitiveParameter] ?string $externalRef = null
 ): ?int {
     $accountGone = false;
 
@@ -1536,6 +1541,14 @@ function saveQRCodeRecord(
             $types   .= 'si';
             $values[] = $keep['rule'];
             $values[] = $keep['days'];
+        }
+        // 🔖 The app's own reference (upgrade 0064). The column is named only
+        //    when there is one, so nothing else depends on the upgrade.
+        if ($externalRef !== null) {
+            $columns .= ', `externalRef`';
+            $marks   .= ', ?';
+            $types   .= 's';
+            $values[] = $externalRef;
         }
 
         // 🗑️ A code for an account is recorded only while that account is

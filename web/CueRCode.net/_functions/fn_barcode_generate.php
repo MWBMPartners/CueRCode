@@ -803,6 +803,8 @@ function appendBarcodeTextToPng(string $pngBytes, string $text): string
  *                          row, no file, no id ('uuid' stays '').
  * @param int|null $keepDays How long its maker asked for it to be kept
  *                          (#232), already checked: codeKeepForNew().
+ * @param string|null $externalRef The app's own reference for it, already
+ *                          checked: appReferenceOrRefuse().
  *
  * @return array Result array (SAME shape as generateQRCode()):
  *   - 'success'  (bool)
@@ -813,7 +815,7 @@ function appendBarcodeTextToPng(string $pngBytes, string $text): string
  *   - 'payload'  (string)      The normalised/validated barcode value encoded.
  *   - 'error'    (string|null)
  */
-function generateBarcode(string $symbology, string $data, array $options = [], bool $store = true, ?int $keepDays = null): array
+function generateBarcode(string $symbology, string $data, array $options = [], bool $store = true, ?int $keepDays = null, #[\SensitiveParameter] ?string $externalRef = null): array
 {
     $result = [
         'success'  => false,
@@ -913,7 +915,7 @@ function generateBarcode(string $symbology, string $data, array $options = [], b
     $accountGone = false;
     $qrCodeId    = null;
     if ($store) {
-        $qrCodeId = saveQRCodeRecord($uuid, $symbologyDef['typeName'], $normalizedData, $customizationForStorage, $format, $accountGone, $write, $keepDays);
+        $qrCodeId = saveQRCodeRecord($uuid, $symbologyDef['typeName'], $normalizedData, $customizationForStorage, $format, $accountGone, $write, $keepDays, $externalRef);
         // 🔐 #225: encrypting failed part-way, so nothing was kept: say so.
         if ($qrCodeId === null && !$accountGone && $write['mode'] === 'sealed') {
             $store            = false;

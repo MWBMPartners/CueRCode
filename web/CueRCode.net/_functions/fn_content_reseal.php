@@ -304,7 +304,14 @@ function contentResealToClearSql(): string
         $picture = ' AND (`tblQRCodes`.`madeByUserID` IS NULL OR `tblQRCodes`.`madeByUserID` = `linked`.`ownerUserID`)';
     }
 
-    return '(`tblQRCodes`.`contentSealed` IS NOT NULL OR `tblQRCodes`.`contentKeyID` IS NOT NULL OR `tblQRCodes`.`qrLabel` IS NOT NULL OR ' . contentResealReadableSql() . ') '
+    // 🔖 The app's own reference (upgrade 0064).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    $reference = '';
+    if (appReferenceReady() !== false) {
+        $reference = '`tblQRCodes`.`externalRef` IS NOT NULL OR ';
+    }
+
+    return '(`tblQRCodes`.`contentSealed` IS NOT NULL OR `tblQRCodes`.`contentKeyID` IS NOT NULL OR `tblQRCodes`.`qrLabel` IS NOT NULL OR ' . $reference . contentResealReadableSql() . ') '
         . 'AND (`tblQRCodes`.`deletedAt` IS NOT NULL OR ' . $erased('`tblQRCodes`.`userID`') . $made
         . ' OR (`tblQRCodes`.`userID` IS NULL' . $unmade . ' AND EXISTS (SELECT 1 FROM `tblAPIKeys` AS `used` WHERE `used`.`apiKeyID` = `tblQRCodes`.`apiKeyID` AND ' . $erased('`used`.`userID`') . '))'
         . ' OR EXISTS (SELECT 1 FROM `tblQRRedirects` AS `linked` WHERE `linked`.`qrID` = `tblQRCodes`.`qrID` AND ' . $erased('`linked`.`ownerUserID`')

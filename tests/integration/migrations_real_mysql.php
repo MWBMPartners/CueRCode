@@ -665,6 +665,9 @@ function itLaterUpgrades(): array
             'tblUserOAuth' => ['lastUsedAt', 'updatedAt', 'endedAt', 'endedReason', 'endedByUserID', 'detailsRemovedAt'],
             'tblWebAuthnCredentials' => ['updatedAt', 'endedAt', 'endedReason', 'endedByUserID', 'detailsRemovedAt'],
         ]],
+        '0064_app_reference' => ['steps' => 3, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
+            'tblQRCodes' => ['externalRef', 'idx_qrcodes_maker_reference', 'idx_qrcodes_owner_reference'],
+        ]],
     ];
 }
 

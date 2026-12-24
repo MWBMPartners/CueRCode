@@ -97,9 +97,13 @@ if (!defined('CUERCODE_LOG_MASK_EMAIL_PATTERN')) {
  * must follow ?, & or ; (or their written-out forms %3F and %26, for an
  * address carried inside another one, such as ?next=...), so "barcode=" is
  * not touched. The value runs to the next &, #, space or quote mark.
+ *
+ * external_ref is an app's own reference for a code (GET /qrcodes). It is
+ * emptied when the code is deleted, and a log line lives longer than that. PHP
+ * reads "external.ref", "external ref" and "external[ref" as the same name.
  */
 if (!defined('CUERCODE_LOG_MASK_QUERY_PATTERN')) {
-    define('CUERCODE_LOG_MASK_QUERY_PATTERN', '/((?:[?&;]|%3F|%26)(?:token|code|state|email)(?:=|%3D))[^&#\s"\'<>]*/i');
+    define('CUERCODE_LOG_MASK_QUERY_PATTERN', '/((?:[?&;]|%3F|%26)(?:token|code|state|email|external(?:_|\.|\+|\[|%5F|%2E|%20|%5B)ref)(?:=|%3D))[^&#\s"\'<>]*/i');
 }
 
 /**
@@ -344,7 +348,8 @@ function activityLogEntryWithoutAddress(string $detail, ?string $additionalData,
 
 /**
  * 🎫 Replace the value of every token, code, state and email query parameter
- *    with "[removed]" (fourth-round review, Low 3).
+ *    with "[removed]" (fourth-round review, Low 3). Also external_ref, the
+ *    reference an app gave a code.
  *
  * A fault on the reset-password, verify-email or email sign-in page used to
  * store its whole address, with a one-time link that might still work, in the

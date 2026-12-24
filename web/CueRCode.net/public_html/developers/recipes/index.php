@@ -104,6 +104,7 @@ $siteURLEscaped = htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8');
                                 <li><a href="#keep-nothing">6. Make a code without it being kept</a></li>
                                 <li><a href="#keeping-time">7. Choose how long a code is kept</a></li>
                                 <li><a href="#repeat-safely">8. Send a request again without making a second code</a></li>
+                                <li><a href="#own-reference">9. Find a code by your own reference</a></li>
                             </ul>
                         </nav>
 
@@ -365,7 +366,7 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
                             it is deleted, which you can ask for with <code>"keep_days": -1</code>. A time outside
                             the range your plan allows is refused (<code>400 KEEP_DAYS_OUT_OF_RANGE</code>) with
                             the range. <code>GET /qrcodes?saved=false</code> lists the codes you made and have not
-                            saved, and <code>DELETE /qrcodes/{uuid}</code> deletes one at once.
+                            saved (<code>saved=all</code> lists saved ones too), and <code>DELETE /qrcodes/{uuid}</code> deletes one at once.
                         </p>
 
                         <h2 id="repeat-safely" class="h5 mt-4 mb-3">8. Send a request again without making a second code</h2>
@@ -390,6 +391,31 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
                             (<code>409 IDEMPOTENCY_KEY_REUSED</code>). A label counts for 24 hours, unless the site
                             has set another time. If the request failed, put it right and use the same label. If the
                             code has been deleted since, the answer is <code>410 IDEMPOTENCY_CODE_DELETED</code>.
+                        </p>
+
+                        <h2 id="own-reference" class="h5 mt-4 mb-3">9. Find a code by your own reference</h2>
+                        <p>
+                            Give each code a reference that your app already has, such as the number of the link or
+                            page it is for, in <code>"external_ref"</code>:
+                        </p>
+                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/generate \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: cuercode_your_api_key_here" \
+  -d '{
+        "type": "url",
+        "input": { "url": "https://example.com/event" },
+        "external_ref": "link:123"
+      }'</code></pre>
+                        <p>Later, find it among all your codes, saved or not:</p>
+                        <pre class="bg-body-tertiary p-3 rounded"><code>curl "<?php echo $siteURLEscaped; ?>/api/v1/qrcodes?external_ref=link:123&amp;saved=all" \
+  -H "X-API-Key: cuercode_your_api_key_here"</code></pre>
+                        <p class="mb-0">
+                            A reference has 1 to 100 letters, digits and <code>. _ : / -</code>, with no spaces.
+                            Capitals matter. Never put a name, an email address or anything secret in it. Several
+                            codes may have the same one; the newest comes first. Only your account sees it, even on
+                            a public code. Change it with <code>PATCH /qrcodes/{uuid}</code>, or send
+                            <code>null</code> to remove it. It goes when the code is deleted. Where it could not be
+                            kept, the request is refused (<code>400 EXTERNAL_REF_NOT_POSSIBLE</code>).
                         </p>
 
                     </div>

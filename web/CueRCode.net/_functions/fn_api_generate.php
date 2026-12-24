@@ -352,6 +352,10 @@ function apiAccessibleMetadata(array $accessibleMeta): array
  * within the caller's limits (apiKeepDaysOrRefuse()); left out, the account's
  * own choice applies. The answer gives the date in "keep_until".
  *
+ * 🔖 "external_ref" (top level) is the app's own reference for the code, to find
+ * it again with GET /qrcodes. Refused whenever it could not be kept.
+ * @see fn_app_reference.php
+ *
  * 🔁 An `Idempotency-Key` header (the app's own label for the request) makes it
  * safe to send the request again: the answer is then the same code, with
  * "repeated": true. @see fn_api_retry.php
@@ -469,6 +473,11 @@ function handleGenerate(array $requestData, array $auth = []): void
         return;
     }
 
+    // 🔖 The app's own reference: checked before a label is taken or anything
+    //    is made.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    $externalRef = appReferenceOrRefuse($requestData, $store, strtolower($typeName) === 'dynamic_url');
+
     // 🔁 Step 1b (#236): the app's own label for this request, when it sent
     //    one. If that label has already made a code, $repeat is that code.
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_retry.php';
@@ -508,7 +517,7 @@ function handleGenerate(array $requestData, array $auth = []): void
     // 🔁 #236: the same request again: the same code, read from where it is
     //    kept. Nothing is made, whatever has changed in the settings since.
     if ($repeat !== null) {
-        $responseData = apiRetryAnswer($repeat);
+        $responseData = apiRetryAnswer($repeat, $externalRef !== null);
         if ($prepared['error'] === null && $prepared['accessibleMeta'] !== null) {
             $responseData['metadata'] = apiAccessibleMetadata($prepared['accessibleMeta']);
         }
@@ -569,7 +578,7 @@ function handleGenerate(array $requestData, array $auth = []): void
         return;
     }
 
-    $result = generateQRCode($typeName, $inputData, $customization, $store, $keepDays);
+    $result = generateQRCode($typeName, $inputData, $customization, $store, $keepDays, $externalRef);
 
     // ==================================================================
     // 📌 Step 6: Handle result
@@ -595,6 +604,10 @@ function handleGenerate(array $requestData, array $auth = []): void
     }
     // 🔁 #236: the label, if there is one, now stands for this code.
     apiRetryFinish($store);
+    if ($store === false && $externalRef !== null) {
+        appReferenceSendNotKept();
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
 
     // ==================================================================
     // 📌 Step 7: Build and send success response
@@ -619,6 +632,9 @@ function handleGenerate(array $requestData, array $auth = []): void
         $responseData['stored']       = false;
     } else {
         $responseData = apiWithKeepUntil($responseData, (string) $result['uuid']);
+    }
+    if ($externalRef !== null) {
+        $responseData['external_ref'] = $externalRef;
     }
     // 🗣️ #195 M3: what the picture could not hold, in plain words.
     if (isset($result['notes']) && is_array($result['notes']) && $result['notes'] !== []) {
@@ -852,6 +868,8 @@ function handlePreview(array $requestData): void
         errorResponse($lengthError, 400, 'FIELD_TOO_LONG');
         return; // @codeCoverageIgnore - errorResponse exits
     }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    appReferenceRefuseHere($requestData, 'A preview is not kept, so there would be nothing to find. Leave it out.');
 
     // ==================================================================
     // 📌 Step 1: Validate required fields
@@ -1148,12 +1166,16 @@ function handleBarcodeGenerate(array $requestData): void
         return; // @codeCoverageIgnore - errorResponse exits
     }
 
+    // 🔖 The app's own reference (as handleGenerate()).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    $externalRef = appReferenceOrRefuse($requestData, $store, false);
+
     // 🔁 Step 1b (#236): the app's own label for this request (as
     //    handleGenerate()). The same request again gets the same barcode.
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_retry.php';
     $repeat = apiRetryBegin('barcode', $requestData, $store);
     if ($repeat !== null) {
-        $responseData              = apiRetryAnswer($repeat);
+        $responseData              = apiRetryAnswer($repeat, $externalRef !== null);
         $responseData['symbology'] = strtolower($symbology);
         successResponse($responseData, 'This request was already dealt with. Here is the same barcode again; no new one was made.');
         return; // @codeCoverageIgnore - successResponse exits
@@ -1196,7 +1218,7 @@ function handleBarcodeGenerate(array $requestData): void
     // ==================================================================
     // 📌 Step 4: Generate
     // ==================================================================
-    $result = generateBarcode($symbology, $barcodeData, $options, $store, $keepDays);
+    $result = generateBarcode($symbology, $barcodeData, $options, $store, $keepDays, $externalRef);
 
     if (!$result['success']) {
         if (isset($result['error'])) {
@@ -1221,6 +1243,10 @@ function handleBarcodeGenerate(array $requestData): void
     }
     // 🔁 #236: the label, if there is one, now stands for this code.
     apiRetryFinish($store);
+    if ($store === false && $externalRef !== null) {
+        appReferenceSendNotKept();
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
     $symbologyKey = strtolower($symbology);
 
     $responseData = [
@@ -1238,6 +1264,9 @@ function handleBarcodeGenerate(array $requestData): void
         $responseData['stored']       = false;
     } else {
         $responseData = apiWithKeepUntil($responseData, (string) $result['uuid']);
+    }
+    if ($externalRef !== null) {
+        $responseData['external_ref'] = $externalRef;
     }
     // 🗣️ #225: why nothing was kept, when that was not asked for.
     if (isset($result['notes']) && $result['notes'] !== []) {
@@ -1288,6 +1317,9 @@ function handleBarcodeGenerate(array $requestData): void
  */
 function handleBarcodePreview(array $requestData): void
 {
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    appReferenceRefuseHere($requestData, 'A preview is not kept, so there would be nothing to find. Leave it out.');
+
     // ==================================================================
     // 📌 Step 1: Validate required fields (identical to handleBarcodeGenerate())
     // ==================================================================

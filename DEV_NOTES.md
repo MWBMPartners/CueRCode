@@ -899,6 +899,18 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Reminders go out a few accounts at a time** (`CUERCODE_API_KEY_REMINDER_ACCOUNTS`), and `findDueEmailQueueIDs()` weaves password-reset, sign-in and confirmation emails with the oldest-due emails of any kind, three of the first to one of the second (`CUERCODE_EMAIL_QUEUE_FIRST_PER_OLDEST`, `emailQueueInterleaveDueIDs()`) - review fix, #236: the list used to put every urgent email before every other one, which only ever reserved PLACES, not a TURN to be sent; a long enough run of urgent mail used up the whole time budget before it ever reached a notice placed near the end.
 - **A Global Admin ending a key** (`adminApiKeyEnd()` in `fn_admin_api_keys.php`) also stops its old secret, writes the reason `ended_by_admin`, and does nothing when the change log cannot be written.
 
+### An app's own reference on a code (app integration plan stage 1, 2026-12-24)
+
+- **One file:** `_functions/fn_app_reference.php`. Column `tblQRCodes.externalRef` (upgrade `0064`), compared byte for byte.
+- **Read or refused in one place:** `appReferenceOrRefuse()`, called before a repeat label is taken, so a refused request leaves nothing behind. `saveQRCodeRecord()` names the column only when there is a reference.
+- **Whoever empties a code must empty it too:** `codeRetentionBlankSql()`, `accountEraseCodeContent()` and `contentResealToClearSql()` do; `appReferenceClearDeleted()` in the daily clean-up catches one left by a copy of the site running older code.
+- **Whoever shows a code must ask whose it is:** `fetchQrCodeRowByUuid()` always reads the column; `handleGetQRCode()` shows it only to the account that made or saved the code, and leaves the field out altogether for anybody else.
+- **Logs:** the search address is masked by `CUERCODE_LOG_MASK_QUERY_PATTERN`, because an activity-log line outlives the code. The web server's own access log is outside the program.
+- **Copies share one database,** so a search is limited to codes made on the copy that answers (`siteCopy`). The other lists still show every copy's codes, as before.
+- **Lists:** `qrCodesOfAccount()` is the one query for `saved=true`, `false` and `all`.
+- Not for dynamic codes yet (phase 4).
+- `install.sql` is the unchanged starting point, as for upgrades 0046 onwards; a new install gets the column from the upgrade.
+
 ### Sending an API request again (#236, 2026-12-24)
 
 - **One file:** `_functions/fn_api_retry.php`, used by `handleGenerate()` and `handleBarcodeGenerate()`. Table `tblAPIRetryLabels` (upgrade `0061`); until it is there the header is ignored.

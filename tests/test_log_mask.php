@@ -334,6 +334,10 @@ if (function_exists('maskSecretQueryValues')) {
     assertEquals('/reset-password/?token=[removed]&lang=en', maskSecretQueryValues('/reset-password/?token=' . $lgmToken . '&lang=en'), 'Low 3: a one-time link\'s token is removed, the rest of the address kept');
     assertEquals('/auth/callback/?code=[removed]&state=[removed]', maskSecretQueryValues('/auth/callback/?code=abc.DEF-123&state=' . $lgmToken), 'Low 3: a Google/Microsoft sign-in code and state are removed');
     assertEquals('/login/?next=%2Fverify-email%2F%3Ftoken%3D[removed]', maskSecretQueryValues('/login/?next=%2Fverify-email%2F%3Ftoken%3D' . $lgmToken), 'Low 3: ...also inside a written-out address in another one');
+    // 🔖 An app's own reference is emptied when its code is deleted; a log line lives longer.
+    foreach (['external_ref', 'external.ref', 'external+ref', 'external%20ref', 'EXTERNAL_REF', 'external%5Fref', 'external[ref', 'external%5Bref'] as $lgmName) {
+        assertEquals('/api/v1/qrcodes?saved=all&' . $lgmName . '=[removed]&page=2', maskSecretQueryValues('/api/v1/qrcodes?saved=all&' . $lgmName . '=link:123/a&page=2'), 'an app\'s own reference is removed: ' . $lgmName);
+    }
     assertEquals('/pricing/?currency=GBP&barcode=1', maskSecretQueryValues('/pricing/?currency=GBP&barcode=1'), 'Low 3: other values (and names merely ending in "code") are left alone');
 }
 assertTrue(function_exists('maskLogSecrets'), 'Low 3: one helper does both, for the error log');

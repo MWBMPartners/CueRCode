@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - An app's own reference on a code: app integration plan, stage 1 (2026-12-24)
+
+- **An app can give a code its own short reference** (`external_ref`, for example `link:123`) on `POST /generate` and `POST /barcode`, and find the code again with `GET /qrcodes?external_ref=link:123&saved=all`. `saved=all` is new: it lists saved and unsaved codes together. Without it, the list shows saved codes only, as before.
+- 1 to 100 characters: letters, digits and `. _ : / -`, no spaces, no `@`; capitals matter. Not unique; the newest comes first. Changed, or removed with `null`, by `PATCH /qrcodes/{uuid}`, also on a code not saved.
+- **Only the account that made or saved the code sees it.** Somebody else reading a public code is not even told that there is one. It is in "Download my data".
+- **Emptied** when the code is deleted, when its time is up and when the account is erased, and kept out of the logs. The privacy page says so.
+- **Refused, never ignored, when it could not be kept** (`400 EXTERNAL_REF_NOT_POSSIBLE`, `INVALID_EXTERNAL_REF`, 401 with no account, 503 when the code cannot be stored just then); no code is handed over.
+- A search finds only codes made on the copy of the site that is asked, so testing an app never finds a real code.
+- **Upgrade `0064_app_reference`** adds one empty column and two indexes. Until it is applied, everything without a reference works as before.
+
 ### Fixed - Safe retries, stage 5: five review findings (#236, 2026-12-24)
 
 - **The `Idempotency-Key` header itself can no longer reach the error log.** It joins the list of headers redacted before a request is logged (alongside `Authorization`, `Cookie`, `X-API-Key` and so on), covering a refused repeat (for example, the same label sent with a different request). A daily clean-up step now also goes back over rows logged before this fix, or by an older copy of the site, and redacts the same header there.

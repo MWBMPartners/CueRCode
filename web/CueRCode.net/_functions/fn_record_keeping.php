@@ -630,6 +630,12 @@ function recordKeepingRun(?string $copy = null, int $batch = CUERCODE_RECORD_KEE
         $ran                            = apiRetryEndDue($stopAt, $batch);
         $result['done']['retry_labels'] = $ran['done'];
         $result['more']                 = $result['more'] || $ran['more'];
+
+        // 🔖 An app's reference left on a deleted code by an older program.
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+        $ran                              = appReferenceClearDeleted($stopAt, $batch);
+        $result['done']['app_references'] = $ran['done'];
+        $result['more']                   = $result['more'] || $ran['more'];
     } catch (\Throwable $e) {
         $result['ok'] = false;
         if (function_exists('logError')) {
@@ -668,6 +674,7 @@ function recordKeepingLines(array $result): array
         'ended_reset_links' => 'password-reset link(s) that ended long ago: address removed.',
         'unconfirmed_accounts' => 'account(s) never confirmed: emptied and marked as expired.',
         'retry_labels'         => 'API repeat label(s) whose time was up: marked as ended, request fingerprint removed.',
+        'app_references'       => 'deleted code(s) that still had an app\'s reference: reference removed.',
     ];
     foreach ($names as $name => $text) {
         if (isset($result['done'][$name]) && $result['done'][$name] > 0) {

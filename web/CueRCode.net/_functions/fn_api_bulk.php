@@ -857,6 +857,18 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
         return;
     }
 
+    // 🔖 No item is recorded, so an app's own reference could not find one.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    $referenceWhy = 'Codes made in bulk are not kept, so there would be nothing to find. Make each code with /generate instead.';
+    appReferenceRefuseHere($requestData, $referenceWhy);
+    if (isset($requestData['items']) && is_array($requestData['items'])) {
+        foreach ($requestData['items'] as $bulkItem) {
+            if (is_array($bulkItem)) {
+                appReferenceRefuseHere($bulkItem, $referenceWhy);
+            }
+        }
+    }
+
     // ==================================================================
     // 📌 Step 3: Parse the body into a normalised item list.
     // ==================================================================

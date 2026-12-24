@@ -414,19 +414,20 @@ function clampPaginationParams(
 // ==============================================================================
 
 /**
- * 🗓️ The keepUntil column for a SELECT on tblQRCodes AS q. Before upgrade 0047
+ * 🗓️ The keepUntil column for a SELECT on tblQRCodes. Before upgrade 0047
  *    adds it nothing is deleted by date, so it is then NULL: until deleted.
  *
+ * @param string $alias The table's name or alias in that SELECT
  * @return string
  */
-function qrKeepColumnsSql(): string
+function qrKeepColumnsSql(string $alias = 'q'): string
 {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_generate.php';
     if (!qrSiteCopyColumnReady()) {
         return 'NULL AS `keepUntil`, ';
     }
 
-    return '`q`.`keepUntil`, ';
+    return '`' . $alias . '`.`keepUntil`, ';
 }
 
 // ------------------------------------------------------------------------
@@ -447,7 +448,7 @@ function qrKeepColumnsSql(): string
  * @return array|null The row (qrID, qrUUID, qrTypeID, typeName, qrPayload,
  *                     qrOptions, qrOutputFormat, qrFilePath, qrFileSize,
  *                     userID, isPublic, qrLabel, downloadCount, createdAt,
- *                     updatedAt, keepUntil), or null if not found /
+ *                     updatedAt, keepUntil, externalRef), or null if not found /
  *                     soft-deleted / DB unavailable. Once upgrade 0047 is
  *                     there, also contentSealed and contentKeyID: the row is returned AS
  *                     STORED, so deleting never needs a key. A caller that
@@ -469,6 +470,10 @@ function fetchQrCodeRowByUuid(string $uuid): ?array
     // 🔐 #225: the sealed form's columns, once upgrade 0047 has added them.
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
     $contentColumns = contentStoreSelectSql('q') . qrKeepColumnsSql();
+    // 🔖 The app's own reference, once upgrade 0064 has added it. Only for the
+    //    account that made or saved the code: no answer to anybody else has it.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    $contentColumns .= appReferenceSelectSql('q');
 
     try {
         $stmt = dbQuery(
@@ -992,6 +997,10 @@ function handleSaveQRCode(array $requestBody, array $auth): void
 
     $isPublicProvided = array_key_exists('is_public', $requestBody);
 
+    // 🔖 A save does not set the app's own reference.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    appReferenceRefuseHere($requestBody, 'Send it when you make the code, or change it with PATCH /qrcodes/{uuid}. Nothing was saved.');
+
     // 🗓️ #232: how long to keep it, when the request says.
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_generate.php';
     $keepDays = apiKeepDaysOrRefuse($requestBody, true);
@@ -1107,6 +1116,7 @@ function handleSaveQRCode(array $requestBody, array $auth): void
         'is_public' => (bool) $confirmedRow['isPublic'],
         // 🗓️ #232: null means "until deleted".
         'keep_until' => apiDateTime($confirmedRow['keepUntil']),
+        'external_ref' => $confirmedRow['externalRef'],
     ];
 
     successResponse($responseData, $message, $httpCode);
@@ -1441,13 +1451,14 @@ function saveQrCodeForUser(int $currentUserId, string $uuid, array $wanted): arr
 /**
  * 📋 Handle GET /api/v1/qrcodes
  *
- * Lists ONLY the caller's own saved codes - `WHERE userID = ?` is
- * unconditional; there is no code path that widens this to another user's
+ * Lists ONLY the caller's own codes (qrCodesOfAccount()); there is no code path that widens this to another user's
  * rows or to public codes belonging to someone else. Supports pagination
  * (?page=, ?per_page=, capped) and an optional ?type= filter.
  *
  * ?saved=false (#232) lists the codes the caller MADE and did not save
  * instead; whose they are is decided by codeUnsavedMadeBySql() alone.
+ * ?saved=all lists both. ?external_ref= finds codes by the app's own reference
+ * (fn_app_reference.php).
  *
  * @param array $auth The router's authentication context.
  *
@@ -1486,90 +1497,116 @@ function handleListQRCodes(array $auth): void
         $typeFilter = null;
     }
 
-    $savedOnly = true;
+    // 📚 Saved codes unless asked otherwise.
+    $which = 'true';
     if (isset($_GET['saved'])) {
-        if (!in_array($_GET['saved'], ['true', 'false'], true)) {
-            errorResponse('Query parameter "saved" must be true or false.', 400, 'INVALID_REQUEST');
+        if (!in_array($_GET['saved'], ['true', 'false', 'all'], true)) {
+            errorResponse('Query parameter "saved" must be true, false or all.', 400, 'INVALID_REQUEST');
             return; // @codeCoverageIgnore - errorResponse exits
         }
-        $savedOnly = ($_GET['saved'] === 'true');
+        $which = $_GET['saved'];
     }
-    $keepColumns = qrKeepColumnsSql();
+
+    // 🔖 The app's own reference. A wrong one is refused: an empty list would
+    //    say "you have no such code".
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    $referenceFilter = null;
+    if (isset($_GET['external_ref'])) {
+        if (!is_string($_GET['external_ref']) || !appReferenceIsValid($_GET['external_ref'])) {
+            errorResponse('Query parameter "external_ref" must be ' . CUERCODE_APP_REFERENCE_RULE, 400, 'INVALID_EXTERNAL_REF');
+            return; // @codeCoverageIgnore - errorResponse exits
+        }
+        if (!appReferenceUsable()) {
+            appReferenceSendUnavailable('Nothing was looked up.');
+            return; // @codeCoverageIgnore - errorResponse exits
+        }
+        $referenceFilter = $_GET['external_ref'];
+    }
 
     try {
-        if (!$savedOnly) {
-            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
-            $unsaved = codeUnsavedList($currentUserId, $pagination['per_page'], $pagination['offset'], $typeFilter);
-            qrCodeListAnswer($unsaved['rows'], $unsaved['total'], $pagination, false);
-            return; // @codeCoverageIgnore - successResponse exits
-        }
-
-        if ($typeFilter !== null) {
-            $countStmt = dbQuery(
-                'SELECT COUNT(*) AS `total` FROM `tblQRCodes` q '
-                . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
-                . 'WHERE q.`userID` = ? AND q.`deletedAt` IS NULL AND LOWER(t.`typeName`) = ?',
-                'is',
-                [$currentUserId, $typeFilter]
-            );
-        } else {
-            $countStmt = dbQuery(
-                'SELECT COUNT(*) AS `total` FROM `tblQRCodes` q WHERE q.`userID` = ? AND q.`deletedAt` IS NULL',
-                'i',
-                [$currentUserId]
-            );
-        }
-
-        $totalRow = $countStmt->get_result()->fetch_assoc();
-        $countStmt->close();
-
-        if ($totalRow !== null && isset($totalRow['total'])) {
-            $total = (int) $totalRow['total'];
-        } else {
-            $total = 0;
-        }
-
-        if ($typeFilter !== null) {
-            $listStmt = dbQuery(
-                'SELECT q.`qrUUID`, t.`typeName`, q.`qrLabel`, q.`qrOutputFormat`, q.`isPublic`, '
-                . $keepColumns . 'q.`downloadCount`, q.`createdAt`, q.`updatedAt` '
-                . 'FROM `tblQRCodes` q '
-                . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
-                . 'WHERE q.`userID` = ? AND q.`deletedAt` IS NULL AND LOWER(t.`typeName`) = ? '
-                . 'ORDER BY q.`createdAt` DESC '
-                . 'LIMIT ? OFFSET ?',
-                'isii',
-                [$currentUserId, $typeFilter, $pagination['per_page'], $pagination['offset']]
-            );
-        } else {
-            $listStmt = dbQuery(
-                'SELECT q.`qrUUID`, t.`typeName`, q.`qrLabel`, q.`qrOutputFormat`, q.`isPublic`, '
-                . $keepColumns . 'q.`downloadCount`, q.`createdAt`, q.`updatedAt` '
-                . 'FROM `tblQRCodes` q '
-                . 'LEFT JOIN `tblQRCodeTypes` t ON q.`qrTypeID` = t.`typeID` '
-                . 'WHERE q.`userID` = ? AND q.`deletedAt` IS NULL '
-                . 'ORDER BY q.`createdAt` DESC '
-                . 'LIMIT ? OFFSET ?',
-                'iii',
-                [$currentUserId, $pagination['per_page'], $pagination['offset']]
-            );
-        }
-
-        $listResult = $listStmt->get_result();
-        $rows       = [];
-        while ($row = $listResult->fetch_assoc()) {
-            $rows[] = $row;
-        }
-        $listStmt->close();
+        $found = qrCodesOfAccount($currentUserId, $which, $pagination['per_page'], $pagination['offset'], $typeFilter, $referenceFilter);
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
-            logError('error', 'List saved QR codes failed', 'userID: ' . $currentUserId . ' | ' . $e->getMessage());
+            logError('error', 'List QR codes failed', 'userID: ' . $currentUserId . ' | ' . logErrorKind($e));
         }
-        errorResponse('An error occurred while listing your saved QR codes.', 500, 'LIST_FAILED');
+        errorResponse('An error occurred while listing your QR codes.', 500, 'LIST_FAILED');
         return;
     }
 
-    qrCodeListAnswer($rows, $total, $pagination, true);
+    qrCodeListAnswer($found['rows'], $found['total'], $pagination, $which);
+}
+
+/**
+ * 📚 One page of an account's codes, newest first. Never anybody else's: every
+ *    part of the query names the account. A failed read THROWS.
+ *
+ * @param int         $userID    The account
+ * @param string      $which     'true' (saved), 'false' (made and not saved) or 'all'
+ * @param int         $perPage
+ * @param int         $offset
+ * @param string|null $typeName  Only this type (lower case)
+ * @param string|null $reference Only codes with this reference, made on this copy of the site
+ * @return array{total: int, rows: array<int, array<string, mixed>>}
+ */
+function qrCodesOfAccount(int $userID, string $which, int $perPage, int $offset, ?string $typeName = null, #[\SensitiveParameter] ?string $reference = null): array
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    $search = ['sql' => '', 'types' => '', 'params' => []];
+    if ($reference !== null) {
+        $search = appReferenceSearchSql($reference);
+    }
+
+    // 🧩 Each kind has its own condition, so each can use its own index.
+    $parts = [];
+    if ($which !== 'false') {
+        $parts[] = ['sql' => '`tblQRCodes`.`userID` = ? AND `tblQRCodes`.`deletedAt` IS NULL', 'types' => 'i', 'params' => [$userID]];
+    }
+    if ($which !== 'true') {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+        $parts[] = codeUnsavedMadeBySql($userID);
+    }
+
+    $conditions = [];
+    $types      = '';
+    $values     = [];
+    foreach ($parts as $part) {
+        $conditions[] = $part['sql'] . $search['sql'];
+        $types       .= $part['types'] . $search['types'];
+        $values       = array_merge($values, $part['params'], $search['params']);
+    }
+
+    // 📌 A code is saved or it is not, so no code is found twice.
+    $typeJoin = ' LEFT JOIN `tblQRCodeTypes` ON `tblQRCodeTypes`.`typeID` = `tblQRCodes`.`qrTypeID`';
+    if (count($conditions) === 1) {
+        $from = ' FROM `tblQRCodes`' . $typeJoin . ' WHERE ' . $conditions[0];
+    } else {
+        $from = ' FROM (SELECT `tblQRCodes`.`qrID` AS `foundID` FROM `tblQRCodes` WHERE ' . $conditions[0]
+            . ' UNION ALL SELECT `tblQRCodes`.`qrID` AS `foundID` FROM `tblQRCodes` WHERE ' . $conditions[1]
+            . ') AS `found` INNER JOIN `tblQRCodes` ON `tblQRCodes`.`qrID` = `found`.`foundID`' . $typeJoin . ' WHERE `tblQRCodes`.`deletedAt` IS NULL';
+    }
+    if ($typeName !== null) {
+        $from    .= ' AND LOWER(`tblQRCodeTypes`.`typeName`) = ?';
+        $types   .= 's';
+        $values[] = $typeName;
+    }
+
+    $stmt = dbQuery('SELECT COUNT(*) AS `total`' . $from, $types, $values);
+    $row  = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    $total = (int) $row['total'];
+
+    $stmt = dbQuery(
+        'SELECT `tblQRCodes`.`qrUUID`, `tblQRCodeTypes`.`typeName`, `tblQRCodes`.`userID`, `tblQRCodes`.`qrLabel`, `tblQRCodes`.`qrOutputFormat`, `tblQRCodes`.`isPublic`, '
+        . qrKeepColumnsSql('tblQRCodes') . appReferenceSelectSql('tblQRCodes')
+        . '`tblQRCodes`.`downloadCount`, `tblQRCodes`.`createdAt`, `tblQRCodes`.`updatedAt`'
+        . $from . ' ORDER BY `tblQRCodes`.`createdAt` DESC, `tblQRCodes`.`qrID` DESC LIMIT ? OFFSET ?',
+        $types . 'ii',
+        array_merge($values, [$perPage, $offset])
+    );
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    return ['total' => $total, 'rows' => $rows];
 }
 
 /**
@@ -1578,15 +1615,17 @@ function handleListQRCodes(array $auth): void
  * @param array<int, array<string, mixed>>               $rows
  * @param int                                            $total      How many there are in all
  * @param array{page: int, per_page: int, offset: int}   $pagination
- * @param bool                                           $saved      Saved codes, or ones made and not saved
+ * @param string                                         $which      'true' (saved), 'false' (made and not saved) or 'all'
  *
  * @return void (sends the response and exits)
  */
-function qrCodeListAnswer(array $rows, int $total, array $pagination, bool $saved): void
+function qrCodeListAnswer(array $rows, int $total, array $pagination, string $which): void
 {
     $message = 'Unsaved QR codes retrieved successfully.';
-    if ($saved) {
+    if ($which === 'true') {
         $message = 'Saved QR codes retrieved successfully.';
+    } elseif ($which === 'all') {
+        $message = 'QR codes retrieved successfully.';
     }
 
     $items = [];
@@ -1601,9 +1640,10 @@ function qrCodeListAnswer(array $rows, int $total, array $pagination, bool $save
             'download_url'   => '/api/v1/download/' . $row['qrUUID'],
             'created_at'     => apiDateTime((string) $row['createdAt']),
             'updated_at'     => apiDateTime((string) $row['updatedAt']),
-            'saved'          => $saved,
+            'saved'          => ($row['userID'] !== null),
             // 🗓️ #232: null means "until deleted".
             'keep_until'     => apiDateTime($row['keepUntil']),
+            'external_ref'   => $row['externalRef'],
         ];
     }
 
@@ -1671,7 +1711,8 @@ function handleGetQRCode(string $uuid, array $auth): void
     // 🔐 IDOR guard: re-checked HERE, on THIS row, right before the read -
     // not inferred from any earlier request/cache.
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
-    if (!qrCodeIsReadableBy($ownerUserId, $isPublic, $currentUserId) && !codeUnsavedIsOf((int) $row['qrID'], $currentUserId)) {
+    $isTheirs = qrCodeIsWritableBy($ownerUserId, $currentUserId) || codeUnsavedIsOf((int) $row['qrID'], $currentUserId);
+    if (!$isTheirs && !qrCodeIsReadableBy($ownerUserId, $isPublic, $currentUserId)) {
         errorResponse('QR code not found.', 404, 'NOT_FOUND');
         return;
     }
@@ -1689,7 +1730,13 @@ function handleGetQRCode(string $uuid, array $auth): void
         'saved'          => ($ownerUserId !== null),
         // 🗓️ #232: null means "until deleted".
         'keep_until'     => apiDateTime($row['keepUntil']),
+        'external_ref'   => $row['externalRef'],
     ];
+    // 🔖 The app's own reference: never in an answer to somebody else reading
+    //    a public code, not even that there can be one.
+    if (!$isTheirs) {
+        unset($responseData['external_ref']);
+    }
 
     successResponse($responseData, 'QR code retrieved successfully.');
 }
@@ -1704,8 +1751,11 @@ function handleGetQRCode(string $uuid, array $auth): void
  * Ownership is checked FIRST, before any other field of the request body is
  * even read - a non-owned code (including a public one, since isPublic never
  * grants write access) is reported as 404. Updatable fields: "label",
- * "is_public", and "customization" (visual re-render only - content/
- * destination changes are out of this stage's scope).
+ * "is_public", "external_ref" (null empties it) and "customization" (visual
+ * re-render only - content/destination changes are out of this stage's scope).
+ *
+ * A code the caller made and did not save may have its "external_ref" changed,
+ * and nothing else.
  *
  * @param string $uuid        The QR code's UUID v4.
  * @param array  $requestBody The parsed JSON request body.
@@ -1743,7 +1793,20 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
 
     // 🔐 IDOR guard FIRST - before validating/reading anything else in the
     // request body. Not owned -> 404 (never 403 - see file header).
+    $labelProvided         = array_key_exists('label', $requestBody);
+    $isPublicProvided      = array_key_exists('is_public', $requestBody);
+    $customizationProvided = isset($requestBody['customization']) && is_array($requestBody['customization']);
+    $referenceProvided     = array_key_exists('external_ref', $requestBody);
+
     if (!qrCodeIsWritableBy($ownerUserId, $currentUserId)) {
+        // 🔖 A code this account made and did not save: its reference only.
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+        if ($referenceProvided && !$labelProvided && !$isPublicProvided && !array_key_exists('customization', $requestBody)
+            && codeUnsavedIsOf((int) $row['qrID'], $currentUserId)
+        ) {
+            patchUnsavedCodeReference($row, $requestBody['external_ref'], $currentUserId);
+            return;
+        }
         errorResponse('QR code not found.', 404, 'NOT_FOUND');
         return;
     }
@@ -1752,13 +1815,9 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
     //    code's picture needs the "dynamic" scope too.
     qrCodeRequireDynamicScopeFor($row, $auth);
 
-    $labelProvided         = array_key_exists('label', $requestBody);
-    $isPublicProvided      = array_key_exists('is_public', $requestBody);
-    $customizationProvided = isset($requestBody['customization']) && is_array($requestBody['customization']);
-
-    if (!$labelProvided && !$isPublicProvided && !$customizationProvided) {
+    if (!$labelProvided && !$isPublicProvided && !$customizationProvided && !$referenceProvided) {
         errorResponse(
-            'No updatable fields were supplied. Provide "label", "is_public", and/or "customization".',
+            'No updatable fields were supplied. Provide "label", "is_public", "external_ref" and/or "customization".',
             400,
             'NO_FIELDS'
         );
@@ -1770,6 +1829,11 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
     if (!$labelValidation['valid']) {
         errorResponse((string) $labelValidation['error'], 400, 'INVALID_LABEL');
         return;
+    }
+
+    // 🔖 Checked before anything is redrawn.
+    if ($referenceProvided) {
+        patchReferenceOrRefuse($row, $requestBody['external_ref']);
     }
 
     // ------------------------------------------------------------------
@@ -2021,6 +2085,12 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
         $bindValues[] = ((bool) $requestBody['is_public']) ? 1 : 0;
     }
 
+    if ($referenceProvided) {
+        $setClauses[] = '`externalRef` = ?';
+        $bindTypes   .= 's';
+        $bindValues[] = $requestBody['external_ref'];
+    }
+
     if ($customizationProvided) {
         if ($sealing) {
             // 🔐 #225: the style goes only inside the bundle.
@@ -2144,11 +2214,16 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
                 'labelChanged'         => $labelProvided,
                 'visibilityChanged'    => $isPublicProvided,
                 'customizationChanged' => $customizationProvided,
+                'referenceChanged'     => $referenceProvided,
             ]
         );
     }
 
-    $refreshed = fetchQrCodeRowByUuid($uuid);
+    $refreshed    = fetchQrCodeRowByUuid($uuid);
+    $newReference = null;
+    if (isset($refreshed['externalRef'])) {
+        $newReference = $refreshed['externalRef'];
+    }
 
     successResponse(
         [
@@ -2161,6 +2236,81 @@ function handlePatchQRCode(string $uuid, array $requestBody, array $auth): void
             'keep_until' => apiDateTime($refreshed['keepUntil'] ?? null),
             // 🗣️ #197: what the change could not do as asked (an empty list when nothing).
             'notes'      => $patchNotes,
+            'external_ref' => $newReference,
+        ],
+        'QR code updated successfully.'
+    );
+}
+
+/**
+ * 🔖 May a code's reference be changed to this? Sends the refusal itself (and
+ *    ends) when not.
+ *
+ * @param array<string, mixed> $row   From fetchQrCodeRowByUuid()
+ * @param mixed                $asked The request's "external_ref" (null empties it)
+ * @return void
+ */
+function patchReferenceOrRefuse(array $row, #[\SensitiveParameter] mixed $asked): void
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    if ($asked !== null && (!is_string($asked) || !appReferenceIsValid($asked))) {
+        errorResponse('Field "external_ref" must be null (to remove it) or ' . CUERCODE_APP_REFERENCE_RULE . ' Nothing was changed.', 400, 'INVALID_EXTERNAL_REF');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+    if (!function_exists('dynamicQrPictureNeedsGate')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_redirects.php';
+    }
+    if (dynamicQrPictureNeedsGate($row)) {
+        errorResponse('"external_ref" cannot be used with dynamic codes yet. Nothing was changed.', 400, 'EXTERNAL_REF_NOT_POSSIBLE');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+    if (!appReferenceUsable()) {
+        appReferenceSendUnavailable('Nothing was changed.');
+    }
+}
+
+/**
+ * 🔖 Change the reference of a code its maker has not saved, and answer.
+ *
+ * @param array<string, mixed> $row    From fetchQrCodeRowByUuid()
+ * @param mixed                $asked  The request's "external_ref"
+ * @param int                  $userID The account that made the code
+ * @return void (sends the response and exits)
+ */
+function patchUnsavedCodeReference(array $row, #[\SensitiveParameter] mixed $asked, int $userID): void
+{
+    patchReferenceOrRefuse($row, $asked);
+    $uuid = (string) $row['qrUUID'];
+    try {
+        appReferenceSetOnUnsaved((int) $row['qrID'], $userID, $asked);
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Update of an unsaved QR code failed', 'uuid: ' . $uuid . ' | ' . logErrorKind($e));
+        }
+        errorResponse('The QR code could not be updated. Please try again.', 500, 'UPDATE_FAILED');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+
+    // 🗑️ Gone meanwhile (deleted, or its keeping time passed)?
+    $refreshed = fetchQrCodeRowByUuid($uuid);
+    if ($refreshed === null) {
+        errorResponse('QR code not found.', 404, 'NOT_FOUND');
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+    if (function_exists('logActivity')) {
+        logActivity('qr_updated', 'Updated unsaved QR code: ' . $uuid, 'qr_code', (int) $row['qrID'], ['uuid' => $uuid, 'referenceChanged' => true]);
+    }
+
+    successResponse(
+        [
+            'uuid'         => $uuid,
+            'label'        => $refreshed['qrLabel'],
+            'is_public'    => (bool) $refreshed['isPublic'],
+            'format'       => (string) $refreshed['qrOutputFormat'],
+            'updated_at'   => apiDateTime($refreshed['updatedAt']),
+            'keep_until'   => apiDateTime($refreshed['keepUntil']),
+            'notes'        => [],
+            'external_ref' => $refreshed['externalRef'],
         ],
         'QR code updated successfully.'
     );

@@ -884,6 +884,9 @@ function codeRetentionBlankSql(): string
     if (contentStoreReady()) {
         $sealed = '`contentSealed` = NULL, `contentKeyID` = NULL, ';
     }
+    // 🔖 The app's own reference (upgrade 0064).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    $sealed .= appReferenceBlankSql();
 
     return "`qrPayload` = '', `qrOptions` = '{}', `qrInputData` = NULL, " . $sealed
         . '`qrLabel` = NULL, `qrFrameLabel` = NULL, `qrLogoPath` = NULL, `isPublic` = 0, '

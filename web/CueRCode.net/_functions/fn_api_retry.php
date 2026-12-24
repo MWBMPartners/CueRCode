@@ -421,9 +421,10 @@ function apiRetryClaim(string $endpoint, #[\SensitiveParameter] array $request, 
     register_shutdown_function('apiRetryLetGo');
 
     // 🔎 From here on nobody else is working with this label.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
     $stmt = dbQuery(
         'SELECT `l`.`retryLabelID`, `l`.`requestHash`, `l`.`qrID`, `l`.`completedAt`, (`l`.`expiresAt` <= NOW()) AS `isOver`, '
-        . '`q`.`qrID` AS `codeID`, `q`.`qrUUID`, `q`.`qrOutputFormat`, `q`.`qrFilePath`, `q`.`userID` AS `codeOwner`, `q`.`deletedAt` '
+        . appReferenceSelectSql('q') . '`q`.`qrID` AS `codeID`, `q`.`qrUUID`, `q`.`qrOutputFormat`, `q`.`qrFilePath`, `q`.`userID` AS `codeOwner`, `q`.`deletedAt` '
         . 'FROM `tblAPIRetryLabels` AS `l` LEFT JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `l`.`qrID` WHERE `l`.`activeLabel` = ? LIMIT 1',
         's',
         [$labelHash]
@@ -684,9 +685,11 @@ function apiRetryLetGo(): void
  *    ends) when the picture is missing or cannot be opened.
  *
  * @param array<string, mixed> $code From apiRetryBegin()
+ * @param bool $withReference True: the request had an external_ref, so the
+ *             answer always says which one the code has now
  * @return array<string, mixed>
  */
-function apiRetryAnswer(array $code): array
+function apiRetryAnswer(array $code, bool $withReference = false): array
 {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
@@ -733,14 +736,20 @@ function apiRetryAnswer(array $code): array
         logActivity('api_repeat', 'API: a repeated request was given the code it made before', 'qr_code', (int) $code['codeID'], ['uuid' => $uuid, 'format' => $format]);
     }
 
-    return apiWithKeepUntil([
+    $answer = [
         'uuid'         => $uuid,
         'image'        => $image,
         'download_url' => '/api/v1/download/' . $uuid,
         'mime_type'    => $mimeType,
         'format'       => $format,
         'repeated'     => true,
-    ], $uuid);
+    ];
+    // 🔖 The reference as it is NOW: it may have been changed since.
+    if ($withReference || $code['externalRef'] !== null) {
+        $answer['external_ref'] = $code['externalRef'];
+    }
+
+    return apiWithKeepUntil($answer, $uuid);
 }
 
 // ==============================================================================
