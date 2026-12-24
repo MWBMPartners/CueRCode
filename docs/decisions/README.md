@@ -115,5 +115,6 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0116](0116-emergency-admin-recovery-by-uploaded-file.md) | 2026-12-24 | Owner: emergency Global Admin recovery is by an uploaded one-time file | Current; built (#234) |
 | [0117](0117-key-expiry-reminder-recipients-are-configurable.md) | 2026-12-24 | Owner: aPI key expiry reminders go to the account owner and Global Admins, configurably | Current; not built |
 | [0118](0118-routine-api-call-records-are-kept.md) | 2026-12-24 | Owner: routine API call records are kept for ever | Current; built |
+| [0119](0119-expired-api-keys-are-kept-and-flagged.md) | 2026-12-24 | Owner: expired API keys stay in the database, marked as expired | Current; not built |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.

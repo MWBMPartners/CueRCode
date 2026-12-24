@@ -162,3 +162,9 @@ Decisions 0001-0116 were searched. The owner has answered neither. On question 2
 | Expiry rule differs between places | One shared function, and a test that the API and the test-site gate agree |
 | A constantly used stolen key never expires (accepted in 0107) | "Stop now", the admin page and its off button |
 | Timed job not running, so no reminders | End dates still show on both screens; note it in `docs/INSTALL.md` |
+
+## Owner answers, 2026-12-24
+
+- Reminders (0117): account owner and Global Admins; recipients and timing admin-configurable.
+- API call records are kept for ever (0118).
+- Expired keys are never deleted: keep the row, marked expired (or inactive), and show that state to the owner and admins (0119). Stage 3 must do this; an expired key must never work again by itself.
