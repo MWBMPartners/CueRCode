@@ -168,3 +168,4 @@ Decisions 0001-0116 were searched. The owner has answered neither. On question 2
 - Reminders (0117): account owner and Global Admins; recipients and timing admin-configurable.
 - API call records are kept for ever (0118).
 - Expired keys are never deleted: keep the row, marked expired (or inactive), and show that state to the owner and admins (0119). Stage 3 must do this; an expired key must never work again by itself.
+- The expiry date is stored with each key (moved forward on each use) and kept after expiry (0119).
