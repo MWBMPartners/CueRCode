@@ -47,12 +47,12 @@ if (!function_exists('activityLogEntryWithoutAddress')) {
 }
 
 $elAccount = (string) file_get_contents($elSite . '_functions' . DIRECTORY_SEPARATOR . 'fn_api_account.php');
-$elCall    = strpos($elAccount, 'activityLogEraseEmailAddress($erasedEmailAddress)');
+$elCall    = strpos($elAccount, 'accountEraseEmailRecords((string) $lockedRow[');
 $elCommit  = false;
 if ($elCall !== false) {
     $elCommit = strpos($elAccount, '$db->commit();', $elCall);
 }
-assertTrue($elCall !== false && $elCommit !== false, '#129: account erasure removes the address from the activity log inside its transaction');
+assertTrue($elCall !== false && $elCommit !== false && str_contains($elAccount, 'activityLogEraseEmailAddress($address)'), '#129: account erasure removes the address from the activity log inside its transaction');
 
 $elPrivacy = (string) file_get_contents($elSite . 'public_html' . DIRECTORY_SEPARATOR . 'privacy.php');
 assertContains('emailQueueHousekeepingOptions', $elPrivacy, '#129: the privacy page shows the periods actually in force');

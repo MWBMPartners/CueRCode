@@ -490,6 +490,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php if ($pricesRows === []) { ?>
                             <p class="mb-0 text-body-secondary">This plan has no prices yet.</p>
                             <?php } else { ?>
+                            <?php
+                            // 🗓️ #237: when each retired price was taken off sale.
+                            $pricesOffDates = adminPlansOffDates('tblPlanPricePoints', $pricesPlanID);
+                            ?>
                             <ul class="list-group">
                                 <?php foreach ($pricesRows as $pricesRow) { ?>
                                 <?php
@@ -499,6 +503,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     $pricesUses = (int) $pricesReferences[$pricesRowID];
                                 }
                                 $pricesStatus = adminPlansPriceStatus($pricesRow, $pricesNowUtc);
+                                $pricesOffWords = adminPlansOffWords($pricesOffDates, $pricesRowID, $pricesTimezone);
                                 $pricesStatusWords = [
                                     'on_sale'   => ['good', 'On sale'],
                                     'scheduled' => ['warning', 'Starts later'],
@@ -523,6 +528,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                             <p class="mb-1 small text-body-secondary">
                                                 From <?php echo adminEscape($pricesFromWords); ?>
                                                 until <?php echo adminEscape(adminPlansDateWords($pricesRow['validUntil'], $pricesTimezone, 'no end date')); ?>.
+                                                <?php if ($pricesOffWords !== '') { ?><?php echo adminEscape($pricesOffWords); ?><?php } ?>
                                             </p>
                                             <p class="mb-0 small">
                                                 <?php if (adminPlansPriceIsFrozen($pricesUses)) { ?>

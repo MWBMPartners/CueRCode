@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Records say when and why they ended; unconfirmed accounts are emptied, stage 2 (#237, decisions 0120 to 0122, 2026-12-24)
+
+- **Two database upgrades, `0062_record_dates` and `0063_ended_sign_ins`.** They only add empty columns and one index. Apply them promptly: while an upgrade waits, the plans, prices and settings screens are closed. Older records keep an empty date, which means "not known".
+- **Dates now written:** switching a plan, price or dynamic code off, removing a member's trust, why a one-time link ended (used, replaced, cancelled, stopped, account erased or expired), when details were emptied in sessions, links and email records, and when a linked sign-in was last used. The plan and price screens show when something was taken off sale, or "date not known".
+- **An account that never confirms its email address is emptied after 90 days** (address, names, password); a record marked as expired stays and the person can sign up again. Live only, once a day. New setting: Settings > Email records and logs. The privacy page says so once the upgrade is applied.
+- **Security:** a linked Google or Microsoft sign-in flagged as ended signs nobody in, is not listed and does not count as a way to sign in. Nothing flags one yet: unlinking, a password reset and erasure still delete them (stage 4).
+
 ### Changed - Records are kept and flagged instead of removed, stage 1 (#237, decision 0120, 2026-12-24)
 
 - **Codes whose time has passed** are emptied, their pictures are removed, and a bare record stays with the dates it expired and was deleted. The record used to go too. The same for a code whose picture could not be written.

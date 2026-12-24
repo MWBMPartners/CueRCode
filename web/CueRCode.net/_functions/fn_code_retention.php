@@ -1976,8 +1976,11 @@ function codeRetentionSweepIsDue(?string $copy = null): bool
 function codeRetentionNote(string $key, string $value, string $copy): bool
 {
     try {
-        $stmt = dbQuery(
-            'INSERT INTO `tblHumanCheckState` (`stateKey`, `stateValue`, `checkedAt`) VALUES (?, ?, NOW()) '
+        // 📅 #237: when the note was first made (upgrade 0062).
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+        $created = recordCreatedAtSql('tblHumanCheckState');
+        $stmt    = dbQuery(
+            'INSERT INTO `tblHumanCheckState` (`stateKey`, `stateValue`, `checkedAt`' . $created['column'] . ') VALUES (?, ?, NOW()' . $created['value'] . ') '
             . 'ON DUPLICATE KEY UPDATE `stateValue` = ?, `checkedAt` = NOW()',
             'sss',
             [siteCopyScopedName($key, $copy), $value, $value]

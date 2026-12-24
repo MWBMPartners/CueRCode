@@ -1974,8 +1974,11 @@ function humanCheckStateWrite(string $key, string $value): bool
     }
 
     try {
+        // 📅 #237: when the record was first made (upgrade 0062).
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+        $created = recordCreatedAtSql('tblHumanCheckState');
         $stmt = dbQuery(
-            'INSERT INTO `tblHumanCheckState` (`stateKey`, `stateValue`, `checkedAt`) VALUES (?, ?, NOW()) '
+            'INSERT INTO `tblHumanCheckState` (`stateKey`, `stateValue`, `checkedAt`' . $created['column'] . ') VALUES (?, ?, NOW()' . $created['value'] . ') '
             . 'ON DUPLICATE KEY UPDATE `stateValue` = ?, `checkedAt` = NOW()',
             'sss',
             [$key, $value, $value]
@@ -2006,8 +2009,11 @@ function humanCheckStateLogDue(string $key, int $seconds): bool
     try {
         // 📌 mysqli reports 1 for a new row, 2 for a changed row and 0 when
         //    the row was left as it was (the last line is still recent).
+        // 📅 #237: when the record was first made (upgrade 0062).
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+        $created = recordCreatedAtSql('tblHumanCheckState');
         $stmt = dbQuery(
-            'INSERT INTO `tblHumanCheckState` (`stateKey`, `stateValue`, `checkedAt`, `loggedAt`) VALUES (?, \'log\', NOW(), NOW()) '
+            'INSERT INTO `tblHumanCheckState` (`stateKey`, `stateValue`, `checkedAt`, `loggedAt`' . $created['column'] . ') VALUES (?, \'log\', NOW(), NOW()' . $created['value'] . ') '
             . 'ON DUPLICATE KEY UPDATE `loggedAt` = IF(`loggedAt` IS NULL OR `loggedAt` <= DATE_SUB(NOW(), INTERVAL ? SECOND), NOW(), `loggedAt`)',
             'si',
             [$key, $seconds]

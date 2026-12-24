@@ -122,6 +122,9 @@ require_once CUERCODE_FUNCTIONS_DIR . 'fn_url_reputation.php';
 // 👁️ #183: the report page link only once that page is shown.
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_abuse_reports.php';
 $privacyLinkSafetyDays = urlReputationHitsRetentionDays();
+// ⌛ #237, decision 0122: when an account never confirmed is emptied (null: not yet).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_record_keeping.php';
+$privacyUnconfirmedDays = recordUnconfirmedPrivacyDays();
 // 🧹 #193 L4 and decision 0059: how long a checked waiting-list entry and a
 //    code's change history are kept (the admin settings the daily job uses).
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
@@ -596,6 +599,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <li id="retention-backups">Codes that have been deleted may remain in our database backups for up to <?php echo $privacyDaysText($privacyBackupDays); ?>, until those backups are themselves deleted;</li>
                             <?php } ?>
                             <li id="retention-account">Account data is kept for the life of your account. When you erase it, your personal details are removed at once and only an anonymized record stays (<a href="#retention-erasure">section 7.1</a>);</li>
+                            <?php if ($privacyUnconfirmedDays !== null) { ?>
+                            <li id="retention-unconfirmed">If you sign up but never confirm your email address, we remove your email address, your name and your password <?php echo $privacyDaysText($privacyUnconfirmedDays); ?> after you signed up, by a scheduled clean-up. An anonymized record that somebody signed up, with its dates, is kept. You can sign up again at any time;</li>
+                            <?php } else { ?>
+                            <li id="retention-unconfirmed">If you sign up but never confirm your email address, your details are kept and are not yet removed automatically;</li>
+                            <?php } ?>
                             <li id="retention-sessions">The internet address and browser name stored with each time you sign in, and the internet address stored with a request to reset your password, are removed <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days after that sign-in or reset link has ended, by a scheduled clean-up. The record itself, with its dates, is kept;</li>
                             <li id="retention-logs">Our error log, which can include your internet address, the name of your browser and the address of the page you were on (never your email address, and never the code from a one-time link), is deleted after <?php echo (int) $privacyEmailPeriods['errorLogRetentionDays']; ?>&nbsp;days; the internet address and browser name stored with other entries in our activity log are removed after <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days (the entry itself, saying what happened and when, is kept), by a scheduled clean-up. Our record of changes made by administrators keeps the administrator's internet address;</li>
                             <li id="retention-abuse-reports">The reporter&rsquo;s email address, description and address fingerprints in a report about a dynamic QR code (<a href="#abuse-reports">section 5.3</a>) are removed <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has been dealt with (for a report about a code that does not exist on our service, <?php echo (int) $privacyEmailPeriods['unknownCodeReportRetentionDays']; ?>&nbsp;days after it arrived), by a scheduled clean-up;</li>

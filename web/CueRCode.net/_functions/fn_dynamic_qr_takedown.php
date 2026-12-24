@@ -89,6 +89,8 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
 // 🏷️ #210 P4/P5: which copy made each code; each copy's jobs act on its own.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
+// 🗓️ #237: the dates kept with records (upgrade 0062).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -1079,7 +1081,7 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
         $clearDisabled = '';
         if ($ownerGone) {
             // 🗑️ #190: off for the owner's deletion, destination removed.
-            $clearDisabled = ", `isActive` = 0, `disabledReason` = 'owner', `destinationURL` = '', `previousDestinationURL` = NULL, "
+            $clearDisabled = ', ' . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = 'owner', `destinationURL` = '', `previousDestinationURL` = NULL, "
                 . '`erasureSwitchedOffAt` = COALESCE(`erasureSwitchedOffAt`, UTC_TIMESTAMP())';
         } elseif (in_array($row['disabledReason'], ['abuse', 'admin'], true)) {
             $clearDisabled = ', `disabledReason` = NULL';

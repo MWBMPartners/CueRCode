@@ -107,6 +107,8 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin_settings.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_money.php';
 // 🗓️ The live price-list rules shared with the public page (review finding F6).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_pricing.php';
+// 🗓️ #237: the dates kept with records (upgrade 0062).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
 if (!defined('CUERCODE_PLAN_KEY_FREE')) {
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_features.php';
 }
@@ -1560,7 +1562,8 @@ function adminPlansPriceColumnList(): string
 
 /**
  * 🧾 The plan fingerprint used by the plan forms: every column EXCEPT the
- *    three older price columns and updatedAt. Those change when a price is
+ *    three older price columns, updatedAt and deactivatedAt (which only
+ *    follows isActive, #237). The others change when a price is
  *    saved (the mirror), which is not a change to anything the plan form
  *    shows, so a price save never makes an open plan form "out of date".
  *    Every column the form does show is covered.
@@ -1570,7 +1573,7 @@ function adminPlansPriceColumnList(): string
  */
 function adminPlansFormFingerprint(array $row): string
 {
-    unset($row['priceMonthly'], $row['priceYearly'], $row['currency'], $row['updatedAt']);
+    unset($row['priceMonthly'], $row['priceYearly'], $row['currency'], $row['updatedAt'], $row['deactivatedAt']);
 
     return adminPlansRowFingerprint($row);
 }
@@ -2613,7 +2616,7 @@ function adminPlansSetOnSale(array $admin, int $planID, string $fingerprint, boo
                 // 🧪 #210 package B: on sale on this test site only.
                 adminPlansCopyWrite(CUERCODE_SITE_COPY_KIND_PLAN, adminPlansLiveRow($planID), (string) $plan['planKey'], ['isActive' => 1]);
             } else {
-                $stmt = dbQuery('UPDATE `tblSubscriptionPlans` SET `isActive` = 1 WHERE `planID` = ?', 'i', [$planID]);
+                $stmt = dbQuery('UPDATE `tblSubscriptionPlans` SET ' . recordSwitchDateSql('tblSubscriptionPlans', true) . '`isActive` = 1 WHERE `planID` = ?', 'i', [$planID]);
                 $stmt->close();
             }
             adminPlansAudit($admin, 'plan.restore', 'plan', (string) $plan['planKey'], ['isActive' => ['old' => 0, 'new' => 1]]);
@@ -2641,7 +2644,7 @@ function adminPlansSetOnSale(array $admin, int $planID, string $fingerprint, boo
             // 🧪 #210 package B: off sale on this test site only.
             adminPlansCopyWrite(CUERCODE_SITE_COPY_KIND_PLAN, adminPlansLiveRow($planID), (string) $plan['planKey'], ['isActive' => 0]);
         } else {
-            $stmt = dbQuery('UPDATE `tblSubscriptionPlans` SET `isActive` = 0 WHERE `planID` = ?', 'i', [$planID]);
+            $stmt = dbQuery('UPDATE `tblSubscriptionPlans` SET ' . recordSwitchDateSql('tblSubscriptionPlans', false) . '`isActive` = 0 WHERE `planID` = ?', 'i', [$planID]);
             $stmt->close();
         }
         adminPlansAudit($admin, 'plan.retire', 'plan', (string) $plan['planKey'], ['isActive' => ['old' => 1, 'new' => 0]]);
@@ -2844,7 +2847,7 @@ function adminPlansNewVersion(array $admin, int $planID, string $fingerprint, st
 
         $wasActive = ((int) $plan['isActive'] === 1);
         if ($wasActive) {
-            $stmt = dbQuery('UPDATE `tblSubscriptionPlans` SET `isActive` = 0 WHERE `planID` = ?', 'i', [$planID]);
+            $stmt = dbQuery('UPDATE `tblSubscriptionPlans` SET ' . recordSwitchDateSql('tblSubscriptionPlans', false) . '`isActive` = 0 WHERE `planID` = ?', 'i', [$planID]);
             $stmt->close();
         }
 
@@ -3189,7 +3192,7 @@ function adminPricesRetire(array $admin, int $planID, int $pricePointID, string 
         }
 
         $stmt = dbQuery(
-            'UPDATE `tblPlanPricePoints` SET `isActive` = 0, `isDefault` = 0, `validUntil` = ? WHERE `pricePointID` = ? AND `planID` = ?',
+            'UPDATE `tblPlanPricePoints` SET ' . recordSwitchDateSql('tblPlanPricePoints', false) . '`isActive` = 0, `isDefault` = 0, `validUntil` = ? WHERE `pricePointID` = ? AND `planID` = ?',
             'sii',
             [$newUntil, $pricePointID, $planID]
         );
@@ -3606,6 +3609,55 @@ function adminPlansSaleStatus(array $plan, string $nowUtc): array
     }
 
     return ['kind' => 'good', 'text' => 'On sale'];
+}
+
+/**
+ * 🗓️ When the switched-off prices of a plan, or the plan itself, went off sale
+ *    (upgrade 0062). Read apart from the plan, so a screen still works while
+ *    the upgrade waits.
+ *
+ * @param string $table  tblSubscriptionPlans or tblPlanPricePoints
+ * @param int    $planID
+ * @return array<int, string|null>|null By plan or price number; a null date is
+ *         "not known". Null: nothing to say (no such column yet, a failed read,
+ *         or a test site, whose own "off sale" is not live's)
+ */
+function adminPlansOffDates(string $table, int $planID): ?array
+{
+    $columns = ['tblSubscriptionPlans' => 'planID', 'tblPlanPricePoints' => 'pricePointID'];
+    if (!isset($columns[$table]) || siteCopyValuesCopy() !== 'live' || recordColumnReady($table, 'deactivatedAt') !== true) {
+        return null;
+    }
+
+    try {
+        $stmt  = dbQuery('SELECT `' . $columns[$table] . '` AS `id`, `deactivatedAt` FROM `' . $table . '` WHERE `planID` = ? AND `isActive` = 0', 'i', [$planID]);
+        $dates = [];
+        foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
+            $dates[(int) $row['id']] = $row['deactivatedAt'];
+        }
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    return $dates;
+}
+
+/**
+ * 🗣️ ...in words, or '' when there is nothing to say. PURE.
+ *
+ * @param array<int, string|null>|null $dates    adminPlansOffDates()
+ * @param int                          $id       Plan or price number
+ * @param string                       $timezone Admin time zone
+ * @return string
+ */
+function adminPlansOffWords(?array $dates, int $id, string $timezone): string
+{
+    if ($dates === null || !array_key_exists($id, $dates)) {
+        return '';
+    }
+
+    return 'Taken off sale: ' . adminPlansDateWords($dates[$id], $timezone, 'date not known') . '.';
 }
 
 /**

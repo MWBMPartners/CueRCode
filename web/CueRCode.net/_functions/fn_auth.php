@@ -364,6 +364,21 @@ function buildAccountActionUrl(string $action, string $rawToken): string
 // ==============================================================================
 
 /**
+ * ❓ The piece of an UPDATE that says why a one-time link ended
+ *    (recordLinkEndSql(), fn_record_keeping.php; '' until upgrade 0062).
+ *
+ * @param string $table  tblPasswordResets or tblEmailVerifications
+ * @param string $reason used, replaced, cancelled or stopped
+ * @return string
+ */
+function authLinkEndSql(string $table, string $reason): string
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+
+    return recordLinkEndSql($table, $reason);
+}
+
+/**
  * 🎫 Create a fresh verification token for a user and queue the email carrying it.
  *
  * Used by registerUser() (first link) and requestNewVerificationLink() (a
@@ -423,7 +438,7 @@ function issueEmailVerificationLink(int $userID, string $email, ?string $display
     if ($invalidateEarlier) {
         try {
             $burnStmt = dbQuery(
-                'UPDATE `tblEmailVerifications` SET `usedAt` = NOW() '
+                'UPDATE `tblEmailVerifications` SET ' . authLinkEndSql('tblEmailVerifications', 'replaced') . '`usedAt` = NOW() '
                 . 'WHERE `userID` = ? AND `usedAt` IS NULL AND `verificationID` < ?',
                 'ii',
                 [$userID, $newVerificationID]
@@ -1706,7 +1721,7 @@ function verifyEmailToken(string $rawToken, #[\SensitiveParameter] ?string $pass
         // 🛑 Too many wrong passwords: this link stops working as well.
         try {
             $stopStmt = dbQuery(
-                'UPDATE `tblEmailVerifications` SET `usedAt` = NOW() WHERE `verificationID` = ? AND `usedAt` IS NULL',
+                'UPDATE `tblEmailVerifications` SET ' . authLinkEndSql('tblEmailVerifications', 'stopped') . '`usedAt` = NOW() WHERE `verificationID` = ? AND `usedAt` IS NULL',
                 'i',
                 [(int) $row['verificationID']]
             );
@@ -1793,7 +1808,7 @@ function verifyEmailToken(string $rawToken, #[\SensitiveParameter] ?string $pass
         // was otherwise only checked before the slow password check and the
         // wait for the account lock (reproduced on real MySQL).
         $claimStmt = dbQuery(
-            'UPDATE `tblEmailVerifications` SET `usedAt` = NOW() '
+            'UPDATE `tblEmailVerifications` SET ' . authLinkEndSql('tblEmailVerifications', 'used') . '`usedAt` = NOW() '
             . 'WHERE `verificationID` = ? AND `usedAt` IS NULL AND `expiresAt` > NOW()',
             'i',
             [(int) $row['verificationID']]
@@ -2932,13 +2947,13 @@ function accountRemoveOtherWaysIn(int $userID, bool $alsoCancelVerificationLinks
     $statements = [
         'sessions_ended'                 => 'UPDATE `tblUserSessions` SET `revokedAt` = NOW() WHERE `userID` = ? AND `revokedAt` IS NULL',
         'api_keys_turned_off'            => 'UPDATE `tblAPIKeys` SET `isActive` = 0 WHERE `userID` = ? AND `isActive` = 1',
-        'password_reset_links_cancelled' => 'UPDATE `tblPasswordResets` SET `usedAt` = NOW() WHERE `userID` = ? AND `usedAt` IS NULL',
+        'password_reset_links_cancelled' => 'UPDATE `tblPasswordResets` SET ' . authLinkEndSql('tblPasswordResets', 'cancelled') . '`usedAt` = NOW() WHERE `userID` = ? AND `usedAt` IS NULL',
         'linked_sign_ins_removed'        => 'DELETE FROM `tblUserOAuth` WHERE `userID` = ?',
         'passkeys_removed'               => 'DELETE FROM `tblWebAuthnCredentials` WHERE `userID` = ?',
     ];
 
     if ($alsoCancelVerificationLinks) {
-        $statements['verification_links_cancelled'] = 'UPDATE `tblEmailVerifications` SET `usedAt` = NOW() WHERE `userID` = ? AND `usedAt` IS NULL';
+        $statements['verification_links_cancelled'] = 'UPDATE `tblEmailVerifications` SET ' . authLinkEndSql('tblEmailVerifications', 'cancelled') . '`usedAt` = NOW() WHERE `userID` = ? AND `usedAt` IS NULL';
     }
 
     $removed = [];
@@ -3426,7 +3441,7 @@ function resetPasswordWithToken(string $rawToken, #[\SensitiveParameter] string 
         //    worked (reproduced on real MySQL). The claim now also requires
         //    "not expired", judged by the database clock that set expiresAt.
         $claimStmt = dbQuery(
-            'UPDATE `tblPasswordResets` SET `usedAt` = NOW() WHERE `resetID` = ? AND `usedAt` IS NULL AND `expiresAt` > NOW()',
+            'UPDATE `tblPasswordResets` SET ' . authLinkEndSql('tblPasswordResets', 'used') . '`usedAt` = NOW() WHERE `resetID` = ? AND `usedAt` IS NULL AND `expiresAt` > NOW()',
             'i',
             [(int) $row['resetID']]
         );

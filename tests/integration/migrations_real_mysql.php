@@ -624,6 +624,41 @@ function itLaterUpgrades(): array
             'tblQRCodes' => ['contentSealed', 'contentKeyID', 'keepUntil', 'keepRule', 'siteCopy', 'idx_qr_keep_until', 'idx_qr_content_key'],
             'tblUsers'   => ['codeKeepDays'],
         ]],
+        // 🗓️ #237: the dates kept with records, and an index on the codes.
+        '0062_record_dates' => ['steps' => 36, 'redirectPieces' => ['deactivatedAt'], 'tables' => [], 'otherPieces' => [
+            'tblSubscriptionPlans' => ['deactivatedAt'],
+            'tblPlanPricePoints' => ['deactivatedAt'],
+            'tblDiscounts' => ['deactivatedAt'],
+            'tblQRCodeTypes' => ['deactivatedAt'],
+            'tblPredefinedLogos' => ['deactivatedAt', 'updatedAt'],
+            'tblOrganisations' => ['deactivatedAt'],
+            'tblSubscriptions' => ['endedAt'],
+            'tblUsers' => ['suspendedAt', 'expiredAt'],
+            'tblLinkTrust' => ['removedAt'],
+            'tblPasswordResets' => ['endedReason', 'updatedAt', 'detailsRemovedAt'],
+            'tblEmailVerifications' => ['endedReason', 'updatedAt'],
+            'tblPayments' => ['updatedAt'],
+            'tblOneOffPurchases' => ['updatedAt'],
+            'tblOrganisationMembers' => ['updatedAt'],
+            'tblInvitations' => ['updatedAt'],
+            'tblEmailSignInRequests' => ['updatedAt', 'detailsRemovedAt'],
+            'tblLinkCheckQueue' => ['updatedAt', 'detailsRemovedAt'],
+            'tblLinkReviewFlags' => ['updatedAt'],
+            'tblLinkSafetyHits' => ['updatedAt', 'detailsRemovedAt'],
+            'tblDynamicCodeCoolingOff' => ['createdAt'],
+            'tblHumanCheckState' => ['createdAt'],
+            'tblEmailQueue' => ['detailsRemovedAt'],
+            'tblActivityLog' => ['detailsRemovedAt'],
+            'tblErrorLog' => ['detailsRemovedAt'],
+            'tblDynamicCodeChangeHistory' => ['detailsRemovedAt'],
+            'tblUserSessions' => ['detailsRemovedAt'],
+            'tblQRCodes' => ['idx_qr_deleted_keep'],
+        ]],
+        // 🚫 #237: room to flag linked sign-ins and passkeys as ended.
+        '0063_ended_sign_ins' => ['steps' => 11, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
+            'tblUserOAuth' => ['lastUsedAt', 'updatedAt', 'endedAt', 'endedReason', 'endedByUserID', 'detailsRemovedAt'],
+            'tblWebAuthnCredentials' => ['updatedAt', 'endedAt', 'endedReason', 'endedByUserID', 'detailsRemovedAt'],
+        ]],
     ];
 }
 

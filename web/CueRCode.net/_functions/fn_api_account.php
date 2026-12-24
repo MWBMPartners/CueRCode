@@ -2467,6 +2467,49 @@ function buildErasedAccountEmail(int $userID): string
 }
 
 /**
+ * 📧 Take an address out of our records of emails: the queue and the activity
+ *    log's email entries. An email still waiting to go to it is not sent. The
+ *    records stay, with their status and times.
+ *
+ * Call inside the caller's transaction. A database error throws.
+ *
+ * @param string $address     The address being removed
+ * @param string $placeholder What takes its place (buildErasedAccountEmail())
+ * @param string $why         Kept with an email that was still waiting
+ * @return void
+ */
+function accountEraseEmailRecords(string $address, string $placeholder, string $why): void
+{
+    // 📌 Fourth-round review, Info 5: EXACTLY this address only. The column's
+    //    own comparison would also catch an accented look-alike.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_email_match.php';
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_activity_log.php';
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+    $removed = recordDetailsRemovedSql('tblEmailQueue');
+
+    // 📮 Waiting (or given up but able to be re-sent): marked skipped.
+    $queueStmt = dbQuery(
+        'UPDATE `tblEmailQueue` SET ' . $removed . "`status` = 'skipped', `paramsJSON` = NULL, `toName` = NULL, `toAddress` = ?, `lastError` = ? "
+        . 'WHERE ' . emailExactMatchSql('toAddress') . " AND `status` IN ('queued', 'failed') AND `sentAt` IS NULL",
+        'ssss',
+        array_merge([$placeholder, $why], emailExactMatchParams($address))
+    );
+    $queueStmt->close();
+
+    // 📧 #129: already sent or skipped: the address, name and details go.
+    $finishedStmt = dbQuery(
+        'UPDATE `tblEmailQueue` SET ' . $removed . '`toAddress` = ?, `toName` = NULL, `paramsJSON` = NULL, `updatedAt` = `updatedAt` '
+        . 'WHERE ' . emailExactMatchSql('toAddress') . " AND `status` IN ('sent', 'skipped', 'failed')",
+        'sss',
+        array_merge([$placeholder], emailExactMatchParams($address))
+    );
+    $finishedStmt->close();
+
+    // 📋 #129: ...and the activity log's email entries.
+    activityLogEraseEmailAddress($address);
+}
+
+/**
  * 🧽 Set aside every code of an account and blank what was put in it: the
  * saved ones, those made and not saved, those made with its keys before
  * upgrade 0046, and ones the member had already deleted. What stays is the
@@ -2889,6 +2932,11 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         //    nothing is erased, rather than an address being left behind.
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
         $signInRequestsReady = (recordColumnReady('tblEmailSignInRequests', 'requestIP') !== false);
+        // 🗓️ ...and the dates of upgrade 0062, asked now for the same reason
+        //    (recordColumnReady() remembers the answers).
+        $sessionsRemovedAt = recordDetailsRemovedSql('tblUserSessions');
+        recordLinkEndSql('tblPasswordResets', 'account_erased');
+        recordColumnReady('tblLinkTrust', 'removedAt');
 
         $db->begin_transaction();
         $transactionStarted = true;
@@ -2979,7 +3027,7 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         // 🧽 #237: ...and take the internet address and browser name out of
         //    every one of them, ended earlier or just now. The records stay.
         $sessionDetailsStmt = dbQuery(
-            'UPDATE `tblUserSessions` SET `ipAddress` = NULL, `userAgent` = NULL WHERE `userID` = ?',
+            'UPDATE `tblUserSessions` SET ' . $sessionsRemovedAt . '`ipAddress` = NULL, `userAgent` = NULL WHERE `userID` = ?',
             'i',
             [$userID]
         );
@@ -3020,35 +3068,9 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         // link, name and address are removed. An email being sent at this
         // very moment is left to finish; already-sent emails are removed by
         // the queue's normal clean-up.
-        //    Fourth-round review, Info 5: only records for EXACTLY this
-        //    address (emailExactMatchSql()); the column's own comparison
-        //    would also catch an accented or full-width look-alike address.
-        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_email_match.php';
-        $erasedEmailAddress = (string) $lockedRow['email'];
-        $queueStmt = dbQuery(
-            "UPDATE `tblEmailQueue` SET `status` = 'skipped', `paramsJSON` = NULL, `toName` = NULL, `toAddress` = ?, "
-            . "`lastError` = 'Account erased before this email was sent' "
-            . 'WHERE ' . emailExactMatchSql('toAddress') . " AND `status` IN ('queued', 'failed') AND `sentAt` IS NULL",
-            'sss',
-            array_merge([$anonymizedEmail], emailExactMatchParams($erasedEmailAddress))
-        );
-        $queueStmt->close();
-
-        // 📧 #129: records of emails already sent (or skipped) keep their
-        // status and times for support, but lose the address, name and details.
-        $finishedStmt = dbQuery(
-            'UPDATE `tblEmailQueue` SET `toAddress` = ?, `toName` = NULL, `paramsJSON` = NULL, `updatedAt` = `updatedAt` '
-            . 'WHERE ' . emailExactMatchSql('toAddress') . " AND `status` IN ('sent', 'skipped', 'failed')",
-            'sss',
-            array_merge([$anonymizedEmail], emailExactMatchParams($erasedEmailAddress))
-        );
-        $finishedStmt->close();
-
-        // 📋 #129: ...and the address is taken out of the activity log's email
-        // entries (fn_activity_log.php; loaded here in case this file was
-        // loaded on its own - require_once does nothing twice).
-        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_activity_log.php';
-        activityLogEraseEmailAddress($erasedEmailAddress);
+        // Records of emails already sent, and the activity log's email
+        // entries, lose the address too (accountEraseEmailRecords()).
+        accountEraseEmailRecords((string) $lockedRow['email'], $anonymizedEmail, 'Account erased before this email was sent');
 
         // 📚 Every code of this account, saved or not, is set aside and its
         //    CONTENT blanked here, in the same transaction. The picture

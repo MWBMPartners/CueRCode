@@ -105,3 +105,43 @@ assertEquals('not_live', recordKeepingRun('beta')['skipped'], 'and does nothing 
 $rkErase = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php');
 assertContains('recordEndAccountLinks($userID', $rkErase, 'erasure ends the account\'s links');
 assertFalse(str_contains($rkErase, "'DELETE FROM `tblPasswordResets`"), 'and keeps the records of them');
+
+// 🗓️ Without a database nothing is known, so no date is written and nothing fails.
+assertEquals(null, recordColumnReady('tblUsers', 'expiredAt'), 'no database: cannot tell');
+assertEquals(['', '', '', '', ['column' => '', 'value' => '']], [recordSwitchDateSql('tblQRRedirects', false), recordSwitchDateSql('tblQRRedirects', true), recordLinkEndSql('tblPasswordResets', 'used'), recordDetailsRemovedSql('tblUserSessions'), recordCreatedAtSql('tblHumanCheckState')], 'then the pieces are empty and the change itself still goes ahead');
+assertEquals(null, recordUnconfirmedKeepDays(), 'nor is the time for unconfirmed accounts, which is never taken to be the default');
+assertEquals(['done' => 0, 'more' => false, 'failed' => 0], recordUnconfirmedRun(microtime(true) + 5, 10), 'so no account is emptied');
+assertTrue(in_array('unconfirmed_account_keep_days', siteCopySettingSharedKeys(), true), 'the time for unconfirmed accounts is changed on live only');
+
+// 🧱 The two upgrades only add things, and no new date has a value of its own:
+//    that would put a false date on every record made before.
+requireFn('fn_migrations.php');
+foreach (['0062_record_dates', '0063_ended_sign_ins'] as $rkKey) {
+    $rkUpgrade = require $rkSite . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . 'migrations' . DIRECTORY_SEPARATOR . $rkKey . '.php';
+    foreach ($rkUpgrade['steps'] as $rkAt => $rkStep) {
+        assertEquals([], migrationValidateStep($rkStep, $rkAt + 1), $rkKey . ': step ' . ($rkAt + 1) . ' is allowed');
+        assertTrue(in_array($rkStep['type'], ['add_column', 'add_index'], true) && stripos($rkStep['sql'], 'DEFAULT') === false && stripos($rkStep['sql'], 'NOT NULL') === false, $rkKey . ': ' . $rkStep['name'] . ' on ' . $rkStep['table'] . ' starts empty');
+    }
+}
+
+// 🚫 A linked sign-in that has ended (decision 0121).
+requireFn('fn_oauth.php');
+assertFalse(oauthLinkHasEnded(['oauthID' => 1]), 'before upgrade 0063 no link can have ended');
+assertFalse(oauthLinkHasEnded(['oauthID' => 1, 'endedAt' => null]), 'a link with no end date works');
+assertTrue(oauthLinkHasEnded(['oauthID' => 1, 'endedAt' => '2026-12-24 10:00:00']), 'one with an end date does not');
+// 🛡️ Every statement that READS linked sign-ins or passkeys must see the flag.
+$rkReaders = [];
+foreach (glob(CUERCODE_FUNCTIONS_DIR . '*.php') as $rkFile) {
+    preg_match_all('/SELECT[^;]{0,200}?FROM `(?:tblUserOAuth|tblWebAuthnCredentials)`/', (string) file_get_contents($rkFile), $rkSeen);
+    foreach ($rkSeen[0] as $rkOne) {
+        $rkReaders[] = basename($rkFile) . ': ' . substr($rkOne, 0, 12);
+    }
+}
+assertEquals(['fn_oauth.php: SELECT `o`.*', 'fn_oauth.php: SELECT * FRO'], $rkReaders, 'only two statements read linked sign-ins, both whole rows and both checked by oauthLinkHasEnded(); a new one must do the same');
+
+// 🗣️ "Not known" is said, never guessed.
+requireFn('fn_admin_plans.php');
+assertEquals('', adminPlansOffWords(null, 4, 'Europe/London'), 'off sale: nothing to say');
+assertEquals('', adminPlansOffWords([5 => null], 4, 'Europe/London'), 'nor about one that is on sale');
+assertEquals('Taken off sale: date not known.', adminPlansOffWords([4 => null], 4, 'Europe/London'), 'an old one says its date is not known');
+assertContains('24 Dec 2026', adminPlansOffWords([4 => '2026-12-24 10:00:00'], 4, 'Europe/London'), 'a dated one says when');

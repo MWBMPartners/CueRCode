@@ -132,6 +132,8 @@ if (!function_exists('urlReputationCheck')) {
 }
 // 🏷️ #210 P4: which copy of the site made each code (upgrade 0042).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
+// 🗓️ #237: the dates kept with records (upgrade 0062).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -3068,6 +3070,11 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
             $values[]     = $callerUserId;
         }
         if ($plan['activeChanged'] === true) {
+            // 🗓️ #237: the date goes first (SET runs left to right).
+            $switchDate = rtrim(recordSwitchDateSql('tblQRRedirects', $plan['newActive'] === true), ', ');
+            if ($switchDate !== '') {
+                $setClauses[] = $switchDate;
+            }
             $setClauses[] = '`isActive` = ?';
             $types       .= 'i';
             $disabledReason = 'owner';
@@ -3655,7 +3662,7 @@ function dynamicQrTidyMarkOff(int $redirectId): void
 {
     try {
         $stmt = dbQuery(
-            "UPDATE `tblQRRedirects` SET `isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner') WHERE `redirectID` = ?",
+            'UPDATE `tblQRRedirects` SET ' . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner') WHERE `redirectID` = ?",
             'i',
             [$redirectId]
         );

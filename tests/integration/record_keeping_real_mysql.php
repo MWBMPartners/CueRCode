@@ -17,7 +17,14 @@
  *   C. the once-a-day clean-up empties addresses only in sessions and reset
  *      links that ended longer ago than the period, on live only, and a second
  *      run changes nothing;
- *   D. the hourly and daily counts are no longer removed.
+ *   D. the hourly and daily counts are no longer removed;
+ *   E. each switch-off writes its date, once, and one from before the upgrade
+ *      stays "not known";
+ *   F. a linked sign-in flagged as ended signs nobody in, is not listed, is
+ *      not counted as a way in, and is not removed;
+ *   G. accounts that never confirmed their address are emptied after the set
+ *      number of days, and nobody else is.
+ * It also runs A to D on a database without upgrades 0062 and 0063.
  *
  * ⚠️ SAFETY: it creates and DROPS a whole database, and refuses to run (exit 2)
  *    unless the name starts with "cuercode_it_".
@@ -104,7 +111,7 @@ session_start();
 require_once $rkSiteRoot . '_includes' . DIRECTORY_SEPARATOR . 'bootstrap.php';
 restore_error_handler();
 restore_exception_handler();
-foreach (['fn_migrations.php', 'fn_auth.php', 'fn_oauth.php', 'fn_encryption.php', 'fn_api_auth.php', 'fn_api_keys.php', 'fn_api_account.php', 'fn_no_script_route.php', 'fn_link_checks.php', 'fn_dynamic_qr_member.php', 'fn_go2mylink.php', 'fn_code_retention.php', 'fn_record_keeping.php'] as $rkFile) {
+foreach (['fn_migrations.php', 'fn_auth.php', 'fn_oauth.php', 'fn_encryption.php', 'fn_api_auth.php', 'fn_api_keys.php', 'fn_api_account.php', 'fn_no_script_route.php', 'fn_link_checks.php', 'fn_dynamic_qr_member.php', 'fn_go2mylink.php', 'fn_code_retention.php', 'fn_record_keeping.php', 'fn_api_redirects.php', 'fn_admin.php', 'fn_admin_plans.php'] as $rkFile) {
     require_once CUERCODE_FUNCTIONS_DIR . $rkFile;
 }
 
@@ -235,8 +242,29 @@ function rkSignInLinkWorks(string $rkToken): bool
     return noScriptSignInPreview($rkToken)['state'] === 'usable';
 }
 
-$rkUpgraded = migrationRun(getDB(), 'apply', 'test', migrationDefaultDirectory(), migrationDefaultInstallSqlPath());
-rkCheck($rkUpgraded['status'] === 'ok', 'every upgrade is applied (' . $rkUpgraded['status'] . ')');
+// 🧱 Parts A to D run twice: before upgrades 0062 and 0063 (this process
+//    starts itself again with --before for that) and with every upgrade.
+$rkBeforeDates = in_array('--before', $argv, true);
+$rkUpgradesDir = migrationDefaultDirectory();
+if ($rkBeforeDates) {
+    $rkUpgradesDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuercode_rk_' . bin2hex(random_bytes(6));
+    mkdir($rkUpgradesDir, 0700);
+    foreach ((array) glob(migrationDefaultDirectory() . DIRECTORY_SEPARATOR . '*.php') as $rkFile) {
+        if (basename((string) $rkFile) < '0062') {
+            copy((string) $rkFile, $rkUpgradesDir . DIRECTORY_SEPARATOR . basename((string) $rkFile));
+        }
+    }
+}
+$rkUpgraded = migrationRun(getDB(), 'apply', 'test', $rkUpgradesDir, migrationDefaultInstallSqlPath());
+$rkWhich    = 'every upgrade is applied';
+if ($rkBeforeDates) {
+    foreach ((array) glob($rkUpgradesDir . DIRECTORY_SEPARATOR . '*.php') as $rkFile) {
+        unlink((string) $rkFile);
+    }
+    rmdir($rkUpgradesDir);
+    $rkWhich = 'every upgrade before 0062 is applied';
+}
+rkCheck($rkUpgraded['status'] === 'ok' && recordColumnReady('tblUsers', 'expiredAt') === !$rkBeforeDates, $rkWhich . ' (' . $rkUpgraded['status'] . ')');
 
 // ------------------------------------------------------------------------
 echo 'A. A kept record that has ended lets nobody in' . PHP_EOL;
@@ -362,7 +390,7 @@ rkCheck($rkClock['skipped'] === 'clock' && rkHasDetails($rkOldRevoked), 'nor doe
 $rkLive = rkRow("SELECT * FROM `tblUserSessions` WHERE `sessionID` = '" . $rkStay['session'] . "'");
 $rkRows = rkCount('SELECT COUNT(*) FROM `tblUserSessions`');
 $rkRun  = recordKeepingRun('live', 1);
-rkCheck($rkRun['ok'] && !$rkRun['more'] && $rkRun['done'] === ['erased_sessions' => 1, 'erased_key_names' => 1, 'ended_sessions' => 2, 'ended_reset_links' => 1], 'it empties what is due, one at a time: ' . json_encode($rkRun));
+rkCheck($rkRun['ok'] && !$rkRun['more'] && $rkRun['done'] === ['erased_sessions' => 1, 'erased_key_names' => 1, 'ended_sessions' => 2, 'ended_reset_links' => 1, 'unconfirmed_accounts' => 0], 'it empties what is due, one at a time: ' . json_encode($rkRun));
 rkCheck(!rkHasDetails($rkOldRevoked) && !rkHasDetails($rkOldRunOut), 'a session that ended 91 days ago, either way, has no address or browser name');
 rkCheck(rkHasDetails($rkNewRevoked), 'one that ended 89 days ago keeps them');
 rkCheck(rkRow("SELECT * FROM `tblUserSessions` WHERE `sessionID` = '" . $rkStay['session'] . "'") === $rkLive, 'a live one is untouched');
@@ -385,9 +413,147 @@ go2mylinkPaceNoteHour(false);
 rkCheck(rkCount("SELECT COUNT(*) FROM `tblScanTotalRefreshes` WHERE `refreshHour` = '2026-01-01 10:00:00'") === 1, 'an old hour of scan totals is still there after a new one is counted');
 rkCheck(rkCount('SELECT COUNT(*) FROM `tblGo2MyLinkCallHours`') === 2, 'and an old hour of calls to Go2My.Link');
 
+if ($rkBeforeDates) {
+    // 🕰️ Old enough to be emptied, but there is nowhere to record it yet.
+    $rkDb->query("INSERT INTO `tblUsers` (`email`, `status`, `createdAt`) VALUES ('early@records.example.test', 'pending', DATE_SUB(NOW(), INTERVAL 400 DAY))");
+    rkCheck(recordKeepingRun('live')['done']['unconfirmed_accounts'] === 0 && rkFind('early@records.example.test') === ['tblUsers'] && recordUnconfirmedPrivacyDays() === null, 'before the upgrade no unconfirmed account is emptied, and the privacy page does not say so');
+    $rkDb->query('DROP DATABASE `' . $rkDbName . '`');
+    session_destroy();
+    exit((int) ($rkFailed > 0));
+}
+
+// ------------------------------------------------------------------------
+echo 'E. Dates of switching off' . PHP_EOL;
+rkCheck(rkCount('SELECT COUNT(*) FROM `tblUserSessions` WHERE `userID` = ' . $rkGone['id'] . ' AND `detailsRemovedAt` IS NULL') === 0
+    && rkCount('SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = ' . $rkGone['id'] . ' AND `detailsRemovedAt` IS NULL') === 0
+    && rkCount('SELECT COUNT(*) FROM `tblEmailSignInRequests` WHERE `userID` = ' . $rkGone['id'] . ' AND `detailsRemovedAt` IS NULL') === 0, 'erasing dates the emptying of sessions, reset links and sign-in requests');
+rkCheck(rkRow("SELECT `endedReason` FROM `tblPasswordResets` WHERE `tokenHash` = '" . hashToken($rkGone['reset']) . "'")['endedReason'] === 'account_erased'
+    && rkRow("SELECT `endedReason` FROM `tblPasswordResets` WHERE `tokenHash` = '" . hashToken($rkGone['usedReset']) . "'")['endedReason'] === null, 'its open link says why it ended; one that had ended before does not claim a reason');
+rkCheck(rkRow('SELECT `removedAt` FROM `tblLinkTrust` WHERE `subjectID` = ' . $rkGone['id'])['removedAt'] !== null, 'its trust says when it was removed');
+rkCheck(rkRow("SELECT `endedReason` FROM `tblPasswordResets` WHERE `tokenHash` = '" . hashToken($rkOne['reset']) . "'")['endedReason'] === 'used'
+    && rkCount('SELECT COUNT(*) FROM `tblEmailVerifications` WHERE `userID` = ' . $rkOne['id'] . " AND `endedReason` = 'cancelled'") === 1, 'a reset says its link was used and that the other links were cancelled');
+rkCheck(rkCount("SELECT COUNT(*) FROM `tblEmailVerifications` WHERE `userID` = " . $rkWaiting . " AND `endedReason` = 'used'") === 1, 'a confirmed address says its link was used');
+$rkDb->query("INSERT INTO `tblUsers` (`email`, `status`) VALUES ('again@records.example.test', 'pending')");
+$rkAgain = (int) $rkDb->insert_id;
+issueEmailVerificationLink($rkAgain, 'again@records.example.test', null, true);
+issueEmailVerificationLink($rkAgain, 'again@records.example.test', null, true);
+$rkLinks = $rkDb->query('SELECT `usedAt`, `endedReason` FROM `tblEmailVerifications` WHERE `userID` = ' . $rkAgain . ' ORDER BY `verificationID`')->fetch_all(MYSQLI_ASSOC);
+rkCheck(count($rkLinks) === 2 && $rkLinks[0]['endedReason'] === 'replaced' && $rkLinks[1]['usedAt'] === null && $rkLinks[1]['endedReason'] === null, 'a newer link marks the earlier one as replaced');
+
+// 🔌 A dynamic code: switched off twice, then on.
+$rkDb->query("INSERT INTO `tblQRRedirects` (`redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`) VALUES ('33333333-3333-4333-8333-333333333333', 'RkA1234', 'active', " . $rkStay['id'] . ", 'https://example.com/rk', 1), ('44444444-4444-4444-8444-444444444444', 'RkB1234', 'active', " . $rkStay['id'] . ", 'https://example.com/rk', 0)");
+$rkFirst = (int) $rkDb->insert_id;
+dynamicQrTidyMarkOff($rkFirst);
+dynamicQrTidyMarkOff($rkFirst + 1);
+$rkOff = rkRow('SELECT `isActive`, `deactivatedAt` FROM `tblQRRedirects` WHERE `redirectID` = ' . $rkFirst);
+rkCheck((int) $rkOff['isActive'] === 0 && $rkOff['deactivatedAt'] !== null, 'switching a dynamic code off writes the date');
+rkCheck(rkRow('SELECT `deactivatedAt` FROM `tblQRRedirects` WHERE `redirectID` = ' . ($rkFirst + 1))['deactivatedAt'] === null, 'one that was off already gets no false date');
+$rkDb->query("UPDATE `tblQRRedirects` SET `deactivatedAt` = '2026-06-01 00:00:00' WHERE `redirectID` = " . $rkFirst);
+dynamicQrTidyMarkOff($rkFirst);
+rkCheck(rkRow('SELECT `deactivatedAt` FROM `tblQRRedirects` WHERE `redirectID` = ' . $rkFirst)['deactivatedAt'] === '2026-06-01 00:00:00', 'and a second switch-off keeps the first date');
+$rkDb->query('UPDATE `tblQRRedirects` SET ' . recordSwitchDateSql('tblQRRedirects', true) . '`isActive` = 1 WHERE `redirectID` = ' . $rkFirst);
+rkCheck(rkRow('SELECT `deactivatedAt` FROM `tblQRRedirects` WHERE `redirectID` = ' . $rkFirst)['deactivatedAt'] === null, 'switching it on empties the date');
+
+// 💷 Plans and prices: words for the screens.
+$rkPlan = (int) rkRow("SELECT `planID` FROM `tblPlanPricePoints` WHERE `isActive` = 1 LIMIT 1")['planID'];
+$rkPrices = $rkDb->query('SELECT `pricePointID` FROM `tblPlanPricePoints` WHERE `planID` = ' . $rkPlan . ' AND `isActive` = 1 ORDER BY `pricePointID` LIMIT 2')->fetch_all(MYSQLI_ASSOC);
+$rkDb->query('UPDATE `tblPlanPricePoints` SET ' . recordSwitchDateSql('tblPlanPricePoints', false) . '`isActive` = 0 WHERE `pricePointID` = ' . (int) $rkPrices[0]['pricePointID']);
+$rkDb->query('UPDATE `tblPlanPricePoints` SET `isActive` = 0 WHERE `pricePointID` = ' . (int) $rkPrices[1]['pricePointID']);
+$rkOffDates = adminPlansOffDates('tblPlanPricePoints', $rkPlan);
+rkCheck(str_contains(adminPlansOffWords($rkOffDates, (int) $rkPrices[0]['pricePointID'], 'Europe/London'), gmdate('Y')) && adminPlansOffWords($rkOffDates, (int) $rkPrices[1]['pricePointID'], 'Europe/London') === 'Taken off sale: date not known.', 'a retired price shows its date, an old one "not known"');
+$rkNote = rkRow("SELECT `createdAt`, `checkedAt` FROM `tblHumanCheckState` WHERE `stateKey` = '" . CUERCODE_JOB_RECORD_KEEPING_KEY . "'");
+rkCheck($rkNote['createdAt'] !== null, 'a new working note says when it was first made');
+
+// ------------------------------------------------------------------------
+echo 'F. A linked sign-in that has ended' . PHP_EOL;
+$rkLinked = rkAccount('linked', '192.0.2.61', 'LinkedBrowser');
+$rkDb->query('INSERT INTO `tblUserOAuth` (`userID`, `provider`, `providerSubjectID`) VALUES (' . $rkLinked['id'] . ", 'google', 'rk-google'), (" . $rkLinked['id'] . ", 'microsoft', 'rk-microsoft')");
+$rkSignIn = static function (string $rkProvider, string $rkSubject, string $rkEmail): array {
+    return applyOAuthAccountLink($rkProvider, $rkSubject, $rkEmail, true, 'Somebody', null, null);
+};
+rkCheck(($rkSignIn('google', 'rk-google', $rkLinked['email'])['data']['userID'] ?? 0) === $rkLinked['id'], 'a linked sign-in works');
+rkCheck(rkRow("SELECT `lastUsedAt` FROM `tblUserOAuth` WHERE `providerSubjectID` = 'rk-google'")['lastUsedAt'] !== null, 'and notes when it was last used');
+rkCheck(countLinkedOAuthProvidersForUser($rkLinked['id']) === 2, 'two are counted');
+$rkDb->query("UPDATE `tblUserOAuth` SET `endedAt` = NOW(), `endedReason` = 'test' WHERE `providerSubjectID` = 'rk-google'");
+$rkRowBefore = rkRow("SELECT * FROM `tblUserOAuth` WHERE `providerSubjectID` = 'rk-google'");
+$rkUsersNow  = rkCount('SELECT COUNT(*) FROM `tblUsers`');
+foreach ([$rkLinked['email'], 'new-person@records.example.test'] as $rkEmail) {
+    $rkAnswer = $rkSignIn('google', 'rk-google', $rkEmail);
+    rkCheck($rkAnswer['success'] === false && $rkAnswer['errorCode'] === 'SSO_LINK_ENDED' && $rkAnswer['data'] === [], 'flagged as ended it signs nobody in (' . $rkEmail . ')');
+}
+$rkAnswer = applyOAuthAccountLink('google', 'rk-google', $rkStay['email'], true, null, null, $rkStay['id']);
+rkCheck($rkAnswer['success'] === false && $rkAnswer['errorCode'] === 'SSO_LINK_ENDED', 'nor can another account take it');
+rkCheck(rkCount('SELECT COUNT(*) FROM `tblUsers`') === $rkUsersNow && rkRow("SELECT * FROM `tblUserOAuth` WHERE `providerSubjectID` = 'rk-google'") === $rkRowBefore, 'no account is made and the record is as it was');
+rkCheck(array_column(listLinkedOAuthProvidersForUser($rkLinked['id']), 'provider') === ['microsoft'] && countLinkedOAuthProvidersForUser($rkLinked['id']) === 1, 'it is not listed and not counted');
+rkCheck(unlinkOAuthProviderForUser($rkLinked['id'], (int) $rkRowBefore['oauthID'])['success'] === false && rkRow("SELECT * FROM `tblUserOAuth` WHERE `providerSubjectID` = 'rk-google'") === $rkRowBefore, 'unlinking cannot remove the kept record');
+$rkDb->query('UPDATE `tblUsers` SET `passwordHash` = NULL WHERE `userID` = ' . $rkLinked['id']);
+$rkLast = (int) rkRow("SELECT `oauthID` FROM `tblUserOAuth` WHERE `providerSubjectID` = 'rk-microsoft'")['oauthID'];
+rkCheck(unlinkOAuthProviderForUser($rkLinked['id'], $rkLast)['success'] === false && ($rkSignIn('microsoft', 'rk-microsoft', $rkLinked['email'])['data']['userID'] ?? 0) === $rkLinked['id'], 'and does not count as another way in: the last working one cannot be removed');
+
+// ------------------------------------------------------------------------
+echo 'G. Accounts never confirmed' . PHP_EOL;
+/**
+ * ⌛ An account that signed up so many days ago.
+ */
+function rkSignedUp(string $rkName, int $rkDays, string $rkExtra = ''): int
+{
+    $rkDb = $GLOBALS['rkDb'];
+    $rkDb->query("INSERT INTO `tblUsers` (`email`, `passwordHash`, `displayName`, `firstName`, `lastName`, `status`, `createdAt`) VALUES ('" . $rkName . "@waiting.example.test', '" . password_hash('Waiting-pass-1', PASSWORD_DEFAULT) . "', 'Display " . $rkName . "', 'First " . $rkName . "', 'Last " . $rkName . "', 'pending', DATE_SUB(NOW(), INTERVAL " . $rkDays . ' DAY))');
+    $rkId = (int) $rkDb->insert_id;
+    if ($rkExtra !== '') {
+        $rkDb->query('UPDATE `tblUsers` SET ' . $rkExtra . ' WHERE `userID` = ' . $rkId);
+    }
+    return $rkId;
+}
+$rkDb->query("DELETE FROM `tblUsers` WHERE `email` = 'again@records.example.test'");
+$rkOld     = rkSignedUp('old', 91);
+$rkYoung   = rkSignedUp('young', 89);
+$rkAdmin   = rkSignedUp('admin', 400, '`roleID` = 1');
+$rkActive  = rkSignedUp('active', 400, "`status` = 'active', `emailVerifiedAt` = NOW()");
+$rkSeen    = rkSignedUp('confirmed', 400, '`emailVerifiedAt` = NOW()');
+$rkBanned  = rkSignedUp('suspended', 400, "`status` = 'suspended'");
+$rkOldLink = bin2hex(random_bytes(32));
+$rkDb->query('INSERT INTO `tblEmailVerifications` (`userID`, `tokenHash`, `expiresAt`) VALUES (' . $rkOld . ", '" . hashToken($rkOldLink) . "', DATE_ADD(NOW(), INTERVAL 1 HOUR))");
+$rkDb->query("INSERT INTO `tblEmailQueue` (`toAddress`, `toName`, `templateKey`, `subject`, `status`, `sentAt`) VALUES ('old@waiting.example.test', 'Display old', 'email_verification', 'Confirm', 'sent', NOW()), ('old@waiting.example.test', 'Display old', 'email_verification', 'Confirm', 'queued', NULL)");
+$rkUserRow = static function (int $rkId): array {
+    return rkRow('SELECT * FROM `tblUsers` WHERE `userID` = ' . $rkId);
+};
+$rkOthers = [$rkYoung, $rkAdmin, $rkActive, $rkSeen, $rkBanned];
+$rkThen   = array_map($rkUserRow, $rkOthers);
+
+rkCheck(recordKeepingRun('beta')['skipped'] === 'not_live' && $rkUserRow($rkOld)['status'] === 'pending', 'a test site empties no account');
+$rkDb->query("INSERT INTO `tblSettings` (`settingKey`, `settingValue`, `settingType`) VALUES ('unconfirmed_account_keep_days', 'soon', 'integer')");
+rkCheck(recordKeepingRun('live')['done']['unconfirmed_accounts'] === 0 && $rkUserRow($rkOld)['status'] === 'pending' && recordUnconfirmedPrivacyDays() === null, 'nor does live when the stored number of days makes no sense');
+$rkDb->query("DELETE FROM `tblSettings` WHERE `settingKey` = 'unconfirmed_account_keep_days'");
+rkCheck(recordUnconfirmedPrivacyDays() === 90, 'with nothing saved it is 90 days');
+$rkUsersNow = rkCount('SELECT COUNT(*) FROM `tblUsers`');
+$rkRun      = recordKeepingRun('live');
+$rkNow      = $rkUserRow($rkOld);
+rkCheck($rkRun['ok'] && $rkRun['done']['unconfirmed_accounts'] === 1 && $rkNow['status'] === 'deleted' && $rkNow['expiredAt'] !== null && $rkNow['erasedAt'] !== null && $rkNow['passwordHash'] === null, 'after 91 days it is emptied and dated as expired ' . json_encode($rkRun));
+foreach (['old@waiting.example.test', 'Display old', 'First old', 'Last old'] as $rkText) {
+    $rkWhere = rkFind($rkText);
+    rkCheck($rkWhere === [], '"' . $rkText . '" is in no table ' . implode(', ', $rkWhere));
+}
+rkCheck(rkCount('SELECT COUNT(*) FROM `tblUsers`') === $rkUsersNow && $rkNow['createdAt'] !== null, 'its record stays, with the date it was made');
+rkCheck(rkCount("SELECT COUNT(*) FROM `tblEmailQueue` WHERE `status` = 'queued' AND `toAddress` LIKE 'deleted-%'") === 0, 'no waiting email is sent to it');
+rkCheck(verifyEmailToken($rkOldLink, 'Waiting-pass-1')['success'] === false && loginUser('old@waiting.example.test', 'Waiting-pass-1', '192.0.2.5', 'x')['success'] === false && $rkUserRow($rkOld)['status'] === 'deleted', 'its link and password no longer work');
+rkCheck(rkRow('SELECT `endedReason` FROM `tblEmailVerifications` WHERE `userID` = ' . $rkOld)['endedReason'] === 'account_expired', 'the link says why');
+rkCheck(array_map($rkUserRow, $rkOthers) === $rkThen, 'untouched: 89 days old, a Global Admin, an active account, a confirmed address, a suspended account');
+rkCheck(recordKeepingRun('live')['done']['unconfirmed_accounts'] === 0 && $rkUserRow($rkOld) === $rkNow, 'a second run changes nothing');
+rkCheck(registerUser('old@waiting.example.test', 'Correct-Horse-91!')['success'] === true && rkCount("SELECT COUNT(*) FROM `tblUsers` WHERE `email` = 'old@waiting.example.test' AND `status` = 'pending'") === 1, 'the person can sign up again');
+$rkDb->query("INSERT INTO `tblSettings` (`settingKey`, `settingValue`, `settingType`) VALUES ('unconfirmed_account_keep_days', '30', 'integer')");
+rkCheck(recordKeepingRun('live')['done']['unconfirmed_accounts'] === 1 && $rkUserRow($rkYoung)['status'] === 'deleted', 'a shorter time set by a Global Admin is followed');
+// 🏁 Confirmed between being found and being emptied: left alone.
+$rkLate = rkSignedUp('late', 91, "`status` = 'active', `emailVerifiedAt` = NOW()");
+rkCheck(recordUnconfirmedExpire($rkLate, 30) === false && $rkUserRow($rkLate)['email'] === 'late@waiting.example.test', 'somebody who confirms at the last moment keeps their account');
+
 $rkDb->query('DROP DATABASE `' . $rkDbName . '`');
 session_destroy();
 echo PHP_EOL;
+// 👶 Parts A to D again, on a database without the two upgrades.
+echo PHP_EOL . 'Again, before upgrades 0062 and 0063' . PHP_EOL;
+passthru(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(__FILE__) . ' --before 2>&1', $rkExit);
+rkCheck($rkExit === 0, 'the site works the same before the upgrades (exit ' . $rkExit . ')');
 if ($rkFailed > 0) {
     echo $rkFailed . ' check(s) FAILED.' . PHP_EOL;
     exit(1);

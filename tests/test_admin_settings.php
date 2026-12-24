@@ -342,7 +342,7 @@ assertEquals(
         'code_keep_anonymous_days', 'code_keep_account_days', 'code_keep_shortest_days', 'code_keep_longest_days', 'code_keep_until_deleted_allowed',
         // 💾 Decision 0114: how long database backups are kept.
         'backup_keep_days',
-        'error_log_retention_days', 'activity_visitor_details_retention_days', 'abuse_report_retention_days',
+        'error_log_retention_days', 'activity_visitor_details_retention_days', 'unconfirmed_account_keep_days', 'abuse_report_retention_days',
         'abuse_report_unknown_code_retention_days',
         'link_safety_hits_retention_days', 'link_check_queue_keep_days',
         'no_script_route_password_per_day',

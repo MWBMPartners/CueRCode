@@ -6,5 +6,5 @@
 - **Answer (owner):** "After 90 days (Recommended)"
 - **What follows (Claude's reading):** Counted from sign-up; the number can be changed by a Global Admin.
 - **Rules out:** keeping an unconfirmed address with no limit.
-- **Where implemented:** stage 2 of `.claude/plans/keep-records-plan.md`.
+- **Where implemented:** `_functions/fn_record_keeping.php`, upgrade `0062`, setting `unconfirmed_account_keep_days`.
 - **Supersedes:** nothing.

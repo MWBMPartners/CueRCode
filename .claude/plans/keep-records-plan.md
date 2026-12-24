@@ -6,7 +6,7 @@ Written 2026-12-24 against commit `468687c`. No tracked file was changed.
 ## 0. Answers and progress (added when building; these win over the text below)
 - **0121** ended sign-ins and passkeys are flagged where they are (no `tblEndedSignIns`): `0063` adds columns to the two tables. The unique keys (provider + identity, account + provider) cannot be dropped, so in stage 4 linking again must reuse the flagged row.
 - **0122** unconfirmed accounts: emptied after an adjustable 90 days (stage 2). **0123** every counting mark is kept (stage 5). **0124** the erased account's record is kept.
-- **Built:** stage 1.
+- **Built:** stages 1 and 2. Stage 2's upgrades and dates are in place; nothing flags a sign-in yet (stage 4).
 
 ## 1. Bottom line
 - The program removes rows in **34 statements**, in 18 files. (Read) There is no TRUNCATE, REPLACE INTO or DROP in the program, and the upgrade tool already refuses DROP, TRUNCATE and DELETE.

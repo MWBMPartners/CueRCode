@@ -72,6 +72,8 @@ if (basename($dynamicChangesScriptFilename) === basename(__FILE__)) {
 // 🧾 #208 M3: readers here note a failed database read (fn_read_failures.php),
 //    so "Download my data" can tell a complete download from a partial one.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
+// 🗓️ #237: the dates kept with records (upgrade 0062).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
 unset($dynamicChangesScriptFilename);
 
 // ⚙️ abuseReportNumberSetting(): one way to read a whole-number setting.
@@ -424,8 +426,9 @@ function dynamicQrRecordMemberChange(array $row, array $plan, bool $undo, ?array
         }
 
         // 🧊 The cooling-off starts now; the undos so far are used up by it.
-        $lock = dbQuery(
-            'INSERT INTO `tblDynamicCodeCoolingOff` (`redirectID`, `lockedUntil`, `startedAt`, `undosCountAfter`) VALUES (?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? DAY), UTC_TIMESTAMP(), UTC_TIMESTAMP()) '
+        $created = recordCreatedAtSql('tblDynamicCodeCoolingOff');
+        $lock    = dbQuery(
+            'INSERT INTO `tblDynamicCodeCoolingOff` (`redirectID`, `lockedUntil`, `startedAt`, `undosCountAfter`' . $created['column'] . ') VALUES (?, DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? DAY), UTC_TIMESTAMP(), UTC_TIMESTAMP()' . $created['value'] . ') '
             . 'ON DUPLICATE KEY UPDATE `lockedUntil` = DATE_ADD(UTC_TIMESTAMP(), INTERVAL ? DAY), `startedAt` = UTC_TIMESTAMP(), `undosCountAfter` = UTC_TIMESTAMP()',
             'iii',
             [$redirectId, (int) $settings['coolingOffDays'], (int) $settings['coolingOffDays']]

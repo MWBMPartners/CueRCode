@@ -86,6 +86,8 @@ if (basename($linkChecksScriptFilename) === basename(__FILE__)) {
 // 🧾 #208 M3: readers here note a failed database read (fn_read_failures.php),
 //    so "Download my data" can tell a complete download from a partial one.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
+// 🗓️ #237: the dates kept with records (upgrade 0062).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
 unset($linkChecksScriptFilename);
 
 // ==============================================================================
@@ -1322,17 +1324,28 @@ function adminLinkTrustChange(array $admin, int $userId, string $action, string 
             return ['ok' => true, 'message' => 'Nothing was different, so nothing was saved.'];
         }
 
+        // 🗓️ #237: when the trust was removed (upgrade 0062); emptied again
+        //    when it is given back.
+        $removedAt = recordColumnReady('tblLinkTrust', 'removedAt') === true;
         if ($action === 'grant') {
+            $clearRemoved = '';
+            if ($removedAt) {
+                $clearRemoved = ', `removedAt` = NULL';
+            }
             $write = dbQuery(
                 "INSERT INTO `tblLinkTrust` (`subjectType`, `subjectID`, `status`, `source`, `reason`, `changedByUserID`, `grantedAt`, `failuresCountAfter`) "
                 . "VALUES ('user', ?, 'trusted', 'admin', ?, ?, UTC_TIMESTAMP(), UTC_TIMESTAMP()) "
-                . "ON DUPLICATE KEY UPDATE `status` = 'trusted', `source` = 'admin', `reason` = ?, `changedByUserID` = ?, `grantedAt` = UTC_TIMESTAMP(), `pausedAt` = NULL, `failuresCountAfter` = UTC_TIMESTAMP()",
+                . "ON DUPLICATE KEY UPDATE `status` = 'trusted', `source` = 'admin', `reason` = ?, `changedByUserID` = ?, `grantedAt` = UTC_TIMESTAMP(), `pausedAt` = NULL, `failuresCountAfter` = UTC_TIMESTAMP()" . $clearRemoved,
                 'isisi',
                 [$userId, $reason, $adminUserId, $reason, $adminUserId]
             );
         } else {
+            $setRemoved = '';
+            if ($removedAt) {
+                $setRemoved = '`removedAt` = UTC_TIMESTAMP(), ';
+            }
             $write = dbQuery(
-                "UPDATE `tblLinkTrust` SET `status` = 'removed', `reason` = ?, `changedByUserID` = ? WHERE `subjectType` = 'user' AND `subjectID` = ?",
+                'UPDATE `tblLinkTrust` SET ' . $setRemoved . "`status` = 'removed', `reason` = ?, `changedByUserID` = ? WHERE `subjectType` = 'user' AND `subjectID` = ?",
                 'sii',
                 [$reason, $adminUserId, $userId]
             );

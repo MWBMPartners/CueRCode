@@ -234,7 +234,7 @@ $csScopes = '["generate","preview","download","bulk","save","qrcodes:read","qrco
 $csEarlier = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuercode_cs_' . bin2hex(random_bytes(6));
 mkdir($csEarlier, 0700);
 foreach ((array) glob(migrationDefaultDirectory() . DIRECTORY_SEPARATOR . '*.php') as $csMigrationFile) {
-    if (!str_starts_with(basename($csMigrationFile), '0047_')) {
+    if (strcmp(basename($csMigrationFile), '0047_') < 0) {
         copy($csMigrationFile, $csEarlier . DIRECTORY_SEPARATOR . basename($csMigrationFile));
     }
 }
@@ -321,8 +321,8 @@ csCheck(dynamicQrRetryErasedPictureFiles()['ok'] === true, 'the clean-up job ste
 echo 'B. The upgrade' . PHP_EOL;
 $csBefore = csRow($csDb, $csOld);
 $csRun    = csUpgrade(migrationDefaultDirectory());
-$csLast   = end($csRun['migrations']);
-csCheck(($csRun['status'] ?? '') === 'ok' && $csLast['key'] === '0047_code_contents_and_keeping_time' && $csLast['outcome'] === 'applied' && $csLast['stepsRun'] === 9, '0047 applies');
+$csLast   = array_column($csRun['migrations'], null, 'key')['0047_code_contents_and_keeping_time'];
+csCheck(($csRun['status'] ?? '') === 'ok' && $csLast['outcome'] === 'applied' && $csLast['stepsRun'] === 9, '0047 applies');
 $csDefinition = migrationLoadFile(migrationDefaultDirectory() . DIRECTORY_SEPARATOR . '0047_code_contents_and_keeping_time.php');
 csCheck(migrationAddOnlyProblems($csDefinition['definition']) === [], 'it only adds things, so a test copy may apply it');
 $csAfter = csRow($csDb, $csOld);

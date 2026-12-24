@@ -236,7 +236,7 @@ assertTrue(
 $svAccountPage = (string) file_get_contents($svSiteRoot . 'public_html' . DIRECTORY_SEPARATOR . 'account' . DIRECTORY_SEPARATOR . 'index.php');
 assertContains('accountSignOutEverywhere($currentUserId)', $svAccountPage, 'I-1: the account page\'s "Sign out everywhere" uses it');
 $svVerify = svBody($svAuth, 'verifyEmailToken');
-assertTrue(strpos($svVerify, "SELECT `status`, `passwordHash` FROM `tblUsers` WHERE `userID` = ? LIMIT 1 FOR UPDATE") < strpos($svVerify, 'if (!$passwordUnchanged) {') && strpos($svVerify, 'if (!$passwordUnchanged) {') < strpos($svVerify, 'UPDATE `tblEmailVerifications` SET `usedAt` = NOW() \''), 'I-1 verification link: the password checked must still be the stored one, under the lock, before the link is used');
+assertTrue(strpos($svVerify, "SELECT `status`, `passwordHash` FROM `tblUsers` WHERE `userID` = ? LIMIT 1 FOR UPDATE") < strpos($svVerify, 'if (!$passwordUnchanged) {') && strpos($svVerify, 'if (!$passwordUnchanged) {') < strpos($svVerify, "authLinkEndSql('tblEmailVerifications', 'used') . '`usedAt` = NOW() '"), 'I-1 verification link: the password checked must still be the stored one, under the lock, before the link is used');
 $svReauth = svBody($svAdminSource, 'adminVerifyReauthPassword');
 assertContains('`lockedUntil` = NULL WHERE `userID` = ? AND `passwordHash` = ?', $svReauth, 'I-1 admin re-confirm: the counter is cleared only while the password is the one checked');
 assertContains('(`passwordHash` <=> ?) AS `samePassword`', $svReauth, 'I-1 admin re-confirm: ...and a password changed meanwhile confirms nothing');

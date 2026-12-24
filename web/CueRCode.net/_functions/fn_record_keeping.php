@@ -12,14 +12,18 @@
  *
  * This file holds what several places share:
  *   - recordColumnReady(): has a later upgrade added this column yet?
+ *   - recordSwitchDateSql() and its neighbours: the pieces of an UPDATE that
+ *     write the dates of upgrade 0062;
  *   - recordEndAccountLinks(): what happens to an account's emailed links when
  *     its details are removed;
  *   - recordKeepingRun(): the once-a-day clean-up of internet addresses and
- *     browser names in sessions and password-reset links that ended long ago.
+ *     browser names in sessions and password-reset links that ended long ago,
+ *     and of accounts whose email address was never confirmed (decision 0122).
  *
  * ⚠️ THE SAFETY RULE FOR ANYTHING THAT LETS SOMEBODY IN. A record that is kept
  *    after it ended must be refused by the check that reads it (revokedAt,
- *    usedAt, expiresAt, isActive). Emptying details never changes those.
+ *    usedAt, expiresAt, isActive; endedAt for linked sign-ins). Emptying
+ *    details never changes those.
  *
  * @package     CueRCode
  * @subpackage  Database
@@ -48,9 +52,19 @@ const CUERCODE_RECORD_KEEPING_BATCH = 500;
 /** @var int Most seconds one run works. */
 const CUERCODE_RECORD_KEEPING_SECONDS = 20;
 
+/** @var string The Global Admin setting: days an account may stay unconfirmed (decision 0122). */
+const CUERCODE_SETTING_UNCONFIRMED_ACCOUNT_KEEP_DAYS = 'unconfirmed_account_keep_days';
+
+/** @var int ...unless a Global Admin has chosen another number. */
+const CUERCODE_UNCONFIRMED_ACCOUNT_KEEP_DAYS_DEFAULT = 90;
+
+/** @var array<int, string> Why a one-time link ended (upgrade 0062, endedReason). */
+const CUERCODE_LINK_END_REASONS = ['used', 'replaced', 'cancelled', 'stopped', 'account_erased', 'account_expired'];
+
 /**
  * 🧱 Is this column in the database (has the upgrade that adds it been
- *    applied)? Remembered for the rest of the request.
+ *    applied)? Remembered for the rest of the request; one question fetches
+ *    the answer for every table that has a column of this name.
  *
  * @param string $table
  * @param string $column
@@ -66,32 +80,110 @@ function recordColumnReady(string $table, string $column, bool $forget = false):
         $known = [];
         return null;
     }
-    $key = $table . '.' . $column;
-    if (isset($known[$key])) {
-        return $known[$key];
-    }
-    if (!function_exists('dbQuery')) {
-        return null;
+    if (!isset($known[$column])) {
+        if (!function_exists('dbQuery')) {
+            return null;
+        }
+        try {
+            $stmt = dbQuery(
+                'SELECT `TABLE_NAME` AS `tableName` FROM `information_schema`.`COLUMNS` '
+                . 'WHERE `TABLE_SCHEMA` = DATABASE() AND `COLUMN_NAME` = ?',
+                's',
+                [$column]
+            );
+            $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+            $stmt->close();
+        } catch (\Throwable $e) {
+            return null;
+        }
+        $known[$column] = [];
+        foreach ($rows as $row) {
+            $known[$column][strtolower((string) $row['tableName'])] = true;
+        }
     }
 
-    try {
-        $stmt = dbQuery(
-            'SELECT COUNT(*) AS `found` FROM `information_schema`.`COLUMNS` '
-            . 'WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = ? AND `COLUMN_NAME` = ?',
-            'ss',
-            [$table, $column]
-        );
-        $row = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
-    } catch (\Throwable $e) {
-        return null;
-    }
-    if (!is_array($row) || !isset($row['found'])) {
-        return null;
-    }
-    $known[$key] = ((int) $row['found'] === 1);
+    return isset($known[$column][strtolower($table)]);
+}
 
-    return $known[$key];
+// ==============================================================================
+// 🗓️ Writing the dates that upgrade 0062 makes room for
+// ==============================================================================
+// ⚠️ Each piece below goes in FRONT of the column it depends on (isActive,
+//    usedAt): MySQL and MariaDB work through SET from left to right, so there
+//    it still sees the old value. Each is '' while the upgrade has not been
+//    applied, or when that cannot be told: losing a date is better than
+//    failing a password reset.
+// ==============================================================================
+
+/**
+ * 🚫 The piece that dates a switch-off (deactivatedAt). Switching off dates it
+ *    only when it was on, so something already off never gets a false date.
+ *    Switching on empties it.
+ *
+ * @param string $table Has an isActive column
+ * @param bool   $on    Is it being switched on?
+ * @return string '' or a piece ending in ", "
+ */
+function recordSwitchDateSql(string $table, bool $on): string
+{
+    if (recordColumnReady($table, 'deactivatedAt') !== true) {
+        return '';
+    }
+    if ($on) {
+        return '`deactivatedAt` = NULL, ';
+    }
+
+    return '`deactivatedAt` = CASE WHEN `isActive` = 1 THEN NOW() ELSE `deactivatedAt` END, ';
+}
+
+/**
+ * ❓ The piece that says why a one-time link ended (endedReason). One that had
+ *    already ended keeps its own reason.
+ *
+ * @param string $table  tblPasswordResets or tblEmailVerifications
+ * @param string $reason One of CUERCODE_LINK_END_REASONS
+ * @return string '' or a piece ending in ", "
+ */
+function recordLinkEndSql(string $table, string $reason): string
+{
+    if (!in_array($reason, CUERCODE_LINK_END_REASONS, true) || recordColumnReady($table, 'endedReason') !== true) {
+        return '';
+    }
+
+    return "`endedReason` = CASE WHEN `usedAt` IS NULL THEN '" . $reason . "' ELSE `endedReason` END, ";
+}
+
+/**
+ * 🧽 The piece that dates the emptying of personal details (detailsRemovedAt).
+ *    The first date is kept.
+ *
+ * @param string $table
+ * @return string '' or a piece ending in ", "
+ */
+function recordDetailsRemovedSql(string $table): string
+{
+    if (recordColumnReady($table, 'detailsRemovedAt') !== true) {
+        return '';
+    }
+
+    return '`detailsRemovedAt` = COALESCE(`detailsRemovedAt`, NOW()), ';
+}
+
+/**
+ * 📅 The column and value that date a new record (createdAt), for the tables
+ *    that got the column late. It has no value of its own in the database,
+ *    because that would have put a false date on every older record.
+ *
+ * @param string $table
+ * @return array{column: string, value: string} Both '' while there is no such column
+ */
+function recordCreatedAtSql(string $table): array
+{
+    if (recordColumnReady($table, 'createdAt') !== true) {
+        return ['column' => '', 'value' => ''];
+    }
+
+    return ['column' => ', `createdAt`', 'value' => ', NOW()'];
 }
 
 // ==============================================================================
@@ -115,17 +207,20 @@ function recordColumnReady(string $table, string $column, bool $forget = false):
  * @param int  $userID       The account
  * @param bool $signInsReady Whether upgrade 0005 made the sign-in request table
  *                           (asked BEFORE the transaction: recordColumnReady())
+ * @param string $reason     'account_erased' or 'account_expired'
  * @return void
  */
-function recordEndAccountLinks(int $userID, bool $signInsReady): void
+function recordEndAccountLinks(int $userID, bool $signInsReady, string $reason = 'account_erased'): void
 {
     $statements = [
-        'UPDATE `tblPasswordResets` SET `usedAt` = COALESCE(`usedAt`, NOW()), `requestIP` = NULL WHERE `userID` = ?',
-        'UPDATE `tblEmailVerifications` SET `usedAt` = COALESCE(`usedAt`, NOW()) WHERE `userID` = ?',
+        'UPDATE `tblPasswordResets` SET ' . recordLinkEndSql('tblPasswordResets', $reason) . recordDetailsRemovedSql('tblPasswordResets')
+            . '`usedAt` = COALESCE(`usedAt`, NOW()), `requestIP` = NULL WHERE `userID` = ?',
+        'UPDATE `tblEmailVerifications` SET ' . recordLinkEndSql('tblEmailVerifications', $reason)
+            . '`usedAt` = COALESCE(`usedAt`, NOW()) WHERE `userID` = ?',
     ];
     if ($signInsReady) {
         // 📌 Both columns are NOT NULL, so "none" is an empty text here.
-        $statements[] = "UPDATE `tblEmailSignInRequests` SET `requestIP` = '', `userAgent` = '', "
+        $statements[] = 'UPDATE `tblEmailSignInRequests` SET ' . recordDetailsRemovedSql('tblEmailSignInRequests') . "`requestIP` = '', `userAgent` = '', "
             . "`status` = IF(`status` IN ('waiting', 'approved'), 'cancelled', `status`) WHERE `userID` = ?";
     }
 
@@ -147,7 +242,7 @@ function recordEndAccountLinks(int $userID, bool $signInsReady): void
  * A session has ended when it was ended (revokedAt) or ran out (expiresAt),
  * whichever came first; a reset link when it was used or ran out.
  *
- * @return array<string, array{find: string, days: bool, empty: string, idType: string}>
+ * @return array<string, array{find: string, days: bool, table: string, empty: string, idType: string}>
  */
 function recordKeepingTasks(): array
 {
@@ -157,14 +252,16 @@ function recordKeepingTasks(): array
             'find'   => 'SELECT `s`.`sessionID` AS `id` FROM `tblUserSessions` AS `s` INNER JOIN `tblUsers` AS `u` ON `u`.`userID` = `s`.`userID` '
                 . "WHERE `u`.`status` = 'deleted' AND (`s`.`ipAddress` IS NOT NULL OR `s`.`userAgent` IS NOT NULL) LIMIT ?",
             'days'   => false,
-            'empty'  => 'UPDATE `tblUserSessions` SET `ipAddress` = NULL, `userAgent` = NULL WHERE `sessionID` IN ',
+            'table'  => 'tblUserSessions',
+            'empty'  => '`ipAddress` = NULL, `userAgent` = NULL WHERE `sessionID` IN ',
             'idType' => 's',
         ],
         'erased_key_names' => [
             'find'   => 'SELECT `k`.`apiKeyID` AS `id` FROM `tblAPIKeys` AS `k` INNER JOIN `tblUsers` AS `u` ON `u`.`userID` = `k`.`userID` '
                 . "WHERE `u`.`status` = 'deleted' AND `k`.`apiKeyName` IS NOT NULL LIMIT ?",
             'days'   => false,
-            'empty'  => 'UPDATE `tblAPIKeys` SET `apiKeyName` = NULL WHERE `apiKeyID` IN ',
+            'table'  => 'tblAPIKeys',
+            'empty'  => '`apiKeyName` = NULL WHERE `apiKeyID` IN ',
             'idType' => 'i',
         ],
         // 🎫 Sessions and reset links that ended long enough ago.
@@ -172,14 +269,16 @@ function recordKeepingTasks(): array
             'find'   => 'SELECT `sessionID` AS `id` FROM `tblUserSessions` WHERE (`ipAddress` IS NOT NULL OR `userAgent` IS NOT NULL) '
                 . 'AND LEAST(`expiresAt`, COALESCE(`revokedAt`, `expiresAt`)) < DATE_SUB(NOW(), INTERVAL ? DAY) LIMIT ?',
             'days'   => true,
-            'empty'  => 'UPDATE `tblUserSessions` SET `ipAddress` = NULL, `userAgent` = NULL WHERE `sessionID` IN ',
+            'table'  => 'tblUserSessions',
+            'empty'  => '`ipAddress` = NULL, `userAgent` = NULL WHERE `sessionID` IN ',
             'idType' => 's',
         ],
         'ended_reset_links' => [
             'find'   => 'SELECT `resetID` AS `id` FROM `tblPasswordResets` WHERE `requestIP` IS NOT NULL '
                 . 'AND LEAST(`expiresAt`, COALESCE(`usedAt`, `expiresAt`)) < DATE_SUB(NOW(), INTERVAL ? DAY) LIMIT ?',
             'days'   => true,
-            'empty'  => 'UPDATE `tblPasswordResets` SET `requestIP` = NULL WHERE `resetID` IN ',
+            'table'  => 'tblPasswordResets',
+            'empty'  => '`requestIP` = NULL WHERE `resetID` IN ',
             'idType' => 'i',
         ],
     ];
@@ -189,7 +288,7 @@ function recordKeepingTasks(): array
  * 🧹 Empty one kind of record's personal details, a batch at a time, until none
  *    is left or time is up. A database problem throws.
  *
- * @param array{find: string, days: bool, empty: string, idType: string} $task
+ * @param array{find: string, days: bool, table: string, empty: string, idType: string} $task
  * @param int   $days   How long after a record ended (used only when the task says so)
  * @param float $stopAt microtime(true) at which to stop
  * @param int   $batch
@@ -217,13 +316,193 @@ function recordKeepingTaskRun(array $task, int $days, float $stopAt, int $batch)
             return ['done' => $done, 'more' => false];
         }
 
-        $stmt     = dbQuery($task['empty'] . '(' . implode(', ', array_fill(0, count($ids), '?')) . ')', str_repeat($task['idType'], count($ids)), $ids);
+        $stmt     = dbQuery('UPDATE `' . $task['table'] . '` SET ' . recordDetailsRemovedSql($task['table']) . $task['empty'] . '(' . implode(', ', array_fill(0, count($ids), '?')) . ')', str_repeat($task['idType'], count($ids)), $ids);
         $changed  = (int) $stmt->affected_rows;
         $stmt->close();
         $done    += max(0, $changed);
         // 🛑 Found but nothing changed: never go round for ever.
         if ($changed < 1 || count($ids) < $batch) {
             return ['done' => $done, 'more' => false];
+        }
+    }
+}
+
+// ==============================================================================
+// ⌛ Accounts whose email address was never confirmed (decision 0122)
+// ==============================================================================
+
+/**
+ * 📖 How many days after signing up an account that never confirmed its email
+ *    address is emptied. Read straight from the database, never through
+ *    getConfig(), which answers a failed read with its default: "cannot tell"
+ *    must not become "90 days".
+ *
+ * @return int|null Null when it cannot be told, or the stored value makes no
+ *         sense (then nothing is emptied)
+ */
+function recordUnconfirmedKeepDays(): ?int
+{
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+    try {
+        $stmt = dbQuery('SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = ? LIMIT 1', 's', [CUERCODE_SETTING_UNCONFIRMED_ACCOUNT_KEEP_DAYS]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+    if (!is_array($row)) {
+        return CUERCODE_UNCONFIRMED_ACCOUNT_KEEP_DAYS_DEFAULT;
+    }
+    if ($row['settingValue'] === null) {
+        return null;
+    }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+
+    return codeKeepParseDays((string) $row['settingValue']);
+}
+
+/**
+ * 🗣️ What the privacy page may say about unconfirmed accounts: the days, or
+ *    null while they are not emptied at all (the upgrade waits, or the number
+ *    cannot be told).
+ *
+ * @return int|null
+ */
+function recordUnconfirmedPrivacyDays(): ?int
+{
+    if (recordColumnReady('tblUsers', 'expiredAt') !== true) {
+        return null;
+    }
+
+    return recordUnconfirmedKeepDays();
+}
+
+/**
+ * ⌛ Which accounts are too old and still unconfirmed. Takes one value: the
+ *    number of days. Somebody who ever confirmed an address or signed in, and
+ *    a Global Admin, is never one of them.
+ *
+ * @return string An SQL condition on tblUsers
+ */
+function recordUnconfirmedDueSql(): string
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
+
+    return "`status` = 'pending' AND `emailVerifiedAt` IS NULL AND `lastLoginAt` IS NULL AND `erasedAt` IS NULL "
+        . 'AND `createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY) AND ' . adminSqlNotGlobalAdminCondition();
+}
+
+/**
+ * ⌛ Empty one unconfirmed account: its address, names and password go, its
+ *    links end, and the record stays, marked as expired with the date. Checked
+ *    again with the record LOCKED, so somebody confirming at this very moment
+ *    either does so first (and is left alone) or finds the link ended.
+ *
+ * A database error throws, after everything has been undone.
+ *
+ * @param int $userID
+ * @param int $days
+ * @return bool Whether it was emptied (false: no longer due)
+ */
+function recordUnconfirmedExpire(int $userID, int $days): bool
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_account.php';
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_qr_generate.php';
+
+    // 📌 Asked before the transaction, as when an account is erased. "Cannot
+    //    tell" counts as yes, so nothing is ever left behind unnoticed.
+    $signInsReady = (recordColumnReady('tblEmailSignInRequests', 'requestIP') !== false);
+    $clearDays    = '';
+    if (qrSiteCopyColumnReady()) {
+        $clearDays = '`codeKeepDays` = NULL, ';
+    }
+
+    $db = getDB();
+    $db->begin_transaction();
+    try {
+        $stmt = dbQuery('SELECT `email` FROM `tblUsers` WHERE `userID` = ? AND ' . recordUnconfirmedDueSql() . ' FOR UPDATE', 'ii', [$userID, $days]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!is_array($row)) {
+            $db->rollback();
+            return false;
+        }
+
+        $placeholder = buildErasedAccountEmail($userID);
+        $stmt        = dbQuery(
+            "UPDATE `tblUsers` SET `email` = ?, `displayName` = 'Deleted user', `firstName` = NULL, `lastName` = NULL, `avatarPath` = NULL, " . $clearDays
+            . "`passwordHash` = NULL, `status` = 'deleted', `erasedAt` = NOW(), `expiredAt` = NOW(), `failedLoginCount` = 0, `lockedUntil` = NULL "
+            . 'WHERE `userID` = ?',
+            'si',
+            [$placeholder, $userID]
+        );
+        $stmt->close();
+        recordEndAccountLinks($userID, $signInsReady, 'account_expired');
+        accountEraseEmailRecords((string) $row['email'], $placeholder, 'Account expired before this email was sent');
+        $db->commit();
+    } catch (\Throwable $e) {
+        try {
+            $db->rollback();
+        } catch (\Throwable $rollbackError) {
+            // 🛡️ Nothing more can be done; the first fault is the one to report.
+        }
+        throw $e;
+    }
+
+    // 🙈 The account NUMBER only, never the address.
+    if (function_exists('logActivity')) {
+        logActivity('account_expired', 'An account whose email address was never confirmed was emptied', 'user', $userID, []);
+    }
+
+    return true;
+}
+
+/**
+ * ⌛ Empty every unconfirmed account whose time is up, until none is left or
+ *    time is up. One that fails is logged by its number and passed over until
+ *    the next run, so it cannot hold up the others.
+ *
+ * Does nothing until upgrade 0062 is applied, or when the number of days
+ * cannot be told.
+ *
+ * @param float $stopAt microtime(true) at which to stop
+ * @param int   $batch  Accounts looked up at a time
+ * @return array{done: int, more: bool, failed: int}
+ */
+function recordUnconfirmedRun(float $stopAt, int $batch): array
+{
+    $result = ['done' => 0, 'more' => false, 'failed' => 0];
+    $days   = recordUnconfirmedKeepDays();
+    if ($days === null || recordColumnReady('tblUsers', 'expiredAt') !== true) {
+        return $result;
+    }
+
+    $after = 0;
+    while (true) {
+        $stmt = dbQuery('SELECT `userID` FROM `tblUsers` WHERE ' . recordUnconfirmedDueSql() . ' AND `userID` > ? ORDER BY `userID` LIMIT ?', 'iii', [$days, $after, $batch]);
+        $ids  = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'userID');
+        $stmt->close();
+        foreach ($ids as $id) {
+            if (microtime(true) >= $stopAt) {
+                $result['more'] = true;
+                return $result;
+            }
+            $after = (int) $id;
+            try {
+                if (recordUnconfirmedExpire($after, $days)) {
+                    $result['done']++;
+                }
+            } catch (\Throwable $e) {
+                $result['failed']++;
+                if (function_exists('logError')) {
+                    logError('error', 'An unconfirmed account could not be emptied', 'userID: ' . $after . ' | ' . get_class($e));
+                }
+            }
+        }
+        if (count($ids) < $batch) {
+            return $result;
         }
     }
 }
@@ -299,15 +578,21 @@ function recordKeepingRun(?string $copy = null, int $batch = CUERCODE_RECORD_KEE
             $result['done'][$name]   = $ran['done'];
             $result['more']          = $result['more'] || $ran['more'];
         }
+
+        // ⌛ Accounts never confirmed (decision 0122).
+        $ran                                    = recordUnconfirmedRun($stopAt, $batch);
+        $result['done']['unconfirmed_accounts'] = $ran['done'];
+        $result['more']                         = $result['more'] || $ran['more'];
+        $result['ok']                           = ($ran['failed'] === 0);
     } catch (\Throwable $e) {
         $result['ok'] = false;
         if (function_exists('logError')) {
-            logError('error', 'Emptying old visitor details in sessions and links stopped part-way', get_class($e));
+            logError('error', 'Emptying details in records that ended long ago stopped part-way', get_class($e));
         }
     }
 
     // 📒 Time ran out: the next minute carries on instead of the next day.
-    if ($result['ok'] && $result['more']) {
+    if ($result['more']) {
         codeRetentionNote(CUERCODE_JOB_RECORD_KEEPING_KEY, CUERCODE_RECORD_KEEPING_NOTE_MORE, $copy);
     }
 
@@ -335,6 +620,7 @@ function recordKeepingLines(array $result): array
         'erased_key_names'  => 'API key(s) of erased accounts: name removed.',
         'ended_sessions'    => 'session(s) that ended long ago: address and browser name removed.',
         'ended_reset_links' => 'password-reset link(s) that ended long ago: address removed.',
+        'unconfirmed_accounts' => 'account(s) never confirmed: emptied and marked as expired.',
     ];
     foreach ($names as $name => $text) {
         if (isset($result['done'][$name]) && $result['done'][$name] > 0) {

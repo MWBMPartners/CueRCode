@@ -86,14 +86,14 @@ assertContains('$recordedCount = recordFailedLogin($userID);', $arVerify, 'a wro
 assertContains('emailVerificationPasswordOutcome(true, true, false, false, $recordedCount, $maxAttempts)', $arVerify, 'F7: the "stop the link" decision is taken again with the REAL count the database returned');
 assertContains("logActivity('verification_link_stopped'", $arVerify, 'a link stopped after too many wrong passwords is logged (account number only)');
 assertTrue(
-    strpos($arVerify, 'begin_transaction()') < strpos($arVerify, 'UPDATE `tblEmailVerifications` SET `usedAt` = NOW() \'')
+    strpos($arVerify, 'begin_transaction()') < strpos($arVerify, "authLinkEndSql('tblEmailVerifications', 'used') . '`usedAt` = NOW() '")
     && strpos($arVerify, '`failedLoginCount` = 0') < strpos($arVerify, '$db->commit();' . "\n" . '    } catch'),
     'the link is used up and the account activated in ONE transaction (a failure leaves the link usable)'
 );
 // 🔐 Review finding 5: the account row is locked BEFORE the link is claimed (same order as a reset).
 assertTrue(
     strpos($arVerify, 'begin_transaction()') < strpos($arVerify, "SELECT `status`, `passwordHash` FROM `tblUsers` WHERE `userID` = ? LIMIT 1 FOR UPDATE")
-    && strpos($arVerify, "SELECT `status`, `passwordHash` FROM `tblUsers` WHERE `userID` = ? LIMIT 1 FOR UPDATE") < strpos($arVerify, 'UPDATE `tblEmailVerifications` SET `usedAt` = NOW() \''),
+    && strpos($arVerify, "SELECT `status`, `passwordHash` FROM `tblUsers` WHERE `userID` = ? LIMIT 1 FOR UPDATE") < strpos($arVerify, "authLinkEndSql('tblEmailVerifications', 'used') . '`usedAt` = NOW() '"),
     'F5: verify locks the account row first, then claims the link'
 );
 // 📣 Review nit: only a real activation says "verified, you can now log in".
@@ -181,7 +181,7 @@ $arOrder = [
     'begin_transaction()',
     'FOR UPDATE',
     // Codex C3 finding 3 (2026-11-25): the claim also requires "not expired".
-    "'UPDATE `tblPasswordResets` SET `usedAt` = NOW() WHERE `resetID` = ? AND `usedAt` IS NULL AND `expiresAt` > NOW()'",
+    "authLinkEndSql('tblPasswordResets', 'used') . '`usedAt` = NOW() WHERE `resetID` = ? AND `usedAt` IS NULL AND `expiresAt` > NOW()'",
     'adminUserHoldsGlobalAdminRole($userID)',
     '`passwordHash` = ?',
     'accountRemoveOtherWaysIn($userID, true)',

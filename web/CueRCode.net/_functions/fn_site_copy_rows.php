@@ -557,8 +557,11 @@ function siteCopyJobNoteRan(string $key, ?string $copy = null): void
     }
 
     try {
-        $stmt = dbQuery(
-            "INSERT INTO `tblHumanCheckState` (`stateKey`, `stateValue`, `checkedAt`) VALUES (?, 'ran', NOW()) "
+        // 📅 #237: when the note was first made (upgrade 0062).
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+        $created = recordCreatedAtSql('tblHumanCheckState');
+        $stmt    = dbQuery(
+            'INSERT INTO `tblHumanCheckState` (`stateKey`, `stateValue`, `checkedAt`' . $created['column'] . ") VALUES (?, 'ran', NOW()" . $created['value'] . ') '
             . 'ON DUPLICATE KEY UPDATE `checkedAt` = NOW()',
             's',
             [siteCopyScopedName($key, $copy)]

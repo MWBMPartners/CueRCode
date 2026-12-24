@@ -2303,8 +2303,10 @@ function applyOAuthAccountLink(
     }
 
     try {
+        // 🚫 Every column of the link is read, so its "ended" date is seen
+        //    whenever the database has one (oauthLinkHasEnded()).
         $lookupStmt = dbQuery(
-            'SELECT `o`.`oauthID`, `o`.`userID`' . $markSql . ' FROM `tblUserOAuth` AS `o` '
+            'SELECT `o`.*' . $markSql . ' FROM `tblUserOAuth` AS `o` '
             . 'INNER JOIN `tblUsers` AS `u` ON `u`.`userID` = `o`.`userID` '
             . 'WHERE `o`.`provider` = ? AND `o`.`providerSubjectID` = ? LIMIT 1',
             'ss',
@@ -2312,6 +2314,21 @@ function applyOAuthAccountLink(
         );
         $lookupRow = $lookupStmt->get_result()->fetch_assoc();
         $lookupStmt->close();
+
+        // 🚫 #237, decision 0121: a link that is kept but has ended signs
+        //    nobody in, and makes no new account either.
+        if ($lookupRow !== null && oauthLinkHasEnded($lookupRow)) {
+            if (function_exists('logActivity')) {
+                logActivity('sso_link_refused', 'Refused ' . $provider . ' sign-in/link (the link has ended)', 'user', (int) $lookupRow['userID'], ['provider' => $provider]);
+            }
+            return [
+                'success'   => false,
+                'httpCode'  => 403,
+                'errorCode' => 'SSO_LINK_ENDED',
+                'message'   => 'This sign-in is no longer linked to an account. Please sign in another way.',
+                'data'      => [],
+            ];
+        }
 
         if ($lookupRow !== null) {
             $identityAlreadyLinked  = true;
@@ -2400,6 +2417,18 @@ function applyOAuthAccountLink(
                 } catch (\Throwable $e) {
                     if (function_exists('logError')) {
                         logError('warning', 'OAuth token refresh failed', $e->getMessage());
+                    }
+                }
+            }
+
+            // 📅 #237: when it was last used (upgrade 0063).
+            if ($existingOAuthID !== null && $decision['action'] === 'login_existing' && array_key_exists('lastUsedAt', $lookupRow)) {
+                try {
+                    $usedStmt = dbQuery('UPDATE `tblUserOAuth` SET `lastUsedAt` = NOW() WHERE `oauthID` = ?', 'i', [$existingOAuthID]);
+                    $usedStmt->close();
+                } catch (\Throwable $e) {
+                    if (function_exists('logError')) {
+                        logError('warning', 'The last use of a linked sign-in could not be noted', get_class($e));
                     }
                 }
             }
@@ -2617,6 +2646,46 @@ function applyOAuthAccountLink(
 // ==============================================================================
 
 /**
+ * 🚫 Has this linked sign-in ended (decision 0121)? One that has must never
+ *    sign anybody in, be listed, or count as a way to sign in. PURE.
+ *
+ * It looks at the row itself, not at whether an upgrade has been applied, so
+ * there is no moment at which an ended link could be taken for a working one:
+ * read EVERY column (SELECT *). Before upgrade 0063 there is no such column,
+ * and then no link can have ended.
+ *
+ * @param array<string, mixed> $row A whole tblUserOAuth row
+ * @return bool
+ */
+function oauthLinkHasEnded(array $row): bool
+{
+    return array_key_exists('endedAt', $row) && $row['endedAt'] !== null;
+}
+
+/**
+ * 📋 The linked sign-ins of an account that still work, oldest first. A
+ *    database error throws.
+ *
+ * @param int $userID
+ * @return array<int, array<string, mixed>>
+ */
+function oauthLiveLinksOfUser(int $userID): array
+{
+    $stmt = dbQuery('SELECT * FROM `tblUserOAuth` WHERE `userID` = ? ORDER BY `linkedAt` ASC', 'i', [$userID]);
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    $live = [];
+    foreach ($rows as $row) {
+        if (!oauthLinkHasEnded($row)) {
+            $live[] = $row;
+        }
+    }
+
+    return $live;
+}
+
+/**
  * 📋 List all providers linked to a given user's account, for the account
  * settings "Linked accounts" section.
  *
@@ -2631,19 +2700,7 @@ function listLinkedOAuthProvidersForUser(int $userID): array
     }
 
     try {
-        $stmt = dbQuery(
-            'SELECT `oauthID`, `provider`, `providerSubjectID`, `linkedAt` FROM `tblUserOAuth` WHERE `userID` = ? ORDER BY `linkedAt` ASC',
-            'i',
-            [$userID]
-        );
-        $result = $stmt->get_result();
-        $rows   = [];
-
-        while ($row = $result->fetch_assoc()) {
-            $rows[] = $row;
-        }
-
-        $stmt->close();
+        $rows = oauthLiveLinksOfUser($userID);
     } catch (\Throwable $e) {
         readFailureNote($e); // 🧾 #208 M3: "Download my data" must not look complete without this part
         if (function_exists('logError')) {
@@ -2715,18 +2772,10 @@ function countLinkedOAuthProvidersForUser(int $userID): int
     }
 
     try {
-        $stmt = dbQuery('SELECT COUNT(*) AS `total` FROM `tblUserOAuth` WHERE `userID` = ?', 'i', [$userID]);
-        $row  = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
+        return count(oauthLiveLinksOfUser($userID));
     } catch (\Throwable $e) {
         return 0;
     }
-
-    if ($row !== null) {
-        return (int) $row['total'];
-    }
-
-    return 0;
 }
 
 /**
@@ -2898,6 +2947,11 @@ function unlinkOAuthProviderForUser(int $userID, int $oauthID): array
         }
 
         try {
+            // 🚫 #237: only a link that still works can be removed; one that
+            //    has ended is a record, and is kept.
+            if (!in_array($oauthID, array_map('intval', array_column(oauthLiveLinksOfUser($userID), 'oauthID')), true)) {
+                return ['success' => false, 'message' => 'That linked account could not be found.'];
+            }
             $deleteStmt = dbQuery(
                 'DELETE FROM `tblUserOAuth` WHERE `oauthID` = ? AND `userID` = ?',
                 'ii',

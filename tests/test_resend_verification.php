@@ -266,7 +266,7 @@ $rvVerifyBody  = substr($rvAuth, $rvVerifyStart, strpos($rvAuth, '🚪 loginUser
 assertContains('adminUserHoldsGlobalAdminRole($userID)', $rvVerifyBody, 'I1: verifyEmailToken() asks fn_admin.php whether the account is a Global Admin');
 assertContains('adminSqlNotGlobalAdminCondition()', $rvVerifyBody, 'I1: ...and the activation UPDATE itself also refuses a Global Admin');
 assertTrue(
-    strpos($rvVerifyBody, 'adminUserHoldsGlobalAdminRole($userID)') < strpos($rvVerifyBody, 'SET `usedAt` = NOW()'),
+    strpos($rvVerifyBody, 'adminUserHoldsGlobalAdminRole($userID)') < strpos($rvVerifyBody, '`usedAt` = NOW()'),
     'I1: the admin check comes BEFORE the token is used up'
 );
 assertFalse(str_contains($rvAuth, 'CUERCODE_ROLE_GLOBAL_ADMIN'), 'I1: fn_auth.php never names the role number');

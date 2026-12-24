@@ -246,10 +246,15 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     $editStatus = adminPlansSaleStatus($editPlan, adminPlansNowUtc());
                     $editDelete = adminPlansDeleteDecision($editUsage, $editProtected);
                     $editIsOnSale = ((int) $editPlan['isActive'] === 1);
+                    // 🗓️ #237: when it was taken off sale ('' when there is nothing to say).
+                    $editOffWords = adminPlansOffWords(adminPlansOffDates('tblSubscriptionPlans', $editPlanID), $editPlanID, $editTimezone);
                     $editHasPrices = (adminPlansPriceGroups((string) $editPlan['planKind']) !== []);
                     ?>
                     <h1 class="h2 fw-bold mb-1 text-break"><?php echo adminEscape($editPlan['planName']); ?></h1>
                     <p class="mb-3"><?php echo adminStatusHtml($editStatus['kind'], $editStatus['text']); ?>
+                        <?php if ($editOffWords !== '') { ?>
+                        <span class="ms-2 small text-body-secondary"><?php echo adminEscape($editOffWords); ?></span>
+                        <?php } ?>
                         <span class="ms-2 small text-body-secondary">Paying subscribers: <?php echo (int) $editUsage['paying']; ?></span>
                         <?php if ($editHasPrices) { ?>
                         <a class="ms-2 small" href="/admin/plans/prices/?id=<?php echo (int) $editPlanID; ?>">Prices of this plan</a>

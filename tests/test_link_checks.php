@@ -234,7 +234,7 @@ assertTrue(strpos($lcRestore, "(string) \$row['syncState'] === 'unlinked' && !\$
 $lcRecheck = $lcBody($lcTakedown, 'dynamicQrRecheckSafety');
 assertTrue(strpos($lcRecheck, "if (\$safety['reason'] === 'cap_reached') {") < strpos($lcRecheck, 'dynamicQrNoteSafety($redirectId'), 'the daily re-check stops at its share BEFORE marking the code checked, so it stays due and is first the next day');
 $lcErase = $lcBody($lcFn('fn_dynamic_qr_member.php'), 'dynamicQrMarkOwnerErased');
-assertTrue(str_contains($lcErase, "linkCheckCancelWaiting('owner', \$userId, 'account_deleted');") && str_contains($lcErase, "UPDATE `tblLinkTrust` SET `status` = 'removed', `reason` = 'The account was erased', `changedByUserID` = NULL WHERE `subjectType` = 'user' AND `subjectID` = ?"), 'deleting an account closes its waiting changes and ends its trust (the record stays), inside the deletion\'s transaction');
+assertTrue(str_contains($lcErase, "linkCheckCancelWaiting('owner', \$userId, 'account_deleted');") && str_contains($lcErase, "`status` = 'removed', `reason` = 'The account was erased', `changedByUserID` = NULL WHERE `subjectType` = 'user' AND `subjectID` = ?"), 'deleting an account closes its waiting changes and ends its trust (the record stays), inside the deletion\'s transaction');
 
 // 🔁 The queue job.
 $lcLinks = $lcFn('fn_link_checks.php');

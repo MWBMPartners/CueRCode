@@ -65,6 +65,8 @@ if (basename($dynamicMemberScriptFilename) === basename(__FILE__)) {
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
 // 🕰️ Dates in API answers (RFC 3339): apiDateTime(), apiDateFields().
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_dates.php';
+// 🗓️ #237: the dates kept with records (upgrade 0062).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
 unset($dynamicMemberScriptFilename);
 
 // ==============================================================================
@@ -1366,7 +1368,12 @@ function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
     if (linkCheckUpgrade0013Ready()) {
         // 🗃️ Decision 0120: the record stays, flagged. Only "trusted" ever
         //    counts as trust. The administrator's words about the person go.
-        $trust = dbQuery("UPDATE `tblLinkTrust` SET `status` = 'removed', `reason` = 'The account was erased', `changedByUserID` = NULL WHERE `subjectType` = 'user' AND `subjectID` = ?", 'i', [$userId]);
+        // 🗓️ #237: dated only when it was not removed before (upgrade 0062).
+        $removedAt = '';
+        if (recordColumnReady('tblLinkTrust', 'removedAt') === true) {
+            $removedAt = "`removedAt` = CASE WHEN `status` = 'removed' THEN `removedAt` ELSE UTC_TIMESTAMP() END, ";
+        }
+        $trust = dbQuery('UPDATE `tblLinkTrust` SET ' . $removedAt . "`status` = 'removed', `reason` = 'The account was erased', `changedByUserID` = NULL WHERE `subjectType` = 'user' AND `subjectID` = ?", 'i', [$userId]);
         $trust->close();
     }
 
@@ -1433,7 +1440,7 @@ function dynamicQrErasureMarkSwitchedOff(int $redirectId, bool $removeDestinatio
     }
 
     $stmt = dbQuery(
-        "UPDATE `tblQRRedirects` SET `isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner'), `erasureSwitchedOffAt` = UTC_TIMESTAMP()" . $extra . ' '
+        'UPDATE `tblQRRedirects` SET ' . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner'), `erasureSwitchedOffAt` = UTC_TIMESTAMP()" . $extra . ' '
         . 'WHERE `redirectID` = ? AND `erasureSwitchedOffAt` IS NULL',
         'i',
         [$redirectId]

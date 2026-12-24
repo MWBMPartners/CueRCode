@@ -88,6 +88,7 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
 // 🗓️ #232: how long codes are kept (pure on loading).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php'; // ⌛ #237: the number of days for unconfirmed accounts
 // 🚦 The API limits (apiLimitSettings()).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_auth.php';
 
@@ -653,9 +654,18 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_ACTIVITY_VISITOR_DETAILS_RETENTION_DAYS, 'section' => 'email-records', 'kind' => 'int', 'group' => 'security', 'type' => 'integer',
         'label' => 'Keep visitor address and browser name in activity entries for (days)',
-        'help' => 'Whole days, 1 to 3650. The default is ' . CUERCODE_ACTIVITY_VISITOR_DETAILS_RETENTION_DAYS_DEFAULT . '. After this many days the internet address and browser name are removed from activity-log entries; the entries themselves (what happened, and when) are kept. The admin change log keeps its own record.',
+        'help' => 'Whole days, 1 to 3650. The default is ' . CUERCODE_ACTIVITY_VISITOR_DETAILS_RETENTION_DAYS_DEFAULT . '. After this many days the internet address and browser name are removed from activity-log entries; the entries themselves (what happened, and when) are kept. The same goes for sign-in sessions and password-reset links, counted from when they ended. The admin change log keeps its own record.',
         'min' => 1, 'max' => 3650, 'rowOptional' => true, 'default' => CUERCODE_ACTIVITY_VISITOR_DETAILS_RETENTION_DAYS_DEFAULT,
         'description' => 'Days activity entries keep the visitor address and browser name (#179)',
+    ]);
+    // ⌛ #237, decision 0122: accounts that never confirmed their address.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_UNCONFIRMED_ACCOUNT_KEEP_DAYS, 'section' => 'email-records', 'kind' => 'int', 'group' => 'retention', 'type' => 'integer',
+        'label' => 'Empty accounts whose email address was never confirmed after (days)',
+        'help' => 'Whole days, ' . CUERCODE_CODE_KEEP_MIN_DAYS . ' to ' . CUERCODE_CODE_KEEP_MAX_DAYS . ', counted from when the person signed up. The default is ' . CUERCODE_UNCONFIRMED_ACCOUNT_KEEP_DAYS_DEFAULT . ' (decision 0122). The email address, names and password are then removed and the account can no longer be confirmed; a bare record, marked as expired, is kept. The person can sign up again. Needs upgrade 0062 and the cron job on the live site, which does this once a day.',
+        'min' => CUERCODE_CODE_KEEP_MIN_DAYS, 'max' => CUERCODE_CODE_KEEP_MAX_DAYS, 'rowOptional' => true, 'default' => CUERCODE_UNCONFIRMED_ACCOUNT_KEEP_DAYS_DEFAULT,
+        'confirmText' => 'I understand that unconfirmed accounts already older than a shorter time are emptied for good within a day.',
+        'description' => 'Days an account may stay unconfirmed before it is emptied (decision 0122)',
     ]);
     // 📣 Decision 0046: dealt-with abuse reports keep their personal details
     //    for 12 months (365 days), then the cron clean-up removes them.

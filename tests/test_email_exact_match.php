@@ -148,7 +148,8 @@ $emPlaces = [
 foreach ($emPlaces as $emWhat => $emBody) {
     assertTrue($emBody !== '' && str_contains($emBody, 'emailExactMatchSql('), $emWhat . ': uses the exact rule');
 }
-assertEquals(2, substr_count(emFunctionBody($emAccount, 'eraseUserAccount'), "emailExactMatchSql('toAddress')"), 'erasure: both email-queue steps use the exact rule (fourth-round review, Info 5)');
+assertContains('accountEraseEmailRecords((string) $lockedRow[', emFunctionBody($emAccount, 'eraseUserAccount'), 'erasure takes the address out of the email records');
+assertEquals(2, substr_count(emFunctionBody($emAccount, 'accountEraseEmailRecords'), "emailExactMatchSql('toAddress')"), 'erasure: both email-queue steps use the exact rule (fourth-round review, Info 5)');
 
 // 📦 Loaded by the start-up code, and by each file that uses it.
 $emBootstrap = (string) file_get_contents($emSiteRoot . '_includes' . $emDs . 'bootstrap.php');
