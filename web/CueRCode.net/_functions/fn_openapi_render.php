@@ -718,10 +718,12 @@ function oapiOperationHasRateLimitHeaders(array $responses, array $spec): bool
  * 📐 Render an operation's `parameters` array (path/query/header parameters)
  *
  * @param array $parameters The operation's `parameters` array
+ * @param array $spec       The whole description, so that a shared parameter
+ *                          (`$ref`) can be looked up
  *
  * @return string Escaped HTML (a `<dl>` list), or '' if there are none
  */
-function oapiRenderParameters(array $parameters): string
+function oapiRenderParameters(array $parameters, array $spec = []): string
 {
     if (count($parameters) === 0) {
         return '';
@@ -730,6 +732,9 @@ function oapiRenderParameters(array $parameters): string
     $html = '<dl class="row mb-0">';
 
     foreach ($parameters as $param) {
+        if (is_array($param) && isset($param['$ref']) && is_string($param['$ref'])) {
+            $param = oapiResolveRef($param['$ref'], $spec);
+        }
         if (!is_array($param) || !isset($param['name'])) {
             continue;
         }

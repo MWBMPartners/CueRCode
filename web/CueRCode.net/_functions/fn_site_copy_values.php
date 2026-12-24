@@ -156,6 +156,8 @@ function siteCopySettingSharedKeys(): array
         // 📧 ...and who is reminded before it does, and when (only live sends these)
         'api_key_reminder_days', 'api_key_overlap_reminder_days', 'api_key_reminder_to_owner',
         'api_key_reminder_to_admins', 'api_key_reminder_admin_hours',
+        // 🔁 ...and how long an app's own label for a request counts
+        'api_retry_label_hours',
         // 🗓️ #232: how long codes are kept (decisions 0108 and 0109)
         'code_keep_anonymous_days', 'code_keep_account_days', 'code_keep_shortest_days',
         'code_keep_longest_days', 'code_keep_until_deleted_allowed',

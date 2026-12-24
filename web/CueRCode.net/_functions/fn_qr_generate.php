@@ -1550,7 +1550,12 @@ function saveQRCodeRecord(
             $values[] = $actor['userID'];
         }
 
-        if ($sealed) {
+        // 🔁 #236: a request with a repeat label: the code and the note of it in
+        //    the label's row are saved together, or neither is.
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_retry.php';
+        $labelled = apiRetryIsActive();
+
+        if ($sealed || $labelled) {
             getDB()->begin_transaction();
             $inTransaction = true;
         }
@@ -1579,6 +1584,9 @@ function saveQRCodeRecord(
                 [$bundle, $write['name'], (int) $insertId]
             );
             $seal->close();
+        }
+        if ($labelled && $insertId > 0) {
+            apiRetryAttachCode((int) $insertId);
         }
         if ($inTransaction) {
             if ($insertId > 0) {

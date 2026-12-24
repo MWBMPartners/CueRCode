@@ -309,6 +309,30 @@ function apiWithKeepUntil(array $responseData, string $uuid): array
     return $responseData;
 }
 
+/**
+ * ♿ The accessible preset's details, as an answer gives them. PURE.
+ *
+ * @param array<string, mixed> $accessibleMeta From qrPrepareCustomization()
+ * @return array<string, mixed>
+ */
+function apiAccessibleMetadata(array $accessibleMeta): array
+{
+    $metadata = [
+        'accessible'                => true,
+        'contrast_ratio'            => $accessibleMeta['contrast_ratio'],
+        'recommended_print_size_mm' => $accessibleMeta['recommended_print_size_mm'],
+    ];
+
+    if (isset($accessibleMeta['contrast_level']) && $accessibleMeta['contrast_level'] === 'warning') {
+        $metadata['contrast_warning'] =
+            'Contrast ratio ' . $accessibleMeta['contrast_ratio']
+            . ':1 is below the recommended WCAG AA level of 4.5:1. Consider a higher-contrast '
+            . 'colour pair for maximum readability.';
+    }
+
+    return $metadata;
+}
+
 // ==============================================================================
 // 🎯 handleGenerate() - Handle QR code generation API request
 // ==============================================================================
@@ -327,6 +351,10 @@ function apiWithKeepUntil(array $responseData, string $uuid): array
  * 🗓️ "keep_days" (top level) says how long a code that is not saved is kept,
  * within the caller's limits (apiKeepDaysOrRefuse()); left out, the account's
  * own choice applies. The answer gives the date in "keep_until".
+ *
+ * 🔁 An `Idempotency-Key` header (the app's own label for the request) makes it
+ * safe to send the request again: the answer is then the same code, with
+ * "repeated": true. @see fn_api_retry.php
  *
  * Expected request body (JSON):
  *   {
@@ -441,6 +469,21 @@ function handleGenerate(array $requestData, array $auth = []): void
         return;
     }
 
+    // 🔁 Step 1b (#236): the app's own label for this request, when it sent
+    //    one. If that label has already made a code, $repeat is that code.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_retry.php';
+    if (strtolower($typeName) === 'dynamic_url' && apiRetryHeader() !== null && apiRetryReady() !== false) {
+        // 🔗 Not covered by labels yet: refused, never quietly ignored, because
+        //    every dynamic code made takes a place for good.
+        errorResponse(
+            'The Idempotency-Key header cannot be used with type "dynamic_url" yet. No dynamic code was made. Send the request without it, and look at your dynamic codes before sending it again.',
+            400,
+            'IDEMPOTENCY_NOT_POSSIBLE'
+        );
+        return; // @codeCoverageIgnore - errorResponse exits
+    }
+    $repeat = apiRetryBegin('generate', $requestData, $store);
+
     // ==================================================================
     // 📌 Step 2: Build customization array
     // Merge request customization with sensible defaults.
@@ -461,6 +504,18 @@ function handleGenerate(array $requestData, array $auth = []): void
     //    website's no-JavaScript form uses.
     // ==================================================================
     $prepared = qrPrepareCustomization($rawCustomization);
+
+    // 🔁 #236: the same request again: the same code, read from where it is
+    //    kept. Nothing is made, whatever has changed in the settings since.
+    if ($repeat !== null) {
+        $responseData = apiRetryAnswer($repeat);
+        if ($prepared['error'] === null && $prepared['accessibleMeta'] !== null) {
+            $responseData['metadata'] = apiAccessibleMetadata($prepared['accessibleMeta']);
+        }
+        successResponse($responseData, 'This request was already dealt with. Here is the same QR code again; no new one was made.');
+        return; // @codeCoverageIgnore - successResponse exits
+    }
+
     if ($prepared['error'] !== null) {
         errorResponse($prepared['error'], $prepared['status'], (string) $prepared['errorCode']);
         return; // @codeCoverageIgnore - errorResponse exits
@@ -538,6 +593,8 @@ function handleGenerate(array $requestData, array $auth = []): void
     if (isset($result['stored']) && $result['stored'] === false) {
         $store = false;
     }
+    // 🔁 #236: the label, if there is one, now stands for this code.
+    apiRetryFinish($store);
 
     // ==================================================================
     // 📌 Step 7: Build and send success response
@@ -575,18 +632,7 @@ function handleGenerate(array $requestData, array $auth = []): void
     //    the UI/API caller never needs to recompute any of this itself.
     // @see fn_qr_options.php - applyAccessiblePreset(), qrRecommendedPrintSizeMm()
     if ($accessibleMeta !== null) {
-        $responseData['metadata'] = [
-            'accessible'                => true,
-            'contrast_ratio'            => $accessibleMeta['contrast_ratio'],
-            'recommended_print_size_mm' => $accessibleMeta['recommended_print_size_mm'],
-        ];
-
-        if (isset($accessibleMeta['contrast_level']) && $accessibleMeta['contrast_level'] === 'warning') {
-            $responseData['metadata']['contrast_warning'] =
-                'Contrast ratio ' . $accessibleMeta['contrast_ratio']
-                . ':1 is below the recommended WCAG AA level of 4.5:1. Consider a higher-contrast '
-                . 'colour pair for maximum readability.';
-        }
+        $responseData['metadata'] = apiAccessibleMetadata($accessibleMeta);
     }
 
     // 📝 Log the API generation activity
@@ -1102,6 +1148,17 @@ function handleBarcodeGenerate(array $requestData): void
         return; // @codeCoverageIgnore - errorResponse exits
     }
 
+    // 🔁 Step 1b (#236): the app's own label for this request (as
+    //    handleGenerate()). The same request again gets the same barcode.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_retry.php';
+    $repeat = apiRetryBegin('barcode', $requestData, $store);
+    if ($repeat !== null) {
+        $responseData              = apiRetryAnswer($repeat);
+        $responseData['symbology'] = strtolower($symbology);
+        successResponse($responseData, 'This request was already dealt with. Here is the same barcode again; no new one was made.');
+        return; // @codeCoverageIgnore - successResponse exits
+    }
+
     // ==================================================================
     // 📌 Step 2: Build options
     // ==================================================================
@@ -1162,6 +1219,8 @@ function handleBarcodeGenerate(array $requestData): void
     if (isset($result['stored']) && $result['stored'] === false) {
         $store = false;
     }
+    // 🔁 #236: the label, if there is one, now stands for this code.
+    apiRetryFinish($store);
     $symbologyKey = strtolower($symbology);
 
     $responseData = [

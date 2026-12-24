@@ -335,6 +335,8 @@ assertEquals(
         'api_rate_limit_csrf_per_day',
         'api_rate_limit_refused_key_per_min',
         'api_rate_limit_refused_key_per_day',
+        // 🔁 #236 (plan 1.9): how long a labelled request may be repeated.
+        'api_retry_label_hours',
         // ⏳ #236 (decision 0107): when an API key ends.
         'api_key_unused_months', 'api_key_overlap_days',
         // 📧 #236 (decision 0117): who is reminded before it does, and when.
@@ -367,7 +369,7 @@ assertEquals(
         'password_reset_request_min_gap_seconds', 'password_reset_request_daily_cap', 'password_reset_request_ip_per_hour',
     ],
     $asOptionalKeys,
-    'only four of the API limits (#236), the logo picture size limit (decision 0068), the picture-format size cap (decision 0070), the encryption switch (#225), the five keeping times (#232), the backup period (decision 0114), the two #179 log periods, the two abuse-report periods (decisions 0046 and 0051), the link-safety record period and waiting time (#168), the waiting list\'s keeping period (#193 L4), the daily link-check cap and its re-check share and the three trust settings (#185) and the extra go-live-first links a day (decision 0067), the queue\'s kept room, the per-person allowances (decision 0057), the hourly picture limit (#195 L3) and the per-code change limits and cooling-off (decision 0059), the four abuse-report limits (#169, #183), the Go2My.Link pacing and comparison numbers (#209, and the calls kept for takedowns, the daily number, the longest wait of a takedown and the hold-up email, #212), the hourly scan totals (#212), trusted_proxy_ips, the no-JavaScript route\'s per-account password checks (third-round review, Medium 1) and the six emailed-link limits may lack a seeded row'
+    'only four of the API limits and the time for repeating a request (#236), the logo picture size limit (decision 0068), the picture-format size cap (decision 0070), the encryption switch (#225), the five keeping times (#232), the backup period (decision 0114), the two #179 log periods, the two abuse-report periods (decisions 0046 and 0051), the link-safety record period and waiting time (#168), the waiting list\'s keeping period (#193 L4), the daily link-check cap and its re-check share and the three trust settings (#185) and the extra go-live-first links a day (decision 0067), the queue\'s kept room, the per-person allowances (decision 0057), the hourly picture limit (#195 L3) and the per-code change limits and cooling-off (decision 0059), the four abuse-report limits (#169, #183), the Go2My.Link pacing and comparison numbers (#209, and the calls kept for takedowns, the daily number, the longest wait of a takedown and the hold-up email, #212), the hourly scan totals (#212), trusted_proxy_ips, the no-JavaScript route\'s per-account password checks (third-round review, Medium 1) and the six emailed-link limits may lack a seeded row'
 );
 assertEquals(15, count(adminSettingsSections()), 'there are fifteen sections (plan §7.2, plus the website address section, #113 B9, dynamic QR codes, #165, abuse reports, #169, the QR code generator, decision 0068, how long codes are kept, #232, the API limits and API keys, #236)');
 

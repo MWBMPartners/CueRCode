@@ -2937,6 +2937,7 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         $sessionsRemovedAt = recordDetailsRemovedSql('tblUserSessions');
         recordLinkEndSql('tblPasswordResets', 'account_erased');
         recordColumnReady('tblLinkTrust', 'removedAt');
+        recordColumnReady('tblAPIRetryLabels', 'activeLabel');
         $keysOffPiece = recordKeyOffSql('account_erased');
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_activity_log.php';
         $activityRemovedAt = recordDetailsRemovedSql('tblActivityLog');

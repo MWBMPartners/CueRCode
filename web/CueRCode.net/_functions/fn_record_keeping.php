@@ -18,7 +18,8 @@
  *     its details are removed;
  *   - recordKeepingRun(): the once-a-day clean-up of internet addresses and
  *     browser names in sessions and password-reset links that ended long ago,
- *     and of accounts whose email address was never confirmed (decision 0122).
+ *     of accounts whose email address was never confirmed (decision 0122), and
+ *     of labels for repeating an API call whose time is up (#236).
  *
  * ⚠️ THE SAFETY RULE FOR ANYTHING THAT LETS SOMEBODY IN. A record that is kept
  *    after it ended must be refused by the check that reads it (revokedAt,
@@ -249,6 +250,10 @@ function recordEndAccountLinks(int $userID, bool $signInsReady, string $reason =
         $stmt = dbQuery($sql, 'i', [$userID]);
         $stmt->close();
     }
+
+    // 🔁 #236: the labels its apps gave their requests.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_retry.php';
+    apiRetryForgetAccount($userID, $reason);
 }
 
 // ==============================================================================
@@ -451,6 +456,7 @@ function recordUnconfirmedExpire(int $userID, int $days): bool
 
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_activity_log.php';
     $activityRemovedAt = recordDetailsRemovedSql('tblActivityLog');
+    recordColumnReady('tblAPIRetryLabels', 'activeLabel');
 
     $db = getDB();
     $db->begin_transaction();
@@ -618,6 +624,12 @@ function recordKeepingRun(?string $copy = null, int $batch = CUERCODE_RECORD_KEE
         $result['done']['unconfirmed_accounts'] = $ran['done'];
         $result['more']                         = $result['more'] || $ran['more'];
         $result['ok']                           = ($ran['failed'] === 0);
+
+        // 🔁 Labels for repeating an API call whose time is up (#236).
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_retry.php';
+        $ran                            = apiRetryEndDue($stopAt, $batch);
+        $result['done']['retry_labels'] = $ran['done'];
+        $result['more']                 = $result['more'] || $ran['more'];
     } catch (\Throwable $e) {
         $result['ok'] = false;
         if (function_exists('logError')) {
@@ -655,6 +667,7 @@ function recordKeepingLines(array $result): array
         'ended_sessions'    => 'session(s) that ended long ago: address and browser name removed.',
         'ended_reset_links' => 'password-reset link(s) that ended long ago: address removed.',
         'unconfirmed_accounts' => 'account(s) never confirmed: emptied and marked as expired.',
+        'retry_labels'         => 'API repeat label(s) whose time was up: marked as ended, request fingerprint removed.',
     ];
     foreach ($names as $name => $text) {
         if (isset($result['done'][$name]) && $result['done'][$name] > 0) {

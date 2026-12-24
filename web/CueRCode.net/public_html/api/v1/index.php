@@ -108,6 +108,7 @@ $apiFunctionFiles = [
     'fn_api_generate.php',   // 🎯 Generate & preview handlers
     'fn_api_bulk.php',       // 📦 Bulk generate handler (ZIP)
     'fn_api_download.php',   // 📥 Download handler
+    'fn_api_retry.php',      // 🔁 The Idempotency-Key header on /generate and /barcode (#236)
     'fn_api_types.php',      // 📋 Types, formats & health check handlers
     'fn_password.php',       // 🔑 Argon2id password hashing (Epic E3 stage 1) - loaded before fn_auth.php
     'fn_email.php',          // 📧 queueEmail() (Epic E8) - needed by fn_auth.php's verification/reset emails
@@ -152,7 +153,7 @@ if (!headers_sent()) {
     }
 
     header('Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS');
-    header('Access-Control-Allow-Headers: Content-Type, X-API-Key, X-CSRF-Token, Accept');
+    header('Access-Control-Allow-Headers: Content-Type, X-API-Key, X-CSRF-Token, Idempotency-Key, Accept');
     header('Access-Control-Max-Age: 86400');
 
     // 📌 Security headers

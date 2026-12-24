@@ -407,7 +407,7 @@ rkCheck($rkClock['skipped'] === 'clock' && rkHasDetails($rkOldRevoked), 'nor doe
 $rkLive = rkRow("SELECT * FROM `tblUserSessions` WHERE `sessionID` = '" . $rkStay['session'] . "'");
 $rkRows = rkCount('SELECT COUNT(*) FROM `tblUserSessions`');
 $rkRun  = recordKeepingRun('live', 1);
-rkCheck($rkRun['ok'] && !$rkRun['more'] && $rkRun['done'] === ['erased_sessions' => 1, 'erased_key_names' => 1, 'ended_sessions' => 2, 'ended_reset_links' => 1, 'unconfirmed_accounts' => 0], 'it empties what is due, one at a time: ' . json_encode($rkRun));
+rkCheck($rkRun['ok'] && !$rkRun['more'] && $rkRun['done'] === ['erased_sessions' => 1, 'erased_key_names' => 1, 'ended_sessions' => 2, 'ended_reset_links' => 1, 'unconfirmed_accounts' => 0, 'retry_labels' => 0], 'it empties what is due, one at a time: ' . json_encode($rkRun));
 rkCheck(!rkHasDetails($rkOldRevoked) && !rkHasDetails($rkOldRunOut), 'a session that ended 91 days ago, either way, has no address or browser name');
 rkCheck(rkHasDetails($rkNewRevoked), 'one that ended 89 days ago keeps them');
 rkCheck(rkRow("SELECT * FROM `tblUserSessions` WHERE `sessionID` = '" . $rkStay['session'] . "'") === $rkLive, 'a live one is untouched');

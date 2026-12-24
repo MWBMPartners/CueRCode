@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Sending an API request again without making a second code, stage 5 (#236, 2026-12-24)
+
+- **An app may label its request.** With the `Idempotency-Key` header on `POST /generate` and `POST /barcode`, sending the same request again gives back the same code (`repeated: true`), for example when the answer was lost on the way. 20 calls at the same moment with one label make one code.
+- The label belongs to the account, so it still works after the key was replaced. It counts for 24 hours (new setting under "API", 1 to 168 hours, live site only).
+- **Clear refusals:** the same label with a different request (409 `IDEMPOTENCY_KEY_REUSED`), the first request not finished after 10 seconds (409 `IDEMPOTENCY_IN_PROGRESS`), the code deleted since (410 `IDEMPOTENCY_CODE_DELETED`), a label that is empty or too long (400 `IDEMPOTENCY_KEY_INVALID`). A request that failed frees its label.
+- **Not yet for dynamic codes:** the header is refused there (400 `IDEMPOTENCY_NOT_POSSIBLE`) rather than ignored. With `store: false` it has no effect.
+- **What is kept:** a scrambled label, a fingerprint of the request, which code was made and dates; never the label, the request or the answer. The fingerprint is emptied when the label ends, and both when the account is erased; the record stays, flagged. The privacy page says so.
+- **Upgrade `0061_api_retry_labels`** adds one table. Until it is applied the header is ignored, as before.
+- The API reference page now shows parameters that several calls share.
+
 ### Fixed - Review fixes for when API keys end (#236, 2026-12-24)
 
 - **A database clock that is wrong no longer ends good keys for good.** While the database's and the web server's clocks are more than an hour apart, no key is marked as ended, whichever way that is reached, and the number of months cannot be saved (the settings screen says why). Keys that look ended by that clock are refused meanwhile, and work again once it is right.

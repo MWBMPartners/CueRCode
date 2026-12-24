@@ -628,6 +628,8 @@ function itLaterUpgrades(): array
         '0060_api_key_expiry' => ['steps' => 9, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
             'tblAPIKeys' => ['unusedCountFrom', 'unusedExpiresAt', 'replacedByKeyID', 'idx_api_replaced_by', 'expiredAt', 'deactivatedAt', 'endedReason', 'expiryReminderAt', 'lastRefusedAt'],
         ]],
+        // 🔁 #236: the labels apps give their requests.
+        '0061_api_retry_labels' => ['steps' => 1, 'redirectPieces' => [], 'tables' => ['tblAPIRetryLabels']],
         // 🗓️ #237: the dates kept with records, and an index on the codes.
         '0062_record_dates' => ['steps' => 36, 'redirectPieces' => ['deactivatedAt'], 'tables' => [], 'otherPieces' => [
             'tblSubscriptionPlans' => ['deactivatedAt'],

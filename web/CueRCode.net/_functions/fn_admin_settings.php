@@ -91,6 +91,7 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php'; // ⌛ #237: the number of days for unconfirmed accounts
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_key_expiry.php'; // ⏳ #236: when an API key ends
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_key_reminders.php'; // 📧 #236: who is told before it does
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_retry.php'; // 🔁 #236: how long an app may repeat a request safely
 // 🚦 The API limits (apiLimitSettings()).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_auth.php';
 
@@ -394,7 +395,7 @@ function adminSettingsSections(): array
             'saveLabel' => 'Save API limits',
             'title' => 'API',
             'icon'  => 'fa-solid fa-plug',
-            'intro' => 'How often the API may be called without a working API key, counted for each visitor address. The limits of an API key are not here: they come from the plan of the account it belongs to (Plans and prices), or from a higher number for one person (People\'s own limits). A change applies from the next call. On a test site the lower of the live value and its own applies.',
+            'intro' => 'How often the API may be called without a working API key, counted for each visitor address, and how long an app may repeat a request safely. The limits of an API key are not here: they come from the plan of the account it belongs to (Plans and prices), or from a higher number for one person (People\'s own limits). A change applies from the next call. On a test site the lower of the live value and its own applies to the call limits; the time for repeating a request is changed on the live site only.',
         ],
         // ⏳ #236 (decision 0107)
         'api-keys' => [
@@ -502,6 +503,15 @@ function adminSettingsRegistry(): array
             'description' => 'API: ' . $apiLimitName . ', most calls ' . $apiLimitPeriod . ' from one address. Anything but a whole number from 1 to ' . $apiLimitFacts['max'] . ' means the default of ' . $apiLimitFacts['default'] . '.',
         ]);
     }
+
+    // 🔁 Sending a request again without making a second code (plan 1.9, #236).
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_API_RETRY_LABEL_HOURS, 'section' => 'api', 'kind' => 'int', 'group' => 'api', 'type' => 'integer',
+        'label' => 'An app may repeat a request safely for (hours)',
+        'help' => 'Whole hours, ' . CUERCODE_API_RETRY_LABEL_HOURS_MIN . ' to ' . CUERCODE_API_RETRY_LABEL_HOURS_MAX . '. The default is ' . CUERCODE_API_RETRY_LABEL_HOURS_DEFAULT . '. An app can label its request (the Idempotency-Key header); the same label and request in this time give back the same code instead of a second one. A change affects labels sent for the first time from now on.',
+        'min' => CUERCODE_API_RETRY_LABEL_HOURS_MIN, 'max' => CUERCODE_API_RETRY_LABEL_HOURS_MAX, 'rowOptional' => true, 'default' => CUERCODE_API_RETRY_LABEL_HOURS_DEFAULT,
+        'description' => 'Hours an app may repeat a labelled API request and get the same code',
+    ]);
 
     // ------------------------------------------- 0a. API keys (decision 0107, #236)
     $fields[] = adminSettingsField([

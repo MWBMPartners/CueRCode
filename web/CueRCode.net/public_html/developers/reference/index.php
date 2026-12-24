@@ -272,7 +272,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <h3 class="h6">
                                 <i class="fa-solid fa-sliders me-1" aria-hidden="true"></i>Parameters
                             </h3>
-                            <?php echo oapiRenderParameters($parameters); ?>
+                            <?php echo oapiRenderParameters($parameters, $openApiSpec); ?>
                             <?php } ?>
 
                             <?php if (isset($operation['requestBody']) && is_array($operation['requestBody'])) {

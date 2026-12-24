@@ -131,6 +131,7 @@ Opus builds each one (security); then an Opus check, then Codex. Each stage also
 3. The admin page is view-only on a test site, except for test accounts.
 
 ### Stage 5 - Safe retries (1.9). Upgrade `0061`. Size M. After stage 3
+**Built 2026-12-24.** A dynamic code refuses the header until labels cover it; see `DEV_NOTES.md`, "Sending an API request again".
 Smaller than planned: only `/generate` and `/barcode` need it (fact 17). `"store": false` keeps nothing, so repeating it is harmless.
 - An app may send an `Idempotency-Key` header: its own label for the request. The same label and request give back the **same code** without making another.
 - A new table keeps the account, site copy, a scrambled label, a keyed fingerprint of the request, the code's id and a date. It **never keeps the answer or the contents** (0106); the picture is read from the stored code.

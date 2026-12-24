@@ -77,6 +77,35 @@ function apiDownloadCacheHeaders(): array
 }
 
 // ==============================================================================
+// 🖼️ apiDownloadMimeType() - what kind of file a stored picture is
+// ==============================================================================
+
+/**
+ * 🖼️ The MIME type of a stored picture. PURE.
+ *
+ * @param string $format tblQRCodes.qrOutputFormat in lower case
+ * @return string
+ */
+function apiDownloadMimeType(string $format): string
+{
+    $mimeTypes = [
+        'png'  => 'image/png',
+        'jpg'  => 'image/jpeg',
+        'jpeg' => 'image/jpeg',
+        'gif'  => 'image/gif',
+        'webp' => 'image/webp',
+        'svg'  => 'image/svg+xml',
+        'pdf'  => 'application/pdf',
+    ];
+
+    if (isset($mimeTypes[$format])) {
+        return $mimeTypes[$format];
+    }
+
+    return 'application/octet-stream';
+}
+
+// ==============================================================================
 // 📥 handleDownload() - Handle QR code download by UUID
 // ==============================================================================
 
@@ -355,21 +384,7 @@ function handleDownload(string $uuid, array $auth = []): void
     // 📌 Step 4: Determine MIME type and file name
     // @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Basics_of_HTTP/MIME_types
     // ==================================================================
-    $mimeTypes = [
-        'png'  => 'image/png',
-        'jpg'  => 'image/jpeg',
-        'jpeg' => 'image/jpeg',
-        'gif'  => 'image/gif',
-        'webp' => 'image/webp',
-        'svg'  => 'image/svg+xml',
-        'pdf'  => 'application/pdf',
-    ];
-
-    if (isset($mimeTypes[$format])) {
-        $mimeType = $mimeTypes[$format];
-    } else {
-        $mimeType = 'application/octet-stream';
-    }
+    $mimeType = apiDownloadMimeType($format);
 
     // 📌 Build a descriptive download filename
     // Format: cuercode-{type}-{short-uuid}.{ext}

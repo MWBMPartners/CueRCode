@@ -102,6 +102,8 @@ $siteURLEscaped = htmlspecialchars($siteURL, ENT_QUOTES, 'UTF-8');
                                 <li><a href="#dynamic">4. Dynamic QR via API<?php if (!$developersDynamicOn) { ?> - coming soon<?php } ?></a></li>
                                 <li><a href="#barcode">5. Non-QR barcodes via the API</a></li>
                                 <li><a href="#keep-nothing">6. Make a code without it being kept</a></li>
+                                <li><a href="#keeping-time">7. Choose how long a code is kept</a></li>
+                                <li><a href="#repeat-safely">8. Send a request again without making a second code</a></li>
                             </ul>
                         </nav>
 
@@ -364,6 +366,30 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
                             the range your plan allows is refused (<code>400 KEEP_DAYS_OUT_OF_RANGE</code>) with
                             the range. <code>GET /qrcodes?saved=false</code> lists the codes you made and have not
                             saved, and <code>DELETE /qrcodes/{uuid}</code> deletes one at once.
+                        </p>
+
+                        <h2 id="repeat-safely" class="h5 mt-4 mb-3">8. Send a request again without making a second code</h2>
+                        <p>
+                            If the answer is lost on the way, you cannot tell whether your code was made. Send your
+                            own label in the <code>Idempotency-Key</code> header, a new one for each new code. If you
+                            then send the same request with the same label again, you get the same code back, with
+                            <code>"repeated": true</code>.
+                        </p>
+                        <pre class="bg-body-tertiary p-3 rounded"><code>curl -X POST <?php echo $siteURLEscaped; ?>/api/v1/generate \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: cuercode_your_api_key_here" \
+  -H "Idempotency-Key: 7f0c2a52-2f0e-4d53-9a5f-0c1f5a4f8b11" \
+  -d '{
+        "type": "url",
+        "input": { "url": "https://example.com/event" }
+      }'</code></pre>
+                        <p class="mb-0">
+                            It works on <code>/generate</code> and <code>/barcode</code>, but not yet for dynamic
+                            codes. Keep the label with the job in your own program, and repeat the request exactly:
+                            the same label with a different request is refused
+                            (<code>409 IDEMPOTENCY_KEY_REUSED</code>). A label counts for 24 hours, unless the site
+                            has set another time. If the request failed, put it right and use the same label. If the
+                            code has been deleted since, the answer is <code>410 IDEMPOTENCY_CODE_DELETED</code>.
                         </p>
 
                     </div>

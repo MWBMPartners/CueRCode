@@ -897,6 +897,17 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Reminders** (`_functions/fn_api_key_reminders.php`, Step 20 of `process_email_queue.php`, live copy only): `expiryReminderAt` is the only thing remembered for each key, and every reminder still owed is worked out from it (`apiKeyReminderStage()`), so a new list of days needs no upgrade. The email is queued and the date stored in one transaction: both or neither. The admins' email covers every key whose date was stored since the last one (`job:api_key_admin_email` in `tblHumanCheckState` holds up to when), so it goes one run after the owner's.
 - **A Global Admin ending a key** (`adminApiKeyEnd()` in `fn_admin_api_keys.php`) also stops its old secret, writes the reason `ended_by_admin`, and does nothing when the change log cannot be written.
 
+### Sending an API request again (#236, 2026-12-24)
+
+- **One file:** `_functions/fn_api_retry.php`, used by `handleGenerate()` and `handleBarcodeGenerate()`. Table `tblAPIRetryLabels` (upgrade `0061`); until it is there the header is ignored.
+- **One at a time:** a database lock (`GET_LOCK`) named after the label is held for the whole request, so calls at the same moment wait (10 seconds at most) and then get the finished code. The server lets the lock go by itself if the program stops. The unique column `activeLabel` is a second guard; it is emptied when a label ends, so ended rows can stay.
+- **No code without its label:** `saveQRCodeRecord()` writes the code's number into the label's row in the transaction that makes the code. A label that is not finished and has no code, or a code without its picture, is freed by the next request (`apiRetryJudge()`).
+- **Every refusal in between frees the label:** `apiRetryLetGo()` runs at the end of the request, so no handler has to remember it. The lock is let go after that, never before.
+- **The label is looked up before the rest of the request is checked,** so a setting changed since cannot refuse a repeat.
+- **When the check cannot be made, the answer is 503** and no code is made: an app that sends a label relies on it.
+- **Before dynamic codes open to API keys, labels must cover them too:** each one takes a place for good. Today the header is refused for them.
+- Changing `ENCRYPTION_KEY` makes labels sent before it unknown, so a repeat across the change makes a second code.
+
 ### Per-Record Encryption Salt (F-006/G-010/DS-7, Epic E3 stage 1, 2026-07-10)
 
 `fn_encryption.php`'s `encryptValue()`/`decryptValue()` no longer rely on a single global `ENCRYPTION_SALT` constant shared by every encrypted value in the database. Every call to `encryptValue()` that does not supply an explicit `$salt` now generates a fresh, cryptographically random 16-byte salt for THAT VALUE ONLY (`random_bytes(16)`), derives an independent AES-256 key via HKDF from it, and embeds the salt directly in the returned ciphertext blob (packed format: `[salt length (1 byte)][salt][IV (12 bytes)][GCM tag (16 bytes)][ciphertext]`, base64-encoded) - this makes `decryptValue()` fully self-describing from the master key alone, with no separate salt to track or pass around. An explicit `$salt` argument is still honoured verbatim (any length) for deterministic/reproducible testing.
