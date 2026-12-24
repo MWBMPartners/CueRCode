@@ -169,3 +169,4 @@ Decisions 0001-0116 were searched. The owner has answered neither. On question 2
 - API call records are kept for ever (0118).
 - Expired keys are never deleted: keep the row, marked expired (or inactive), and show that state to the owner and admins (0119). Stage 3 must do this; an expired key must never work again by itself.
 - The expiry date is stored with each key (moved forward on each use) and kept after expiry (0119).
+- This changes section 4 above, which only worked the date out: stage 3 must STORE the date the key ends (set at creation and upgrade, moved on each use, frozen once expired or replaced). Decide in stage 3 whether that is `expiresAt` or a new column, without breaking the overlap's fixed end date or the add-only upgrade rule.
