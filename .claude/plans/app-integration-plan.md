@@ -8,7 +8,7 @@ Copies read, newest branch of each: Go2My.Link `66801c3` (ten later commits know
 
 ## 1. In short
 - **For ordinary codes the API lacks two small things:** an app's own reference on a code, and `GET /me`. The client and the guide are the rest of the item.
-- **Go2My.Link has no code that calls CueRCode, and no written use for it.** Today the link runs the other way: CueRCode calls Go2My.Link for dynamic codes. Its first use must be agreed (question 1).
+- **Go2My.Link has no code that calls CueRCode - and that is correct, not a gap.** The owner corrected this plan's question 1, in these words: "It is more the opposite in that CueRCode will use Go2My.Link if creating a QR Code for a web link." The follow-up question settled the scope (no longer "being confirmed"): **every** web-link QR code goes through a Go2My.Link short link, not only an editable/dynamic one and not left to the person making the code (decision 0127). The full plan for this is `.claude/plans/web-link-short-links-plan.md`; its §9 records six further answers (decisions 0128-0133). This plan's own suggested use below (§2, "Go2My.Link (first)") was my guess before any of that was known, and is superseded by it.
 - **iHymns is the only app with a finished client, and it would fail on its first real use.** It asks for SVG pictures but cannot read our SVG answer. The fix is in iHymns.
 - **WebMS-Intra calls an address CueRCode never had** (`/register`). What it wants is a dynamic code with scan counts, so it depends on phase 4.
 - **NetPLAYERapp has no use for QR codes** in its code or documents. Nothing to build.
@@ -24,7 +24,7 @@ Copies read, newest branch of each: Go2My.Link `66801c3` (ten later commits know
 | A visit with `?src=qr` on the short address is already recorded as a scan, even with no CueRCode number | Read |
 | CueRCode refuses go2my.link, g2my.link and lnks.page as the destination of a dynamic code | Read: `fn_redirects.php` |
 
-**Suggested use (Inferred):** a "QR code" button on each short link. CueRCode draws an **ordinary** code holding the short address plus `?src=qr`. The link's destination can already be changed at Go2My.Link, so a dynamic code adds nothing and would be refused.
+**Suggested use (Inferred) - SUPERSEDED, see §1:** this guessed at a "QR code" button on each short link, drawing an ordinary code holding the short address plus `?src=qr`. The owner's actual answer is wider: CueRCode uses Go2My.Link for every web-link code it is asked to make (not only Go2My.Link's own short links), per decision 0127 and `.claude/plans/web-link-short-links-plan.md`. Kept here as a record of the earlier guess, not as the design.
 
 | Need | State |
 |---|---|
@@ -120,11 +120,11 @@ Accept when: someone who has not seen the code makes, finds and downloads a code
 **Before real personal data:** encryption on every copy, live included (0112).
 
 ## 5. Questions for the owner
-Decisions 0105 to 0124 do not answer these.
-1. **What should Go2My.Link use CueRCode for?** (a) **A QR picture for each short link (recommended):** public addresses only, no dynamic codes, so the safest first trial. (b) Nothing yet; the link stays one-way, and iHymns becomes the first app.
-2. **May iHymns go before WebMS-Intra?** (a) **Yes (recommended):** it needs only small fixes, while WebMS-Intra waits for dynamic codes. (b) Keep the order.
-3. **WebMS-Intra is given to organisations as an install file. Who holds the CueRCode account?** (a) **One account for each installation (recommended):** a leaked key affects one organisation and can be switched off alone. (b) One shared account: less set-up, but our key would sit on other people's servers.
-4. **What should NetPLAYERapp use QR codes for?** (a) **Nothing until you name a use (recommended).** (b) Name one now, such as sharing a station, and it joins the list.
+Decisions 0105 to 0124 do not answer these. Questions 1-3 are now ANSWERED (question tool, 2026-12-24); only question 4 is still open.
+1. **What should Go2My.Link use CueRCode for?** **ANSWERED, and corrected:** it is the other way about - CueRCode uses Go2My.Link, not Go2My.Link CueRCode, when creating a QR code for a web link, and this covers EVERY web-link code, not only "a QR picture for each short link" as this plan's recommended option (a) had guessed. See decision 0127 and `.claude/plans/web-link-short-links-plan.md` (its own §9 has six further answers, decisions 0128-0133).
+2. **May iHymns go before WebMS-Intra?** **ANSWERED (a), as recommended:** yes - it needs only small fixes, while WebMS-Intra waits for dynamic codes. See decision 0125.
+3. **WebMS-Intra is given to organisations as an install file. Who holds the CueRCode account?** **ANSWERED (a), as recommended:** one account for each installation - a leaked key affects one organisation and can be switched off alone. See decision 0126.
+4. **What should NetPLAYERapp use QR codes for?** Still open. (a) **Nothing until you name a use (recommended).** (b) Name one now, such as sharing a station, and it joins the list.
 
 **Owner actions, not decisions:** create each app's CueRCode account with a mailbox someone reads, and raise its limits.
 

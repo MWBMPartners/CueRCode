@@ -9,6 +9,8 @@
 
 ## 🧭 Current position at a glance (2026-09-23; polish update 2026-10-05; admin update 2026-11-24)
 
+**2026-12-24 (#236):** five review findings on stage 5 (safe retries) fixed on `work-in-progress`: the `Idempotency-Key` header itself is now redacted before logging (and a clean-up step cleans up rows logged before this, too); a missing picture file gives "try again" (503), not "gone" (410); urgent and oldest-due emails are now interleaved so a flood of urgent mail cannot starve notices; a repeat label is recorded only while its account is active; and the label's database lock is freed as soon as it is settled, not held for the rest of the request. Real-database checks and the full unit suite pass. Independent review owed.
+
 **2026-12-24 (#236):** app accounts plan stage 5, the last one, is built on `work-in-progress`: an app can label a request to make a code and safely send it again (database upgrade `0061`). Not yet for dynamic codes. Independent review owed.
 
 **2026-12-24 (#236):** app accounts plan stage 3 is built on `work-in-progress`: an API key ends after 12 months without use, a replaced key's old secret works for 7 more days or stops at once, and ended keys are kept and marked (database upgrade `0060`). Stage 4 is built too: reminder emails before a key ends, to the account owner and the Global Admins (days and recipients are settings), and an admin page listing every key. Next: stage 5 (safe retries, upgrade `0061`). Independent review owed.

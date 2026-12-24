@@ -565,12 +565,33 @@ for ($keAt = 0; $keAt < 30; $keAt++) {
 }
 $keResets = [$keAdd('password_reset', 3), $keAdd('email_sign_in', 2), $keAdd('verification', 1)];
 keCheck(findDueEmailQueueIDs(20) === array_merge($keResets, array_slice($keNotices, 0, 17)), '30 notices waiting: a reset, a sign-in and a confirmation go before them');
+$keNewResets = [];
 for ($keAt = 0; $keAt < 30; $keAt++) {
-    $keAdd('password_reset', 0);
+    $keNewResets[] = $keAdd('password_reset', 0);
 }
-$keDue = findDueEmailQueueIDs(20);
-keCheck(count($keDue) === 20 && array_slice($keDue, 0, 3) === $keResets && array_slice($keDue, 15) === array_slice($keNotices, 0, 5), 'many resets: the 5 oldest notices still go');
-keCheck(findDueEmailQueueIDs(1) === [$keResets[0]], 'one place: the reset');
+// 🔀 #236 review fix: urgent ("is waiting") rows and oldest-due rows of any
+// other kind are now INTERLEAVED (3 urgent to 1 oldest), not grouped with
+// every urgent row before every oldest one - a long run of urgent mail must
+// not push every notice to the back of a time-limited list. With 33 urgent
+// rows waiting, each kind's own fetch is itself capped at the 20-row limit,
+// so only the oldest 20 are even considered (the 3 original resets plus the
+// 17 oldest of the new ones); weaving 3 of those to 1 notice uses only the
+// first 15 before the 20 places run out.
+$keDue      = findDueEmailQueueIDs(20);
+$keExpected = array_merge(
+    $keResets,
+    [$keNotices[0]],
+    array_slice($keNewResets, 0, 3),
+    [$keNotices[1]],
+    array_slice($keNewResets, 3, 3),
+    [$keNotices[2]],
+    array_slice($keNewResets, 6, 3),
+    [$keNotices[3]],
+    array_slice($keNewResets, 9, 3),
+    [$keNotices[4]]
+);
+keCheck(count($keDue) === 20 && $keDue === $keExpected, 'many resets: interleaved 3 urgent to 1 oldest notice, so the notices are not all pushed to the back');
+keCheck(findDueEmailQueueIDs(1) === [$keResets[0]], 'one place: only room for the most-overdue urgent row (the comment says so - the "3 to 1" shape only holds for a full-length list)');
 $keDb->query("UPDATE `tblEmailQueue` SET `status` = 'sent'");
 $keMail();
 $keDb->query('UPDATE `tblAPIKeys` SET `isActive` = 0');

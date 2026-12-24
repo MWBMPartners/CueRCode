@@ -121,5 +121,14 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0122](0122-unconfirmed-accounts-emptied-after-90-days.md) | 2026-12-24 | Owner: an account never confirmed loses its email address after 90 days (adjustable) | Current; built |
 | [0123](0123-every-counting-mark-is-kept.md) | 2026-12-24 | Owner: every short-lived counting mark is kept | Current; not built |
 | [0124](0124-erased-account-records-are-kept.md) | 2026-12-24 | Owner: the empty record of an erased account is kept | Current; built |
+| [0125](0125-ihymns-is-integrated-before-webms-intra.md) | 2026-12-24 | Owner: iHymns is integrated before WebMS-Intra | Current; not built |
+| [0126](0126-one-cuercode-account-per-webms-intra-installation.md) | 2026-12-24 | Owner: one CueRCode account for each WebMS-Intra installation | Current; not built |
+| [0127](0127-every-web-link-qr-code-gets-a-go2mylink-short-link.md) | 2026-12-24 | Owner: every web-link QR code goes through a Go2My.Link short link | Current; not built |
+| [0128](0128-no-short-link-gives-a-labelled-direct-code.md) | 2026-12-24 | Owner: if no short link can be made, give a clearly labelled direct code | Current; not built |
+| [0129](0129-web-link-short-links-work-until-ended-or-taken-down.md) | 2026-12-24 | Owner: a web-link short link keeps working until ended or taken down | Current; not built |
+| [0130](0130-store-false-still-makes-the-short-link.md) | 2026-12-24 | Owner: "store: false" still makes the short link for a web-link code | Current; not built |
+| [0131](0131-non-web-address-content-always-stays-direct.md) | 2026-12-24 | Owner: product (GS1), WhatsApp, Zoom and every other non-web-address content stays direct | Current; not built |
+| [0132](0132-destination-address-encrypted-before-short-links-go-live.md) | 2026-12-24 | Owner: the destination address is encrypted before short links go live (answers 0110 again) | Current; not built; supersedes 0110's "not yet" |
+| [0133](0133-go2mylink-keeps-full-scan-data-wording-to-be-fixed.md) | 2026-12-24 | Owner: Go2My.Link keeps full scan data for QR scans too; its wording is to be fixed | Current; wording fix owed |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.

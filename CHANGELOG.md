@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Safe retries, stage 5: five review findings (#236, 2026-12-24)
+
+- **The `Idempotency-Key` header itself can no longer reach the error log.** It joins the list of headers redacted before a request is logged (alongside `Authorization`, `Cookie`, `X-API-Key` and so on), covering a refused repeat (for example, the same label sent with a different request). A daily clean-up step now also goes back over rows logged before this fix, or by an older copy of the site, and redacts the same header there.
+- **A missing picture file now says "try again" (503), not "gone" (410).** 410 is reserved for a record that really says the code was deleted; a picture file that cannot be found - which may be a passing storage problem - no longer tells an app to stop retrying for good.
+- **Many urgent emails in one run can no longer push every notice to the back of the list.** The email queue's "somebody is waiting" emails (password reset, sign-in, confirmation) and its oldest-due notices are now interleaved, three to one, rather than grouped with every urgent email before every other one - the old order meant a long run of urgent mail could use up the whole time budget before reaching a notice near the back.
+- **A repeat label is now recorded only while its account is active,** checked by the same statement that records it, exactly like a code's own record - closing a race with an account being erased at the same moment.
+- **The label's database lock is now freed as soon as the label is settled** (the same code given back again, or the request turns out to be a different one, or gone), rather than held until the whole request has finished building and sending its answer and logging it.
+
 ### Fixed - API key end dates and reminders: four review findings (#236, 2026-12-24)
 
 - **A database clock that is behind no longer ends working keys.** While the database's clock and the web server's differ by more than an hour, a use of a key is counted but moves neither its last-used date nor its end date, and no key can be made or replaced (503, "try again later").

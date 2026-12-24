@@ -432,10 +432,19 @@ $arBefore = arNumber('SELECT COUNT(*) FROM `tblQRCodes`');
 arApi('ada', 'DELETE', 'qrcodes/' . $arFirst['data']['uuid']);
 $arAnswer = arApi('ada', 'POST', 'generate', $arBody, 'mine');
 arCheck($arAnswer['status'] === 410 && $arAnswer['code'] === 'IDEMPOTENCY_CODE_DELETED' && arNumber('SELECT COUNT(*) FROM `tblQRCodes`') === $arBefore, 'a deleted code: ' . $arAnswer['status'] . ' ' . $arAnswer['code'] . ', and none is made');
-$arOne  = arApi('ada', 'POST', 'generate', $arBody, 'no-file');
-$arFile = (string) $arDb->query("SELECT `qrFilePath` FROM `tblQRCodes` WHERE `qrUUID` = '" . $arOne['data']['uuid'] . "'")->fetch_row()[0];
+// 🔁 #236 review: a missing picture FILE is not the same thing as a deleted
+//    RECORD - the record here is untouched, so this must be "try again"
+//    (503), never "gone" (410, which would tell the app to stop retrying
+//    for good).
+$arNoFileBefore = arNumber('SELECT COUNT(*) FROM `tblQRCodes`');
+$arOne          = arApi('ada', 'POST', 'generate', $arBody, 'no-file');
+$arFile         = (string) $arDb->query("SELECT `qrFilePath` FROM `tblQRCodes` WHERE `qrUUID` = '" . $arOne['data']['uuid'] . "'")->fetch_row()[0];
 unlink($arUploads . $arFile);
-arCheck(arApi('ada', 'POST', 'generate', $arBody, 'no-file')['code'] === 'IDEMPOTENCY_CODE_DELETED', 'a code whose picture is missing gets the same clear answer');
+$arAnswer = arApi('ada', 'POST', 'generate', $arBody, 'no-file');
+arCheck(
+    $arAnswer['status'] === 503 && $arAnswer['code'] === 'CONTENT_UNREADABLE' && arNumber('SELECT COUNT(*) FROM `tblQRCodes`') === $arNoFileBefore + 1,
+    'a code whose picture is merely missing (the record says nothing is deleted): 503 try again, not 410 gone, and no new code is made'
+);
 
 $arOne = arApi('ada', 'POST', 'generate', $arBody, 'old');
 $arRow = arLabelRow();
@@ -464,7 +473,21 @@ foreach (['tblAPIRetryLabels', 'tblActivityLog', 'tblErrorLog'] as $arTable) {
     $arDump .= (string) json_encode($arDb->query('SELECT * FROM `' . $arTable . '`')->fetch_all(MYSQLI_ASSOC), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PARTIAL_OUTPUT_ON_ERROR);
 }
 arCheck(!str_contains($arDump, 'replaced-key') && !str_contains($arDump, 'secret-menu') && !str_contains($arDump, 'stopped-late'), 'neither the label nor the contents is kept or logged');
-arCheck(arNumber("SELECT COUNT(*) FROM `tblErrorLog` WHERE CONCAT_WS(' ', `errorTitle`, `errorDetail`) LIKE '%still being dealt with%' OR CONCAT_WS(' ', `errorTitle`, `errorDetail`) LIKE '%has been deleted, or its picture%'") === 0, 'asking again does not fill the error log');
+arCheck(arNumber("SELECT COUNT(*) FROM `tblErrorLog` WHERE CONCAT_WS(' ', `errorTitle`, `errorDetail`) LIKE '%still being dealt with%' OR CONCAT_WS(' ', `errorTitle`, `errorDetail`) LIKE '%has been deleted%'") === 0, 'asking again does not fill the error log');
+
+// 🔒 #236 review: the Idempotency-Key header must never reach the error log
+//    in clear, even when a call carrying one is genuinely refused (409
+//    IDEMPOTENCY_KEY_REUSED is not a routine refusal, so it IS logged).
+$arLeakLabel  = 'leak-check-' . bin2hex(random_bytes(6));
+$arLeakFirst  = $arBody;
+$arLeakSecond = $arBody;
+$arLeakFirst['input']['url']  = 'https://example.com/leak-check-first';
+$arLeakSecond['input']['url'] = 'https://example.com/leak-check-second';
+arApi('ada', 'POST', 'generate', $arLeakFirst, $arLeakLabel);
+$arLeakAnswer = arApi('ada', 'POST', 'generate', $arLeakSecond, $arLeakLabel);
+arCheck($arLeakAnswer['status'] === 409 && $arLeakAnswer['code'] === 'IDEMPOTENCY_KEY_REUSED', 'set-up: the second call with this label is refused, and (unlike "still being dealt with") this refusal IS logged');
+$arLeakRows = (string) json_encode($arDb->query("SELECT `requestHeaders` FROM `tblErrorLog` WHERE `requestHeaders` LIKE '%dempotency%'")->fetch_all(MYSQLI_ASSOC));
+arCheck(str_contains($arLeakRows, '[REDACTED]') && !str_contains($arLeakRows, $arLeakLabel), 'a refused call\'s Idempotency-Key header is redacted in the error log, never the raw label itself');
 
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_record_keeping.php';
 $arRows = arNumber('SELECT COUNT(*) FROM `tblAPIRetryLabels`');

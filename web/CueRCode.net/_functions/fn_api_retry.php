@@ -370,8 +370,11 @@ function apiRetryBegin(string $endpoint, #[\SensitiveParameter] array $request, 
  */
 function apiRetrySendGone(): void
 {
+    // 🔁 #236 review: this is for the RECORD saying the code is gone (deleted,
+    //    or another account's now) - never for a merely missing picture file,
+    //    which is "try again" instead (apiRetryAnswer()'s own 503).
     errorResponse(
-        'The code made with this Idempotency-Key has been deleted, or its picture is no longer available. No new code was made. To make one, send the request with a new Idempotency-Key.',
+        'The code made with this Idempotency-Key has been deleted. No new code was made. To make one, send the request with a new Idempotency-Key.',
         410,
         'IDEMPOTENCY_CODE_DELETED',
         [],
@@ -434,9 +437,19 @@ function apiRetryClaim(string $endpoint, #[\SensitiveParameter] array $request, 
             if ($row['completedAt'] === null) {
                 apiRetryMarkCompleted((int) $row['retryLabelID']);
             }
+            // 🔓 #236 review: this request is not making anything, so the
+            //    label's lock is settled already - free it now rather than
+            //    holding it until the whole request ends (building the
+            //    answer, logging, and so on). The shutdown-function release
+            //    stays registered as a safety net; it does nothing a second
+            //    time once this has run.
+            apiRetryLetGo();
             return ['state' => 'repeat', 'code' => $row];
         }
         if ($settled === 'different' || $settled === 'gone') {
+            // 🔓 #236 review: likewise settled - nothing more to do with
+            //    this label in this request.
+            apiRetryLetGo();
             return ['state' => $settled];
         }
 
@@ -449,13 +462,37 @@ function apiRetryClaim(string $endpoint, #[\SensitiveParameter] array $request, 
         apiRetryEnd((int) $row['retryLabelID'], $settled);
     }
 
+    // 🗑️ #236 review: a label is recorded for an account only while that
+    //    account is active, checked by the SAME statement that records it -
+    //    exactly like saveQRCodeRecord() (fn_qr_generate.php) - so an erasure
+    //    either sees the new row or has finished first and nothing is added.
+    //    A key with no account (it stands for itself) has no account row to
+    //    check, so it keeps the plain INSERT.
+    $insertSql    = 'INSERT INTO `tblAPIRetryLabels` (`userID`, `apiKeyID`, `siteCopy`, `labelHash`, `activeLabel`, `requestHash`, `expiresAt`) '
+        . 'VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? HOUR))';
+    $insertTypes  = 'iissssi';
+    $insertValues = [$actor['userID'], $actor['apiKeyID'], $copy, $labelHash, $labelHash, $requestHash, apiRetryLabelHours()];
+    if ($actor['userID'] !== null) {
+        $insertSql = 'INSERT INTO `tblAPIRetryLabels` (`userID`, `apiKeyID`, `siteCopy`, `labelHash`, `activeLabel`, `requestHash`, `expiresAt`) '
+            . 'SELECT ?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? HOUR) '
+            . "FROM `tblUsers` WHERE `userID` = ? AND `status` = 'active' LOCK IN SHARE MODE";
+        $insertTypes   .= 'i';
+        $insertValues[] = $actor['userID'];
+    }
+
     try {
-        $stmt = dbQuery(
-            'INSERT INTO `tblAPIRetryLabels` (`userID`, `apiKeyID`, `siteCopy`, `labelHash`, `activeLabel`, `requestHash`, `expiresAt`) '
-            . 'VALUES (?, ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL ? HOUR))',
-            'iissssi',
-            [$actor['userID'], $actor['apiKeyID'], $copy, $labelHash, $labelHash, $requestHash, apiRetryLabelHours()]
-        );
+        $stmt = dbQuery($insertSql, $insertTypes, $insertValues);
+        if ($actor['userID'] !== null && $stmt->affected_rows === 0) {
+            // 🗑️ The account went (or was never active) between the request
+            //    being let in and the label being recorded. No label is kept;
+            //    the request carries on untracked, exactly as a request with
+            //    no Idempotency-Key header would - saveQRCodeRecord() makes
+            //    the SAME active-account check again when it tries to record
+            //    the code, so nothing is recorded for a gone account either way.
+            $stmt->close();
+            apiRetryLetGo();
+            return ['state' => 'new'];
+        }
         $labelID = (int) $stmt->insert_id;
         $stmt->close();
     } catch (\Throwable $e) {
@@ -562,6 +599,14 @@ function apiRetryFinish(bool $kept): void
             logError('warning', 'A repeat label could not be marked as finished', get_class($e));
         }
     }
+
+    // 🔓 #236 review: the label is settled now (its code made, kept or not) -
+    //    free the lock at once rather than holding it until the whole
+    //    request ends (building and sending the answer, logging, and so
+    //    on). The shutdown-function release registered in apiRetryClaim()
+    //    stays as a safety net: $current is cleared already, so it does
+    //    nothing a second time.
+    apiRetryLetGo();
 }
 
 /**
@@ -651,10 +696,16 @@ function apiRetryAnswer(array $code): array
     $format = strtolower(trim((string) $code['qrOutputFormat']));
     $path   = uploadsResolve((string) $code['qrFilePath'], 'qrcodes');
     if ($path === null) {
+        // 🔁 #236 review: apiRetryJudge() only lets this function run when the
+        //    RECORD says the code still exists (not deleted, not another
+        //    account's) - a missing picture FILE is a different thing, and
+        //    may be a passing storage problem, so this is "try again" (503),
+        //    never "gone" (410) for good. 410 stays for apiRetrySendGone()'s
+        //    own callers, where the record itself says the code is gone.
         if (function_exists('logError')) {
             logError('warning', 'QR code file not found in the uploads folder', 'UUID: ' . $uuid);
         }
-        apiRetrySendGone();
+        errorResponse('This QR code cannot be read at the moment. No new code was made. Please try again later.', 503, 'CONTENT_UNREADABLE');
         return []; // @codeCoverageIgnore - errorResponse exits
     }
 

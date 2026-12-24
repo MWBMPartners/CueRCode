@@ -30,7 +30,7 @@ Written 2026-12-24 against CueRCode `d7ff82b` and Go2My.Link `work-in-progress` 
 | Link; PDF, video, audio, image, app store, social, rating, PayPal and app-opening links that start http(s) | Short link. `http://` is accepted, as ordinary codes accept it today |
 | Text code holding only a web address | Short link (phones treat it as one) |
 | Product code (GS1 Digital Link) | **Direct.** The address itself carries the product number; a short link hides it from shop scanners (I) |
-| WhatsApp, Zoom | Direct: they carry a phone number and message, or a meeting passcode (question 4) |
+| WhatsApp, Zoom | Direct: they carry a phone number and message, or a meeting passcode (decision 0131) |
 | Contact, Wi-Fi, calendar, email, authenticator set-up, app-only addresses | Direct: not web links |
 | QRmy.Link, Go2My.Link, g2my.link, Lnks.page | Direct: already short, and Go2My.Link refuses them. A customer's own short domain is recognised by its `own_domain` refusal |
 | Other companies' short links (0049 list) | Direct with a note, as today. Our address never vouches for a hidden page |
@@ -52,7 +52,7 @@ Drawing before the link is made means a failed picture leaves no stray link. No 
 **Safe retries:** the repeat label must remember the link as well as the code, or a retry after a crash makes a second link. Labels are ignored with `store: false` today (V); for web links they must count.
 **Bulk:** plans allow 25 to 2,000 items (V), but 45 calls a minute cannot serve that in one request. Up to 20 web links go one by one. Larger batches need Go2My.Link to accept QR ids in its 100-at-a-time call; until then they are direct, and the ZIP's list says so.
 
-**When a link cannot be made** (Go2My.Link down or not set up, Google check unavailable, allowance used up): make a direct code and say so (question 1). After 3 failures in a row, stop trying for 2 minutes, so visitors do not each wait 5 seconds; no such pause exists today (V). If the reply was lost, the minute job later finds the unused link and switches it off.
+**When a link cannot be made** (Go2My.Link down or not set up, Google check unavailable, allowance used up): make a direct code and say so (decision 0128). After 3 failures in a row, stop trying for 2 minutes, so visitors do not each wait 5 seconds; no such pause exists today (V). If the reply was lost, the minute job later finds the unused link and switches it off.
 
 **Visitors without an account:** same rules, at most 10 links a day per internet address. That number is already saved as a setting and unused (0057, V). They cannot edit a link. This **changes the current rule that dynamic links are never anonymous**, so the Google check, report page and takedowns must work first. The takedown, report and daily-email code assumes every link has an account (V); with none it would say "account 0" and try to email nobody, so it needs changing.
 
@@ -73,8 +73,8 @@ Later option, not in this plan: turn a printed automatic code into an editable o
 - Google charges above a free monthly amount (0052). Confirm the price before raising the cap.
 
 ## 6. Privacy, keeping times and erasure
-- **Keeping time:** the picture and code record still go after 30 days (0108). The link and its address must stay, or the printed code dies (question 2).
-- **Encryption:** ordinary code contents are encrypted (0106), but a dynamic destination is not (0110). Reusing that table as it is would quietly break 0106 for every web link. Encrypt our copy first, including the previous address, check queue, review flags and activity log (question 5). Go2My.Link's copy is readable (V).
+- **Keeping time:** the picture and code record still go after 30 days (0108). The link and its address must stay, or the printed code dies (decision 0129).
+- **Encryption:** ordinary code contents are encrypted (0106), but a dynamic destination is not (0110). Reusing that table as it is would quietly break 0106 for every web link. Encrypt our copy first, including the previous address, check queue, review flags and activity log (decision 0132). Go2My.Link's copy is readable (V).
 - **Keep records (0120):** link records are never removed. They are flagged (working, ended, suspended, never used) with made, updated and ended dates. When a link ends, its address is emptied.
 - **Deleting one saved code:** ask "Also stop the printed code working?", not ticked by default.
 - **Erasing an account:** the 0050 choice covers both kinds: off by default, or 30 days, 90 days, 1 year or for ever. Ended links are also erased on Go2My.Link. At 500 a day, 2,000 links take 4 days; that cap is a setting there.
@@ -102,13 +102,14 @@ Stages 1 to 5 need no live Go2My.Link. Launch does not wait for any of this (002
 **Go2My.Link:** live install; CueRCode organisation on Enterprise with QRmy.Link verified; the two settings on; a key with `urls:read`, `urls:write`, `qr:link`, `urls:erase` (its #361 has the steps); QR ids in the bulk call; the scan-record mismatch settled.
 **Owner:** Google Web Risk key and price; QRmy.Link and alpha.QRmy.Link hosting, certificates and Cloudflare limit; legal review.
 
-## 9. Questions only the owner can answer (recommended answer first)
-1. **If a short link cannot be made just now, what should the person get?** (a) **A direct code, clearly labelled**: it always works, though it has no scan count or takedown. (b) "Try again later": keeps "every" strict, but our free service stops whenever Go2My.Link does.
-2. **How long should a link work after the 30-day deletion?** (a) **Until someone ends it or it is taken down**: printed codes do not die, but the address is kept, and the privacy page says so. (b) A fixed time: less data kept, but posters stop working.
-3. **An app sends `store: false` ("keep nothing") for a web link. What then?** (a) **Make the link anyway, keep no picture, and say plainly that the address is kept**: follows your "every" answer. (b) Make a direct code: more private, but an easy way round the rule.
-4. **Should product (GS1), WhatsApp and Zoom codes stay direct?** (a) **Yes, all three**: product codes would stop working in shops; the others carry phone numbers or passcodes. (b) Only product codes.
-5. **Must our copy of the address be encrypted before this goes live?** (0110 says to ask again.) (a) **Yes, for both kinds of link**, stating that Go2My.Link holds a readable copy because it must forward people. (b) Not yet: 0106 would then no longer hold for web links.
-6. **Go2My.Link keeps scanners' full internet addresses with no end date (D-065). Keep that for QR scans?** (a) **Remove the internet address and browser name from QR scans after 90 days, keep the counts**: matches its published wording. Its existing clean-up can blank those two, but for all clicks, not only QR scans (V), so QR-only needs a small change there. (b) Keep everything and correct the wording; the legal review may object.
+## 9. Questions only the owner can answer — ANSWERED (owner, question tool, 2026-12-24)
+All six answered; decision files 0128-0133 (docs/decisions/) are the record. Building still waits on the stages in §7.
+1. **If a short link cannot be made just now, what should the person get?** **ANSWERED (a):** a direct code, clearly labelled. It always works, though it has no scan count or takedown. — decision 0128.
+2. **How long should a link work after the 30-day deletion?** **ANSWERED (a):** until someone ends it or it is taken down; printed codes do not die, the address is kept, and the privacy page says so. — decision 0129.
+3. **An app sends `store: false` ("keep nothing") for a web link. What then?** **ANSWERED (a):** make the link anyway, keep no picture, and say plainly that the address is kept. — decision 0130.
+4. **Should product (GS1), WhatsApp and Zoom codes stay direct?** **ANSWERED, and generalised, in the owner's own words:** "QR codes/barcodes as a whole are not just used for web links/web address. All three. Anything that's not a regular, standard web address, should not be shortened by Go2My.link." So yes to all three, and to every other non-web-address content, not only this named list. — decision 0131.
+5. **Must our copy of the address be encrypted before this goes live?** **ANSWERED (a):** yes, for both kinds of link; Go2My.Link holds its own readable copy because it must forward people. This is 0110's "decided again before dynamic codes go live" - the answer is "encrypt". — decision 0132.
+6. **Go2My.Link keeps scanners' full internet addresses with no end date (D-065). Keep that for QR scans?** **ANSWERED (b), not the recommended option:** keep everything, and correct the wording instead (a legal review point, #38). — decision 0133.
 
 ## 10. Choices I made that can be overruled
 Same table with a "kind"; harmful addresses refused outright; the preview uses a sample link; text codes holding only an address get a link; other companies' short links stay direct; bulk over 20 waits for Go2My.Link; the pause is 3 failures and 2 minutes (settings).

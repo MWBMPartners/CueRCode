@@ -117,6 +117,40 @@ if (!defined('CUERCODE_LOG_MASK_EMAIL_REPLACEMENT')) {
     define('CUERCODE_LOG_MASK_EMAIL_REPLACEMENT', '[address]');
 }
 
+/**
+ * @var array<int, string> HTTP request headers whose VALUE is never written to
+ * a log, by name, lower case. Used by sanitiseRequestHeaders()
+ * (fn_error_handler.php) the moment a request is logged, and by
+ * redactSensitiveHeadersJson() below (scrubbedLogValue(), fn_email.php) to
+ * clean up rows written before a header was added to this list, or by an
+ * older copy of the site still running older code. ONE shared list, so the
+ * two never drift apart (#236 review).
+ *
+ * `idempotency-key` (#236) is a caller-chosen label, not a credential, but it
+ * is kept just as private: decision 0106 says the label itself is never
+ * kept, and logging it defeats that the moment anything goes wrong on a
+ * request that carries one.
+ */
+if (!defined('CUERCODE_LOG_MASK_SENSITIVE_HEADERS')) {
+    define('CUERCODE_LOG_MASK_SENSITIVE_HEADERS', [
+        'authorization',
+        'cookie',
+        'x-api-key',
+        'x-csrf-token',
+        'proxy-authorization',
+        'idempotency-key',
+    ]);
+}
+
+/**
+ * @var string What a sensitive header's value is replaced with. Matches
+ * sanitiseRequestHeaders()'s long-standing text, so an old row cleaned up
+ * later looks the same as one redacted when it was first logged.
+ */
+if (!defined('CUERCODE_LOG_MASK_HEADER_REPLACEMENT')) {
+    define('CUERCODE_LOG_MASK_HEADER_REPLACEMENT', '[REDACTED]');
+}
+
 // ==============================================================================
 // 🙈 maskEmailAddresses() - hide every address-shaped piece of text
 // ==============================================================================
@@ -392,6 +426,82 @@ function maskSessionTokensInPaths(string $text): string
 function maskLogSecrets(string $text): string
 {
     return maskEmailAddresses(maskSecretQueryValues(maskSessionTokensInPaths($text)));
+}
+
+// ==============================================================================
+// 🙈 redactSensitiveHeadersJson() - clean up an ALREADY-LOGGED headers column (#236)
+// ==============================================================================
+
+/**
+ * 🙈 Redact the value of every sensitive HTTP header (CUERCODE_LOG_MASK_SENSITIVE_HEADERS)
+ * BY NAME, case-insensitively, in a headers JSON object already written to a
+ * log row.
+ *
+ * sanitiseRequestHeaders() (fn_error_handler.php) redacts these the moment a
+ * request is logged. This is the SAME rule, used by scrubbedLogValue()
+ * (fn_email.php, part of the daily clean-up job) to go back over rows written
+ * before a header was added to that list, or by an older copy of the site
+ * still running older code.
+ *
+ * Only a genuine headers OBJECT is touched: text that will not decode as one
+ * (not valid JSON, or a JSON value that is not an object - a list, a number,
+ * a plain string) is left for the caller's other masking to deal with, never
+ * blanked here just for not matching the expected shape.
+ *
+ * Idempotent on purpose: a value with nothing left to redact (already clean,
+ * or never held a sensitive header) comes back as null, so running this again
+ * on an already-cleaned row changes nothing and the clean-up job's own
+ * "did this row change?" check stays correct.
+ *
+ * @param string $json Headers, as sanitiseRequestHeaders() writes them
+ *
+ * @return string|null The redacted JSON, or null when nothing needed it (not
+ *                      a headers object, or no sensitive header present)
+ */
+function redactSensitiveHeadersJson(string $json): ?string
+{
+    if ($json === '') {
+        return null;
+    }
+
+    $decoded = json_decode($json, true);
+
+    if (!is_array($decoded)) {
+        // 📌 Not a headers object: nothing to redact BY NAME here. The
+        //    caller's other (free-text) masking still runs on the original.
+        return null;
+    }
+
+    $changed = false;
+
+    foreach ($decoded as $name => $value) {
+        if (!is_string($name) || !in_array(strtolower($name), CUERCODE_LOG_MASK_SENSITIVE_HEADERS, true)) {
+            continue;
+        }
+        if ($value === CUERCODE_LOG_MASK_HEADER_REPLACEMENT) {
+            // ♻️ Already redacted (sanitiseRequestHeaders() did it, or an
+            //    earlier run of this clean-up step did): nothing to change.
+            continue;
+        }
+        $decoded[$name] = CUERCODE_LOG_MASK_HEADER_REPLACEMENT;
+        $changed        = true;
+    }
+
+    if (!$changed) {
+        return null;
+    }
+
+    // 📦 Same flags as sanitiseRequestHeaders(), so a redacted row looks the
+    //    same whether it was cleaned at the time or by this clean-up step.
+    $encoded = json_encode($decoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+
+    if (!is_string($encoded)) {
+        // 🛡️ Fail CLOSED: a value that cannot be written back out safely is
+        //    not passed on as if nothing needed changing.
+        return '';
+    }
+
+    return $encoded;
 }
 
 // ==============================================================================

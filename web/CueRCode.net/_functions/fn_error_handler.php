@@ -728,10 +728,14 @@ function maskSensitiveForLog(string $message): string
 /**
  * 🔒 Sanitise HTTP request headers for safe logging
  *
- * Collects all request headers and redacts sensitive values:
- *   - Authorization header: value replaced with "[REDACTED]"
- *   - Cookie header: value replaced with "[REDACTED]"
- *   - X-API-Key header: value replaced with "[REDACTED]"
+ * Collects all request headers and redacts sensitive values, by name
+ * (CUERCODE_LOG_MASK_SENSITIVE_HEADERS, fn_log_mask.php - ONE shared list with
+ * redactSensitiveHeadersJson(), which cleans up rows logged before a header
+ * was added here, or by an older copy of the site; #236 review). That
+ * currently covers: Authorization, Cookie, X-API-Key, X-CSRF-Token,
+ * Proxy-Authorization and Idempotency-Key (a caller-chosen label that
+ * decision 0106 says is never kept - logging it defeats that the moment
+ * anything goes wrong on a request that carries one).
  *
  * @return string JSON-encoded sanitised headers
  *
@@ -762,21 +766,13 @@ function sanitiseRequestHeaders(): string
         }
     }
 
-    // 🔐 List of headers whose values must be redacted
-    // These headers contain authentication tokens, session identifiers,
-    // or API credentials that should never appear in logs.
-    $sensitiveHeaders = [
-        'authorization',
-        'cookie',
-        'x-api-key',
-        'x-csrf-token',
-        'proxy-authorization',
-    ];
-
-    // 🔒 Redact sensitive header values
+    // 🔒 Redact sensitive header values - CUERCODE_LOG_MASK_SENSITIVE_HEADERS
+    //    and CUERCODE_LOG_MASK_HEADER_REPLACEMENT (fn_log_mask.php) are the
+    //    ONE shared copy of this rule; redactSensitiveHeadersJson() applies
+    //    the same list to a row logged before this ran.
     foreach ($headers as $name => $value) {
-        if (in_array(strtolower($name), $sensitiveHeaders, true)) {
-            $headers[$name] = '[REDACTED]';
+        if (in_array(strtolower($name), CUERCODE_LOG_MASK_SENSITIVE_HEADERS, true)) {
+            $headers[$name] = CUERCODE_LOG_MASK_HEADER_REPLACEMENT;
         }
     }
 

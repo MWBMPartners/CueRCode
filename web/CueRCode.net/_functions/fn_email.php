@@ -3680,12 +3680,34 @@ function recoverStuckEmailQueueRow(int $emailID, int $attemptsSeen, int $attempt
 const CUERCODE_EMAIL_QUEUE_FIRST_TEMPLATES = ['password_reset', 'email_sign_in', 'verification'];
 
 /**
- * 📋 List the IDs of rows that are due to be sent now: first the emails somebody
- *    is waiting for (password reset, sign-in, confirmation), so that many
- *    notices at once cannot hold them up, then the rest, oldest-due first.
+ * @var int Review fix (#236): how many of the emails somebody is waiting for
+ * are sent for every one oldest-due email of any kind, once the list is
+ * INTERLEAVED (findDueEmailQueueIDs()) - not merely how many PLACES are set
+ * aside for each, which a single long run can never reach before its time
+ * budget runs out (CUERCODE_EMAIL_QUEUE_TIME_BUDGET_SECONDS).
+ */
+const CUERCODE_EMAIL_QUEUE_FIRST_PER_OLDEST = 3;
+
+/**
+ * 📋 List the IDs of rows that are due to be sent now, so that many emails
+ *    somebody is waiting for at once (password reset, sign-in, confirmation)
+ *    cannot hold up every notice, and the other way about.
  *
- * A quarter of the places (at least one) is always left for the oldest-due
- * emails of any kind, so a flood of the first sort cannot stop notices either.
+ * 🐛 Review fix (#236): the list used to put every "somebody is waiting"
+ * email BEFORE every oldest-due one of any kind. A run only sends IDs in this
+ * ORDER until its time budget runs out (runEmailQueueBatch()); with that
+ * order, a long enough run of the first kind used up the whole budget before
+ * it ever reached a notice placed near the end of the list - the "quarter of
+ * the places is reserved" comment only ever reserved PLACES in the list, not
+ * a TURN to be sent, so oldest-due notices starved in practice. This now
+ * INTERLEAVES the two lists, CUERCODE_EMAIL_QUEUE_FIRST_PER_OLDEST (3) "is
+ * waiting" emails to every 1 oldest-due one of any kind, so a flood of the
+ * first sort is broken up throughout the list rather than massed at the
+ * front, and some notices are always reached early even in a short run. With
+ * very few places (for example --limit=1) there may be no room for even one
+ * oldest-due email ahead of the single most-overdue "is waiting" one - the
+ * guarantee is about the SHAPE of a full-length list, not a promise that
+ * holds at any size.
  *
  * ⚠️ This is only a snapshot: by the time each row is claimed it may have
  * changed, which is why claimEmailQueueRow() re-checks every condition.
@@ -3696,19 +3718,59 @@ const CUERCODE_EMAIL_QUEUE_FIRST_TEMPLATES = ['password_reset', 'email_sign_in',
  */
 function findDueEmailQueueIDs(int $limit): ?array
 {
-    $first = findDueEmailQueueRows(max(1, $limit - max(1, intdiv($limit, 4))), CUERCODE_EMAIL_QUEUE_FIRST_TEMPLATES);
+    $first = findDueEmailQueueRows($limit, CUERCODE_EMAIL_QUEUE_FIRST_TEMPLATES);
 
     if ($first === null) {
         return null;
     }
 
-    $oldest = findDueEmailQueueRows($limit, []);
+    $everything = findDueEmailQueueRows($limit, []);
 
-    if ($oldest === null) {
+    if ($everything === null) {
         return null;
     }
 
-    return array_slice(array_values(array_unique(array_merge($first, $oldest))), 0, $limit);
+    // ♻️ The oldest-due rows of ANY OTHER kind - $first already covers the
+    //    "is waiting" templates, so they are not repeated here.
+    $oldest = array_values(array_diff($everything, $first));
+
+    return emailQueueInterleaveDueIDs($first, $oldest, $limit);
+}
+
+/**
+ * 🔀 Weave two already oldest-due-first lists together,
+ * CUERCODE_EMAIL_QUEUE_FIRST_PER_OLDEST ids from $first to every one from
+ * $oldest, stopping once $limit ids are collected or both lists are used up.
+ * PURE.
+ *
+ * @param list<int> $first  Oldest-due "somebody is waiting" ids
+ * @param list<int> $oldest Oldest-due ids of every other kind (no overlap
+ *                          with $first)
+ * @param int       $limit  Most ids to return
+ *
+ * @return list<int>
+ */
+function emailQueueInterleaveDueIDs(array $first, array $oldest, int $limit): array
+{
+    $ids        = [];
+    $firstAt    = 0;
+    $oldestAt   = 0;
+    $firstCount = count($first);
+    $oldestLeft = count($oldest);
+
+    while (count($ids) < $limit && ($firstAt < $firstCount || $oldestAt < $oldestLeft)) {
+        for ($taken = 0; $taken < CUERCODE_EMAIL_QUEUE_FIRST_PER_OLDEST && $firstAt < $firstCount && count($ids) < $limit; $taken++) {
+            $ids[] = $first[$firstAt];
+            $firstAt++;
+        }
+
+        if ($oldestAt < $oldestLeft && count($ids) < $limit) {
+            $ids[] = $oldest[$oldestAt];
+            $oldestAt++;
+        }
+    }
+
+    return $ids;
 }
 
 /**
@@ -4673,6 +4735,19 @@ function scrubbedLogValue(string $table, string $column, string $value): ?string
             return null;
         }
         return $clean;
+    }
+
+    // 🔒 #236 review: a row logged before a header joined the redacted list
+    // (CUERCODE_LOG_MASK_SENSITIVE_HEADERS, fn_log_mask.php) - such as
+    // Idempotency-Key - or written by an older copy of the site still
+    // running older code. redactSensitiveHeadersJson() returns null when
+    // there is nothing to redact by name (already clean, or not a headers
+    // object), in which case $value is used unchanged below, same as before.
+    if ($column === 'requestHeaders') {
+        $redacted = redactSensitiveHeadersJson($value);
+        if ($redacted !== null) {
+            $value = $redacted;
+        }
     }
 
     return cutToLogColumn($column, $mask($value));
