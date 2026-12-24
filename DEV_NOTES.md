@@ -899,6 +899,11 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Reminders go out a few accounts at a time** (`CUERCODE_API_KEY_REMINDER_ACCOUNTS`), and `findDueEmailQueueIDs()` weaves password-reset, sign-in and confirmation emails with the oldest-due emails of any kind, three of the first to one of the second (`CUERCODE_EMAIL_QUEUE_FIRST_PER_OLDEST`, `emailQueueInterleaveDueIDs()`) - review fix, #236: the list used to put every urgent email before every other one, which only ever reserved PLACES, not a TURN to be sent; a long enough run of urgent mail used up the whole time budget before it ever reached a notice placed near the end.
 - **A Global Admin ending a key** (`adminApiKeyEnd()` in `fn_admin_api_keys.php`) also stops its old secret, writes the reason `ended_by_admin`, and does nothing when the change log cannot be written.
 
+### The integration guide (app integration plan stage 4, 2026-12-24)
+
+- `public_html/developers/integration/index.php`. `php_client_real_mysql.php` takes the program in section 3 from the page and runs it against the real API, so keep the ids `guide-first-code` and `guide-first-run`.
+- When short links are built, change what section 5 and "Planned integrations" say about what a code holds.
+
 ### The PHP client (app integration plan stage 3, 2026-12-24)
 
 - **Master copies:** `_includes/downloads/php-client/` (`CueRCodeClient.php`, `sample-app.php`), outside the web folder so the server cannot run them. `/developers/php-client/?file=client|sample` hands them out and works out the version and fingerprint from the files.

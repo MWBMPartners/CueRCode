@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - An integration guide for apps: app integration plan, stage 4 (2026-12-24)
+
+- **New page `/developers/integration/`**: an account and key for the app, the test site, making, finding and downloading a first code, references, keeping times, what never to send, replacing a key, what to do when CueRCode cannot be reached, and a checklist. Times shown (keeping, old secrets, unused keys) are the ones set now.
+- "Planned integrations" is corrected: apps can connect today, and codes for web addresses hold the address itself until short links are built.
+
 ### Added - A PHP client and a sample app: app integration plan, stage 3 (2026-12-24)
 
 - **One PHP file that makes, finds, downloads, changes and deletes codes**, handed out from the new page `/developers/php-client/` with its version (1.0.0) and fingerprint. Nothing else to install; PHP 8.4 to 8.6.

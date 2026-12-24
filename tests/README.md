@@ -176,7 +176,7 @@ Sections G-K of `tests/integration/dynamic_qr_abuse_real_mysql.php`: storing rep
 
 `tests/test_app_reference.php` (no database) and `tests/integration/app_reference_real_mysql.php` (over real HTTP, a temporary picture folder of its own) check an app's own reference on a code: before and after upgrade `0064`, contents stored plainly and encrypted, finding, changing, other accounts, other copies of the site, every refusal, deleting, expiry, erasure, the data download, the logs, and how many records a search reads. The same script checks `GET /me`: its numbers against the database and the limits screen, an old secret, and who is refused.
 
-`tests/test_php_client.php` (no server) and `tests/integration/php_client_real_mysql.php` check the PHP client apps download, and its sample app. The second talks real https to the real API through `tests/lib/tls_front_server.php`, which can lose, cut or delay an answer on purpose.
+`tests/test_php_client.php` (no server) and `tests/integration/php_client_real_mysql.php` check the PHP client apps download, and its sample app. The second talks real https to the real API through `tests/lib/tls_front_server.php`, which can lose, cut or delay an answer on purpose. It also runs the program in the integration guide as it stands on the page.
 
 `tests/test_api_retry.php` (no database) and `tests/integration/api_retry_real_mysql.php` (over real HTTP, a temporary picture folder of its own) check sending a request again with the same `Idempotency-Key`: before and after upgrade `0061`, 20 calls at the same moment, contents stored plainly and encrypted, another request, another account, a failed or half-finished first try, a deleted code, a label whose time is up, a replaced key, the clean-up and erasure.
 

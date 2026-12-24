@@ -130,6 +130,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         generate a real QR code PNG in under a minute - no account needed.</div>
                                 </li>
                                 <li>
+                                    <a href="/developers/integration/" class="fw-semibold text-decoration-none">
+                                        <i class="fa-solid fa-compass me-1" aria-hidden="true"></i>Integration Guide</a>
+                                    <div class="small text-body-secondary">Connect your app step by step: account and
+                                        key, your first code, what never to send, and what to do when we cannot be
+                                        reached.</div>
+                                </li>
+                                <li>
                                     <a href="/developers/authentication/" class="fw-semibold text-decoration-none">
                                         <i class="fa-solid fa-key me-1" aria-hidden="true"></i>Authentication</a>
                                     <div class="small text-body-secondary">API keys vs. session CSRF tokens vs.

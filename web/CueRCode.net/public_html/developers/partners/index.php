@@ -90,8 +90,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         Planned integrations
                     </h1>
                     <p class="text-body-secondary mb-4">
-                        We are planning a few integrations with other MWBM Partners Ltd products.
-                        None of them is available yet.
+                        What we are planning with other MWBM Partners Ltd products. To connect an app of
+                        your own, you do not have to wait: the
+                        <a href="/developers/integration/">Integration Guide</a> shows how, today.
                     </p>
 
                     <div class="legal-content">
@@ -107,10 +108,24 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </p>
                         <?php } else { ?>
                         <p>
-                            An integration with Go2My.Link, our short-link service, is planned. It is
-                            intended to support dynamic QR codes, described below.
+                            We plan to use Go2My.Link, our short-link service, for dynamic QR codes, described
+                            below.
                         </p>
                         <?php } ?>
+                        <p>
+                            We also plan to use its short links inside other QR codes for web addresses. That is not
+                            built yet: today such a code holds your own address, so neither we nor Go2My.Link see
+                            who scans it. We will say so here before that changes.
+                        </p>
+
+                        <?php /* ============================================================
+                             Our own apps
+                             ============================================================ */ ?>
+                        <h2 class="h5 mt-4 mb-3">Our own apps</h2>
+                        <p>
+                            Other apps of ours are going to make their QR codes here. They use the same API, the same
+                            <a href="/developers/php-client/">PHP client</a> and the same rules as yours.
+                        </p>
 
                         <?php /* ============================================================
                              SIGNula
@@ -147,10 +162,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <?php } ?>
 
                         <p class="mt-4 mb-0 small text-body-secondary">
-                            Building something that needs an integration of its own? Email us at
+                            Does your app need something the API cannot do? Email us at
                             <a href="mailto:<?php echo htmlspecialchars($siteEmail, ENT_QUOTES, 'UTF-8'); ?>"><?php echo htmlspecialchars($siteEmail, ENT_QUOTES, 'UTF-8'); ?></a>
-                            and tell us what you have in mind. To see how API keys work today, read
-                            <a href="/developers/authentication/">Authentication</a>.
+                            and tell us what you have in mind.
                         </p>
 
                     </div>

@@ -92,7 +92,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     </h1>
                     <p class="text-body-secondary mb-4">
                         One PHP file for your server that makes, finds, downloads, changes and deletes codes.
-                        There is nothing else to install.
+                        There is nothing else to install. New here? Start with the
+                        <a href="/developers/integration/">Integration Guide</a>.
                     </p>
 
                     <div class="legal-content">

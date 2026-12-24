@@ -113,7 +113,7 @@ Accept when: numbers match the limits screen and the real count; an old secret s
 **Stage 3 - PHP client and sample app. Size M. Sonnet; Opus checks retries and key safety.** **BUILT 2026-12-24** (review owed; run on PHP 8.3.6 only, so PHP 8.4, 8.5 and 8.6 are a written gap).
 Accept when, against the real API: PNG, SVG and PDF all come back as correct bytes; an answer lost on the way, then retried, leaves **one** code; 429 and 503 are waited for, 400, 401 and 403 are not retried; an http address or bad certificate is refused; no error text holds the key. Run on PHP 8.4, 8.5 and 8.6.
 
-**Stage 4 - Integration guide. Size S. Sonnet.** New `/developers/integration/`: account and key set-up, test site, references, keeping times, what never to send, replacing a key, what to do when CueRCode is down. "Planned integrations" is corrected to match.
+**Stage 4 - Integration guide. Size S. Sonnet.** **BUILT 2026-12-24** (review owed; the guide's own program and curl lines were run as written, but nobody new to the code has tried it yet). New `/developers/integration/`: account and key set-up, test site, references, keeping times, what never to send, replacing a key, what to do when CueRCode is down. "Planned integrations" is corrected to match.
 Accept when: someone who has not seen the code makes, finds and downloads a code using **only** the guide; the polish check reports 0; pages seen at six widths, light and dark.
 
 **Then, in the apps' own repositories (item 2.3):** Go2My.Link's button once question 1 is answered, and the iHymns fixes, which can start now. On a test site, the app's CueRCode account must be ticked as a tester (0077).

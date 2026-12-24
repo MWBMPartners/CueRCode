@@ -18,7 +18,8 @@
  *   - a certificate that is not trusted, a redirect, a huge answer and a web
  *     page are refused;
  *   - no message, trace or dump holds the key;
- *   - the sample app does what its header says.
+ *   - the sample app does what its header says;
+ *   - the program in the integration guide works as it stands there.
  *
  * ⚠️ SAFETY: it creates and DROPS a whole database, refuses to run (exit 2)
  *    unless the name starts with "cuercode_it_", and keeps everything it makes
@@ -451,6 +452,25 @@ $pcDemo = $pcFetch('/developers/php-client/?file=sample');
 pcCheck($pcFile['body'] === file_get_contents($pcClientDir . 'CueRCodeClient.php') && $pcDemo['body'] === file_get_contents($pcClientDir . 'sample-app.php') && str_contains($pcFile['head'], 'attachment; filename="CueRCodeClient.php"'), 'both files come as downloads, byte for byte');
 pcCheck(str_contains($pcPage['body'], '>' . CueRCodeClient::VERSION . '</dd>') && str_contains($pcPage['body'], '>' . hash('sha256', $pcFile['body']) . '</code>') && str_contains($pcPage['body'], '>' . hash('sha256', $pcDemo['body']) . '</code>'), 'the page shows the version and both fingerprints');
 pcCheck(str_contains($pcFetch('/developers/php-client/?file=' . rawurlencode('../../bootstrap'))['body'], '<h1'), 'any other name gives the page, not a file');
+
+// ------------------------------------------------------------------------
+echo 'I. The integration guide, followed to the letter' . PHP_EOL;
+$pcGuide  = $pcFetch('/developers/integration/')['body'];
+$pcBlocks = [];
+foreach (['guide-first-code', 'guide-first-run'] as $pcBlock) {
+    preg_match('#<code id="' . $pcBlock . '">(.*?)</code>#s', $pcGuide, $pcMatch);
+    $pcBlocks[$pcBlock] = html_entity_decode($pcMatch[1] ?? '', ENT_QUOTES | ENT_HTML5, 'UTF-8');
+}
+mkdir($pcDir . '/guide', 0700);
+file_put_contents($pcDir . '/guide/CueRCodeClient.php', $pcFile['body']);
+// 🔁 Only what a test must change: the address (with the test's own certificate
+//    authority) and the key.
+$pcCode = preg_replace("/getenv\('CUERCODE_API_KEY'\), 'https:[^']*'/", "getenv('CUERCODE_API_KEY'), '" . $pcHttps . "', 20, '" . $pcTls['caFile'] . "'", $pcBlocks['guide-first-code'], -1, $pcChanged);
+file_put_contents($pcDir . '/guide/first-code.php', (string) $pcCode);
+$pcRun  = str_replace(['cuercode_your_api_key_here', 'php first-code.php'], [$pcKey, escapeshellarg(PHP_BINARY) . ' first-code.php 2>&1'], $pcBlocks['guide-first-run'], $pcReplaced);
+$pcSaid = (string) shell_exec('cd ' . escapeshellarg($pcDir . '/guide') . ' && ' . $pcRun);
+pcCheck($pcChanged === 1 && $pcReplaced === 2 && str_contains($pcSaid, 'Connected to the live site.') && str_contains($pcSaid, 'Stored event-42.svg, image/svg+xml.'), 'its program makes, finds and downloads a code: ' . trim(str_replace(PHP_EOL, ' ', $pcSaid)));
+pcCheck(str_contains((string) @file_get_contents($pcDir . '/guide/event-42.svg'), '<svg') && count($pcClient->findByReference('event:42')) === 1, '...and the picture is there');
 
 // 🧹 Put everything back.
 fclose($pcPipes[0]);
