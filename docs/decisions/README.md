@@ -110,5 +110,7 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0111](0111-code-contents-have-their-own-encryption-key.md) | 2026-12-23 | Owner: code contents have their own encryption key | Current; built (#232) |
 | [0112](0112-encryption-goes-live-on-every-copy-first.md) | 2026-12-23 | Owner: code encryption is released to every copy, live included, before real personal data | Current; the release itself is still to do |
 | [0113](0113-dynamic-frame-text-is-encrypted-before-launch.md) | 2026-12-23 | Owner: a dynamic code's saved style, including frame text, is encrypted before launch | Current; built (#232) |
+| [0114](0114-privacy-page-states-backups-with-a-time-limit.md) | 2026-12-24 | Owner: the privacy page says backups may hold deleted codes, up to a stated limit | Current; not built; period not known |
+| [0115](0115-erasure-and-download-cover-unsaved-codes.md) | 2026-12-24 | Owner: erasing an account and "Download my data" both cover codes made but never saved | Current; built |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.
