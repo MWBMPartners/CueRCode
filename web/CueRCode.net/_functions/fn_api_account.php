@@ -2639,6 +2639,8 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
  *   - ALL their QR codes, saved or not, are set aside (deletedAt) and their
  *     content blanked, and the picture files removed
  *     (accountEraseCodeContent()). Only the bare record stays.
+ *   - the internet address and browser name are emptied in the activity log
+ *     and error log lines of the account (#237).
  *   - #129: the address is replaced in tblEmailQueue records (all but one
  *     being sent at that moment) and in the activity log's email entries.
  *   - tblSubscriptions/tblPayments rows are DELIBERATELY left untouched:
@@ -2948,6 +2950,13 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         $keysOffPiece = recordKeyOffSql('account_erased');
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_activity_log.php';
         $activityRemovedAt = recordDetailsRemovedSql('tblActivityLog');
+        $errorRemovedAt    = recordDetailsRemovedSql('tblErrorLog');
+
+        // 🧽 #237: from here on this request writes no internet address or
+        //    browser name (a fault below, account_erased, switch-off lines,
+        //    anything later), so no line puts back what is emptied. Undone
+        //    below when the account is not erased after all.
+        activityLogOmitVisitorDetails(true);
 
         $db->begin_transaction();
         $transactionStarted = true;
@@ -3086,6 +3095,8 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         // 🧽 #237: the internet address and browser name in the activity log
         //    lines of this account, or about it.
         activityLogForgetVisitor($userID, $activityRemovedAt);
+        // 🧽 ...and in its error log lines, with the request headers.
+        errorLogForgetVisitor($userID, $errorRemovedAt);
 
         // 📚 Every code of this account, saved or not, is set aside and its
         //    CONTENT blanked here, in the same transaction. The picture
@@ -3108,6 +3119,10 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
                 // 🛡️ Best-effort - a failed rollback cannot make the
                 // already-caught failure any worse; logged below either way.
             }
+        }
+        // 🧽 Nothing was erased, so lines are written in full again.
+        if (function_exists('activityLogOmitVisitorDetails')) {
+            activityLogOmitVisitorDetails(false);
         }
 
         if ($adminRefusedDuringErase) {
@@ -3172,10 +3187,6 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     //    tried again by the every-minute job
     //    (dynamicQrRetryErasedPictureFiles()).
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
-    // 🧽 #237: from here on this request writes no internet address or browser
-    //    name (account_erased below, switch-off lines, anything later), so no
-    //    line puts back what was just emptied.
-    activityLogOmitVisitorDetails(true);
 
     foreach (array_chunk($erasedCodeIds, 500) as $idChunk) {
         dynamicQrRemovePictureFiles($idChunk);

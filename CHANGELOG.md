@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Erasing an account now reaches the error log too (#237, 2026-12-24)
+
+- **Erasing an account, and emptying one that was never confirmed, now also empties the internet address and browser name in its error log lines**, as was already done in the activity log. The kept request headers go too, because they repeat both. What went wrong, where and when stays, with the date the details were removed.
+- **The error log now names the account behind a request.** It read a value that nothing on the site ever set, so every line was without an account and none could have been found again. Lines written before this fix name no account; they go when the error log's normal keeping time is up.
+- A fault later in the same request no longer puts the address back.
+
 ### Fixed - App integration: ten review findings (#225, 2026-12-24)
 
 - **PHP client version 1.1.0.** A `make()`/`makeBarcode()` call that still gives up now carries the label it tried on `CueRCodeClientError::$idempotencyKey` (yours, or one made up for you), so a later try can send that same label back and still never get a second code - the no-second-code promise only ever held within one call, and losing the label when a call gave up broke it for anyone who had not chosen their own label to begin with. The file's own header, and the `/developers/php-client/` and `/developers/integration/` pages, now say so.

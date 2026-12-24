@@ -114,6 +114,29 @@ function activityLogForgetVisitor(int $userID, string $removedDate): void
     }
 }
 
+/**
+ * 🧽 The same for the error log: empty the internet address and browser name
+ *    in every line an account's requests wrote. The kept request headers go
+ *    too, because they repeat the browser name (and, behind a proxy, the
+ *    address). What went wrong, where and when stays. A database error throws,
+ *    so the caller undoes everything.
+ *
+ * @param int    $userID      The account
+ * @param string $removedDate recordDetailsRemovedSql('tblErrorLog'), asked
+ *                            before the caller's transaction
+ * @return void
+ */
+function errorLogForgetVisitor(int $userID, string $removedDate): void
+{
+    $stmt = dbQuery(
+        'UPDATE `tblErrorLog` SET ' . $removedDate . '`requestIP` = NULL, `userAgent` = NULL, `requestHeaders` = NULL WHERE `userID` = ?'
+        . ' AND (`requestIP` IS NOT NULL OR `userAgent` IS NOT NULL OR `requestHeaders` IS NOT NULL)',
+        'i',
+        [$userID]
+    );
+    $stmt->close();
+}
+
 // ==============================================================================
 // 📝 logActivity() - Log an activity event
 // ==============================================================================

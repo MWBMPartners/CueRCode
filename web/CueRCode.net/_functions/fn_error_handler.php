@@ -437,15 +437,31 @@ function logError(
         $sessionID = null;
     }
 
-    // 👤 User ID from session (if available)
-    if (isset($_SESSION['userID'])) {
-        $userID = $_SESSION['userID'];
-    } else {
+    // 👤 The account behind the request, asked in the one shared place
+    //    (fn_request_actor.php), as the activity log does. Before #237 this
+    //    read a session value that nothing ever set, so no line named its
+    //    account and erasing the account could not find its lines. Whatever
+    //    goes wrong while asking, the error itself is still logged; a fault
+    //    raised while asking comes back here and stops at the guard above.
+    $userID = null;
+    try {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+        $userID = requestActor()['userID'];
+    } catch (\Throwable $actorError) {
         $userID = null;
     }
 
     // 📋 Sanitise request headers (redact sensitive values)
     $sanitisedHeaders = sanitiseRequestHeaders();
+
+    // 🧽 #237: an account was erased in this request, so no later line may put
+    //    back the internet address and browser name just emptied. The request
+    //    headers repeat both, so they are left out too.
+    if (function_exists('activityLogOmitVisitorDetails') && activityLogOmitVisitorDetails()) {
+        $requestIP        = null;
+        $userAgent        = null;
+        $sanitisedHeaders = null;
+    }
 
     // 🔍 Generate a backtrace if not provided in $extra
     // @see https://www.php.net/manual/en/function.debug-backtrace.php
@@ -508,8 +524,14 @@ function logError(
     $title              = maskLogSecrets($title);
     $detail             = maskLogSecrets($detail);
     $requestURL         = maskLogSecrets($requestURL);
-    $sanitisedHeaders   = maskLogSecrets($sanitisedHeaders);
-    $userAgent          = maskLogSecrets($userAgent);
+    if ($sanitisedHeaders !== null) {
+        $sanitisedHeaders = maskLogSecrets($sanitisedHeaders);
+        $sanitisedHeaders = cutToLogColumn('requestHeaders', $sanitisedHeaders);
+    }
+    if ($userAgent !== null) {
+        $userAgent = maskLogSecrets($userAgent);
+        $userAgent = cutToLogColumn('userAgent', $userAgent);
+    }
     if ($backtrace !== null) {
         $backtrace = cutToLogColumn('errorBacktrace', maskLogSecrets((string) $backtrace));
     }
@@ -560,9 +582,9 @@ function logError(
                 $backtrace,                                // errorBacktrace (TEXT, cut above)
                 cutToLogColumn('requestURL', $requestURL), // requestURL (VARCHAR 2048)
                 $requestMethod,                  // requestMethod (VARCHAR 10)
-                cutToLogColumn('requestHeaders', $sanitisedHeaders), // requestHeaders (TEXT)
+                $sanitisedHeaders,               // requestHeaders (TEXT, cut above)
                 $requestIP,                      // requestIP (VARCHAR 45)
-                cutToLogColumn('userAgent', $userAgent),   // userAgent (VARCHAR 500)
+                $userAgent,                      // userAgent (VARCHAR 500, cut above)
                 $userID,                         // userID (INT UNSIGNED, nullable)
                 $sessionID,                      // sessionID (VARCHAR 128)
                 $fileName,                       // fileName (VARCHAR 500)

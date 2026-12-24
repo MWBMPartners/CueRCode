@@ -622,12 +622,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <h3 id="retention-erasure" class="h6 mt-3 mb-2">7.1 Retention After Account Erasure &mdash; Anonymization, Not Deletion</h3>
                         <p>
                             When you erase your account (Section&nbsp;11.1 below), we remove your personal
-                            identifiers immediately, apart from log entries (see above)<?php if ($privacyBackupDays !== null) { ?> and backups<?php } ?> &mdash; your email address and display name are replaced
+                            identifiers immediately, apart from the text of log entries (see above)<?php if ($privacyBackupDays !== null) { ?> and backups<?php } ?> &mdash; your email address and display name are replaced
                             with a non-reversible placeholder, your password is cleared so the account can
                             never be signed back into, your active sessions, API keys and linked sign-in
                             providers are all revoked or removed, and your email address is
                             also removed from our email records and activity log entries, and the internet address and
-                            browser name are removed from the activity log entries you made or that are about your account. The records of
+                            browser name are removed from the activity log entries you made or that are about your account, and from
+                            the error log entries of your own requests. The records of
                             your past sign-ins, one-time links and API keys stay, without the internet
                             addresses, browser names and key names that were in them. For every code
                             recorded against your account, saved or not (including ones you had already

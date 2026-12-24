@@ -456,6 +456,7 @@ function recordUnconfirmedExpire(int $userID, int $days): bool
 
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_activity_log.php';
     $activityRemovedAt = recordDetailsRemovedSql('tblActivityLog');
+    $errorRemovedAt    = recordDetailsRemovedSql('tblErrorLog');
     recordColumnReady('tblAPIRetryLabels', 'activeLabel');
 
     $db = getDB();
@@ -481,6 +482,7 @@ function recordUnconfirmedExpire(int $userID, int $days): bool
         recordEndAccountLinks($userID, $signInsReady, 'account_expired');
         accountEraseEmailRecords((string) $row['email'], $placeholder, 'Account expired before this email was sent');
         activityLogForgetVisitor($userID, $activityRemovedAt);
+        errorLogForgetVisitor($userID, $errorRemovedAt);
         $db->commit();
     } catch (\Throwable $e) {
         try {

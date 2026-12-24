@@ -333,12 +333,33 @@ unset($_SESSION[CUERCODE_SESSION_TOKEN_KEY]);
 logActivity('rk_about_them', 'Something about them', 'user', $rkGone['id']);
 $_SESSION[CUERCODE_SESSION_TOKEN_KEY] = $rkGone['session'];
 rkCheck(rkCount("SELECT COUNT(*) FROM `tblActivityLog` WHERE `requestIP` = '" . $rkGone['ip'] . "' AND (`userID` = " . $rkGone['id'] . " OR `entityID` = " . $rkGone['id'] . ')') === 2, 'before: two activity lines hold its address');
+// 🚨 #237: and lines of the real error logger, from its page and from its key.
+logError('warning', 'rk_error_by_them', 'Something went wrong for them');
+requestActorApiAuth(['authenticated' => true, 'method' => 'api_key', 'apiKeyId' => 1, 'apiKeyUserId' => $rkGone['id']]);
+logError('warning', 'rk_error_by_key', 'Something went wrong for their app');
+requestActorApiAuth(null, true);
+$_SESSION[CUERCODE_SESSION_TOKEN_KEY] = $rkStay['session'];
+$_SERVER['REMOTE_ADDR']               = $rkStay['ip'];
+$_SERVER['HTTP_USER_AGENT']           = $rkStay['browser'];
+logError('warning', 'rk_error_by_other', 'Something went wrong for somebody else');
+$_SESSION[CUERCODE_SESSION_TOKEN_KEY] = $rkGone['session'];
+$_SERVER['REMOTE_ADDR']               = $rkGone['ip'];
+$_SERVER['HTTP_USER_AGENT']           = $rkGone['browser'];
+rkCheck(rkCount("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorTitle` LIKE 'rk\\_error\\_by\\_%' AND `userID` = " . $rkGone['id'] . " AND `requestIP` = '" . $rkGone['ip'] . "' AND `userAgent` = '" . $rkGone['browser'] . "' AND `requestHeaders` LIKE '%ErasedBrowser%'") === 2, 'before: two error lines name the account and hold its address and browser name');
+$rkRefusedErase = eraseUserAccount($rkGone['id'], 'not the password', true, 'switch_off');
+rkCheck($rkRefusedErase['success'] === false && activityLogOmitVisitorDetails() === false, 'an erasure that is refused leaves later lines as they were');
 $rkErased = eraseUserAccount($rkGone['id'], $rkGone['password'], true, 'switch_off');
+logError('warning', 'rk_error_after', 'A later error of the same request');
 rkCheck($rkErased['success'] === true, 'the account is erased (' . json_encode($rkErased['errorCode']) . ')');
 logActivity('rk_after', 'A later line of the same request', 'user', $rkGone['id']);
 unset($_SESSION[CUERCODE_SESSION_TOKEN_KEY], $_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_USER_AGENT']);
 activityLogOmitVisitorDetails(false);
 rkCheck(rkCount("SELECT COUNT(*) FROM `tblActivityLog` WHERE `activityType` IN ('rk_by_them', 'rk_about_them', 'account_erased', 'rk_after') AND `requestIP` IS NULL AND `userAgent` IS NULL") === 4, 'its activity lines, account_erased and any later line have no address or browser name');
+rkCheck(rkCount("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorTitle` IN ('rk_error_by_them', 'rk_error_by_key', 'rk_error_after') AND `requestIP` IS NULL AND `userAgent` IS NULL AND `requestHeaders` IS NULL AND `errorDetail` <> ''") === 3, 'its error lines, and a later one, have no address, browser name or headers, and still say what went wrong');
+if (!$rkBeforeDates) {
+    rkCheck(rkCount("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorTitle` IN ('rk_error_by_them', 'rk_error_by_key') AND `detailsRemovedAt` IS NOT NULL") === 2, 'and the date that was done');
+}
+rkCheck(rkCount("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorTitle` = 'rk_error_by_other' AND `userID` = " . $rkStay['id'] . " AND `requestIP` = '" . $rkStay['ip'] . "' AND `userAgent` = '" . $rkStay['browser'] . "' AND `requestHeaders` IS NOT NULL") === 1, 'another account\'s error line is untouched');
 foreach ($rkKept as $rkTable) {
     rkCheck(rkCount('SELECT COUNT(*) FROM `' . $rkTable . '`') === $rkBefore[$rkTable], $rkTable . ': every record is still there');
 }
@@ -533,7 +554,11 @@ $rkSeen    = rkSignedUp('confirmed', 400, '`emailVerifiedAt` = NOW()');
 $rkBanned  = rkSignedUp('suspended', 400, "`status` = 'suspended'");
 $_SERVER['REMOTE_ADDR'] = '192.0.2.44';
 logActivity('rk_signed_up', 'They signed up', 'user', $rkOld);
+requestActorApiAuth(['authenticated' => true, 'method' => 'api_key', 'apiKeyId' => 1, 'apiKeyUserId' => $rkOld]);
+logError('warning', 'rk_error_unconfirmed', 'Something went wrong for them');
+requestActorApiAuth(null, true);
 unset($_SERVER['REMOTE_ADDR']);
+rkCheck(rkCount("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorTitle` = 'rk_error_unconfirmed' AND `userID` = " . $rkOld . " AND `requestIP` = '192.0.2.44'") === 1, 'before: an error line names the unconfirmed account and holds its address');
 $rkOldLink = bin2hex(random_bytes(32));
 $rkDb->query('INSERT INTO `tblEmailVerifications` (`userID`, `tokenHash`, `expiresAt`) VALUES (' . $rkOld . ", '" . hashToken($rkOldLink) . "', DATE_ADD(NOW(), INTERVAL 1 HOUR))");
 $rkDb->query("INSERT INTO `tblEmailQueue` (`toAddress`, `toName`, `templateKey`, `subject`, `status`, `sentAt`) VALUES ('old@waiting.example.test', 'Display old', 'email_verification', 'Confirm', 'sent', NOW()), ('old@waiting.example.test', 'Display old', 'email_verification', 'Confirm', 'queued', NULL)");
@@ -564,6 +589,7 @@ foreach (['old@waiting.example.test', 'Display old', 'First old', 'Last old'] as
 }
 rkCheck(rkCount("SELECT COUNT(*) FROM `tblActivityLog` WHERE `entityType` = 'user' AND `entityID` = " . $rkOld . " AND (`requestIP` IS NOT NULL OR `userAgent` IS NOT NULL)") === 0
     && rkCount("SELECT COUNT(*) FROM `tblActivityLog` WHERE `activityType` = 'account_expired' AND `entityID` = " . $rkOld) === 1, 'its activity lines have no address or browser name');
+rkCheck(rkCount("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorTitle` = 'rk_error_unconfirmed' AND `requestIP` IS NULL AND `userAgent` IS NULL AND `requestHeaders` IS NULL AND `detailsRemovedAt` IS NOT NULL") === 1, 'nor has its error line, which stays');
 rkCheck(rkCount('SELECT COUNT(*) FROM `tblUsers`') === $rkUsersNow && $rkNow['createdAt'] !== null, 'its record stays, with the date it was made');
 rkCheck(rkCount("SELECT COUNT(*) FROM `tblEmailQueue` WHERE `status` = 'queued' AND `toAddress` LIKE 'deleted-%'") === 0, 'no waiting email is sent to it');
 rkCheck(verifyEmailToken($rkOldLink, 'Waiting-pass-1')['success'] === false && loginUser('old@waiting.example.test', 'Waiting-pass-1', '192.0.2.5', 'x')['success'] === false && $rkUserRow($rkOld)['status'] === 'deleted', 'its link and password no longer work');
