@@ -586,6 +586,78 @@
     }
 
     /**
+     * ⏳ When an API key ends, or ended, in words (#236). The same words as
+     *    accountApiKeyEndWords() in account/index.php.
+     *
+     * @param {Object} key One item of GET /keys
+     * @returns {string}
+     */
+    function apiKeyEndWords(key) {
+        if (key.status === 'replaced' && key.expires_at) {
+            return 'Works until ' + keyDate(key.expires_at, true);
+        }
+        if (key.status === 'active' && key.expires_at) {
+            return 'Ends ' + keyDate(key.expires_at, false);
+        }
+        if (key.status === 'expired' && key.expired_at) {
+            var words = 'Ended ' + keyDate(key.expired_at, false);
+            if (key.ended_reason === 'unused') {
+                return words + ', because it had not been used';
+            }
+            if (key.ended_reason === 'overlap_ended') {
+                return words + ', after it was replaced';
+            }
+            return words;
+        }
+        if (key.status === 'revoked' && key.deactivated_at) {
+            return 'Stopped ' + keyDate(key.deactivated_at, false);
+        }
+        return '';
+    }
+
+    /**
+     * 🔄 The "Replace this key" box, the same as the one account/index.php draws
+     *    (#236). The key's name goes in as text, never as HTML.
+     *
+     * @param {Object} key One item of GET /keys
+     * @returns {jQuery}
+     */
+    function apiKeyReplaceBox(key) {
+        var keepDays = CueRCodeAccountConfig.apiKeyOverlapDays;
+        var $box = $('<details class="mt-2"></details>');
+        $box.append($('<summary class="small">Replace this key</summary>')
+            .append($('<span class="visually-hidden"></span>').text(': ' + (key.name || ''))));
+
+        var $form = $('<form method="POST" action="/account/#api-keys-section" class="mt-2 rotate-api-key-form"></form>');
+        $form.append($('<input type="hidden" name="api_key_id">').val(key.id));
+
+        var sameWords = 'You get a new key with the same name, scopes and limits. ';
+        if (key.status === 'expired') {
+            $form.append($('<p class="small mb-2"></p>').text(sameWords + 'The old key has ended and will not work again.'));
+        } else if (keepDays === 0) {
+            $form.append($('<p class="small mb-2"></p>').text(sameWords + 'The old key stops working at once.'));
+        } else {
+            var choices = [
+                { value: 'keep', text: 'Keep the old key working for ' + keepDays + (keepDays === 1 ? ' day' : ' days') + ', so you have time to change your program' },
+                { value: 'now', text: 'Stop the old key now. Choose this if someone else may have it' }
+            ];
+            var $choice = $('<fieldset></fieldset>')
+                .append($('<legend class="small mb-2"></legend>').text(sameWords + 'What should happen to the old key?'));
+            choices.forEach(function (choice, index) {
+                var inputId = 'old-key-' + choice.value + '-' + key.id;
+                $choice.append($('<div class="form-check"></div>')
+                    .append($('<input class="form-check-input" type="radio" name="old_key">').attr({ id: inputId, value: choice.value }).prop('checked', index === 0))
+                    .append($('<label class="form-check-label small"></label>').attr('for', inputId).text(choice.text)));
+            });
+            $form.append($choice);
+        }
+
+        $form.append('<button type="submit" class="btn btn-sm btn-outline-primary mt-2">'
+            + '<i class="fa-solid fa-arrows-rotate me-1" aria-hidden="true"></i> Replace key</button>');
+        return $box.append($form);
+    }
+
+    /**
      * 🖼️ Render the API-keys list from a JSON keys array (fully escaped - no
      * raw HTML from the server is ever inserted directly).
      *
@@ -616,8 +688,12 @@
             var $info = $('<div class="cuercode-wrap-anywhere"></div>');
 
             var $title = $('<div class="fw-semibold"></div>').text(key.name || '');
-            if (key.is_active) {
+            if (key.status === 'active') {
                 $title.append(' ').append($('<span class="badge text-bg-success ms-1">Active</span>'));
+            } else if (key.status === 'replaced') {
+                $title.append(' ').append($('<span class="badge text-bg-warning ms-1">Old key, still working</span>'));
+            } else if (key.status === 'expired') {
+                $title.append(' ').append($('<span class="badge text-bg-secondary ms-1">Ended</span>'));
             } else {
                 $title.append(' ').append($('<span class="badge text-bg-secondary ms-1">Revoked</span>'));
             }
@@ -633,29 +709,34 @@
 
             var $scopes = $('<div class="mt-1"></div>');
             if (!key.scopes || key.scopes.length === 0) {
-                $scopes.append($('<span class="badge text-bg-light border text-body-secondary">No scopes granted</span>'));
+                $scopes.append($('<span class="badge bg-body-tertiary border text-body-secondary">No scopes granted</span>'));
             } else {
                 key.scopes.forEach(function (scope) {
                     $scopes.append($('<span class="badge bg-info-subtle text-info-emphasis border border-info-subtle me-1"></span>').text(scope));
                 });
             }
 
-            $info.append($title).append($meta).append($scopes);
+            $info.append($title).append($meta);
+            var endWords = apiKeyEndWords(key);
+            if (endWords !== '') {
+                $info.append($('<div class="small text-body-secondary"></div>').text(endWords));
+            }
+            $info.append($scopes);
             $row.append($info);
 
             if (key.is_active) {
                 var $actions = $('<div class="d-flex gap-2 flex-wrap"></div>');
-                var $rotateBtn = $('<button type="button" class="btn btn-sm btn-outline-primary rotate-api-key-btn"></button>')
-                    .attr('data-api-key-id', key.id)
-                    .html('<i class="fa-solid fa-arrows-rotate me-1" aria-hidden="true"></i> Rotate');
                 var $revokeBtn = $('<button type="button" class="btn btn-sm btn-outline-danger revoke-api-key-btn"></button>')
                     .attr('data-api-key-id', key.id)
                     .html('<i class="fa-solid fa-trash me-1" aria-hidden="true"></i> Revoke');
-                $actions.append($rotateBtn).append($revokeBtn);
+                $actions.append($revokeBtn);
                 $row.append($actions);
             }
 
             $item.append($row);
+            if (key.status === 'active' || (key.status === 'expired' && !key.replaced_by && CueRCodeAccountConfig.apiKeysCanEnd)) {
+                $item.append(apiKeyReplaceBox(key));
+            }
             $list.append($item);
         });
     }
@@ -738,29 +819,28 @@
         $(document).on('submit', '.rotate-api-key-form', function (event) {
             event.preventDefault();
             var apiKeyId = $(this).find('input[name="api_key_id"]').val();
-            performApiKeyRotate(apiKeyId, $(this).find('button[type="submit"]'));
-        });
-
-        $(document).on('click', '.rotate-api-key-btn', function () {
-            var $btn = $(this);
-            performApiKeyRotate($btn.data('api-key-id'), $btn);
+            var stopOldKey = $(this).find('input[name="old_key"]:checked').val() === 'now';
+            performApiKeyRotate(apiKeyId, stopOldKey, $(this).find('button[type="submit"]'));
         });
     }
 
-    function performApiKeyRotate(apiKeyId, $btn) {
+    /* 🔄 #236: the form itself asks what happens to the old key, so only stopping it at once asks again */
+    function performApiKeyRotate(apiKeyId, stopOldKey, $btn) {
         if (!apiKeyId) {
             return;
         }
 
-        if (!window.confirm('Rotate this key? The OLD key will stop working immediately.')) {
+        if (stopOldKey && !window.confirm('Stop the old key now? Anything still using it will stop working immediately.')) {
             return;
         }
 
-        setBusy($btn, true, 'Rotating...');
+        setBusy($btn, true, 'Replacing...');
 
         CueRCode.ajax({
             url: API_BASE + '/keys/' + encodeURIComponent(apiKeyId) + '/rotate',
             method: 'POST',
+            contentType: 'application/json',
+            data: JSON.stringify({ stop_old_key: stopOldKey }),
             success: function (response) {
                 showAlert('api-key-ajax-alert', response.message, 'success');
                 if (response.data) {
@@ -772,7 +852,7 @@
                 if (status === 'abort') {
                     return;
                 }
-                showAlert('api-key-ajax-alert', errorMessageFrom(xhr, 'That API key could not be rotated.'), 'danger');
+                showAlert('api-key-ajax-alert', errorMessageFrom(xhr, 'That API key could not be replaced.'), 'danger');
             },
             complete: function () {
                 setBusy($btn, false, '');
@@ -798,7 +878,7 @@
             return;
         }
 
-        if (!window.confirm('Revoke this key? Anything using it will stop working immediately.')) {
+        if (!window.confirm('Revoke this key? Anything using it, or an old key it replaced, will stop working immediately.')) {
             return;
         }
 

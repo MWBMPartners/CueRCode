@@ -78,6 +78,7 @@
  * codes to a new content key (#232, Step 17 below).
  * Once a day it also empties the addresses in sessions and reset links that
  * ended long ago (#237, Step 18 below).
+ * It also marks API keys that have ended (#236, Step 19 below).
  * It also checks the destinations waiting for their link-safety check
  * (decisions 0052 and 0053, #185, Step 12 below).
  * It also compares a few dynamic codes with Go2My.Link each run (#209,
@@ -747,6 +748,44 @@ if ($parsedArguments['check'] !== true && $siteCopyRunsShared) {
         fwrite(STDERR, 'CueRCode kept records: the step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
         if (function_exists('logError')) {
             logError('error', 'Kept-records step crashed', get_class($exception));
+        }
+        if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    }
+}
+
+// ==============================================================================
+// ⏳ Step 19 (#236, decision 0119): API keys that have ended
+// ==============================================================================
+// An ended key is refused the moment its date passes. This step marks it (when
+// it ended and why) and switches it off for good, and stores the end date of
+// keys that have none yet. Nothing is deleted. Every run, live only: keys are
+// shared by every copy. It does nothing until upgrade 0060. It calls nobody.
+// Not on --check.
+// ==============================================================================
+if ($parsedArguments['check'] !== true && $siteCopyRunsShared) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_key_expiry.php';
+        $keyStep = apiKeyExpiryRun();
+        if ($keyStep['marked'] > 0 && $parsedArguments['quiet'] !== true) {
+            fwrite(STDOUT, 'CueRCode API keys: ' . $keyStep['marked'] . ' ended and marked.' . PHP_EOL);
+        }
+        if ($keyStep['skipped'] === 'clock') {
+            fwrite(STDERR, 'CueRCode API keys: the clocks of the site and its database are far apart, so no key was marked as ended.' . PHP_EOL);
+        } elseif ($keyStep['skipped'] === 'setting') {
+            fwrite(STDERR, 'CueRCode API keys: the setting for unused keys could not be read or makes no sense, so no key was marked as ended.' . PHP_EOL);
+        }
+        if ($keyStep['ok'] !== true) {
+            fwrite(STDERR, 'CueRCode API keys: marking ended keys stopped part-way - see the error log.' . PHP_EOL);
+            if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+                $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+            }
+        }
+    } catch (\Throwable $exception) {
+        fwrite(STDERR, 'CueRCode API keys: the step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
+        if (function_exists('logError')) {
+            logError('error', 'API key end-date step crashed', get_class($exception));
         }
         if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
             $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;

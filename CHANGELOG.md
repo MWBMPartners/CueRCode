@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - API keys end when unused, and a replaced key's old secret has a few last days, stage 3 (#236, decisions 0107 and 0119, 2026-12-24)
+
+- **An API key ends when it has not been used for 12 months.** Every use starts the 12 months again. The date is stored with the key and shown on the account page and in `GET /keys` (`expires_at`). **Keys made before this get the full 12 months from the day upgrade `0060` is applied**, however long they have been unused.
+- **Replacing a key no longer breaks a program at once.** The old key goes on working for 7 days, or stops at once if you choose that (`stop_old_key` in the API). Both share one allowance and take one place in the plan. Replacing now checks, in the same database step, that you are still signed in.
+- **An ended key is kept and marked, never deleted:** when it was made, last changed, ended, switched off and last tried, and why. It never works again by itself. It can be replaced, which gives a new secret; the old one stays dead.
+- A key that has ended answers `401 API_KEY_EXPIRED` with the reason. Wrong, revoked and suspended keys answer as before. New code `API_KEY_REPLACED` (409).
+- Revoking a key also stops an old secret of it that was still working. A password reset and account erasure stop all of them, as before, and now record when and why.
+- Calls made with each key are now counted (`request_count`). A key's "last changed" date no longer moves each time it is used.
+- Two new settings, "API keys" (live site only): months without use (12) and days the old key keeps working (7; 0 = none). Making the months shorter asks for a tick and says how many keys would end now.
+- **Upgrade `0060_api_key_expiry`** only adds columns and an index. Until it is applied everything works as before.
+- The "No scopes granted" label can be read in dark mode.
+- Not yet: reminder emails and the admin list of keys (stage 4).
+
 ### Fixed - Review fixes for keeping records (#237, 2026-12-24)
 
 - **Erasing an account, or emptying an unconfirmed one, now also removes the internet address and browser name from its activity log entries**, and the entries written during the erasure carry none. The privacy page says log entries and backups are the exception.

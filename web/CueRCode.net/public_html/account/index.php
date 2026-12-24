@@ -132,6 +132,38 @@ $logoutRequested = false;
 $oneTimeApiKeySecret = null; // ['id','api_key','prefix','name']
 
 /**
+ * ⏳ When an API key ends, or ended, in words (#236). The same words as
+ *    apiKeyEndWords() in cuercode-account-dashboard.js.
+ *
+ * @param array<string, mixed> $key One item of listApiKeysForUser()
+ * @return string '' when there is nothing to say
+ */
+function accountApiKeyEndWords(array $key): string
+{
+    if ($key['status'] === 'replaced' && $key['expires_at'] !== null) {
+        return 'Works until ' . siteFormatDatabaseTime((string) $key['expires_at'], 'j M Y H:i');
+    }
+    if ($key['status'] === 'active' && $key['expires_at'] !== null) {
+        return 'Ends ' . siteFormatDatabaseTime((string) $key['expires_at'], 'j M Y');
+    }
+    if ($key['status'] === 'expired' && $key['expired_at'] !== null) {
+        $words = 'Ended ' . siteFormatDatabaseTime((string) $key['expired_at'], 'j M Y');
+        if ($key['ended_reason'] === 'unused') {
+            return $words . ', because it had not been used';
+        }
+        if ($key['ended_reason'] === 'overlap_ended') {
+            return $words . ', after it was replaced';
+        }
+        return $words;
+    }
+    if ($key['status'] === 'revoked' && $key['deactivated_at'] !== null) {
+        return 'Stopped ' . siteFormatDatabaseTime((string) $key['deactivated_at'], 'j M Y');
+    }
+
+    return '';
+}
+
+/**
  * 🛡️ Validate the CSRF token from the current $_POST body.
  *
  * FAILS CLOSED (SECURITY.md F-028 hardening): if validateCSRFToken() is
@@ -437,7 +469,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if (!isValidApiKeyId($targetApiKeyId)) {
                 $apiKeyMessage = ['success' => false, 'text' => 'That API key could not be found.'];
             } else {
-                $rotateResult = rotateApiKeyForUser($currentUserId, (int) $targetApiKeyId);
+                // 🛑 #236: "now" stops the old secret at once. Anything else is the
+                //    choice the form starts on.
+                $stopOldNow   = (isset($_POST['old_key']) && $_POST['old_key'] === 'now');
+                $rotateResult = rotateApiKeyForUser($currentUserId, (int) $targetApiKeyId, $stopOldNow);
 
                 if ($rotateResult['success']) {
                     $oneTimeApiKeySecret = $rotateResult['data'];
@@ -591,6 +626,22 @@ $apiKeysLimit       = function_exists('limitFor') ? limitFor('api_keys', $curren
 $apiKeysActiveCount = function_exists('countActiveApiKeysForUser') ? countActiveApiKeysForUser($currentUserId) : 0;
 $atApiKeysCap       = ($apiKeysLimit !== -1 && $apiKeysActiveCount >= $apiKeysLimit);
 $userApiKeys        = function_exists('listApiKeysForUser') ? listApiKeysForUser($currentUserId) : [];
+
+// ⏳ #236: until database upgrade 0060 keys do not end by themselves, and
+//    replacing one stops the old key at once.
+$apiKeysCanEnd     = (apiKeyExpiryReady() === true);
+$apiKeyOverlapDays = 0;
+if ($apiKeysCanEnd) {
+    $apiKeyOverlapDays = apiKeyOverlapDays();
+}
+$apiKeyOverlapWords = $apiKeyOverlapDays . ' days';
+if ($apiKeyOverlapDays === 1) {
+    $apiKeyOverlapWords = '1 day';
+}
+$apiKeyUnusedWords = apiKeyUnusedMonths() . ' months';
+if (apiKeyUnusedMonths() === 1) {
+    $apiKeyUnusedWords = '1 month';
+}
 
 // 🔗 WP4d (#167): dynamic codes. The "Dynamic codes" link is shown only while
 //    the feature is switched on, or when this member already has codes (so
@@ -1341,7 +1392,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <p class="text-body-secondary">
                         API keys let external tools (scripts, partner integrations, a future companion app)
                         call the CueRCode API on your behalf. Grant a key only the scopes an integration
-                        actually needs.
+                        actually needs.<?php if ($apiKeysCanEnd) { ?> A key ends when it has not been used for <?php echo htmlspecialchars($apiKeyUnusedWords, ENT_QUOTES, 'UTF-8'); ?>; each use starts that time again.<?php } ?>
                     </p>
 
                     <?php
@@ -1486,8 +1537,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <div class="cuercode-wrap-anywhere">
                                     <div class="fw-semibold">
                                         <?php echo htmlspecialchars((string) $apiKeyItem['name'], ENT_QUOTES, 'UTF-8'); ?>
-                                        <?php if ($apiKeyItem['is_active']) { ?>
+                                        <?php if ($apiKeyItem['status'] === 'active') { ?>
                                         <span class="badge text-bg-success ms-1">Active</span>
+                                        <?php } elseif ($apiKeyItem['status'] === 'replaced') { ?>
+                                        <span class="badge text-bg-warning ms-1">Old key, still working</span>
+                                        <?php } elseif ($apiKeyItem['status'] === 'expired') { ?>
+                                        <span class="badge text-bg-secondary ms-1">Ended</span>
                                         <?php } else { ?>
                                         <span class="badge text-bg-secondary ms-1">Revoked</span>
                                         <?php } ?>
@@ -1505,9 +1560,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         ?>
                                         &middot; <?php echo (int) $apiKeyItem['rate_limits']['per_min']; ?>/min, <?php echo (int) $apiKeyItem['rate_limits']['per_day']; ?>/day
                                     </div>
+                                    <?php $apiKeyEndWords = accountApiKeyEndWords($apiKeyItem); ?>
+                                    <?php if ($apiKeyEndWords !== '') { ?>
+                                    <div class="small text-body-secondary"><?php echo htmlspecialchars($apiKeyEndWords, ENT_QUOTES, 'UTF-8'); ?></div>
+                                    <?php } ?>
                                     <div class="mt-1">
                                         <?php if (empty($apiKeyItem['scopes'])) { ?>
-                                        <span class="badge text-bg-light border text-body-secondary">No scopes granted</span>
+                                        <span class="badge bg-body-tertiary border text-body-secondary">No scopes granted</span>
                                         <?php } else { ?>
                                         <?php foreach ($apiKeyItem['scopes'] as $grantedScope) { ?>
                                         <span class="badge bg-info-subtle text-info-emphasis border border-info-subtle me-1"><?php echo htmlspecialchars($grantedScope, ENT_QUOTES, 'UTF-8'); ?></span>
@@ -1517,14 +1576,6 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 </div>
                                 <?php if ($apiKeyItem['is_active']) { ?>
                                 <div class="d-flex gap-2 flex-wrap">
-                                    <form method="POST" action="/account/#api-keys-section" class="d-inline rotate-api-key-form">
-                                        <?php echo csrfField(); ?>
-                                        <input type="hidden" name="api_key_rotate_submit" value="1">
-                                        <input type="hidden" name="api_key_id" value="<?php echo (int) $apiKeyItem['id']; ?>">
-                                        <button type="submit" class="btn btn-sm btn-outline-primary">
-                                            <i class="fa-solid fa-arrows-rotate me-1" aria-hidden="true"></i> Rotate
-                                        </button>
-                                    </form>
                                     <form method="POST" action="/account/#api-keys-section" class="d-inline revoke-api-key-form">
                                         <?php echo csrfField(); ?>
                                         <input type="hidden" name="api_key_revoke_submit" value="1">
@@ -1536,6 +1587,38 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 </div>
                                 <?php } ?>
                             </div>
+                            <?php /* 🔄 #236: replacing asks what happens to the old key. It opens
+                                     without JavaScript. An ended key has nothing to choose. */ ?>
+                            <?php if ($apiKeyItem['status'] === 'active' || ($apiKeyItem['status'] === 'expired' && $apiKeyItem['replaced_by'] === null && $apiKeysCanEnd)) { ?>
+                            <details class="mt-2">
+                                <summary class="small">Replace this key<span class="visually-hidden">: <?php echo htmlspecialchars((string) $apiKeyItem['name'], ENT_QUOTES, 'UTF-8'); ?></span></summary>
+                                <form method="POST" action="/account/#api-keys-section" class="mt-2 rotate-api-key-form">
+                                    <?php echo csrfField(); ?>
+                                    <input type="hidden" name="api_key_rotate_submit" value="1">
+                                    <input type="hidden" name="api_key_id" value="<?php echo (int) $apiKeyItem['id']; ?>">
+                                    <?php if ($apiKeyItem['status'] === 'expired') { ?>
+                                    <p class="small mb-2">You get a new key with the same name, scopes and limits. The old key has ended and will not work again.</p>
+                                    <?php } elseif ($apiKeyOverlapDays === 0) { ?>
+                                    <p class="small mb-2">You get a new key with the same name, scopes and limits. The old key stops working at once.</p>
+                                    <?php } else { ?>
+                                    <fieldset>
+                                        <legend class="small mb-2">You get a new key with the same name, scopes and limits. What should happen to the old key?</legend>
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="radio" name="old_key" value="keep" checked id="old-key-keep-<?php echo (int) $apiKeyItem['id']; ?>">
+                                            <label class="form-check-label small" for="old-key-keep-<?php echo (int) $apiKeyItem['id']; ?>">Keep the old key working for <?php echo htmlspecialchars($apiKeyOverlapWords, ENT_QUOTES, 'UTF-8'); ?>, so you have time to change your program</label>
+                                        </div>
+                                        <div class="form-check">
+                                            <input class="form-check-input" type="radio" name="old_key" value="now" id="old-key-now-<?php echo (int) $apiKeyItem['id']; ?>">
+                                            <label class="form-check-label small" for="old-key-now-<?php echo (int) $apiKeyItem['id']; ?>">Stop the old key now. Choose this if someone else may have it</label>
+                                        </div>
+                                    </fieldset>
+                                    <?php } ?>
+                                    <button type="submit" class="btn btn-sm btn-outline-primary mt-2">
+                                        <i class="fa-solid fa-arrows-rotate me-1" aria-hidden="true"></i> Replace key
+                                    </button>
+                                </form>
+                            </details>
+                            <?php } ?>
                         </div>
                         <?php } ?>
                     </div>
@@ -1698,6 +1781,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
             apiKeysCount: <?php echo json_encode($apiKeysActiveCount); ?>,
             apiKeyScopeAllowlist: <?php echo json_encode(CUERCODE_API_KEY_SCOPE_ALLOWLIST); ?>,
             upgradeUrl: <?php echo json_encode($upgradeUrl); ?>,
+            apiKeysCanEnd: <?php echo json_encode($apiKeysCanEnd); ?>,
+            apiKeyOverlapDays: <?php echo json_encode($apiKeyOverlapDays); ?>,
             timeZone: <?php echo json_encode(date_default_timezone_get()); ?>
         };
     </script>

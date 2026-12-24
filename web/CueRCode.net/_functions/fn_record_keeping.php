@@ -61,6 +61,9 @@ const CUERCODE_UNCONFIRMED_ACCOUNT_KEEP_DAYS_DEFAULT = 90;
 /** @var array<int, string> Why a one-time link ended (upgrade 0062, endedReason). */
 const CUERCODE_LINK_END_REASONS = ['used', 'replaced', 'cancelled', 'stopped', 'account_erased', 'account_expired'];
 
+/** @var array<int, string> Why somebody (not the calendar) switched an API key off (upgrade 0060, endedReason). */
+const CUERCODE_KEY_OFF_REASONS = ['revoked', 'replaced', 'access_reset', 'account_erased'];
+
 /**
  * 🧱 Is this column in the database (has the upgrade that adds it been
  *    applied)? Remembered for the rest of the request; one question fetches
@@ -152,6 +155,23 @@ function recordLinkEndSql(string $table, string $reason): string
 
     // 🕰️ A link that had already run out ended by itself: it gets no reason.
     return "`endedReason` = CASE WHEN `usedAt` IS NULL AND `expiresAt` > NOW() THEN '" . $reason . "' ELSE `endedReason` END, ";
+}
+
+/**
+ * 🔑 The pieces that date an API key's switch-off and say why (upgrade 0060).
+ *    A key that was already off keeps its own date and reason.
+ *
+ * @param string $reason One of CUERCODE_KEY_OFF_REASONS
+ * @return string '' or a piece ending in ", "
+ */
+function recordKeyOffSql(string $reason): string
+{
+    $why = '';
+    if (in_array($reason, CUERCODE_KEY_OFF_REASONS, true) && recordColumnReady('tblAPIKeys', 'endedReason') === true) {
+        $why = "`endedReason` = CASE WHEN `isActive` = 1 THEN '" . $reason . "' ELSE `endedReason` END, ";
+    }
+
+    return recordSwitchDateSql('tblAPIKeys', false) . $why;
 }
 
 /**

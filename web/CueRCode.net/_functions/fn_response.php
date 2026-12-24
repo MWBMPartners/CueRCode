@@ -356,6 +356,8 @@ function apiRefusalIsRoutine(int $httpCode, string $errorCode): bool
 
     return in_array($errorCode, [
         'INVALID_API_KEY',
+        // ⏳ A key that has ended by itself (#236).
+        'API_KEY_EXPIRED',
         'AUTH_REQUIRED',
         'INVALID_CSRF_TOKEN',
         // 🔐 The /auth/* routes' answer to a wrong or missing key or token.

@@ -102,6 +102,8 @@ Opus builds each one (security); then an Opus check, then Codex. Each stage also
 **Left as is:** a burst of simultaneous calls can slip slightly past a limit, and limits allow calls through if the count cannot be read (S6, Low).
 
 ### Stage 3 - Expiry and overlap (1.5). Upgrade `0060`. Size L
+**Built 2026-12-24.** The end date is stored (0119), so `0060` has more columns than section 3 lists; see `DEV_NOTES.md`, "When an API key ends".
+
 **Files:** the upgrade; `fn_api_keys.php`, `fn_api_auth.php`, `fn_site_copy_accounts.php`, `fn_admin_settings.php`, `fn_site_copy_values.php`, `account/index.php`, `cuercode-account.js`, `fn_api_account.php` (data download); tests.
 - The two rules in section 4. `requestCount` is counted in the update that already runs on each call.
 - Replacing happens in one transaction with the same sign-in check as making a key (closes fact 8).

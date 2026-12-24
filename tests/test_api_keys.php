@@ -406,8 +406,11 @@ assertContains("'pattern'   => 'keys/{id}'", $routerSource, 'F-054 regression gu
 // ------------------------------------------------------------------------
 $authSource = file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_auth.php');
 assertTrue(is_string($authSource) && $authSource !== '', 'sanity check: fn_api_auth.php source was readable');
-assertContains('`permissions`', $authSource, 'F-054 regression guard: validateAPIKey() SELECTs the permissions column (scope decoding)');
-assertContains('`expiresAt`', $authSource, 'F-054 regression guard: validateAPIKey() SELECTs the expiresAt column (expiry enforcement)');
+// ⏳ #236: the look-up moved to the file that says when a key ends.
+$keyRuleSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_key_expiry.php');
+assertContains('$row = apiKeyLookup($keyHash);', $authSource, '#236: validateAPIKey() uses the one shared look-up');
+assertContains('`permissions`', $keyRuleSource, 'F-054 regression guard: the look-up SELECTs the permissions column (scope decoding)');
+assertContains('`expiresAt`', $keyRuleSource, 'F-054 regression guard: the look-up SELECTs the expiresAt column (expiry enforcement)');
 assertContains('function apiKeyRequestHasScope(', $authSource, 'F-054 regression guard: apiKeyRequestHasScope() is defined in fn_api_auth.php');
 
 // ------------------------------------------------------------------------

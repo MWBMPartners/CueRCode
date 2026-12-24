@@ -1892,7 +1892,7 @@ function accountExportParts(int $userID, bool $streamed): array
     // ------------------------------------------------------------------
     if (function_exists('listApiKeysForUser')) {
         foreach (listApiKeysForUser($userID) as $apiKeyRow) {
-            $export['api_keys'][] = apiDateFields($apiKeyRow, ['last_used_at', 'created_at', 'expires_at']);
+            $export['api_keys'][] = apiDateFields($apiKeyRow, CUERCODE_API_KEY_DATE_FIELDS);
         }
     }
 
@@ -2937,6 +2937,7 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         $sessionsRemovedAt = recordDetailsRemovedSql('tblUserSessions');
         recordLinkEndSql('tblPasswordResets', 'account_erased');
         recordColumnReady('tblLinkTrust', 'removedAt');
+        $keysOffPiece = recordKeyOffSql('account_erased');
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_activity_log.php';
         $activityRemovedAt = recordDetailsRemovedSql('tblActivityLog');
 
@@ -3038,7 +3039,7 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         // 🔑 Deactivate ALL API keys (soft-revoke, matching
         // revokeApiKeyForUser()'s own convention - never a hard delete).
         $keysStmt = dbQuery(
-            'UPDATE `tblAPIKeys` SET `isActive` = 0 WHERE `userID` = ? AND `isActive` = 1',
+            'UPDATE `tblAPIKeys` SET ' . $keysOffPiece . '`isActive` = 0 WHERE `userID` = ? AND `isActive` = 1',
             'i',
             [$userID]
         );

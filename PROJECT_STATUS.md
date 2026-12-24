@@ -9,6 +9,8 @@
 
 ## 🧭 Current position at a glance (2026-09-23; polish update 2026-10-05; admin update 2026-11-24)
 
+**2026-12-24 (#236):** app accounts plan stage 3 is built on `work-in-progress`: an API key ends after 12 months without use, a replaced key's old secret works for 7 more days or stops at once, and ended keys are kept and marked (database upgrade `0060`). Reminders and the admin key list come next (stage 4). Independent review owed.
+
 **2026-12-24 (#236):** app accounts plan stages 1 and 2 are built on `work-in-progress`: a Global Admin can raise any plan limit for one person and existing API keys follow at once; API keys over plain HTTP are refused, refused calls no longer fill the error log, and the limits without a key are settings. Independent review owed.
 
 **2026-12-24 (#234):** emergency recovery for a locked-out Global Admin by an uploaded one-time file (decision 0116) is built on `work-in-progress`; independent review owed; not tried on the real server.

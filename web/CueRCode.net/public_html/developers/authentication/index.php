@@ -36,6 +36,20 @@ require_once __DIR__ . '/../../../_includes/bootstrap.php';
 // 🚦 The anonymous limits shown below, as they are set now.
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_auth.php';
 
+// ⏳ #236: when a key ends and how long an old secret works, as set now. Until
+//    database upgrade 0060 neither applies, and the page says what happens then.
+$authKeysCanEnd   = (apiKeyExpiryReady() === true);
+$authOverlapDays  = apiKeyOverlapDays();
+$authOverlapWords = $authOverlapDays . ' more days';
+if ($authOverlapDays === 1) {
+    $authOverlapWords = '1 more day';
+}
+$authUnusedMonths = apiKeyUnusedMonths();
+$authUnusedWords  = $authUnusedMonths . ' months';
+if ($authUnusedMonths === 1) {
+    $authUnusedWords = '1 month';
+}
+
 // ==============================================================================
 // ⚙️ Page Variables
 // ==============================================================================
@@ -89,7 +103,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <li><a href="#modes">1. The two authentication modes</a></li>
                                 <li><a href="#anonymous">2. Anonymous access and its limits</a></li>
                                 <li><a href="#getting-a-key">3. Getting an API key</a></li>
-                                <li><a href="#self-service">4. Managing your keys (rotate / revoke / scopes)</a></li>
+                                <li><a href="#self-service">4. Managing your keys (replace / revoke / scopes)</a></li>
                                 <li><a href="#which-mode">5. Which mode should I use?</a></li>
                             </ul>
                         </nav>
@@ -112,6 +126,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             not expose usable keys, and a lost key cannot be recovered (only reissued).
                             An invalid or inactive key is rejected with <code>401 INVALID_API_KEY</code>
                             immediately - it does <strong>not</strong> silently fall back to anonymous access.
+                            A key that has ended because it was not used for a long time, or because it was
+                            replaced, is told so: <code>401 API_KEY_EXPIRED</code>, with the reason in the message.
                             A key also stops working while its account is not active (for example,
                             suspended), and works again once the account is active.
                         </p>
@@ -222,24 +238,47 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <?php /* ============================================================
                              4. Managing your keys
                              ============================================================ */ ?>
-                        <h2 id="self-service" class="h5 mt-4 mb-3">4. Managing Your Keys (Rotate / Revoke / Scopes)</h2>
+                        <h2 id="self-service" class="h5 mt-4 mb-3">4. Managing Your Keys (Replace / Revoke / Scopes)</h2>
                         <p>
                             The account dashboard's API keys section lists every key you own (name, prefix,
-                            scopes, rate limits, last-used timestamp) - never the secret itself, only its
+                            scopes, rate limits, when it was last used and when it ends) - never the secret itself, only its
                             HMAC-SHA256 hash is stored server-side. From there you can:
                         </p>
                         <ul>
-                            <li><strong>Rotate</strong> a key to issue it a brand-new secret. The old secret
+                            <?php if ($authKeysCanEnd && $authOverlapDays > 0) { ?>
+                            <li><strong>Replace</strong> (rotate) a key to give it a brand-new secret, shown only
+                                once. You choose what happens to the old one: it <strong>keeps working for
+                                <?php echo htmlspecialchars($authOverlapWords, ENT_QUOTES, 'UTF-8'); ?></strong>,
+                                so you can change your program without a gap, or it <strong>stops
+                                now</strong>. Stop it now if someone else may have it. While both work, they
+                                share one allowance. In the API, send <code>{"stop_old_key": true}</code> to
+                                <code>POST /keys/{id}/rotate</code> to stop it at once; the answer's
+                                <code>previous_key.works_until</code> gives the date it stops.</li>
+                            <?php } else { ?>
+                            <li><strong>Replace</strong> (rotate) a key to give it a brand-new secret. The old secret
                                 stops working <strong>immediately</strong>, and the new one is shown only once, at
                                 that moment, so it cannot be put into an integration in advance: anything using
                                 the key <strong>stops working until you give it the new secret</strong>. To avoid
                                 that gap, if your plan lets you hold another key, <strong>create a second key</strong>
                                 with the same scopes, switch your integration to it, and then
                                 <strong>revoke</strong> the old one. If you can hold only one key (the free plan),
-                                rotate at a quiet time and put the new secret in straight away.</li>
-                            <li><strong>Revoke</strong> a key you no longer need. This is a soft-revoke - the
-                                key stops authenticating straight away.</li>
+                                replace it at a quiet time and put the new secret in straight away.</li>
+                            <?php } ?>
+                            <li><strong>Revoke</strong> a key you no longer need. The key stops working straight
+                                away, and so does an old secret of it that was still working.</li>
                         </ul>
+                        <?php if ($authKeysCanEnd) { ?>
+                        <h3 class="h6 mt-3 mb-2" id="key-end">When a key ends</h3>
+                        <p>
+                            A key ends when it has not been used for
+                            <?php echo htmlspecialchars($authUnusedWords, ENT_QUOTES, 'UTF-8'); ?>. Every use starts
+                            that time again, so a key in regular use does not end by itself. The date is shown
+                            next to the key in your account, and as <code>expires_at</code> in
+                            <code>GET /keys</code>. A key that has ended stays in your list and never works
+                            again by itself, but you can replace it to get a new secret with the same name,
+                            scopes and limits.
+                        </p>
+                        <?php } ?>
                         <p>
                             Each key is granted <strong>zero or more</strong> scopes from a fixed
                             allowlist: <code>generate</code>, <code>preview</code>, <code>download</code>,
@@ -297,9 +336,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             free 1, pro 5, business 20). The cap counts active keys, so creating another
                             key once you are at the cap returns <code>402 API_KEY_LIMIT_REACHED</code> -
                             <strong>revoke</strong> an existing key, or upgrade your plan, to make room.
-                            <strong>Rotating a key does not free a slot</strong> - rotation replaces the
-                            key's secret in place and leaves it active and still counted, it does not
-                            create a new key or remove the old one.
+                            <strong>Replacing a key does not free a place</strong>: it stays the same key with a
+                            new secret. The old secret does not take a place of its own, and neither does a
+                            key that has ended.
                         </p>
 
                         <?php /* ============================================================

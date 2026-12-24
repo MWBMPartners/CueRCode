@@ -344,7 +344,7 @@ assertContains('`passwordHash` = NULL', $eraseFnBody, 'eraseUserAccount() regres
 assertContains('deleteUserAvatarFiles($userID)', $eraseFnBody, 'eraseUserAccount() regression guard: deletes the avatar FILE from disk, not just the DB pointer');
 
 assertContains('`tblUserSessions` SET `revokedAt` = NOW()', $eraseFnBody, 'eraseUserAccount() regression guard: revokes ALL sessions');
-assertContains('`tblAPIKeys` SET `isActive` = 0', $eraseFnBody, 'eraseUserAccount() regression guard: deactivates ALL API keys (soft, not a hard delete - matches revokeApiKeyForUser()\'s own convention)');
+assertContains("'UPDATE `tblAPIKeys` SET ' . \$keysOffPiece . '`isActive` = 0 WHERE `userID` = ? AND `isActive` = 1'", $eraseFnBody, 'eraseUserAccount() regression guard: deactivates ALL API keys (soft, not a hard delete - matches revokeApiKeyForUser()\'s own convention)');
 assertContains('DELETE FROM `tblUserOAuth`', $eraseFnBody, 'eraseUserAccount() regression guard: unlinks ALL SSO providers');
 assertContains('accountEraseCodeContent($userID', $eraseFnBody, 'eraseUserAccount() regression guard: sets aside and blanks ALL their codes inside the erasure');
 assertContains('dynamicQrRemovePictureFiles($idChunk)', $eraseFnBody, 'eraseUserAccount() regression guard: and removes their picture files');

@@ -857,7 +857,11 @@ if (($matchedRoute['auth'] === true || $badKeyRefused) && $auth['authenticated']
     }
 
     // 📌 Determine the appropriate error message based on auth method
-    if ($auth['method'] === 'api_key') {
+    if ($auth['method'] === 'api_key' && isset($auth['expiredCause'])) {
+        // ⏳ #236: only somebody holding the whole key gets this answer.
+        $authErrorMsg  = apiKeyExpiredMessage($auth['expiredCause']);
+        $authErrorCode = 'API_KEY_EXPIRED';
+    } elseif ($auth['method'] === 'api_key') {
         $authErrorMsg  = 'Invalid or inactive API key.';
         $authErrorCode = 'INVALID_API_KEY';
     } elseif ($auth['method'] === 'csrf') {
@@ -1311,7 +1315,8 @@ switch ($handlerFunction) {
         } else {
             $apiKeyIdParam = '';
         }
-        handleRotateApiKey($apiKeyIdParam, $auth);
+        // 📥 #236: optional "stop_old_key"
+        handleRotateApiKey($apiKeyIdParam, $auth, $requestBody);
         break;
 
     case 'handleDeleteApiKey':

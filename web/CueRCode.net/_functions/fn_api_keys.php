@@ -9,8 +9,8 @@
  * Lets an authenticated user manage their OWN `tblAPIKeys` rows: create a new
  * key (with a caller-chosen name and an allowlisted set of scopes), list their
  * own keys (metadata only - never the secret or its hash), rotate a key they
- * own (issuing a new secret, invalidating the old one), and revoke (soft-
- * delete) a key they own. This is the FIRST code in this codebase that can
+ * own (issuing a new secret; the old one works for a few more days or stops at
+ * once, #236), and revoke (soft-delete) a key they own. This is the FIRST code in this codebase that can
  * actually CREATE a `tblAPIKeys` row - previously only `fn_api_auth.php`'s
  * `validateAPIKey()` (read-only lookup) existed, and no key could be minted
  * without a direct database INSERT.
@@ -65,8 +65,7 @@
  *     DEV_NOTES.md.
  *   - Per-plan cap: `limitFor('api_keys', userID)` (already seeded per tier in
  *     seed_data.sql - anonymous=0, free=1, pro=5, business=20) is enforced on
- *     CREATE only (rotate/revoke never create a new row, so they never need
- *     the cap check). A simple COUNT-then-INSERT is used (NOT a MySQL
+ *     CREATE, and when a key that has ended is replaced (#236). A simple COUNT-then-INSERT is used (NOT a MySQL
  *     advisory lock like fn_api_qrcodes.php's F-023 fix) - see DEV_NOTES.md
  *     for the accepted-risk rationale (a human clicking "create key" does not
  *     realistically fire concurrent requests, and the worst case is a low-
@@ -106,6 +105,8 @@ if (basename($scriptFilename) === basename(__FILE__)) {
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_read_failures.php';
 // 🕰️ Dates in API answers (RFC 3339): apiDateTime(), apiDateFields().
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_dates.php';
+// ⏳ When a key ends (#236, decisions 0107 and 0119).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_key_expiry.php';
 
 // ==============================================================================
 // 🔧 Constants
@@ -130,7 +131,7 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_dates.php';
  */
 // 🕰️ The date fields of a key in an API answer (apiDateFields()).
 if (!defined('CUERCODE_API_KEY_DATE_FIELDS')) {
-    define('CUERCODE_API_KEY_DATE_FIELDS', ['last_used_at', 'created_at', 'expires_at']);
+    define('CUERCODE_API_KEY_DATE_FIELDS', ['last_used_at', 'created_at', 'updated_at', 'expires_at', 'expired_at', 'deactivated_at', 'works_until']);
 }
 
 if (!defined('CUERCODE_API_KEY_DYNAMIC_SCOPE')) {
@@ -508,7 +509,9 @@ function fetchApiKeyRowById(int $apiKeyId): ?array
 // ------------------------------------------------------------------------
 
 /**
- * 🔢 Count a user's currently-active (isActive = 1) API keys.
+ * 🔢 Count the API keys that take one of a user's places: those that work.
+ * A key that has ended takes none, and neither does the old secret of a
+ * replaced key in its last days (#236).
  *
  * @param int $userId The tblUsers.userID to count for.
  *
@@ -523,8 +526,12 @@ function countActiveApiKeysForUser(int $userId): int
     }
 
     try {
+        $stillWorks = '';
+        if (apiKeyExpiryReady() === true) {
+            $stillWorks = ' AND `replacedByKeyID` IS NULL AND NOT ' . apiKeyHasEndedSql('', apiKeyUnusedMonths());
+        }
         $stmt = dbQuery(
-            'SELECT COUNT(*) AS `activeCount` FROM `tblAPIKeys` WHERE `userID` = ? AND `isActive` = 1',
+            'SELECT COUNT(*) AS `activeCount` FROM `tblAPIKeys` WHERE `userID` = ? AND `isActive` = 1' . $stillWorks,
             'i',
             [$userId]
         );
@@ -542,6 +549,25 @@ function countActiveApiKeysForUser(int $userId): int
         }
         return 0;
     }
+}
+
+/**
+ * ⏳ When one key ends, as stored (upgrade 0060 only). A database problem throws.
+ *
+ * @param int $apiKeyId
+ * @return string|null A database time (UTC)
+ */
+function apiKeyEndDate(int $apiKeyId): ?string
+{
+    // 🔒 FOR UPDATE reads what is there now, inside a transaction too.
+    $stmt = dbQuery('SELECT ' . apiKeyEndSql('', apiKeyUnusedMonths()) . ' AS `endsAt` FROM `tblAPIKeys` WHERE `apiKeyID` = ? FOR UPDATE', 'i', [$apiKeyId]);
+    $row  = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!is_array($row) || $row['endsAt'] === null) {
+        return null;
+    }
+
+    return (string) $row['endsAt'];
 }
 
 // ==============================================================================
@@ -654,6 +680,23 @@ function createApiKeyForUser(int $userId, mixed $rawName, mixed $rawScopes): arr
     $keyDb      = null;
     $keyStarted = false;
     $newKeyId   = 0;
+    $newKeyEnds = null;
+
+    // ⏳ #236: the date it ends if it is never used is stored from the start.
+    //    Until upgrade 0060 there is nowhere to store it (asked before the
+    //    transaction). "Cannot tell" is safe too: the every-minute job stores a
+    //    missing date.
+    $expiryReady = apiKeyExpiryReady();
+    $endColumn   = '';
+    $endValue    = '';
+    $keyTypes    = 'sssisii';
+    $keyValues   = [$hash, $prefix, $nameValidation['value'], $userId, $permissionsJson, $perMin, $perDay];
+    if ($expiryReady === true) {
+        $endColumn   = ', `unusedExpiresAt`';
+        $endValue    = ', DATE_ADD(NOW(), INTERVAL ? MONTH)';
+        $keyTypes   .= 'i';
+        $keyValues[] = apiKeyUnusedMonths();
+    }
 
     try {
         $keyDb = getDB();
@@ -673,13 +716,16 @@ function createApiKeyForUser(int $userId, mixed $rawName, mixed $rawScopes): arr
 
         $insertStmt = dbQuery(
             'INSERT INTO `tblAPIKeys` '
-            . '(`apiKeyHash`, `apiKeyPrefix`, `apiKeyName`, `userID`, `permissions`, `rateLimitPerMin`, `rateLimitPerDay`, `isActive`) '
-            . 'VALUES (?, ?, ?, ?, ?, ?, ?, 1)',
-            'sssisii',
-            [$hash, $prefix, $nameValidation['value'], $userId, $permissionsJson, $perMin, $perDay]
+            . '(`apiKeyHash`, `apiKeyPrefix`, `apiKeyName`, `userID`, `permissions`, `rateLimitPerMin`, `rateLimitPerDay`, `isActive`' . $endColumn . ') '
+            . 'VALUES (?, ?, ?, ?, ?, ?, ?, 1' . $endValue . ')',
+            $keyTypes,
+            $keyValues
         );
         $newKeyId = (int) $insertStmt->insert_id;
         $insertStmt->close();
+        if ($expiryReady === true) {
+            $newKeyEnds = apiKeyEndDate($newKeyId);
+        }
 
         $keyDb->commit();
     } catch (\Throwable $e) {
@@ -743,7 +789,8 @@ function createApiKeyForUser(int $userId, mixed $rawName, mixed $rawScopes): arr
             'is_active'    => true,
             'last_used_at' => null,
             'created_at'   => gmdate('Y-m-d H:i:s'),
-            'expires_at'   => null,
+            // ⏳ When it ends if it is not used (null before upgrade 0060).
+            'expires_at'   => $newKeyEnds,
         ],
     ];
 }
@@ -760,9 +807,16 @@ function createApiKeyForUser(int $userId, mixed $rawName, mixed $rawScopes): arr
  *
  * @param int $userId The caller's own tblUsers.userID.
  *
+ * `status` says what a key is now (#236): 'active'; 'replaced' (the old secret
+ * of a replaced key, still working until `expires_at`); 'expired' (it ended by
+ * itself); or 'revoked' (somebody switched it off).
+ *
  * @return array List of key rows: id, prefix, name, scopes, rate_limits,
- *               is_active, last_used_at, created_at, expires_at. Empty array
- *               on DB error (fail-closed - never fabricates a key).
+ *               status, is_active, last_used_at, created_at, updated_at,
+ *               expires_at, expired_at, deactivated_at, ended_reason,
+ *               replaced_by, request_count (what upgrade 0060 adds is null
+ *               without it). Empty array on DB error (fail-closed - never
+ *               fabricates a key).
  */
 function listApiKeysForUser(int $userId): array
 {
@@ -771,10 +825,26 @@ function listApiKeysForUser(int $userId): array
     }
 
     try {
+        $expiryReady = apiKeyExpiryReady();
+        if ($expiryReady === null) {
+            throw new \RuntimeException('It could not be told whether upgrade 0060 is in place.');
+        }
+        $endColumns = "`k`.`expiresAt` AS `endsAt`, (`k`.`expiresAt` IS NOT NULL AND `k`.`expiresAt` <= NOW()) AS `hasEnded`, 'end_date' AS `endCause`, "
+            . 'NULL AS `survivorActive`, NULL AS `expiredAt`, NULL AS `deactivatedAt`, NULL AS `endedReason`, NULL AS `replacedByKeyID`, NULL AS `requestCount` ';
+        $survivor   = '';
+        $order      = '`k`.`createdAt` DESC, `k`.`apiKeyID` DESC';
+        if ($expiryReady) {
+            // 📋 A key first, then its old secrets, the newest of them first.
+            $order      = '`k`.`createdAt` DESC, COALESCE(`k`.`replacedByKeyID`, `k`.`apiKeyID`) DESC, `k`.`replacedByKeyID` IS NOT NULL, `k`.`apiKeyID` DESC';
+            $endColumns = apiKeyEndSql('k', apiKeyUnusedMonths()) . ' AS `endsAt`, ' . apiKeyHasEndedSql('k', apiKeyUnusedMonths()) . ' AS `hasEnded`, '
+                . apiKeyEndCauseSql('k', apiKeyUnusedMonths()) . ' AS `endCause`, '
+                . '`r`.`isActive` AS `survivorActive`, `k`.`expiredAt`, `k`.`deactivatedAt`, `k`.`endedReason`, `k`.`replacedByKeyID`, `k`.`requestCount` ';
+            $survivor   = 'LEFT JOIN `tblAPIKeys` AS `r` ON `r`.`apiKeyID` = `k`.`replacedByKeyID` ';
+        }
         $stmt = dbQuery(
-            'SELECT `apiKeyID`, `apiKeyPrefix`, `apiKeyName`, `permissions`, `rateLimitPerMin`, '
-            . '`rateLimitPerDay`, `isActive`, `lastUsedAt`, `createdAt`, `expiresAt` '
-            . 'FROM `tblAPIKeys` WHERE `userID` = ? ORDER BY `createdAt` DESC',
+            'SELECT `k`.`apiKeyID`, `k`.`apiKeyPrefix`, `k`.`apiKeyName`, `k`.`permissions`, `k`.`rateLimitPerMin`, '
+            . '`k`.`rateLimitPerDay`, `k`.`isActive`, `k`.`lastUsedAt`, `k`.`createdAt`, `k`.`updatedAt`, `k`.`expiresAt`, ' . $endColumns
+            . 'FROM `tblAPIKeys` AS `k` ' . $survivor . 'WHERE `k`.`userID` = ? ORDER BY ' . $order,
             'i',
             [$userId]
         );
@@ -817,6 +887,43 @@ function listApiKeysForUser(int $userId): array
             [$itemPerMin, $itemPerDay] = apiKeyRateLimitsNow($userId, $itemPerMin, $itemPerDay);
         }
 
+        // 🚦 The same rule as when the key is used (apiKeyRowState()). The
+        //    account itself is not judged here: its owner is looking at it.
+        $state  = apiKeyRowState(['userID' => null, 'isExpired' => $row['hasEnded']] + $row);
+        $status = 'revoked';
+        $endsAt = $row['expiresAt'];
+        if ($state === 'expired') {
+            $status = 'expired';
+        } elseif ($state === 'ok') {
+            $status = 'active';
+            if ($row['replacedByKeyID'] !== null) {
+                $status = 'replaced';
+            }
+        }
+        if ($status !== 'revoked') {
+            $endsAt = $row['endsAt'];
+        }
+
+        // ⌛ Ended but not marked yet (the job runs every minute): say the same
+        //    as it will say then.
+        $expiredAt     = $row['expiredAt'];
+        $deactivatedAt = $row['deactivatedAt'];
+        $endedReason   = $row['endedReason'];
+        if ($status === 'expired' && $expiredAt === null) {
+            $expiredAt     = $endsAt;
+            $deactivatedAt = $endsAt;
+            $endedReason   = $row['endCause'];
+        }
+
+        $replacedBy = null;
+        if ($row['replacedByKeyID'] !== null) {
+            $replacedBy = (int) $row['replacedByKeyID'];
+        }
+        $requestCount = null;
+        if ($row['requestCount'] !== null) {
+            $requestCount = (int) $row['requestCount'];
+        }
+
         $items[] = [
             'id'           => (int) $row['apiKeyID'],
             'prefix'       => (string) $row['apiKeyPrefix'],
@@ -826,10 +933,17 @@ function listApiKeysForUser(int $userId): array
                 'per_min' => $itemPerMin,
                 'per_day' => $itemPerDay,
             ],
-            'is_active'    => ((int) $row['isActive']) === 1,
-            'last_used_at' => $row['lastUsedAt'],
-            'created_at'   => (string) $row['createdAt'],
-            'expires_at'   => $row['expiresAt'],
+            'status'         => $status,
+            'is_active'      => ($state === 'ok'),
+            'last_used_at'   => $row['lastUsedAt'],
+            'created_at'     => (string) $row['createdAt'],
+            'updated_at'     => $row['updatedAt'],
+            'expires_at'     => $endsAt,
+            'expired_at'     => $expiredAt,
+            'deactivated_at' => $deactivatedAt,
+            'ended_reason'   => $endedReason,
+            'replaced_by'    => $replacedBy,
+            'request_count'  => $requestCount,
         ];
     }
 
@@ -837,26 +951,46 @@ function listApiKeysForUser(int $userId): array
 }
 
 // ------------------------------------------------------------------------
-// 🔄 rotateApiKeyForUser() - own-scoped rotate (new secret, same row)
+// 🔄 rotateApiKeyForUser() - replace a key's secret
 // ------------------------------------------------------------------------
 
 /**
- * 🔄 Rotate an API key the caller OWNS: issues a new secret (returned once)
- * and invalidates the old one (the hash is overwritten in place - the OLD
- * raw key immediately stops validating via validateAPIKey(), since the hash
- * lookup no longer matches it). The row's identity (apiKeyID, name, scopes,
- * rate limits) is preserved - only the secret changes.
+ * 🔄 Replace the secret of an API key the caller OWNS. The new secret is
+ * returned once. The key keeps its number, name, scopes and limits.
  *
- * @param int $callerUserId The caller's own tblUsers.userID.
- * @param int $apiKeyId     The tblAPIKeys.apiKeyID to rotate.
+ * The OLD secret moves to a row of its own, which names this key as the one
+ * that took over (decision 0107, upgrade 0060). It goes on working for a few
+ * days, so a program can be changed without a gap, or stops at once:
+ *   - $stopOldNow, for when somebody else may have it. Old secrets left from
+ *     earlier replacements stop as well;
+ *   - when a Global Admin has set the overlap to 0 days;
+ *   - when the key had already ended. The old secret never works again; only
+ *     the new one does. The key takes a place in the plan again, so there must
+ *     be one free;
+ *   - before upgrade 0060, as it always did.
+ *
+ * Everything happens in one transaction, behind the same check as making a key:
+ * the account is locked and this browser's sign-in must still be good. So a
+ * password reset at the same moment either comes first (and this refuses) or
+ * waits, and then switches off both secrets.
+ *
+ * @param int  $callerUserId The caller's own tblUsers.userID.
+ * @param int  $apiKeyId     The tblAPIKeys.apiKeyID to replace.
+ * @param bool $stopOldNow   True to stop the old secret at once.
  *
  * @return array{success: bool, httpCode: int, errorCode: string|null, message: string, data: array}
  *
  * @see apiKeyIsOwnedBy() - the IDOR guard applied before any mutation
  */
-function rotateApiKeyForUser(int $callerUserId, int $apiKeyId): array
+function rotateApiKeyForUser(int $callerUserId, int $apiKeyId, bool $stopOldNow = false): array
 {
-    if (!function_exists('dbQuery')) {
+    // 🧱 Asked before the transaction. "Cannot tell" changes nothing: guessing
+    //    could stop a secret the caller was told would go on working.
+    $ready = null;
+    if (function_exists('dbQuery')) {
+        $ready = apiKeyExpiryReady();
+    }
+    if ($ready === null) {
         return [
             'success'   => false,
             'httpCode'  => 503,
@@ -866,9 +1000,11 @@ function rotateApiKeyForUser(int $callerUserId, int $apiKeyId): array
         ];
     }
 
-    $row = fetchApiKeyRowById($apiKeyId);
-
-    $ownerId = ($row !== null && $row['userID'] !== null) ? (int) $row['userID'] : null;
+    $row     = fetchApiKeyRowById($apiKeyId);
+    $ownerId = null;
+    if ($row !== null && $row['userID'] !== null) {
+        $ownerId = (int) $row['userID'];
+    }
 
     // 🔐 IDOR guard: not owned (or does not exist) -> 404 (never 403 - see
     // this file's header docblock for the non-disclosure rationale).
@@ -882,24 +1018,194 @@ function rotateApiKeyForUser(int $callerUserId, int $apiKeyId): array
         ];
     }
 
-    $rawKey = generateAPIKey();
-    $hash   = hashAPIKey($rawKey);
-    $prefix = getAPIKeyPrefix($rawKey);
+    $rawKey  = generateAPIKey();
+    $hash    = hashAPIKey($rawKey);
+    $prefix  = getAPIKeyPrefix($rawKey);
+    $months  = apiKeyUnusedMonths();
+    $overlap = apiKeyOverlapDays();
+    // 📏 Looked up before the lock, so the account is held only briefly.
+    $keyPlaces = 0;
+    if (function_exists('limitFor')) {
+        $keyPlaces = limitFor('api_keys', $callerUserId);
+    }
+
+    $keyDb      = null;
+    $keyStarted = false;
+    $endsAt     = null;
+    $oldKeyId   = null;
+    $worksUntil = null;
+    $keyRevived = false;
 
     try {
-        // 🔒 The UPDATE re-checks ownership AND isActive = 1 in the SAME
-        // statement as the mutation - a revoked key cannot be silently
-        // "un-revoked" via rotate, and a race against a concurrent revoke
-        // cannot rotate a key out from under it.
-        $updateStmt = dbQuery(
-            'UPDATE `tblAPIKeys` SET `apiKeyHash` = ?, `apiKeyPrefix` = ? '
-            . 'WHERE `apiKeyID` = ? AND `userID` = ? AND `isActive` = 1',
-            'ssii',
-            [$hash, $prefix, $apiKeyId, $callerUserId]
+        $keyDb = getDB();
+        $keyDb->begin_transaction();
+        $keyStarted = true;
+
+        // 🔐 The account first, then this browser's sign-in, then the key: the
+        //    same order as a password reset (review finding 2, 2026-11-25).
+        if (!function_exists('authLockLiveSessionForUser') || !authLockLiveSessionForUser($callerUserId)) {
+            $keyDb->rollback();
+            return [
+                'success'   => false,
+                'httpCode'  => 401,
+                'errorCode' => 'AUTH_REQUIRED',
+                'message'   => 'Your session has ended (for example because the password was reset). Please sign in again; the API key was not replaced.',
+                'data'      => [],
+            ];
+        }
+
+        // 📖 The key as it is now, locked. The stored fingerprint is read here
+        //    only to move it to the old secret's own row, and never leaves
+        //    this function.
+        $states = '0 AS `hasEnded`, NULL AS `endsAt`, NULL AS `endCause`, NULL AS `replacedByKeyID`';
+        if ($ready) {
+            $states = apiKeyHasEndedSql('', $months) . ' AS `hasEnded`, ' . apiKeyEndSql('', $months) . ' AS `endsAt`, '
+                . apiKeyEndCauseSql('', $months) . ' AS `endCause`, `replacedByKeyID`, `expiredAt`, `unusedCountFrom`, `unusedExpiresAt`';
+        }
+        $keyStmt = dbQuery(
+            'SELECT `apiKeyHash`, `apiKeyPrefix`, `isActive`, `lastUsedAt`, `createdAt`, `expiresAt`, ' . $states
+            . ' FROM `tblAPIKeys` WHERE `apiKeyID` = ? AND `userID` = ? FOR UPDATE',
+            'ii',
+            [$apiKeyId, $callerUserId]
         );
-        $rotated = ($updateStmt->affected_rows === 1);
+        $old = $keyStmt->get_result()->fetch_assoc();
+        $keyStmt->close();
+
+        // 🚫 Switched off by somebody: reported like "not found", as before.
+        //    Replacing never brings a revoked key back.
+        if (!is_array($old) || ((int) $old['isActive'] !== 1 && !isset($old['expiredAt']))) {
+            $keyDb->rollback();
+            return [
+                'success'   => false,
+                'httpCode'  => 404,
+                'errorCode' => 'NOT_FOUND',
+                'message'   => 'API key not found.',
+                'data'      => [],
+            ];
+        }
+        if ($old['replacedByKeyID'] !== null) {
+            $keyDb->rollback();
+            return [
+                'success'   => false,
+                'httpCode'  => 409,
+                'errorCode' => 'API_KEY_REPLACED',
+                'message'   => 'This is the old secret of a key you have already replaced. Replace the current key instead.',
+                'data'      => ['replaced_by' => (int) $old['replacedByKeyID']],
+            ];
+        }
+
+        $hasEnded = ((int) $old['hasEnded'] !== 0);
+        if ($hasEnded) {
+            // 📏 An ended key takes no place in the plan, so there must be one free.
+            if ($keyPlaces !== -1 && countActiveApiKeysForUser($callerUserId) >= $keyPlaces) {
+                $keyDb->rollback();
+                $upgradeUrl = '/pricing';
+                if (function_exists('resolveUpgradeUrl')) {
+                    $upgradeUrl = resolveUpgradeUrl();
+                }
+                return [
+                    'success'   => false,
+                    'httpCode'  => 402,
+                    'errorCode' => 'API_KEY_LIMIT_REACHED',
+                    'message'   => 'This key has ended, and you have reached your plan\'s API key limit (' . $keyPlaces . '). Revoke a key you no longer need, or upgrade your plan.',
+                    'data'      => ['plan_limit' => $keyPlaces, 'upgrade_url' => $upgradeUrl],
+                ];
+            }
+            $keyRevived = true;
+        }
+
+        $stopNow = ($stopOldNow || $overlap === 0 || $hasEnded || !$ready);
+
+        if (!$ready) {
+            // ⏮️ As it always was: the new fingerprint takes the old one's place.
+            $updateStmt = dbQuery(
+                'UPDATE `tblAPIKeys` SET `apiKeyHash` = ?, `apiKeyPrefix` = ? '
+                . 'WHERE `apiKeyID` = ? AND `userID` = ? AND `isActive` = 1',
+                'ssii',
+                [$hash, $prefix, $apiKeyId, $callerUserId]
+            );
+        } else {
+            // 🆕 The new secret, with its full time ahead of it. A fixed end date
+            //    that has not passed yet still holds.
+            $updateStmt = dbQuery(
+                'UPDATE `tblAPIKeys` SET `apiKeyHash` = ?, `apiKeyPrefix` = ?, `isActive` = 1, `unusedCountFrom` = NOW(), '
+                . '`unusedExpiresAt` = DATE_ADD(NOW(), INTERVAL ? MONTH), `expiresAt` = IF(`expiresAt` <= NOW(), NULL, `expiresAt`), '
+                . '`expiredAt` = NULL, `deactivatedAt` = NULL, `endedReason` = NULL, `expiryReminderAt` = NULL, `lastRefusedAt` = NULL '
+                . 'WHERE `apiKeyID` = ? AND `userID` = ?',
+                'ssiii',
+                [$hash, $prefix, $months, $apiKeyId, $callerUserId]
+            );
+        }
+        $replaced = ($updateStmt->affected_rows === 1);
         $updateStmt->close();
+        if (!$replaced) {
+            throw new \RuntimeException('The key was not changed.');
+        }
+
+        if ($ready) {
+            // 🛑 "Stop now" also stops old secrets left from earlier replacements.
+            if ($stopOldNow || $hasEnded) {
+                $earlierStmt = dbQuery(
+                    'UPDATE `tblAPIKeys` SET ' . recordKeyOffSql('replaced') . '`isActive` = 0 WHERE `replacedByKeyID` = ? AND `userID` = ? AND `isActive` = 1',
+                    'ii',
+                    [$apiKeyId, $callerUserId]
+                );
+                $earlierStmt->close();
+            }
+
+            // 🗄️ The old secret's own row. Three ways it can stand:
+            //    working for a few days, stopped now, or already ended (with
+            //    the date and reason it had).
+            $oldActive = 1;
+            $oldEnd    = 'LEAST(COALESCE(CAST(? AS DATETIME), DATE_ADD(NOW(), INTERVAL ? DAY)), DATE_ADD(NOW(), INTERVAL ? DAY))';
+            $oldMarks  = 'NULL, NULL, NULL';
+            $types     = 'sii';
+            $values    = [$old['expiresAt'], $overlap, $overlap];
+            if ($hasEnded) {
+                $oldActive = 0;
+                $oldEnd    = '?';
+                $oldMarks  = '?, ?, ?';
+                $types     = 'ssss';
+                $values    = [$old['endsAt'], $old['endsAt'], $old['endsAt'], $old['endCause']];
+            } elseif ($stopNow) {
+                $oldActive = 0;
+                $oldEnd    = 'NOW()';
+                $oldMarks  = "NULL, NOW(), 'replaced'";
+                $types     = '';
+                $values    = [];
+            }
+            // 🔢 The number of calls stays with the key itself; the old row
+            //    counts only its own from now on.
+            $oldStmt = dbQuery(
+                'INSERT INTO `tblAPIKeys` (`apiKeyHash`, `apiKeyPrefix`, `apiKeyName`, `userID`, `orgID`, `permissions`, `rateLimitPerMin`, `rateLimitPerDay`, '
+                . '`replacedByKeyID`, `isActive`, `lastUsedAt`, `createdAt`, `unusedCountFrom`, `unusedExpiresAt`, `expiresAt`, `expiredAt`, `deactivatedAt`, `endedReason`) '
+                . 'SELECT ?, ?, `apiKeyName`, `userID`, `orgID`, `permissions`, `rateLimitPerMin`, `rateLimitPerDay`, '
+                . '`apiKeyID`, ?, ?, ?, ?, ?, ' . $oldEnd . ', ' . $oldMarks . ' FROM `tblAPIKeys` WHERE `apiKeyID` = ?',
+                'ssissss' . $types . 'i',
+                array_merge(
+                    [$old['apiKeyHash'], $old['apiKeyPrefix'], $oldActive, $old['lastUsedAt'], $old['createdAt'], $old['unusedCountFrom'], $old['unusedExpiresAt']],
+                    $values,
+                    [$apiKeyId]
+                )
+            );
+            $oldKeyId = (int) $oldStmt->insert_id;
+            $oldStmt->close();
+
+            $endsAt = apiKeyEndDate($apiKeyId);
+            if ($oldActive === 1) {
+                $worksUntil = apiKeyEndDate($oldKeyId);
+            }
+        }
+
+        $keyDb->commit();
     } catch (\Throwable $e) {
+        if ($keyStarted && $keyDb instanceof \mysqli) {
+            try {
+                $keyDb->rollback();
+            } catch (\Throwable $rollbackError) {
+                // The original problem is the one reported below.
+            }
+        }
         if (function_exists('logError')) {
             logError('error', 'API key rotation failed', 'apiKeyID: ' . $apiKeyId . ' | ' . $e->getMessage());
         }
@@ -912,39 +1218,44 @@ function rotateApiKeyForUser(int $callerUserId, int $apiKeyId): array
         ];
     }
 
-    if (!$rotated) {
-        // 📌 Owned but already revoked (isActive = 0) - reported identically
-        // to "not found", mirroring fn_api_account.php's revokeUserSession()
-        // convention (no special-cased message even for the genuine owner).
-        return [
-            'success'   => false,
-            'httpCode'  => 404,
-            'errorCode' => 'NOT_FOUND',
-            'message'   => 'API key not found.',
-            'data'      => [],
-        ];
-    }
-
+    // 📝 Never the secret or its fingerprint: only numbers, the name and dates.
     if (function_exists('logActivity')) {
         logActivity(
             'api_key_rotated',
             'Rotated API key: ' . (string) $row['apiKeyName'],
             'api_key',
             $apiKeyId,
-            []
+            ['previousKeyId' => $oldKeyId, 'previousWorksUntil' => $worksUntil, 'hadEnded' => $keyRevived]
         );
+    }
+
+    $message = 'API key rotated. Copy the new key now - it will not be shown again. ';
+    if ($worksUntil !== null) {
+        $until = $worksUntil . ' (UTC)';
+        if (function_exists('siteFormatDatabaseTime')) {
+            $until = siteFormatDatabaseTime($worksUntil, 'j M Y H:i');
+        }
+        $message .= 'The old key keeps working until ' . $until . '.';
+    } elseif ($keyRevived) {
+        $message .= 'The old key had already ended and will not work again.';
+    } else {
+        $message .= 'The old key has stopped working.';
     }
 
     return [
         'success'   => true,
         'httpCode'  => 200,
         'errorCode' => null,
-        'message'   => 'API key rotated. Copy the new key now - it will not be shown again.',
+        'message'   => $message,
         'data'      => [
-            'id'      => $apiKeyId,
-            'api_key' => $rawKey,
-            'prefix'  => $prefix,
-            'name'    => $row['apiKeyName'],
+            'id'           => $apiKeyId,
+            'api_key'      => $rawKey,
+            'prefix'       => $prefix,
+            'name'         => $row['apiKeyName'],
+            'expires_at'   => $endsAt,
+            // 🗄️ The old secret: its own number in the list (null before
+            //    upgrade 0060) and when it stops (null = it does not work).
+            'previous_key' => ['id' => $oldKeyId, 'works_until' => $worksUntil],
         ],
     ];
 }
@@ -954,19 +1265,20 @@ function rotateApiKeyForUser(int $callerUserId, int $apiKeyId): array
 // ------------------------------------------------------------------------
 
 /**
- * 🚫 Revoke (soft-delete) an API key the caller OWNS. Sets `isActive = 0`
- * rather than deleting the row - matching this codebase's existing
- * reversible-state convention (tblUserSessions.revokedAt,
- * tblQRCodes.deletedAt) so a revoked key's audit trail (createdAt, name,
- * lastUsedAt, requestCount) survives for the account owner and any future
- * admin review. `validateAPIKey()` already refuses `isActive = 0` rows, so a
- * revoked key stops authenticating immediately.
+ * 🚫 Revoke an API key the caller OWNS, together with any old secret of it that
+ * still works (#236). The rows are kept, never deleted: they keep who made the
+ * key, when it was last used, when it was switched off and why. `validateAPIKey()`
+ * refuses `isActive = 0` rows, so the key stops working immediately. An old
+ * secret can also be revoked on its own, by its own number.
+ *
+ * The account row is locked first, as when a key is replaced, so an old secret
+ * made at the same moment cannot be missed.
  *
  * @param int $callerUserId The caller's own tblUsers.userID.
  * @param int $apiKeyId     The tblAPIKeys.apiKeyID to revoke.
  *
- * @return bool True if a row was actually revoked, false if not found/not
- *              owned/already revoked, or on a database error.
+ * @return bool True if a key was actually revoked, false if not found/not
+ *              owned/already revoked or ended, or on a database error.
  *
  * @see apiKeyIsOwnedBy() - the IDOR guard applied before any mutation
  */
@@ -976,25 +1288,61 @@ function revokeApiKeyForUser(int $callerUserId, int $apiKeyId): bool
         return false;
     }
 
-    $row = fetchApiKeyRowById($apiKeyId);
-
-    $ownerId = ($row !== null && $row['userID'] !== null) ? (int) $row['userID'] : null;
+    $row     = fetchApiKeyRowById($apiKeyId);
+    $ownerId = null;
+    if ($row !== null && $row['userID'] !== null) {
+        $ownerId = (int) $row['userID'];
+    }
 
     if ($row === null || !apiKeyIsOwnedBy($ownerId, $callerUserId)) {
         return false;
     }
 
+    // 🧱 Before upgrade 0060 there are no old secrets with rows of their own.
+    $whichKeys = '`apiKeyID` = ?';
+    $types     = 'ii';
+    $values    = [$callerUserId, $apiKeyId];
+    $ready     = apiKeyExpiryReady();
+    if ($ready === null) {
+        // 🛡️ An old secret could be left working without a word: say it failed.
+        return false;
+    }
+    if ($ready) {
+        $whichKeys = '(`apiKeyID` = ? OR `replacedByKeyID` = ?)';
+        $types     = 'iii';
+        $values[]  = $apiKeyId;
+    }
+    $offPieces = recordKeyOffSql('revoked');
+
+    $keyDb      = null;
+    $keyStarted = false;
     try {
+        $keyDb = getDB();
+        $keyDb->begin_transaction();
+        $keyStarted = true;
+
+        $lockStmt = dbQuery('SELECT `userID` FROM `tblUsers` WHERE `userID` = ? FOR UPDATE', 'i', [$callerUserId]);
+        $lockStmt->get_result();
+        $lockStmt->close();
+
         $updateStmt = dbQuery(
-            'UPDATE `tblAPIKeys` SET `isActive` = 0 WHERE `apiKeyID` = ? AND `userID` = ? AND `isActive` = 1',
-            'ii',
-            [$apiKeyId, $callerUserId]
+            'UPDATE `tblAPIKeys` SET ' . $offPieces . '`isActive` = 0 WHERE `userID` = ? AND `isActive` = 1 AND ' . $whichKeys,
+            $types,
+            $values
         );
-        $revoked = ($updateStmt->affected_rows === 1);
+        $revoked = ($updateStmt->affected_rows >= 1);
         $updateStmt->close();
+        $keyDb->commit();
 
         return $revoked;
     } catch (\Throwable $e) {
+        if ($keyStarted && $keyDb instanceof \mysqli) {
+            try {
+                $keyDb->rollback();
+            } catch (\Throwable $rollbackError) {
+                // The original problem is the one reported below.
+            }
+        }
         if (function_exists('logError')) {
             logError('error', 'API key revoke failed', 'apiKeyID: ' . $apiKeyId . ' | ' . $e->getMessage());
         }
@@ -1138,12 +1486,13 @@ function handleApiKeysCollection(array $requestBody, array $auth): void
 /**
  * 🔄 Handle POST /api/v1/keys/{id}/rotate
  *
- * @param string $id   The tblAPIKeys.apiKeyID route parameter (raw string).
- * @param array  $auth The router's authentication context.
+ * @param string $id          The tblAPIKeys.apiKeyID route parameter (raw string).
+ * @param array  $auth        The router's authentication context.
+ * @param array  $requestBody The parsed JSON body: optional "stop_old_key" (#236).
  *
  * @return void (terminates via errorResponse()/successResponse())
  */
-function handleRotateApiKey(string $id, array $auth): void
+function handleRotateApiKey(string $id, array $auth, array $requestBody = []): void
 {
     if (!apiKeyManagementAllowedFor($auth)) {
         errorResponse(
@@ -1171,13 +1520,22 @@ function handleRotateApiKey(string $id, array $auth): void
         return;
     }
 
-    $result = rotateApiKeyForUser($currentUserId, (int) $id);
-
-    if (!$result['success']) {
-        errorResponse($result['message'], $result['httpCode'], (string) $result['errorCode']);
+    // 🛑 Only a real true or false: a mistyped "stop it now" must not quietly
+    //    leave a secret working that somebody else may have.
+    $stopOldNow = $requestBody['stop_old_key'] ?? false;
+    if (!is_bool($stopOldNow)) {
+        errorResponse('Field "stop_old_key" must be true or false.', 400, 'INVALID_REQUEST');
         return;
     }
 
+    $result = rotateApiKeyForUser($currentUserId, (int) $id, $stopOldNow);
+
+    if (!$result['success']) {
+        errorResponse($result['message'], $result['httpCode'], (string) $result['errorCode'], $result['data']);
+        return;
+    }
+
+    $result['data']['previous_key'] = apiDateFields($result['data']['previous_key'], CUERCODE_API_KEY_DATE_FIELDS);
     successResponse(apiDateFields($result['data'], CUERCODE_API_KEY_DATE_FIELDS), $result['message'], $result['httpCode']);
 }
 

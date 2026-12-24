@@ -64,6 +64,8 @@ if (basename($scriptFilename) === basename(__FILE__)) {
 //    the second time. Loaded here so this file still works on its own (the
 //    tests load single files).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_client_ip.php';
+// ⏳ Looking a key up and whether it has ended (#236).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_key_expiry.php';
 
 // ==============================================================================
 // 📌 API Authentication Constants
@@ -201,6 +203,7 @@ function apiRefusedKeyRateLimits(): array
  *   - 'apiKeyUserId'  (int|null)   That key's account (only present for a working key; #228)
  *   - 'unavailable'   (bool)       Only present, and true, when a key was sent but
  *                                  could not be checked (database outage; #230)
+ *   - 'expiredCause'  (string)     Only present when the key sent has ended by itself
  *   - 'rateLimits'    (array)      Applicable rate limits ['perMin' => int, 'perDay' => int]
  *
  * @return array Authentication result array
@@ -272,6 +275,10 @@ function authenticateAPIRequest(): array
             $result['unavailable'] = true;
         } else {
             $result['rateLimits'] = apiRefusedKeyRateLimits();
+            // ⏳ A key that has ended by itself is told so (401 API_KEY_EXPIRED).
+            if (isset($keyValidation['expiredCause'])) {
+                $result['expiredCause'] = $keyValidation['expiredCause'];
+            }
         }
 
         return $result;
@@ -415,17 +422,19 @@ function isInteractiveSessionAuth(array $auth): bool
  *   1. Format check: must be 'cuercode_' + 40 hex characters (49 total)
  *   2. Hash the key with HMAC-SHA256 using hashAPIKey()
  *   3. Look up the hash in tblAPIKeys
- *   4. Check that isActive = 1 and the key has not expired
- *   4c. #229: check that the owning account (if the key has one) is 'active',
+ *   4. Check that it is switched on and has not ended (apiKeyRowState())
+ *   4b. #229: check that the owning account (if the key has one) is 'active',
  *       the same test website sign-in uses. Nothing is changed on the key, so
  *       making the account active again brings its keys back
- *   5. Update lastUsedAt timestamp on successful validation
+ *   5. Note the use: last used, one more call, and the new end date
  *
- * @param string $apiKey The raw API key from the X-API-Key header
+ * @param string $apiKey  The raw API key from the X-API-Key header
+ * @param bool   $noteUse False when this request has already noted it
  *
  * @return array Validation result:
  *   - 'valid'           (bool)  Whether the key is valid, active, and unexpired
- *   - 'apiKeyId'        (int)   The tblAPIKeys.apiKeyID (0 if invalid)
+ *   - 'apiKeyId'        (int)   The tblAPIKeys.apiKeyID (0 if invalid). For the
+ *                                old secret of a replaced key: the key that took over
  *   - 'userId'          (int|null) The account the key belongs to (#228)
  *   - 'rateLimitPerMin' (int)   Per-minute rate limit for this key
  *   - 'rateLimitPerDay' (int)   Per-day rate limit for this key
@@ -436,6 +445,8 @@ function isInteractiveSessionAuth(array $auth): bool
  *                                database did not answer; #230). 'valid' is
  *                                false too, but the key may well be a good one:
  *                                callers answer 503, never "wrong key"
+ *   - 'expiredCause'    (string) Only present for a key that has ended by itself:
+ *                                why (apiKeyExpiredMessage())
  *
  * @see fn_encryption.php - hashAPIKey()
  * @see https://www.php.net/manual/en/function.preg-match.php
@@ -447,7 +458,7 @@ function isInteractiveSessionAuth(array $auth): bool
  *       echo 'API key is valid. Key ID: ' . $result['apiKeyId'];
  *   }
  */
-function validateAPIKey(string $apiKey): array
+function validateAPIKey(string $apiKey, bool $noteUse = true): array
 {
     // 📌 Default result: invalid key
     $result = [
@@ -503,25 +514,9 @@ function validateAPIKey(string $apiKey): array
     }
 
     try {
-        $stmt = dbQuery(
-            "SELECT `k`.`apiKeyID`, `k`.`apiKeyHash`, `k`.`userID`, `k`.`rateLimitPerMin`, `k`.`rateLimitPerDay`, `k`.`isActive`, "
-            . "`k`.`permissions`, `k`.`expiresAt`, "
-            // ⏱️ #158: the database (UTC) says whether the key has ended.
-            . "(`expiresAt` IS NOT NULL AND `expiresAt` <= NOW()) AS `isExpired`, "
-            // 👤 #229: the owning account's status. LEFT JOIN, so a key with
-            //    no account is still found.
-            . "`u`.`status` AS `accountStatus` "
-            . "FROM `tblAPIKeys` AS `k` "
-            . "LEFT JOIN `tblUsers` AS `u` ON `u`.`userID` = `k`.`userID` "
-            . "WHERE `k`.`apiKeyHash` = ? "
-            . "LIMIT 1",
-            's',
-            [$keyHash]
-        );
-
-        $queryResult = $stmt->get_result();
-        $row         = $queryResult->fetch_assoc();
-        $stmt->close();
+        // ⏳ The key, its account's status and whether it has ended, by the ONE
+        //    rule every place uses (fn_api_key_expiry.php).
+        $row = apiKeyLookup($keyHash);
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError(
@@ -541,42 +536,45 @@ function validateAPIKey(string $apiKey): array
     }
 
     // ==================================================================
-    // 📌 Step 4: Check that the key is active
+    // 📌 Step 4: Does the key work? (apiKeyRowState())
+    //
+    // 📝 A refused key is counted in the request log and noted once a day in the
+    //    activity log, never written to the error log on every call (plan 1.6:
+    //    a program retrying a dead key filled it).
     // ==================================================================
-    if ((int) $row['isActive'] !== 1) {
-        // 📝 Refused keys are counted in the request log, not written to the
-        //    error log (plan 1.6: a program retrying a dead key filled it).
+    $state = apiKeyRowState($row);
+
+    if ($state === 'off') {
         apiRecordRefusedKey((int) $row['apiKeyID'], 'switched off');
+        apiKeyNoteRefusedUse($row, $state);
         return $result;
     }
 
     // ==================================================================
-    // 📌 Step 4b: Check that the key has not expired (tblAPIKeys.expiresAt,
-    // NULL = never expires). Epic E7 stage 1 (#54) - previously UNENFORCED;
-    // self-service creation does not yet expose an expiry input to callers,
-    // but this closes the latent gap for any key an admin or future feature
-    // sets expiresAt on (defence in depth - see SECURITY.md).
-    // ==================================================================
-    // #158: never compare the stored UTC text with PHP's clock, which follows
-    // the site's time zone. A missing answer counts as expired.
-    if ($row['expiresAt'] !== null && (!isset($row['isExpired']) || (int) $row['isExpired'] !== 0)) {
-        apiRecordRefusedKey((int) $row['apiKeyID'], 'expired');
-        return $result;
-    }
-
-    // ==================================================================
-    // 📌 Step 4c (#229): a key acts for its account, so it works only while
+    // 📌 Step 4b (#229): a key acts for its account, so it works only while
     // that account could sign in to the website: status 'active' (the test in
     // loginUser() and currentUser(), fn_auth.php). Suspended, waiting
     // ('pending') and deleted accounts are refused, and so is a key naming an
     // account that does not exist. A temporary sign-in lock (lockedUntil) is
     // deliberately NOT checked: it does not end an existing sign-in either,
-    // and anyone could cause it by guessing passwords. Nothing is written, so
-    // the key works again as soon as the account is active. A key with no
-    // account (userID NULL) is unaffected.
+    // and anyone could cause it by guessing passwords. Nothing is written to
+    // the key, so it works again as soon as the account is active. A key with
+    // no account (userID NULL) is unaffected.
     // ==================================================================
-    if ($row['userID'] !== null && (!isset($row['accountStatus']) || (string) $row['accountStatus'] !== 'active')) {
+    if ($state === 'account') {
         apiRecordRefusedKey((int) $row['apiKeyID'], 'its account is not active (suspended, waiting or deleted)');
+        return $result;
+    }
+
+    // ==================================================================
+    // 📌 Step 4c: a key that has ended by itself (decisions 0107 and 0119):
+    // unused for too long, past a fixed end date, or an old secret after its
+    // last days. Whoever holds it is told so, because they hold the whole key.
+    // ==================================================================
+    if ($state !== 'ok') {
+        apiRecordRefusedKey((int) $row['apiKeyID'], 'expired');
+        apiKeyNoteRefusedUse($row, $state);
+        $result['expiredCause'] = (string) $row['endCause'];
         return $result;
     }
 
@@ -613,6 +611,11 @@ function validateAPIKey(string $apiKey): array
     // ==================================================================
     $result['valid']           = true;
     $result['apiKeyId']        = (int) $row['apiKeyID'];
+    // 🔄 The old secret of a replaced key, in its last days, acts as the key that
+    //    took over: one allowance, one key on the records it makes.
+    if (isset($row['replacedByKeyID'])) {
+        $result['apiKeyId'] = (int) $row['replacedByKeyID'];
+    }
     // 👤 #228: the key's account, recorded on whatever this request makes.
     if (isset($row['userID'])) {
         $result['userId'] = (int) $row['userID'];
@@ -627,23 +630,19 @@ function validateAPIKey(string $apiKey): array
     }
     $result['scopes']          = $normalizedScopes;
 
-    // 📌 Update the lastUsedAt timestamp
-    // @see https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
-    try {
-        $updateStmt = dbQuery(
-            "UPDATE `tblAPIKeys` SET `lastUsedAt` = NOW() WHERE `apiKeyID` = ?",
-            'i',
-            [$result['apiKeyId']]
-        );
-        $updateStmt->close();
-    } catch (\Throwable $e) {
-        // ⚠️ Non-critical: log but don't fail the authentication
-        if (function_exists('logError')) {
-            logError(
-                'warning',
-                'Failed to update API key lastUsedAt',
-                'Key ID: ' . $result['apiKeyId'] . ' | ' . $e->getMessage()
-            );
+    // 📌 Note the use: when, how many, and the new end date (apiKeyNoteUse()).
+    if ($noteUse) {
+        try {
+            apiKeyNoteUse($row);
+        } catch (\Throwable $e) {
+            // ⚠️ Non-critical: log but don't fail the authentication
+            if (function_exists('logError')) {
+                logError(
+                    'warning',
+                    'Failed to note the use of an API key',
+                    'Key ID: ' . (int) $row['apiKeyID'] . ' | ' . $e->getMessage()
+                );
+            }
         }
     }
 

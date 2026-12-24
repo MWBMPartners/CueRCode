@@ -344,6 +344,7 @@ $ctDeclared = static function (array $schema): array {
 $ctFieldChecks = [
     ['listApiKeysForUser', 'prefix', $ctSchemas['ApiKeyInfo']],
     ['createApiKeyForUser', 'api_key', $ctSchemas['ApiKeySecretResponse']['properties']['data']],
+    ['rotateApiKeyForUser', 'api_key', $ctSchemas['ApiKeyRotateResponse']['properties']['data']],
     ['listUserSessions', 'masked_id', $ctSchemas['SessionInfo']],
     ['qrCodeListAnswer', 'download_url', $ctSchemas['QrCodeSummary']],
     ['handleGetQRCode', 'download_url', $ctSchemas['QrCodeSummary']],

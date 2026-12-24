@@ -2,7 +2,7 @@
     "openapi": "3.0.3",
     "info": {
         "title": "CueRCode API",
-        "description": "REST API for generating, customising, and downloading QR codes. The CueRCode website uses this same API, so everything you can do on the site you can do through the API.\n\nThe API supports 26 QR code types plus 11 non-QR barcode types (via `/barcode` - see the Non-QR Barcodes section below), and 6 output formats (PNG, JPG, GIF, WebP, SVG, PDF), custom colours and gradients, module and finder-pattern (marker) shapes, logo overlays, decorative frames with labels, error-correction selection, sizing, and an optional quiet zone.\n\n## Authentication\n\nThe API supports two authentication methods (either satisfies a protected endpoint):\n\n1. **API Key** - Include your API key in the `X-API-Key` header. Format: `cuercode_` followed by 40 hexadecimal characters. API keys are self-service: sign in and open Account > API Keys (`/account/#api-keys-section`), or call `POST /keys` directly. The full key is shown/returned exactly once at creation (or rotation) time and can never be retrieved again - store it safely. A key works only while its account is active (the same rule as signing in to the website): while the account is suspended, waiting for email confirmation or deleted, the key is refused as an invalid key, and it works again if the account is made active. A key's limits per minute and per day are those of its account's plan (or higher ones agreed for that account) at the time of each call, so a change applies to existing keys at once. Keys are accepted over HTTPS only: one sent over plain HTTP is refused on every endpoint with `403 HTTPS_REQUIRED` before it is looked up - treat it as exposed and replace it.\n2. **CSRF Token** - For AJAX requests made from the website, include the session CSRF token in the `X-CSRF-Token` header.\n\nProtected endpoints (`/generate`, `/preview`, `/barcode`, `/barcode/preview`, `/download/{uuid}`, `/save`, `/qrcodes`, `/qrcodes/{uuid}`, `/qrcodes/{uuid}/destination`) require one of the above. Anonymous endpoints (`/bulk-generate`, `/types`, `/formats`, `/health`) require no authentication but are still rate limited. If you send an `X-API-Key` to `/bulk-generate`, `/types` or `/formats` and it is not a working key, the answer is `401 INVALID_API_KEY`, as on the protected endpoints; `/health` ignores the key, so that it can still report a database outage (when no key can be checked). `/account/*` and `/keys*` accept the CSRF/session method only - an `X-API-Key` request is refused with `403 ACCOUNT_MANAGEMENT_FORBIDDEN` on `/account/*` and `403 API_KEY_MANAGEMENT_FORBIDDEN` on `/keys*` (two different error codes for the two different route groups); the `/auth/*` JSON routes accept a CSRF token or an API key. While the site's human check (Cloudflare Turnstile, Google reCAPTCHA or hCaptcha) is switched on, `/auth/register`, `/auth/login` and `/auth/request-password-reset` also need a `human_check_token` from the widget, whichever of the two you use (see the `HumanCheckToken` schema).\n\n## Saved-Codes Library\n\nA code made while signed in or with an API key is recorded against that account: no other account can download or save it. Making a code does not save it and uses no `saved_codes` place. `POST /save` claims a previously-generated QR code (by its `uuid`) into the authenticated caller's account, subject to the caller's plan `saved_codes` limit (`402 SAVED_CODES_LIMIT_REACHED` at/over the cap). `GET /qrcodes` lists only the caller's own saved codes (paginated, optionally filtered by `type`), or with `saved=false` the codes they made and have not saved. `GET/PATCH/DELETE /qrcodes/{uuid}` operate on a single saved code (`GET` and `DELETE` also on a code the caller made and has not saved): ownership is re-checked on every request from the caller's authenticated identity, never from a client-supplied field. A code that is neither owned by the caller nor marked `is_public` is reported as `404` (never `403`) to avoid disclosing that a private UUID belonging to someone else exists. `DELETE` soft-deletes (frees a `saved_codes` slot; the row is retained for audit purposes). `is_public: true` (opt-in; default `false`) grants read/download access to any authenticated caller but never write access - only the owner may `PATCH`/`DELETE`.\n\n## How Long Codes Are Kept\n\nEvery stored code has a `keep_until`: when it and its picture are deleted for good, or null when it is kept until somebody deletes it. A code nobody saves is kept for the time set by the site (30 days by default). An account holder can choose another time on the account page (`code_keep_days` in `PATCH /account/profile`, session only), used for every code made from then on, signed in or with their API keys. A single request can ask for its own time with `keep_days` on `POST /generate`, `POST /barcode` and `POST /save`. All of these must be within the range the site and the plan allow (`400 KEEP_DAYS_OUT_OF_RANGE` gives it). A code that has been made never gets an earlier date because a setting or choice changed later. A saved code is kept until it is deleted, unless it was saved with `keep_days`. The picture of a dynamic code is never deleted by this. `GET /qrcodes?saved=false` lists what you made and have not saved; `DELETE /qrcodes/{uuid}` removes one at once.\n\n## Self-Service API Keys & Scopes\n\nAuthenticated users (session/CSRF only - see below) can self-service manage their own API keys under `/keys`. `POST /keys` creates a key (caller-chosen `name` + an optional `scopes` array from the allowlist below) subject to the caller's plan `api_keys` cap (`402 API_KEY_LIMIT_REACHED` at/over the cap) and returns the full raw key exactly once in the response body (`data.api_key`) - it is never retrievable again, only its HMAC-SHA256 hash is stored. `GET /keys` lists only the caller's own keys (id, prefix, name, scopes, rate limits, `is_active`, `last_used_at`, `created_at`, `expires_at` - never the secret or its hash). `POST /keys/{id}/rotate` issues a new secret for a key the caller owns (returned once, exactly like create) and immediately invalidates the old one; `DELETE /keys/{id}` revokes (deactivates) a key the caller owns. Ownership is re-checked server-side on every `{id}` operation - a key that is not owned by the caller (or does not exist) is reported as `404` (never `403`, avoiding existence disclosure).\n\n**Session-only key management:** an `X-API-Key`-authenticated request to any `/keys*` endpoint is refused with `403 API_KEY_MANAGEMENT_FORBIDDEN`, regardless of that key's own scopes - only a CSRF/session-authenticated caller (such as the account page on the website) may create, list, rotate or revoke keys. This stops a compromised low-scope key (for example one that only has `generate`) from creating a new key with every scope.\n\n**Scope allowlist:** `generate`, `preview`, `download`, `bulk`, `qrcodes:read`, `qrcodes:write`, `save`, `dynamic`. `dynamic` is the separate permission to make, change and switch off dynamic codes: no other scope includes it and keys made before it existed do not have it. A key with no scopes granted can authenticate but cannot access any scoped endpoint (every such call gets `403 INSUFFICIENT_SCOPE`), so send at least one scope - for example `generate` - when creating a key; scopes cannot be changed later, and `POST /keys` adds a warning to its `message` when none were sent. Every scoped endpoint below documents its `requiredScope` in its own description. Scope enforcement applies only to `X-API-Key` authentication - a session/CSRF-authenticated request from the website is never scope-limited (full user rights). A key missing a route's required scope gets `403 INSUFFICIENT_SCOPE`, with the missing scope named in both the `message` and a `required_scope` field alongside the standard error shape.\n\n## Dynamic QR Codes\n\nA dynamic code (`POST /generate` with type `dynamic_url`) prints a short QRmy.Link address answered by Go2My.Link, CueRCode's link service; its destination can be changed, and the code switched off and on, with `PATCH /qrcodes/{uuid}/destination`, without reprinting. Dynamic codes are available only while the site has them switched on: until then making or changing a dynamic code answers `503 DYNAMIC_QR_UNAVAILABLE` (reading one with GET still works), and the website shows them as coming soon. With an API key they need the separate `dynamic` scope. Signed-in members can do the same on the website at `/account/dynamic-codes/`, which also shows each code's total number of scans (the total only; it is not in this API yet). When a member erases their account (`POST /account/erase`), the optional `dynamic_codes` field says what happens to all their dynamic codes.\n\n## Rate Limiting\n\nAll endpoints, including `/health`, are rate limited by the same per-key/per-IP mechanism (no route is exempt). Refused API keys are counted separately, by address, against a limit the same size as the anonymous one: a wrong or expired key answers `401` (`403` on `/auth/*`) until that is used up, then `429`, and it never uses up the allowance of anonymous visitors, the website or a working key. (`/health` ignores the key, so such a request counts as anonymous.) Rate limit headers are included on every rate-limited response:\n- `X-RateLimit-Limit` - Maximum requests per minute\n- `X-RateLimit-Remaining` - Remaining requests in the current window\n- `X-RateLimit-Reset` - Unix epoch time (seconds) at which the window resets\n- `Retry-After` - Seconds to wait before retrying (only on `429`)\n\n## Dates and Times\n\nEvery date and time is RFC 3339 in UTC, for example `2026-12-23T10:00:00+00:00`.\n\n## Request Body\n\nPOST request bodies must be sent with `Content-Type: application/json` (an optional charset parameter such as `; charset=utf-8` is permitted); otherwise the API responds with `415 Unsupported Media Type`. Request bodies larger than the configured maximum (256 KiB by default) are rejected with `413 Payload Too Large` (`PAYLOAD_TOO_LARGE`, with a plain-English `message`). The routes that take an uploaded logo or picture (`/generate`, `/preview`, `/bulk-generate`, `PATCH /qrcodes/{uuid}`, `PATCH /account/profile`) always accept enough for the largest logo: the limit is worked out from the 2 MB logo limit (the logo written out as base64 text, an eighth more for characters a JSON writer escapes (PHP writes `/` as `\\/`), and 64 KiB for the rest of the request - about 3.1 MB, 3,211,265 bytes). A body over 256 KiB must be one picture with a short request: it may hold at most 16,384 brackets and commas. A bulk request has room for one such logo in total, so give many codes the same logo through the shared `customization`. Per-field length caps also apply (type \u2264 64 chars, each input scalar \u2264 4096 chars, frame_label \u2264 120 chars) and over-long fields are rejected with `400 FIELD_TOO_LONG`.\n\n## Response Format\n\nBy default, responses are in JSON. XML is optional on every route that answers in JSON, for success and error answers alike, whether or not the route's own entry below lists `application/xml` (file downloads - a picture, a PDF or a ZIP - are not affected). To receive XML instead, either:\n- Set the `Accept` header to `application/xml`, or\n- Add `?format=xml` to the query string.\n\nThe `message` of every answer is plain text: the API never HTML-escapes it, so escape it yourself before putting it in a web page.\n\nXML responses share the same logical structure as JSON: a root `<response>` element wrapping `success`, `message`, `data`, optional `error_code`, and `timestamp`. Arrays serialise as repeated `<item>` elements. Every XML response also includes an `<?xml-stylesheet type=\"text/xsl\" href=\"/assets/xsl/api-response.xsl\"?>` processing instruction; that stylesheet file does not exist yet, so a browser opening the raw XML directly may show a stylesheet-not-found warning - this does not affect programs/scripts reading the XML, which simply ignore the instruction.\n\n## Output Formats\n\nSupported formats: **PNG**, **JPG/JPEG**, **GIF**, **WebP**, **SVG**, and **PDF**. The picture formats (PNG, JPEG, GIF, WebP) are made at most 3,000 pixels by default (a Global Admin setting of up to 4,000): a larger `size` is drawn at that cap with a note in `data.notes` suggesting SVG or PDF, which go up to 4,000 pixels. SVG additionally supports gradients and the extended (SVG-only) module/marker shapes. A PDF looks like the preview: its colours, round or dotted modules and corner-marker shapes are drawn as sharp shapes, and when it has a logo, a frame or a see-through background the same picture as the preview (PNG) is placed on the PDF page. That picture is drawn at most 2,000 pixels wide and enlarged to the size asked for, so a very large PDF stays within the server's memory (still well over 300 dots per inch when printed 15 cm wide). The PDF print layouts other than `standard` (accessible caption, tactile, Avery label sheets) print the code in plain squares, dark on white; when that leaves a choice out, the answer says so in `data.notes`. In a JSON answer a PDF is a `data:application/pdf;base64,...` address.\n\n**JPEG-XL (`jxl`) is not supported:** although the underlying schema reserves a `jxl` format value and the web server advertises the `image/jxl` MIME type, JPEG-XL is not an accepted `format` value. The server's image library does not encode JPEG-XL, so requests asking for `jxl` are coerced to `png`. Use one of the six supported formats above. For a modern, well-compressed raster format, **WebP** is the recommended alternative — it is widely supported, typically smaller than PNG, and is an accepted `format` value.\n\n## Non-QR Barcodes\n\n`POST /barcode` and `POST /barcode/preview` generate non-QR barcode symbologies alongside the QR codes above: 8 linear/1D types (`code128`, `code39`, `ean13`, `ean8`, `upca`, `upce`, `itf`, `codabar`) and 3 matrix/2D types (`datamatrix`, `pdf417`, `aztec`). These are deliberately separate endpoints from `/generate`/`/preview` - most QR customisation (colours, module/marker patterns, logos, frames) does not apply to a barcode symbol - accepting a small, symbology-appropriate `options` object instead (`format`: svg/png only, `scale`, `height`, `show_text`, `ecc`). Strict server-side validation runs before rendering: EAN-13/EAN-8/UPC-A check digits are computed or independently verified and rejected if wrong, UPC-E is expanded to UPC-A for check-digit verification, Code39's charset and ITF's even-length-digits-only rule are enforced - an invalid `data` value is rejected with `422 GENERATION_FAILED` naming the specific problem, never silently coerced. A generated barcode is saved and is retrievable via the same `/download/{uuid}` endpoint, saved-codes library, and `GET /types` (`typeCategory: \"barcode\"`) as a QR code. Reuses the `generate`/`preview` scopes (not new ones). It also depends on the `barcode_generation` plan feature, which is currently enabled on every plan, so it does not restrict anyone today.\n\n## Versioning & Deprecation Policy\n\nThe API is versioned in the URL path (`/api/v1/`). The current version is **v1** (`info.version` 1.0.0). `/api/v1/openapi.json` is the source of truth and always reflects the deployed contract.\n\n**Additive, backwards-compatible changes** are made within v1 without a version bump: new endpoints, new optional request fields, new response fields, and new enum/catalogue values (e.g. new QR types and new error codes in the `x-error-codes` catalogue). Clients must tolerate unknown response fields and previously-unseen enum/error-code values.\n\n**Breaking changes are never made to v1** (removing or renaming a field/endpoint, changing a field's type or meaning, or tightening validation). Any such change would ship under a new path version (`/api/v2/`) running alongside v1.\n\n**Deprecation:** a field or endpoint slated for future removal is marked `deprecated: true` in this spec and announced with reasonable notice; deprecated features keep working for the life of v1.",
+        "description": "REST API for generating, customising, and downloading QR codes. The CueRCode website uses this same API, so everything you can do on the site you can do through the API.\n\nThe API supports 26 QR code types plus 11 non-QR barcode types (via `/barcode` - see the Non-QR Barcodes section below), and 6 output formats (PNG, JPG, GIF, WebP, SVG, PDF), custom colours and gradients, module and finder-pattern (marker) shapes, logo overlays, decorative frames with labels, error-correction selection, sizing, and an optional quiet zone.\n\n## Authentication\n\nThe API supports two authentication methods (either satisfies a protected endpoint):\n\n1. **API Key** - Include your API key in the `X-API-Key` header. Format: `cuercode_` followed by 40 hexadecimal characters. API keys are self-service: sign in and open Account > API Keys (`/account/#api-keys-section`), or call `POST /keys` directly. The full key is shown/returned exactly once at creation (or rotation) time and can never be retrieved again - store it safely. A key works only while its account is active (the same rule as signing in to the website): while the account is suspended, waiting for email confirmation or deleted, the key is refused as an invalid key, and it works again if the account is made active. A key's limits per minute and per day are those of its account's plan (or higher ones agreed for that account) at the time of each call, so a change applies to existing keys at once. Keys are accepted over HTTPS only: one sent over plain HTTP is refused on every endpoint with `403 HTTPS_REQUIRED` before it is looked up - treat it as exposed and replace it.\n2. **CSRF Token** - For AJAX requests made from the website, include the session CSRF token in the `X-CSRF-Token` header.\n\nProtected endpoints (`/generate`, `/preview`, `/barcode`, `/barcode/preview`, `/download/{uuid}`, `/save`, `/qrcodes`, `/qrcodes/{uuid}`, `/qrcodes/{uuid}/destination`) require one of the above. Anonymous endpoints (`/bulk-generate`, `/types`, `/formats`, `/health`) require no authentication but are still rate limited. If you send an `X-API-Key` to `/bulk-generate`, `/types` or `/formats` and it is not a working key, the answer is `401 INVALID_API_KEY` (or `401 API_KEY_EXPIRED` for a key that has ended), as on the protected endpoints; `/health` ignores the key, so that it can still report a database outage (when no key can be checked). `/account/*` and `/keys*` accept the CSRF/session method only - an `X-API-Key` request is refused with `403 ACCOUNT_MANAGEMENT_FORBIDDEN` on `/account/*` and `403 API_KEY_MANAGEMENT_FORBIDDEN` on `/keys*` (two different error codes for the two different route groups); the `/auth/*` JSON routes accept a CSRF token or an API key. While the site's human check (Cloudflare Turnstile, Google reCAPTCHA or hCaptcha) is switched on, `/auth/register`, `/auth/login` and `/auth/request-password-reset` also need a `human_check_token` from the widget, whichever of the two you use (see the `HumanCheckToken` schema).\n\n## Saved-Codes Library\n\nA code made while signed in or with an API key is recorded against that account: no other account can download or save it. Making a code does not save it and uses no `saved_codes` place. `POST /save` claims a previously-generated QR code (by its `uuid`) into the authenticated caller's account, subject to the caller's plan `saved_codes` limit (`402 SAVED_CODES_LIMIT_REACHED` at/over the cap). `GET /qrcodes` lists only the caller's own saved codes (paginated, optionally filtered by `type`), or with `saved=false` the codes they made and have not saved. `GET/PATCH/DELETE /qrcodes/{uuid}` operate on a single saved code (`GET` and `DELETE` also on a code the caller made and has not saved): ownership is re-checked on every request from the caller's authenticated identity, never from a client-supplied field. A code that is neither owned by the caller nor marked `is_public` is reported as `404` (never `403`) to avoid disclosing that a private UUID belonging to someone else exists. `DELETE` soft-deletes (frees a `saved_codes` slot; the row is retained for audit purposes). `is_public: true` (opt-in; default `false`) grants read/download access to any authenticated caller but never write access - only the owner may `PATCH`/`DELETE`.\n\n## How Long Codes Are Kept\n\nEvery stored code has a `keep_until`: when it and its picture are deleted for good, or null when it is kept until somebody deletes it. A code nobody saves is kept for the time set by the site (30 days by default). An account holder can choose another time on the account page (`code_keep_days` in `PATCH /account/profile`, session only), used for every code made from then on, signed in or with their API keys. A single request can ask for its own time with `keep_days` on `POST /generate`, `POST /barcode` and `POST /save`. All of these must be within the range the site and the plan allow (`400 KEEP_DAYS_OUT_OF_RANGE` gives it). A code that has been made never gets an earlier date because a setting or choice changed later. A saved code is kept until it is deleted, unless it was saved with `keep_days`. The picture of a dynamic code is never deleted by this. `GET /qrcodes?saved=false` lists what you made and have not saved; `DELETE /qrcodes/{uuid}` removes one at once.\n\n## Self-Service API Keys & Scopes\n\nAuthenticated users (session/CSRF only - see below) can self-service manage their own API keys under `/keys`. `POST /keys` creates a key (caller-chosen `name` + an optional `scopes` array from the allowlist below) subject to the caller's plan `api_keys` cap (`402 API_KEY_LIMIT_REACHED` at/over the cap) and returns the full raw key exactly once in the response body (`data.api_key`) - it is never retrievable again, only its HMAC-SHA256 hash is stored. `GET /keys` lists only the caller's own keys (id, prefix, name, scopes, rate limits, status and dates - never the secret or its hash). `POST /keys/{id}/rotate` issues a new secret for a key the caller owns (returned once, exactly like create); the old secret goes on working for a few more days, or stops at once when you send `stop_old_key: true`; `DELETE /keys/{id}` revokes (deactivates) a key the caller owns. Ownership is re-checked server-side on every `{id}` operation - a key that is not owned by the caller (or does not exist) is reported as `404` (never `403`, avoiding existence disclosure).\n\n**When a key ends:** a key ends when it has not been used for 12 months (the site's administrator can change this); every use starts that time again, and `expires_at` in `GET /keys` gives the date. A key that has ended is answered with `401 API_KEY_EXPIRED` and never works again by itself. It stays in your list, and you can replace it to get a new secret.\n\n**Session-only key management:** an `X-API-Key`-authenticated request to any `/keys*` endpoint is refused with `403 API_KEY_MANAGEMENT_FORBIDDEN`, regardless of that key's own scopes - only a CSRF/session-authenticated caller (such as the account page on the website) may create, list, rotate or revoke keys. This stops a compromised low-scope key (for example one that only has `generate`) from creating a new key with every scope.\n\n**Scope allowlist:** `generate`, `preview`, `download`, `bulk`, `qrcodes:read`, `qrcodes:write`, `save`, `dynamic`. `dynamic` is the separate permission to make, change and switch off dynamic codes: no other scope includes it and keys made before it existed do not have it. A key with no scopes granted can authenticate but cannot access any scoped endpoint (every such call gets `403 INSUFFICIENT_SCOPE`), so send at least one scope - for example `generate` - when creating a key; scopes cannot be changed later, and `POST /keys` adds a warning to its `message` when none were sent. Every scoped endpoint below documents its `requiredScope` in its own description. Scope enforcement applies only to `X-API-Key` authentication - a session/CSRF-authenticated request from the website is never scope-limited (full user rights). A key missing a route's required scope gets `403 INSUFFICIENT_SCOPE`, with the missing scope named in both the `message` and a `required_scope` field alongside the standard error shape.\n\n## Dynamic QR Codes\n\nA dynamic code (`POST /generate` with type `dynamic_url`) prints a short QRmy.Link address answered by Go2My.Link, CueRCode's link service; its destination can be changed, and the code switched off and on, with `PATCH /qrcodes/{uuid}/destination`, without reprinting. Dynamic codes are available only while the site has them switched on: until then making or changing a dynamic code answers `503 DYNAMIC_QR_UNAVAILABLE` (reading one with GET still works), and the website shows them as coming soon. With an API key they need the separate `dynamic` scope. Signed-in members can do the same on the website at `/account/dynamic-codes/`, which also shows each code's total number of scans (the total only; it is not in this API yet). When a member erases their account (`POST /account/erase`), the optional `dynamic_codes` field says what happens to all their dynamic codes.\n\n## Rate Limiting\n\nAll endpoints, including `/health`, are rate limited by the same per-key/per-IP mechanism (no route is exempt). Refused API keys are counted separately, by address, against a limit the same size as the anonymous one: a wrong or expired key answers `401` (`403` on `/auth/*`) until that is used up, then `429`, and it never uses up the allowance of anonymous visitors, the website or a working key. (`/health` ignores the key, so such a request counts as anonymous.) Rate limit headers are included on every rate-limited response:\n- `X-RateLimit-Limit` - Maximum requests per minute\n- `X-RateLimit-Remaining` - Remaining requests in the current window\n- `X-RateLimit-Reset` - Unix epoch time (seconds) at which the window resets\n- `Retry-After` - Seconds to wait before retrying (only on `429`)\n\n## Dates and Times\n\nEvery date and time is RFC 3339 in UTC, for example `2026-12-23T10:00:00+00:00`.\n\n## Request Body\n\nPOST request bodies must be sent with `Content-Type: application/json` (an optional charset parameter such as `; charset=utf-8` is permitted); otherwise the API responds with `415 Unsupported Media Type`. Request bodies larger than the configured maximum (256 KiB by default) are rejected with `413 Payload Too Large` (`PAYLOAD_TOO_LARGE`, with a plain-English `message`). The routes that take an uploaded logo or picture (`/generate`, `/preview`, `/bulk-generate`, `PATCH /qrcodes/{uuid}`, `PATCH /account/profile`) always accept enough for the largest logo: the limit is worked out from the 2 MB logo limit (the logo written out as base64 text, an eighth more for characters a JSON writer escapes (PHP writes `/` as `\\/`), and 64 KiB for the rest of the request - about 3.1 MB, 3,211,265 bytes). A body over 256 KiB must be one picture with a short request: it may hold at most 16,384 brackets and commas. A bulk request has room for one such logo in total, so give many codes the same logo through the shared `customization`. Per-field length caps also apply (type \u2264 64 chars, each input scalar \u2264 4096 chars, frame_label \u2264 120 chars) and over-long fields are rejected with `400 FIELD_TOO_LONG`.\n\n## Response Format\n\nBy default, responses are in JSON. XML is optional on every route that answers in JSON, for success and error answers alike, whether or not the route's own entry below lists `application/xml` (file downloads - a picture, a PDF or a ZIP - are not affected). To receive XML instead, either:\n- Set the `Accept` header to `application/xml`, or\n- Add `?format=xml` to the query string.\n\nThe `message` of every answer is plain text: the API never HTML-escapes it, so escape it yourself before putting it in a web page.\n\nXML responses share the same logical structure as JSON: a root `<response>` element wrapping `success`, `message`, `data`, optional `error_code`, and `timestamp`. Arrays serialise as repeated `<item>` elements. Every XML response also includes an `<?xml-stylesheet type=\"text/xsl\" href=\"/assets/xsl/api-response.xsl\"?>` processing instruction; that stylesheet file does not exist yet, so a browser opening the raw XML directly may show a stylesheet-not-found warning - this does not affect programs/scripts reading the XML, which simply ignore the instruction.\n\n## Output Formats\n\nSupported formats: **PNG**, **JPG/JPEG**, **GIF**, **WebP**, **SVG**, and **PDF**. The picture formats (PNG, JPEG, GIF, WebP) are made at most 3,000 pixels by default (a Global Admin setting of up to 4,000): a larger `size` is drawn at that cap with a note in `data.notes` suggesting SVG or PDF, which go up to 4,000 pixels. SVG additionally supports gradients and the extended (SVG-only) module/marker shapes. A PDF looks like the preview: its colours, round or dotted modules and corner-marker shapes are drawn as sharp shapes, and when it has a logo, a frame or a see-through background the same picture as the preview (PNG) is placed on the PDF page. That picture is drawn at most 2,000 pixels wide and enlarged to the size asked for, so a very large PDF stays within the server's memory (still well over 300 dots per inch when printed 15 cm wide). The PDF print layouts other than `standard` (accessible caption, tactile, Avery label sheets) print the code in plain squares, dark on white; when that leaves a choice out, the answer says so in `data.notes`. In a JSON answer a PDF is a `data:application/pdf;base64,...` address.\n\n**JPEG-XL (`jxl`) is not supported:** although the underlying schema reserves a `jxl` format value and the web server advertises the `image/jxl` MIME type, JPEG-XL is not an accepted `format` value. The server's image library does not encode JPEG-XL, so requests asking for `jxl` are coerced to `png`. Use one of the six supported formats above. For a modern, well-compressed raster format, **WebP** is the recommended alternative — it is widely supported, typically smaller than PNG, and is an accepted `format` value.\n\n## Non-QR Barcodes\n\n`POST /barcode` and `POST /barcode/preview` generate non-QR barcode symbologies alongside the QR codes above: 8 linear/1D types (`code128`, `code39`, `ean13`, `ean8`, `upca`, `upce`, `itf`, `codabar`) and 3 matrix/2D types (`datamatrix`, `pdf417`, `aztec`). These are deliberately separate endpoints from `/generate`/`/preview` - most QR customisation (colours, module/marker patterns, logos, frames) does not apply to a barcode symbol - accepting a small, symbology-appropriate `options` object instead (`format`: svg/png only, `scale`, `height`, `show_text`, `ecc`). Strict server-side validation runs before rendering: EAN-13/EAN-8/UPC-A check digits are computed or independently verified and rejected if wrong, UPC-E is expanded to UPC-A for check-digit verification, Code39's charset and ITF's even-length-digits-only rule are enforced - an invalid `data` value is rejected with `422 GENERATION_FAILED` naming the specific problem, never silently coerced. A generated barcode is saved and is retrievable via the same `/download/{uuid}` endpoint, saved-codes library, and `GET /types` (`typeCategory: \"barcode\"`) as a QR code. Reuses the `generate`/`preview` scopes (not new ones). It also depends on the `barcode_generation` plan feature, which is currently enabled on every plan, so it does not restrict anyone today.\n\n## Versioning & Deprecation Policy\n\nThe API is versioned in the URL path (`/api/v1/`). The current version is **v1** (`info.version` 1.0.0). `/api/v1/openapi.json` is the source of truth and always reflects the deployed contract.\n\n**Additive, backwards-compatible changes** are made within v1 without a version bump: new endpoints, new optional request fields, new response fields, and new enum/catalogue values (e.g. new QR types and new error codes in the `x-error-codes` catalogue). Clients must tolerate unknown response fields and previously-unseen enum/error-code values.\n\n**Breaking changes are never made to v1** (removing or renaming a field/endpoint, changing a field's type or meaning, or tightening validation). Any such change would ship under a new path version (`/api/v2/`) running alongside v1.\n\n**Deprecation:** a field or endpoint slated for future removal is marked `deprecated: true` in this spec and announced with reasonable notice; deprecated features keep working for the life of v1.",
         "version": "1.0.0",
         "contact": {
             "name": "CueRCode Support",
@@ -1541,6 +1541,9 @@
                     "422": {
                         "$ref": "#/components/responses/UnprocessableEntity"
                     },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
                     },
@@ -1721,6 +1724,9 @@
                     "400": {
                         "$ref": "#/components/responses/BadRequest"
                     },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
                     },
@@ -1821,6 +1827,9 @@
                     "409": {
                         "$ref": "#/components/responses/Conflict"
                     },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
+                    },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
                     },
@@ -1906,6 +1915,9 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/UnprocessableEntity"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
@@ -2011,6 +2023,9 @@
                     },
                     "422": {
                         "$ref": "#/components/responses/UnprocessableEntity"
+                    },
+                    "401": {
+                        "$ref": "#/components/responses/Unauthorized"
                     },
                     "403": {
                         "$ref": "#/components/responses/Forbidden"
@@ -3547,7 +3562,7 @@
                                                 "is_active": true,
                                                 "last_used_at": null,
                                                 "created_at": "2026-07-10T19:12:58+00:00",
-                                                "expires_at": null
+                                                "expires_at": "2027-07-10T19:12:58+00:00"
                                             },
                                             "timestamp": "2026-02-27T12:00:00+00:00"
                                         }
@@ -3616,7 +3631,7 @@
                     "API Keys"
                 ],
                 "summary": "List your own API keys",
-                "description": "Lists only the caller's own API keys - id, prefix, name, scopes, rate limits, `is_active`, `last_used_at`, `created_at`, `expires_at`. Never includes the full key or its hash. Includes revoked keys (`is_active: false`) alongside active ones. **Session-only:** CSRF/session authentication only - see POST /keys.",
+                "description": "Lists only the caller's own API keys - id, prefix, name, scopes, rate limits, `status`, the dates and the reason it ended. Never includes the full key or its hash. Keys that have ended or been revoked stay in the list (`is_active: false`), and so does the old secret of a replaced key, as an item of its own that names the key that took over (`replaced_by`). **Session-only:** CSRF/session authentication only - see POST /keys.",
                 "operationId": "listApiKeys",
                 "security": [
                     {
@@ -3674,7 +3689,7 @@
                     "API Keys"
                 ],
                 "summary": "Rotate an API key you own",
-                "description": "Issues a new secret for a key the caller owns (returned once, exactly like create) and immediately invalidates the old one (the old raw key stops authenticating the instant this succeeds). The key's identity (id, name, scopes, rate limits) is preserved - only the secret changes. Ownership is re-checked as part of the rotation itself; a key not owned by the caller (or that does not exist, or is already revoked) is reported as `404` (never `403` - no existence disclosure). **Session-only:** CSRF/session authentication only - see POST /keys.",
+                "description": "Issues a new secret for a key the caller owns (returned once, exactly like create). The key keeps its id, name, scopes and rate limits.\n\n**The old secret** goes on working for a few more days (7 unless the site's administrator has changed it), so that you can change your program without a gap. Both secrets share one allowance and use one place in your plan. Send `stop_old_key: true` to stop it at once: do this if someone else may have it. That also stops old secrets left from earlier replacements. `data.previous_key.works_until` says when the old secret stops, or is null when it no longer works.\n\nA key that has ended (`status: expired`) can be replaced too: only the new secret works, never the old one, and there must be a free place in your plan (`402 API_KEY_LIMIT_REACHED`). A revoked key cannot be replaced.\n\nA key not owned by the caller (or that does not exist, or is already revoked) is reported as `404` (never `403` - no existence disclosure). The number of an old secret is answered with `409 API_KEY_REPLACED`. **Session-only:** CSRF/session authentication only - see POST /keys.",
                 "operationId": "rotateApiKey",
                 "security": [
                     {
@@ -3694,25 +3709,47 @@
                         }
                     }
                 ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "stop_old_key": {
+                                        "type": "boolean",
+                                        "default": false,
+                                        "description": "true stops the old secret at once instead of letting it work for a few more days."
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
                 "responses": {
                     "200": {
                         "description": "API key rotated - the new raw key is shown here only once",
                         "content": {
                             "application/json": {
                                 "schema": {
-                                    "$ref": "#/components/schemas/ApiKeySecretResponse"
+                                    "$ref": "#/components/schemas/ApiKeyRotateResponse"
                                 },
                                 "examples": {
                                     "rotated": {
                                         "summary": "Rotated (new one-time secret)",
                                         "value": {
                                             "success": true,
-                                            "message": "API key rotated. Copy the new key now - it will not be shown again.",
+                                            "message": "API key rotated. Copy the new key now - it will not be shown again. The old key keeps working until 6 Mar 2026 12:00.",
                                             "data": {
                                                 "id": 1,
                                                 "api_key": "cuercode_7e55260a57bbfb4abaac2b8203dc0e6d6c16f354",
                                                 "prefix": "cuercode_7e5",
-                                                "name": "My CMS integration"
+                                                "name": "My CMS integration",
+                                                "expires_at": "2027-02-27T12:00:00+00:00",
+                                                "previous_key": {
+                                                    "id": 2,
+                                                    "works_until": "2026-03-06T12:00:00+00:00"
+                                                }
                                             },
                                             "timestamp": "2026-02-27T12:00:00+00:00"
                                         }
@@ -3726,6 +3763,9 @@
                     },
                     "401": {
                         "$ref": "#/components/responses/Unauthorized"
+                    },
+                    "402": {
+                        "$ref": "#/components/responses/PaymentRequired"
                     },
                     "403": {
                         "description": "Authenticated via X-API-Key rather than CSRF/session - key management is CSRF/session-only",
@@ -3771,6 +3811,16 @@
                             }
                         }
                     },
+                    "409": {
+                        "description": "The number belongs to the old secret of a key that has already been replaced (error_code API_KEY_REPLACED). `data.replaced_by` is the key to replace instead",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ErrorResponse"
+                                }
+                            }
+                        }
+                    },
                     "413": {
                         "$ref": "#/components/responses/PayloadTooLarge"
                     },
@@ -3802,7 +3852,7 @@
                     "API Keys"
                 ],
                 "summary": "Revoke an API key you own",
-                "description": "Revokes (deactivates) a key the caller owns (the record is retained for audit purposes) - a revoked key stops authenticating immediately. Ownership and active status are re-checked as part of the revoke itself; a key not owned by the caller (or that does not exist, or is already revoked) is reported as `404` (never `403` - no existence disclosure, and idempotent: revoking an already-revoked key also returns 404 rather than a special-cased response). **Session-only:** CSRF/session authentication only - see POST /keys.",
+                "description": "Revokes (deactivates) a key the caller owns (the record is retained for audit purposes) - a revoked key stops authenticating immediately, and so does an old secret of it that was still working after a replacement. An old secret can also be revoked on its own, by its own number. Ownership and active status are re-checked as part of the revoke itself; a key not owned by the caller (or that does not exist, or is already revoked) is reported as `404` (never `403` - no existence disclosure, and idempotent: revoking an already-revoked key also returns 404 rather than a special-cased response). **Session-only:** CSRF/session authentication only - see POST /keys.",
                 "operationId": "deleteApiKey",
                 "security": [
                     {
@@ -4128,13 +4178,23 @@
                 }
             },
             "Unauthorized": {
-                "description": "Authentication required or invalid credentials (missing/invalid X-API-Key or X-CSRF-Token)",
+                "description": "Authentication required or invalid credentials (missing/invalid X-API-Key or X-CSRF-Token), or an API key that has ended (API_KEY_EXPIRED)",
                 "content": {
                     "application/json": {
                         "schema": {
                             "$ref": "#/components/schemas/ErrorResponse"
                         },
                         "examples": {
+                            "api_key_expired": {
+                                "summary": "The key has ended",
+                                "value": {
+                                    "success": false,
+                                    "message": "This API key has expired, because it was not used for a long time. It will not work again. The account holder can replace it, or make a new one, on the account page.",
+                                    "data": {},
+                                    "error_code": "API_KEY_EXPIRED",
+                                    "timestamp": "2026-02-27T12:00:00+00:00"
+                                }
+                            },
                             "auth_required": {
                                 "summary": "No credentials supplied",
                                 "value": {
@@ -5584,7 +5644,7 @@
                     },
                     "error_code": {
                         "type": "string",
-                        "description": "Machine-readable error code for programmatic handling. Known codes include: MISSING_FIELD, FIELD_TOO_LONG, INVALID_JSON, INVALID_CUSTOMIZATION, INVALID_STORE and STORE_REQUIRED (the \"store\" field: not true or false; false for a dynamic code, which has to be stored), INVALID_KEEP_DAYS, KEEP_DAYS_OUT_OF_RANGE and KEEP_DAYS_NOT_POSSIBLE (how long to keep a code: not a whole number; outside the range that applies, which the answer gives; sent with store false or for a dynamic code), CONTENT_UNREADABLE, CONTENT_KEY_UNAVAILABLE and CODE_CHANGED (stored contents that cannot be read or written at the moment, or a code changed while it was being redrawn), UNSUPPORTED_MEDIA_TYPE, PAYLOAD_TOO_LARGE, GENERATION_FAILED, LOGO_SVG_REJECTED, LOGO_TOO_LARGE (a picture logo wider or taller than the limit, 2000 pixels by default), AUTH_REQUIRED, INVALID_API_KEY, HTTPS_REQUIRED (an API key sent over plain HTTP: replace it), INVALID_CSRF_TOKEN, NOT_FOUND, ENDPOINT_NOT_FOUND, METHOD_NOT_ALLOWED, HANDLER_NOT_FOUND, UNKNOWN_HANDLER, RATE_LIMIT_EXCEEDED, FETCH_ERROR, LOOKUP_ERROR, FILE_NOT_FOUND, SERVICE_UNAVAILABLE, ZIP_UNAVAILABLE, BULK_NO_INPUT, BULK_PARSE_ERROR, BULK_INVALID_BODY, BULK_VALIDATION_ERROR, BULK_INVALID_ITEMS, BULK_EMPTY, BULK_INVALID_ITEM, BULK_INVALID_CSV, BULK_CSV_NO_HEADER, BULK_CSV_NO_TYPE, BULK_CSV_NO_INPUT, BULK_ITEM_MISSING_TYPE, BULK_ITEM_MISSING_INPUT, BULK_TOO_MANY_ITEMS, BULK_TEMP_FAILED, BULK_ZIP_FAILED, BULK_READ_FAILED, BULK_AVERY_ALL_FAILED, INVALID_EMAIL, WEAK_PASSWORD, INVALID_CREDENTIALS, VERIFICATION_TOKEN_INVALID, VERIFICATION_ALREADY_USED, RESET_TOKEN_INVALID, RESET_TOKEN_ALREADY_USED, CSRF_INVALID, HASH_FAILED, ACTIVATION_FAILED, RESET_FAILED, INVALID_UUID, INVALID_LABEL, NO_FIELDS, SAVED_CODES_LIMIT_REACHED, SAVE_CONFLICT, SAVE_FAILED, LIST_FAILED, UPDATE_FAILED, DELETE_FAILED, REGENERATION_FAILED, FILE_SAVE_FAILED, ACCESSIBLE_CONTRAST_TOO_LOW, SAVE_LOCK_BUSY, INVALID_AVATAR, AVATAR_SAVE_FAILED, AVATAR_REMOVE_FAILED, INVALID_CURRENT_PASSWORD, INVALID_PASSWORD, INVALID_REQUEST, CONFIRMATION_REQUIRED, ALREADY_ERASED, GLOBAL_ADMIN_CANNOT_ERASE, ERASE_FAILED, EXPORT_FAILED (GET /account/export: the export could not be completed; nothing was sent), PASSWORD_CHANGED_MEANWHILE, INVALID_DYNAMIC_CODES_CHOICE, UPGRADE_WAITING (POST /account/erase: a dynamic_codes value that is not one of the five, or an account with dynamic codes while a database upgrade is waiting), DATABASE_UPGRADE_NEEDED, ACCOUNT_MANAGEMENT_FORBIDDEN, LOOKUP_FAILED, INSUFFICIENT_SCOPE, API_KEY_MANAGEMENT_FORBIDDEN, API_KEY_LIMIT_REACHED, FEATURE_NOT_AVAILABLE, INVALID_SCOPE, CREATE_FAILED, ROTATE_FAILED, JSON_ENCODE_ERROR, CREDIT_INVALID_REQUEST, CREDIT_PAYG_DISABLED, CREDIT_UNAVAILABLE, CREDIT_LOCK_BUSY, CREDIT_NOT_PERMITTED, CREDIT_INSUFFICIENT_BALANCE, CREDIT_SPEND_CAP_EXCEEDED, CREDIT_SERVICE_ERROR (the 8 CREDIT_* codes are reserved for pay-as-you-go credit consumption, which is not available yet, so no endpoint returns them today), HUMAN_CHECK_REQUIRED, HUMAN_CHECK_FAILED, HUMAN_CHECK_UNAVAILABLE (the human check on /auth/register, /auth/login and /auth/request-password-reset while it is switched on), INVALID_DESTINATION, REDIRECT_SUSPENDED, REDIRECT_NOT_READY, INVALID_ACTIVE (PATCH /qrcodes/{uuid}/destination: a destination that fails the check, a suspended code, a code the link service has not confirmed, an \"active\" that is not true or false), EMAIL_NOT_CONFIRMED, DYNAMIC_QR_UNAVAILABLE, DYNAMIC_CODES_LIMIT_REACHED, DYNAMIC_LOCK_BUSY, DESTINATION_UNSAFE, DESTINATION_NOT_CHECKABLE, DESTINATION_ON_SUSPENDED_CODE, LINK_SAFETY_UNAVAILABLE, LINK_SERVICE_UNAVAILABLE, LINK_SERVICE_BUSY, LINK_SERVICE_REJECTED, LINK_NOT_CONFIRMED (making or changing a dynamic code: POST /generate with type dynamic_url, and PATCH /qrcodes/{uuid}/destination), CHANGE_NOT_SAVED (PATCH /qrcodes/{uuid}/destination: the link service took the change but it could not be saved here), DYNAMIC_CODE_NOT_ACTIVE, DYNAMIC_CODE_NOT_SAVEABLE (a dynamic code's picture: GET /download/{uuid} while the code is not active, and POST /save), LINK_CHECK_QUEUED (not an error a member sees: the code used inside CueRCode for a destination that waits for its link-safety check; the API answers 202 Accepted with pending_check instead), DAILY_CHANGES_LIMIT_REACHED, UNDO_LIMIT_REACHED and CODE_COOLING_OFF (PATCH /qrcodes/{uuid}/destination: the code has been changed - a new destination or a switch-on - as many times today as a Global Admin allows, 10 by default, 429; it was already changed back today to an address it used in the last 24 hours, or switched off and on again, 429; or it is in a cooling-off after 3 such undos within 30 days, 409 - switching it off still works; each with Retry-After), LOGO_NOT_KEPT (PATCH /qrcodes/{uuid}: a new style for a code made with an uploaded logo, without the logo; uploaded logos are not kept), LOGO_NOT_ALLOWED, LOGO_NOT_USABLE, STYLE_CONTRAST_TOO_LOW and STYLE_NOT_SCANNABLE (a dynamic code's kept style: its logo must be the site's own logo or emoji or an uploaded picture within the size limits, its colours must stand out from the background, dark on light, and choices measured unreadable are refused), MADE_ON_OTHER_SITE (PATCH /qrcodes/{uuid}/destination, 409: the code was made on another copy of CueRCode - the live site or one of its test sites, which share one database - and can only be changed, or its picture made, there), TEST_SITE_REAL_ACCOUNT (POST /account/erase, 403: on a test site, which shares the live database, only an account marked as a test account can be deleted; delete any other account on the live site), TEST_SITE_TESTERS_ONLY (any route on a test site - alpha, beta or release-candidate, which share the live database - for a caller who is not a Global Admin or a tester ticked for that test site, 403; only the sign-in routes answer), TEST_SITE_CLOSED (any route on a test site that cannot tell which test site it is: closed to everyone until its set-up is put right, 403), BAD_REQUEST (an address the API cannot read, for example one with a \".\" or \"..\" part, 400). The route is always taken from the address's path, never from its query text. The full, exact, machine-readable set is the x-error-codes array on this schema.",
+                        "description": "Machine-readable error code for programmatic handling. Known codes include: MISSING_FIELD, FIELD_TOO_LONG, INVALID_JSON, INVALID_CUSTOMIZATION, INVALID_STORE and STORE_REQUIRED (the \"store\" field: not true or false; false for a dynamic code, which has to be stored), INVALID_KEEP_DAYS, KEEP_DAYS_OUT_OF_RANGE and KEEP_DAYS_NOT_POSSIBLE (how long to keep a code: not a whole number; outside the range that applies, which the answer gives; sent with store false or for a dynamic code), CONTENT_UNREADABLE, CONTENT_KEY_UNAVAILABLE and CODE_CHANGED (stored contents that cannot be read or written at the moment, or a code changed while it was being redrawn), UNSUPPORTED_MEDIA_TYPE, PAYLOAD_TOO_LARGE, GENERATION_FAILED, LOGO_SVG_REJECTED, LOGO_TOO_LARGE (a picture logo wider or taller than the limit, 2000 pixels by default), AUTH_REQUIRED, INVALID_API_KEY, API_KEY_EXPIRED (401: the key sent was right but has ended, because it was not used for a long time, its end date passed, or it was replaced and its last days are over; the message says which) and API_KEY_REPLACED (POST /keys/{id}/rotate, 409: that number belongs to the old secret of a key already replaced), HTTPS_REQUIRED (an API key sent over plain HTTP: replace it), INVALID_CSRF_TOKEN, NOT_FOUND, ENDPOINT_NOT_FOUND, METHOD_NOT_ALLOWED, HANDLER_NOT_FOUND, UNKNOWN_HANDLER, RATE_LIMIT_EXCEEDED, FETCH_ERROR, LOOKUP_ERROR, FILE_NOT_FOUND, SERVICE_UNAVAILABLE, ZIP_UNAVAILABLE, BULK_NO_INPUT, BULK_PARSE_ERROR, BULK_INVALID_BODY, BULK_VALIDATION_ERROR, BULK_INVALID_ITEMS, BULK_EMPTY, BULK_INVALID_ITEM, BULK_INVALID_CSV, BULK_CSV_NO_HEADER, BULK_CSV_NO_TYPE, BULK_CSV_NO_INPUT, BULK_ITEM_MISSING_TYPE, BULK_ITEM_MISSING_INPUT, BULK_TOO_MANY_ITEMS, BULK_TEMP_FAILED, BULK_ZIP_FAILED, BULK_READ_FAILED, BULK_AVERY_ALL_FAILED, INVALID_EMAIL, WEAK_PASSWORD, INVALID_CREDENTIALS, VERIFICATION_TOKEN_INVALID, VERIFICATION_ALREADY_USED, RESET_TOKEN_INVALID, RESET_TOKEN_ALREADY_USED, CSRF_INVALID, HASH_FAILED, ACTIVATION_FAILED, RESET_FAILED, INVALID_UUID, INVALID_LABEL, NO_FIELDS, SAVED_CODES_LIMIT_REACHED, SAVE_CONFLICT, SAVE_FAILED, LIST_FAILED, UPDATE_FAILED, DELETE_FAILED, REGENERATION_FAILED, FILE_SAVE_FAILED, ACCESSIBLE_CONTRAST_TOO_LOW, SAVE_LOCK_BUSY, INVALID_AVATAR, AVATAR_SAVE_FAILED, AVATAR_REMOVE_FAILED, INVALID_CURRENT_PASSWORD, INVALID_PASSWORD, INVALID_REQUEST, CONFIRMATION_REQUIRED, ALREADY_ERASED, GLOBAL_ADMIN_CANNOT_ERASE, ERASE_FAILED, EXPORT_FAILED (GET /account/export: the export could not be completed; nothing was sent), PASSWORD_CHANGED_MEANWHILE, INVALID_DYNAMIC_CODES_CHOICE, UPGRADE_WAITING (POST /account/erase: a dynamic_codes value that is not one of the five, or an account with dynamic codes while a database upgrade is waiting), DATABASE_UPGRADE_NEEDED, ACCOUNT_MANAGEMENT_FORBIDDEN, LOOKUP_FAILED, INSUFFICIENT_SCOPE, API_KEY_MANAGEMENT_FORBIDDEN, API_KEY_LIMIT_REACHED, FEATURE_NOT_AVAILABLE, INVALID_SCOPE, CREATE_FAILED, ROTATE_FAILED, JSON_ENCODE_ERROR, CREDIT_INVALID_REQUEST, CREDIT_PAYG_DISABLED, CREDIT_UNAVAILABLE, CREDIT_LOCK_BUSY, CREDIT_NOT_PERMITTED, CREDIT_INSUFFICIENT_BALANCE, CREDIT_SPEND_CAP_EXCEEDED, CREDIT_SERVICE_ERROR (the 8 CREDIT_* codes are reserved for pay-as-you-go credit consumption, which is not available yet, so no endpoint returns them today), HUMAN_CHECK_REQUIRED, HUMAN_CHECK_FAILED, HUMAN_CHECK_UNAVAILABLE (the human check on /auth/register, /auth/login and /auth/request-password-reset while it is switched on), INVALID_DESTINATION, REDIRECT_SUSPENDED, REDIRECT_NOT_READY, INVALID_ACTIVE (PATCH /qrcodes/{uuid}/destination: a destination that fails the check, a suspended code, a code the link service has not confirmed, an \"active\" that is not true or false), EMAIL_NOT_CONFIRMED, DYNAMIC_QR_UNAVAILABLE, DYNAMIC_CODES_LIMIT_REACHED, DYNAMIC_LOCK_BUSY, DESTINATION_UNSAFE, DESTINATION_NOT_CHECKABLE, DESTINATION_ON_SUSPENDED_CODE, LINK_SAFETY_UNAVAILABLE, LINK_SERVICE_UNAVAILABLE, LINK_SERVICE_BUSY, LINK_SERVICE_REJECTED, LINK_NOT_CONFIRMED (making or changing a dynamic code: POST /generate with type dynamic_url, and PATCH /qrcodes/{uuid}/destination), CHANGE_NOT_SAVED (PATCH /qrcodes/{uuid}/destination: the link service took the change but it could not be saved here), DYNAMIC_CODE_NOT_ACTIVE, DYNAMIC_CODE_NOT_SAVEABLE (a dynamic code's picture: GET /download/{uuid} while the code is not active, and POST /save), LINK_CHECK_QUEUED (not an error a member sees: the code used inside CueRCode for a destination that waits for its link-safety check; the API answers 202 Accepted with pending_check instead), DAILY_CHANGES_LIMIT_REACHED, UNDO_LIMIT_REACHED and CODE_COOLING_OFF (PATCH /qrcodes/{uuid}/destination: the code has been changed - a new destination or a switch-on - as many times today as a Global Admin allows, 10 by default, 429; it was already changed back today to an address it used in the last 24 hours, or switched off and on again, 429; or it is in a cooling-off after 3 such undos within 30 days, 409 - switching it off still works; each with Retry-After), LOGO_NOT_KEPT (PATCH /qrcodes/{uuid}: a new style for a code made with an uploaded logo, without the logo; uploaded logos are not kept), LOGO_NOT_ALLOWED, LOGO_NOT_USABLE, STYLE_CONTRAST_TOO_LOW and STYLE_NOT_SCANNABLE (a dynamic code's kept style: its logo must be the site's own logo or emoji or an uploaded picture within the size limits, its colours must stand out from the background, dark on light, and choices measured unreadable are refused), MADE_ON_OTHER_SITE (PATCH /qrcodes/{uuid}/destination, 409: the code was made on another copy of CueRCode - the live site or one of its test sites, which share one database - and can only be changed, or its picture made, there), TEST_SITE_REAL_ACCOUNT (POST /account/erase, 403: on a test site, which shares the live database, only an account marked as a test account can be deleted; delete any other account on the live site), TEST_SITE_TESTERS_ONLY (any route on a test site - alpha, beta or release-candidate, which share the live database - for a caller who is not a Global Admin or a tester ticked for that test site, 403; only the sign-in routes answer), TEST_SITE_CLOSED (any route on a test site that cannot tell which test site it is: closed to everyone until its set-up is put right, 403), BAD_REQUEST (an address the API cannot read, for example one with a \".\" or \"..\" part, 400). The route is always taken from the address's path, never from its query text. The full, exact, machine-readable set is the x-error-codes array on this schema.",
                         "example": "MISSING_FIELD"
                     },
                     "timestamp": {
@@ -5597,8 +5657,10 @@
                     "ACCOUNT_MANAGEMENT_FORBIDDEN",
                     "ACTIVATION_FAILED",
                     "ALREADY_ERASED",
+                    "API_KEY_EXPIRED",
                     "API_KEY_LIMIT_REACHED",
                     "API_KEY_MANAGEMENT_FORBIDDEN",
+                    "API_KEY_REPLACED",
                     "AUTH_REQUIRED",
                     "AVATAR_REMOVE_FAILED",
                     "AVATAR_SAVE_FAILED",
@@ -7002,7 +7064,7 @@
             },
             "ApiKeySecretResponse": {
                 "type": "object",
-                "description": "The one-time response shape returned by POST /keys (create) and POST /keys/{id}/rotate - `data.api_key` is the only time the full raw key is ever returned; it cannot be retrieved again afterward (only its hash is stored).",
+                "description": "The answer to POST /keys - `data.api_key` is the only time the full raw key is ever returned; it cannot be retrieved again afterward (only its hash is stored).",
                 "properties": {
                     "success": {
                         "type": "boolean",
@@ -7040,12 +7102,12 @@
                                 "items": {
                                     "type": "string"
                                 },
-                                "description": "Present on create only (rotate preserves the existing scopes without re-stating them in the response).",
+                                "description": "The scopes the key was given.",
                                 "example": ["generate", "download"]
                             },
                             "rate_limits": {
                                 "type": "object",
-                                "description": "Present on create only. Derived from the owning user's current plan at creation time.",
+                                "description": "Derived from the owning user's current plan at creation time.",
                                 "properties": {
                                     "per_min": {"type": "integer", "example": 30},
                                     "per_day": {"type": "integer", "example": 2000}
@@ -7053,24 +7115,24 @@
                             },
                             "is_active": {
                                 "type": "boolean",
-                                "description": "Present on create only.",
+                                "description": "Always true for a brand-new key.",
                                 "example": true
                             },
                             "last_used_at": {
                                 "type": "string",
                                 "format": "date-time",
                                 "nullable": true,
-                                "description": "Present on create only - always null for a brand-new key."
+                                "description": "Always null for a brand-new key."
                             },
                             "created_at": {
                                 "type": "string", "format": "date-time",
-                                "description": "Present on create only."
+                                "description": "When the key was made."
                             },
                             "expires_at": {
                                 "type": "string",
                                 "format": "date-time",
                                 "nullable": true,
-                                "description": "Present on create only. Self-service creation does not currently expose an expiry input (always null); the column is enforced server-side if ever set another way."
+                                "description": "When the key ends if it is not used (12 months unless the site's administrator has changed it); every use moves the date forward. Null when keys do not end on this site yet."
                             }
                         }
                     },
@@ -7080,6 +7142,73 @@
                     }
                 }
             },
+            "ApiKeyRotateResponse": {
+                    "type": "object",
+                    "description": "The answer to POST /keys/{id}/rotate - `data.api_key` is the only time the new raw key is ever returned.",
+                    "properties": {
+                        "success": {
+                            "type": "boolean",
+                            "example": true
+                        },
+                        "message": {
+                            "type": "string",
+                            "example": "API key rotated. Copy the new key now - it will not be shown again. The old key has stopped working."
+                        },
+                        "data": {
+                            "type": "object",
+                            "properties": {
+                                "id": {
+                                    "type": "integer",
+                                    "description": "The key's number, which stays the same.",
+                                    "example": 1
+                                },
+                                "api_key": {
+                                    "type": "string",
+                                    "description": "The new raw API key. Shown only here, only once - copy it now.",
+                                    "example": "cuercode_7e55260a57bbfb4abaac2b8203dc0e6d6c16f354"
+                                },
+                                "prefix": {
+                                    "type": "string",
+                                    "description": "The new key's first 12 characters.",
+                                    "example": "cuercode_7e5"
+                                },
+                                "name": {
+                                    "type": "string",
+                                    "nullable": true,
+                                    "example": "My CMS integration"
+                                },
+                                "expires_at": {
+                                    "type": "string",
+                                    "format": "date-time",
+                                    "nullable": true,
+                                    "description": "When the key ends if it is not used; every use moves the date forward. Null when keys do not end on this site yet."
+                                },
+                                "previous_key": {
+                                    "type": "object",
+                                    "description": "The old secret.",
+                                    "properties": {
+                                        "id": {
+                                            "type": "integer",
+                                            "nullable": true,
+                                            "description": "Its own number in GET /keys (null when the site keeps no separate record of it yet).",
+                                            "example": 2
+                                        },
+                                        "works_until": {
+                                            "type": "string",
+                                            "format": "date-time",
+                                            "nullable": true,
+                                            "description": "When it stops working; null = it no longer works."
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        "timestamp": {
+                            "type": "string",
+                            "format": "date-time"
+                        }
+                    }
+                },
             "ApiKeyInfo": {
                 "type": "object",
                 "description": "One item in GET /keys' list - never includes the full key or its hash.",
@@ -7111,9 +7240,20 @@
                             "per_day": {"type": "integer", "example": 2000}
                         }
                     },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "active",
+                            "replaced",
+                            "expired",
+                            "revoked"
+                        ],
+                        "description": "active: it works. replaced: the old secret of a replaced key, still working until `expires_at`. expired: it ended by itself (`ended_reason`). revoked: somebody switched it off.",
+                        "example": "active"
+                    },
                     "is_active": {
                         "type": "boolean",
-                        "description": "false = revoked (soft-deleted). Revoked keys remain in this list for audit purposes.",
+                        "description": "Does the key work now? False when it has ended, been revoked or been stopped. Such keys remain in this list for audit purposes.",
                         "example": true
                     },
                     "last_used_at": {
@@ -7124,10 +7264,56 @@
                     "created_at": {
                         "type": "string", "format": "date-time"
                     },
+                    "updated_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "nullable": true,
+                        "description": "When the key was last changed. Using it is not a change."
+                    },
                     "expires_at": {
                         "type": "string",
                         "format": "date-time",
-                        "nullable": true
+                        "nullable": true,
+                        "description": "When the key ends, or ended. For a working key: if it is not used before then; every use moves the date forward. Null when it has no end date."
+                    },
+                    "expired_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "nullable": true,
+                        "description": "When the key ended by itself; null if it has not."
+                    },
+                    "deactivated_at": {
+                        "type": "string",
+                        "format": "date-time",
+                        "nullable": true,
+                        "description": "When the key stopped working, for whatever reason; null while it works, or when the date is not known (keys switched off before the date was recorded)."
+                    },
+                    "ended_reason": {
+                        "type": "string",
+                        "nullable": true,
+                        "enum": [
+                            "unused",
+                            "end_date",
+                            "overlap_ended",
+                            "replaced",
+                            "revoked",
+                            "access_reset",
+                            "account_erased",
+                            null
+                        ],
+                        "description": "Why it stopped working: unused (not used for a long time), end_date (its end date passed), overlap_ended (it was replaced and its last days are over), replaced (it was replaced and stopped at once), revoked, access_reset (all keys were switched off when the account's password was reset) or account_erased. Null while it works, or when not known."
+                    },
+                    "replaced_by": {
+                        "type": "integer",
+                        "nullable": true,
+                        "description": "On the old secret of a replaced key: the number of the key that took over.",
+                        "example": null
+                    },
+                    "request_count": {
+                        "type": "integer",
+                        "nullable": true,
+                        "description": "API calls accepted with this secret's record, counted since the site began counting (null before that). After a replacement the number stays with the key itself and the old secret counts its own.",
+                        "example": 42
                     }
                 }
             },

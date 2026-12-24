@@ -56,4 +56,4 @@ assertEquals(6, preg_match_all('/`expiresAt` > NOW\(\)\) AS `isLive`/', $ecAuth)
 // 🔒 Verification and sign-in.
 assertEquals(2, substr_count($ecAuth, '(`lockedUntil` IS NOT NULL AND `lockedUntil` > NOW()) AS `isLocked`'), '#158/#130: both lock-out checks are asked in SQL');
 assertContains('`lockedUntil` = DATE_ADD(NOW(), INTERVAL ? SECOND)', $ecAuth, '#158/#130: a new lock-out is written with the database clock');
-assertContains('(`expiresAt` IS NOT NULL AND `expiresAt` <= NOW()) AS `isExpired`', $ecApi, '#158: API key expiry is asked in SQL');
+assertContains('(`k`.`expiresAt` IS NOT NULL AND `k`.`expiresAt` <= NOW()) AS `isExpired`', (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_key_expiry.php'), '#158: API key expiry is asked in SQL');

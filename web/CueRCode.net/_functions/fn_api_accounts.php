@@ -116,9 +116,14 @@ function requireCsrfOrApiKey(): void
     }
 
     if ($apiKey !== '' && function_exists('validateAPIKey')) {
-        $keyValidation = validateAPIKey($apiKey);
+        // 🔢 The router has already noted this use of the key.
+        $keyValidation = validateAPIKey($apiKey, false);
         if ($keyValidation['valid']) {
             return;
+        }
+        // ⏳ One that has ended by itself is told so, as on every other route.
+        if (isset($keyValidation['expiredCause'])) {
+            errorResponse(apiKeyExpiredMessage($keyValidation['expiredCause']), 401, 'API_KEY_EXPIRED');
         }
         // 🛠️ #230: a key that could not be checked is not a wrong key.
         if (!empty($keyValidation['unavailable'])) {

@@ -89,6 +89,7 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
 // 🗓️ #232: how long codes are kept (pure on loading).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php'; // ⌛ #237: the number of days for unconfirmed accounts
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_key_expiry.php'; // ⏳ #236: when an API key ends
 // 🚦 The API limits (apiLimitSettings()).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_auth.php';
 
@@ -394,6 +395,13 @@ function adminSettingsSections(): array
             'icon'  => 'fa-solid fa-plug',
             'intro' => 'How often the API may be called without a working API key, counted for each visitor address. The limits of an API key are not here: they come from the plan of the account it belongs to (Plans and prices), or from a higher number for one person (People\'s own limits). A change applies from the next call. On a test site the lower of the live value and its own applies.',
         ],
+        // ⏳ #236 (decision 0107)
+        'api-keys' => [
+            'saveLabel' => 'Save API key settings',
+            'title' => 'API keys',
+            'icon'  => 'fa-solid fa-key',
+            'intro' => 'When an API key ends by itself, and how long the old one works after a key is replaced (decision 0107). An ended key is kept and marked, never deleted, and never works again by itself. These apply to every copy of the site, so they are changed on the live site only. Until database upgrade 0060 is applied, keys do not end by themselves and replacing one stops the old key at once.',
+        ],
         'code-keeping' => [
             'saveLabel' => 'Save keeping times',
             'title' => 'How long QR codes are kept',
@@ -493,6 +501,24 @@ function adminSettingsRegistry(): array
             'description' => 'API: ' . $apiLimitName . ', most calls ' . $apiLimitPeriod . ' from one address. Anything but a whole number from 1 to ' . $apiLimitFacts['max'] . ' means the default of ' . $apiLimitFacts['default'] . '.',
         ]);
     }
+
+    // ------------------------------------------- 0a. API keys (decision 0107, #236)
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_API_KEY_UNUSED_MONTHS, 'section' => 'api-keys', 'kind' => 'int', 'group' => 'api', 'type' => 'integer',
+        'label' => 'An API key ends when it has not been used for (months)',
+        'help' => 'Whole months, ' . CUERCODE_API_KEY_UNUSED_MONTHS_MIN . ' to ' . CUERCODE_API_KEY_UNUSED_MONTHS_MAX . '. The default is ' . CUERCODE_API_KEY_UNUSED_MONTHS_DEFAULT . '. Counted from the last use; for a key that has never been used, from when it was made or last replaced. A change gives every working key a new end date at once. Making this SHORTER ends the keys that have already been unused for longer, straight away. Making it longer never brings back a key that has ended.',
+        'min' => CUERCODE_API_KEY_UNUSED_MONTHS_MIN, 'max' => CUERCODE_API_KEY_UNUSED_MONTHS_MAX, 'rowOptional' => true, 'default' => CUERCODE_API_KEY_UNUSED_MONTHS_DEFAULT,
+        'afterSave' => 'api_key_end_dates',
+        'confirmText' => 'I understand that keys already unused for longer than a shorter time stop working at once.',
+        'description' => 'Months an API key may go unused before it ends (decision 0107)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_API_KEY_OVERLAP_DAYS, 'section' => 'api-keys', 'kind' => 'int', 'group' => 'api', 'type' => 'integer',
+        'label' => 'After a key is replaced, the old one keeps working for (days)',
+        'help' => 'Whole days, 0 to ' . CUERCODE_API_KEY_OVERLAP_DAYS_MAX . '. The default is ' . CUERCODE_API_KEY_OVERLAP_DAYS_DEFAULT . '; 0 stops the old key at once. The account holder can always choose to stop it at once. A change affects keys replaced from now on.',
+        'min' => 0, 'max' => CUERCODE_API_KEY_OVERLAP_DAYS_MAX, 'rowOptional' => true, 'default' => CUERCODE_API_KEY_OVERLAP_DAYS_DEFAULT,
+        'description' => 'Days the old secret of a replaced API key keeps working, 0 = none (decision 0107)',
+    ]);
 
     // ------------------------------------------- 0b. Generator (decision 0068)
     $fields[] = adminSettingsField([
@@ -2243,9 +2269,22 @@ function adminSettingsProcessSection(string $sectionId, #[\SensitiveParameter] a
             }
             $needsConfirm = ($daysNow === null || (int) $checked['value'] < $daysNow);
         }
+        // ⏳ #236: fewer months can end keys that people are using.
+        $keysEnding = '';
+        if ($key === CUERCODE_SETTING_API_KEY_UNUSED_MONTHS) {
+            $monthsNow = apiKeySettingNumber($currentCanonical, CUERCODE_API_KEY_UNUSED_MONTHS_MIN, CUERCODE_API_KEY_UNUSED_MONTHS_MAX);
+            if ($monthsNow === null) {
+                // 🔢 Nothing sensible is stored, so the default is in use.
+                $monthsNow = CUERCODE_API_KEY_UNUSED_MONTHS_DEFAULT;
+            }
+            $needsConfirm = ((int) $checked['value'] < $monthsNow);
+            if ($needsConfirm) {
+                $keysEnding = adminSettingsKeysEndingWords(apiKeyCountEndingAt((int) $checked['value']));
+            }
+        }
         if ($field['confirmText'] !== '' && $needsConfirm) {
             if (!isset($confirmTicks[$key]) || $confirmTicks[$key] !== '1') {
-                $outcome['errors'][$key] = 'Tick the box to confirm: ' . $field['confirmText'];
+                $outcome['errors'][$key] = $keysEnding . 'Tick the box to confirm: ' . $field['confirmText'];
                 continue;
             }
         }
@@ -3037,13 +3076,35 @@ function adminSettingsClearCache(string $key): bool
 }
 
 /**
+ * ⏳ How many API keys a shorter time would end now, in words (#236). PURE.
+ *
+ * @param int|null $keysEnding apiKeyCountEndingAt()
+ * @return string Ends in a space
+ */
+function adminSettingsKeysEndingWords(?int $keysEnding): string
+{
+    if ($keysEnding === null) {
+        return 'How many keys this would end now could not be counted. ';
+    }
+    if ($keysEnding === 0) {
+        return 'No key would end now, but keys will end sooner. ';
+    }
+    if ($keysEnding === 1) {
+        return '1 working key would end now. ';
+    }
+
+    return number_format($keysEnding) . ' working keys would end now. ';
+}
+
+/**
  * 🔁 Run a registry entry's "afterSave" action (plan §6.6 step 5).
  *
  *   graph_token_cache     → forget the saved Microsoft access token;
  *   sso_discovery:<name>  → forget that provider's discovery and key caches;
  *   legacy_price_mirror   → the main currency changed: copy every plan's
  *                           prices in it into the columns the pricing page
- *                           reads (fn_admin_plans.php, task 7n Phase 2).
+ *                           reads (fn_admin_plans.php, task 7n Phase 2);
+ *   api_key_end_dates     → store every working API key's new end date (#236).
  *
  * 🔒 Independent review (Codex C4 finding 1, 2026-11-25): this now runs
  *    INSIDE the save's transaction, before the commit, and says whether it
@@ -3094,6 +3155,17 @@ function adminSettingsRunAfterSave(string $name, array $admin = []): bool
             return false;
         }
         return true;
+    }
+
+    if ($name === 'api_key_end_dates') {
+        try {
+            return apiKeyRestateEnds();
+        } catch (\Throwable $e) {
+            if (function_exists('logError')) {
+                logError('error', 'Admin settings: the end dates of API keys could not be stored', get_class($e));
+            }
+            return false;
+        }
     }
 
     if ($name === 'graph_token_cache') {
@@ -3349,7 +3421,11 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
     $afterSave = (string) $field['afterSave'];
 
     try {
-        if (!setConfig($key, $value, $options)) {
+        // ⏳ #236: a key that has ended under the OLD number is marked first, so
+        //    a longer time can never wake it.
+        if ($key === CUERCODE_SETTING_API_KEY_UNUSED_MONTHS && !apiKeyMarkEndedBeforeChange()) {
+            $failed = true;
+        } elseif (!setConfig($key, $value, $options)) {
             $failed = true;
         } elseif (!adminAuditWrite($entry)) {
             $failed = true;

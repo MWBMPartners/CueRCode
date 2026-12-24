@@ -624,6 +624,10 @@ function itLaterUpgrades(): array
             'tblQRCodes' => ['contentSealed', 'contentKeyID', 'keepUntil', 'keepRule', 'siteCopy', 'idx_qr_keep_until', 'idx_qr_content_key'],
             'tblUsers'   => ['codeKeepDays'],
         ]],
+        // ⏳ #236: when an API key ends, and the old secret of a replaced one.
+        '0060_api_key_expiry' => ['steps' => 9, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
+            'tblAPIKeys' => ['unusedCountFrom', 'unusedExpiresAt', 'replacedByKeyID', 'idx_api_replaced_by', 'expiredAt', 'deactivatedAt', 'endedReason', 'expiryReminderAt', 'lastRefusedAt'],
+        ]],
         // 🗓️ #237: the dates kept with records, and an index on the codes.
         '0062_record_dates' => ['steps' => 36, 'redirectPieces' => ['deactivatedAt'], 'tables' => [], 'otherPieces' => [
             'tblSubscriptionPlans' => ['deactivatedAt'],

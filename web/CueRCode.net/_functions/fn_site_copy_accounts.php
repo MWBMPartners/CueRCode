@@ -647,20 +647,21 @@ function siteCopyApiKeyOwner(#[\SensitiveParameter] string $apiKey): ?int
     if (preg_match('/^cuercode_[0-9a-f]{40}$/D', $apiKey) !== 1 || !function_exists('hashAPIKey') || !function_exists('dbQuery')) {
         return null;
     }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_key_expiry.php';
 
     try {
-        $stmt = dbQuery(
-            'SELECT `userID` FROM `tblAPIKeys` WHERE `apiKeyHash` = ? AND `isActive` = 1 AND (`expiresAt` IS NULL OR `expiresAt` > NOW()) LIMIT 1',
-            's',
-            [hashAPIKey($apiKey)]
-        );
-        $row = $stmt->get_result()->fetch_assoc();
-        $stmt->close();
+        // ⏳ The same look-up and rule as the API itself, so the two can never
+        //    disagree about a key that has ended.
+        $row = apiKeyLookup(hashAPIKey($apiKey));
     } catch (\Throwable $e) {
         return null;
     }
 
     if (!is_array($row) || $row['userID'] === null) {
+        return null;
+    }
+    // 👤 The account's own state is judged by the caller (siteCopyAccountFacts()).
+    if (!in_array(apiKeyRowState($row), ['ok', 'account'], true)) {
         return null;
     }
 

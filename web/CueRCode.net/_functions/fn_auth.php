@@ -2943,10 +2943,11 @@ function accountRemoveOtherWaysIn(int $userID, bool $alsoCancelVerificationLinks
     // 🕐 FIRST: move the "sessions valid from" mark (shared with the
     //    voluntary password change and "Sign out everywhere").
     authMoveSessionsValidFrom($userID);
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
 
     $statements = [
         'sessions_ended'                 => 'UPDATE `tblUserSessions` SET `revokedAt` = NOW() WHERE `userID` = ? AND `revokedAt` IS NULL',
-        'api_keys_turned_off'            => 'UPDATE `tblAPIKeys` SET `isActive` = 0 WHERE `userID` = ? AND `isActive` = 1',
+        'api_keys_turned_off'            => 'UPDATE `tblAPIKeys` SET ' . recordKeyOffSql('access_reset') . '`isActive` = 0 WHERE `userID` = ? AND `isActive` = 1',
         'password_reset_links_cancelled' => 'UPDATE `tblPasswordResets` SET ' . authLinkEndSql('tblPasswordResets', 'cancelled') . '`usedAt` = NOW() WHERE `userID` = ? AND `usedAt` IS NULL AND `expiresAt` > NOW()',
         'linked_sign_ins_removed'        => 'DELETE FROM `tblUserOAuth` WHERE `userID` = ?',
         'passkeys_removed'               => 'DELETE FROM `tblWebAuthnCredentials` WHERE `userID` = ?',
