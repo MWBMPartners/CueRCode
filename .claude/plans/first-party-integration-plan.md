@@ -221,3 +221,7 @@ Existing decisions were searched; none of these is already answered. The recomme
 7. **Must the built-in updater (#218) come before the first alpha upload?** (a) **No, move it later; keep the wizard.** (b) Yes, as the issue says now. *Why (a): it lets the site rewrite its own files, still needs design, and the GitHub upload already does the job.*
 8. **How long should app keys last?** (a) **12 months, with a 7-day overlap when replaced.** (b) No expiry. *Why (a): a forgotten key stops working by itself.*
 9. **When is the administrators' second sign-in step required?** (a) **Before public launch, not before the alpha pilot.** (b) Before any upload. *Why (a): alpha is limited to named testers. It shares the live database, though, so choose (b) if real member data will be there first.*
+
+## Added 2026-12-24: emergency Global Admin recovery (#234, decision 0116)
+
+Build now, ahead of the second sign-in step (3.1). When 3.1 is built, recovery must also reset that step. Later: the same file method for the first Global Admin on a new site; recovery for client organisation admins once organisations exist (two admins, proof, waiting period, notice, no staff sign-in as them).
