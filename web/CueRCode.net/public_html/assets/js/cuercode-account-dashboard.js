@@ -336,7 +336,9 @@
             var $li = $('<li class="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2"></li>')
                 .attr('data-session-id', session.id);
 
-            var $info = $('<div></div>');
+            // 📱 #235: a long device name with no spaces may break anywhere
+            //    (the same class as the page's own list).
+            var $info = $('<div class="cuercode-wrap-anywhere"></div>');
             var $line1 = $('<div></div>');
             if (session.is_current) {
                 $line1.append($('<span class="badge text-bg-success me-1">This device</span>'));
@@ -610,7 +612,8 @@
         keys.forEach(function (key) {
             var $item = $('<div class="border rounded p-3"></div>').attr('data-api-key-id', key.id);
             var $row = $('<div class="d-flex justify-content-between align-items-start flex-wrap gap-2"></div>');
-            var $info = $('<div></div>');
+            // 📱 #235: a key's name may have no spaces.
+            var $info = $('<div class="cuercode-wrap-anywhere"></div>');
 
             var $title = $('<div class="fw-semibold"></div>').text(key.name || '');
             if (key.is_active) {

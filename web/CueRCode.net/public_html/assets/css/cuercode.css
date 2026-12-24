@@ -1752,6 +1752,48 @@ footer a:hover {
 }
 
 /**
+ * ↔️ Long text we did not write, such as a device name in the session list
+ * (#235). It breaks inside a word when it must, so it cannot widen the page.
+ * <code> is named too because Bootstrap gives it its own wrapping rule, and
+ * the masked session number (60 characters with no spaces) sits in one.
+ */
+.cuercode-wrap-anywhere,
+.cuercode-wrap-anywhere code {
+    overflow-wrap: anywhere;
+}
+
+/**
+ * ✂️ The signed-in name in the top bar (#235). One line, cut short with "..."
+ * when it is long. The widths are chosen so the bar stays on one row. The
+ * name is hidden below 768px; from 768px to 991px it has a row of its own in
+ * the folded menu, so it may be wider there.
+ */
+.cuercode-nav-name {
+    max-width: 30rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (min-width: 992px) {
+    .cuercode-nav-name {
+        max-width: 8rem;
+    }
+}
+
+@media (min-width: 1200px) {
+    .cuercode-nav-name {
+        max-width: 12rem;
+    }
+}
+
+@media (min-width: 1400px) {
+    .cuercode-nav-name {
+        max-width: 18rem;
+    }
+}
+
+/**
  * 📣 Abuse reports (#169) - what a reporter wrote keeps its own line breaks
  * on /admin/abuse/, and long words wrap instead of widening the page.
  */

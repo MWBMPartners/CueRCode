@@ -1207,7 +1207,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <?php foreach ($activeSessions as $sessionItem) { ?>
                         <li class="list-group-item d-flex justify-content-between align-items-center flex-wrap gap-2"
                             data-session-id="<?php echo htmlspecialchars($sessionItem['id'], ENT_QUOTES, 'UTF-8'); ?>">
-                            <div>
+                            <?php /* 📱 #235: a device name can be very long with no
+                                     spaces in it, so it may break anywhere. */ ?>
+                            <div class="cuercode-wrap-anywhere">
                                 <div>
                                     <?php if ($sessionItem['is_current']) { ?>
                                     <span class="badge text-bg-success me-1">This device</span>
@@ -1480,7 +1482,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <?php foreach ($userApiKeys as $apiKeyItem) { ?>
                         <div class="border rounded p-3" data-api-key-id="<?php echo (int) $apiKeyItem['id']; ?>">
                             <div class="d-flex justify-content-between align-items-start flex-wrap gap-2">
-                                <div>
+                                <?php /* 📱 #235: a key's name may have no spaces. */ ?>
+                                <div class="cuercode-wrap-anywhere">
                                     <div class="fw-semibold">
                                         <?php echo htmlspecialchars((string) $apiKeyItem['name'], ENT_QUOTES, 'UTF-8'); ?>
                                         <?php if ($apiKeyItem['is_active']) { ?>

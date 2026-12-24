@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Sideways scrolling on the account page and in the top bar (#235, 2026-12-24)
+
+- The session list no longer makes the account page scroll sideways: the long session number and device names now wrap. A very long API key name wraps too.
+- A very long display name is cut short with "..." in the top bar instead of overflowing it or pushing it onto two rows. The whole name is in its tooltip and the menu button's label.
+
 ### Added - Choose how long codes you do not save are kept (#232, plan 1.2 stage 6, 2026-12-24)
 
 - **On the account page:** "Codes you have not saved" lists the codes made while signed in or with an API key, each with its picture and date, and Save, Download and Delete. Below it the account holder chooses how long new ones are kept: as the site does (30 days), a number of days, or until deleted. It works without JavaScript. Codes already made keep their dates.
