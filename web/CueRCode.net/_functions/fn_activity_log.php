@@ -68,6 +68,53 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_compat.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
 
 // ==============================================================================
+// 🧽 Visitor details of an erased account (#237)
+// ==============================================================================
+
+/**
+ * 🧽 Should the rest of this request write no internet address or browser
+ *    name? An erasure switches it on, so no later line of the same request
+ *    puts back what it has just emptied.
+ *
+ * @param bool|null $set True or false to set it; null only asks
+ * @return bool
+ */
+function activityLogOmitVisitorDetails(?bool $set = null): bool
+{
+    static $omit = false;
+
+    if ($set !== null) {
+        $omit = $set;
+    }
+
+    return $omit;
+}
+
+/**
+ * 🧽 Empty the internet address and browser name in every activity line of an
+ *    account: lines it wrote (userID) and lines about it (entity "user"). The
+ *    lines stay. A database error throws, so the caller undoes everything.
+ *
+ * @param int    $userID      The account
+ * @param string $removedDate recordDetailsRemovedSql('tblActivityLog'), asked
+ *                            before the caller's transaction
+ * @return void
+ */
+function activityLogForgetVisitor(int $userID, string $removedDate): void
+{
+    // 📌 Two statements, so each uses its own index.
+    foreach (['`userID` = ?', "`entityType` = 'user' AND `entityID` = ?"] as $where) {
+        $stmt = dbQuery(
+            'UPDATE `tblActivityLog` SET ' . $removedDate . '`requestIP` = NULL, `userAgent` = NULL WHERE ' . $where
+            . ' AND (`requestIP` IS NOT NULL OR `userAgent` IS NOT NULL)',
+            'i',
+            [$userID]
+        );
+        $stmt->close();
+    }
+}
+
+// ==============================================================================
 // 📝 logActivity() - Log an activity event
 // ==============================================================================
 
@@ -128,12 +175,13 @@ function logActivity(
     string  $detail = '',
     ?string $entityType = null,
     ?int    $entityID = null,
-    array   $extra = []
+    array   $extra = [],
+    bool    $visitorDetails = true
 ): void {
     // 📝 The work is done by logActivityChecked() below; ordinary callers do
     //    not need to know whether the row was written, so the answer is
     //    simply not used here (behaviour unchanged since before Codex round 2).
-    logActivityChecked($type, $detail, $entityType, $entityID, $extra);
+    logActivityChecked($type, $detail, $entityType, $entityID, $extra, $visitorDetails);
 }
 
 /**
@@ -163,7 +211,8 @@ function logActivityChecked(
     string  $detail = '',
     ?string $entityType = null,
     ?int    $entityID = null,
-    array   $extra = []
+    array   $extra = [],
+    bool    $visitorDetails = true
 ): bool {
     // ==================================================================
     // 📋 Gather request context
@@ -238,6 +287,15 @@ function logActivityChecked(
     }
     $requestURL = $scheme . '://' . $host . $requestURI;
 
+    // 🧽 #237: no internet address or browser name on this line, when the
+    //    caller says so or an account was erased earlier in this request.
+    $storedIP    = mb_substr($requestIP, 0, 45);
+    $storedAgent = null;
+    if (!$visitorDetails || activityLogOmitVisitorDetails()) {
+        $storedIP  = null;
+        $userAgent = null;
+    }
+
     // 📦 Encode additional data as JSON (or null if empty)
     // @see https://www.php.net/manual/en/function.json-encode.php
     if (!empty($extra)) {
@@ -263,7 +321,9 @@ function logActivityChecked(
     //    make the database refuse the whole line.
     $detail     = cutToLogColumn('activityDetail', $detail);
     $requestURL = cutToLogColumn('requestURL', $requestURL);
-    $userAgent  = cutToLogColumn('userAgent', (string) $userAgent);
+    if ($userAgent !== null) {
+        $storedAgent = mb_substr(cutToLogColumn('userAgent', (string) $userAgent), 0, 500);
+    }
 
     // ==================================================================
     // 🗄️ Insert into tblActivityLog
@@ -339,8 +399,8 @@ function logActivityChecked(
                 $entityID,                            // entityID (BIGINT UNSIGNED, nullable)
                 $userID,                              // userID (INT UNSIGNED, nullable)
                 $sessionID,                           // sessionID: hash reference, never the raw id (#227)
-                mb_substr($requestIP, 0, 45),         // requestIP (VARCHAR 45)
-                mb_substr($userAgent, 0, 500),        // userAgent (VARCHAR 500)
+                $storedIP,                            // requestIP (VARCHAR 45, nullable)
+                $storedAgent,                         // userAgent (VARCHAR 500, nullable)
                 mb_substr($requestURL, 0, 2048),      // requestURL (VARCHAR 2048)
                 $additionalDataJSON,                  // additionalData (JSON, nullable)
             ]
@@ -438,7 +498,9 @@ function logActivityOncePerDay(string $type, string $entityType, int $entityID, 
                 return false;
             }
 
-            logActivity($type, $detail, $entityType, $entityID);
+            // 🧽 No internet address or browser name: which thing it was is all
+            //    that is needed, and these lines have no account to be erased with.
+            logActivity($type, $detail, $entityType, $entityID, [], false);
 
             return true;
         } finally {

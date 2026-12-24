@@ -201,6 +201,9 @@ if (!$providerIsValid) {
                     $issuedSession = issueUserSession((int) $resolvedUserId, $clientIp, $userAgent, $sessionsValidFromSeen);
                     if ($issuedSession === '') {
                         $errorMessage = 'Sign-in could not be completed: the account was secured (for example its password was reset) while you were signing in. Please try again.';
+                    } elseif (isset($linkResult['data']['oauthID'])) {
+                        // 📅 #237: only now has the linked sign-in been used.
+                        oauthNoteLinkUsed((int) $linkResult['data']['oauthID']);
                     }
                 }
 

@@ -598,9 +598,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php if ($privacyBackupDays !== null) { ?>
                             <li id="retention-backups">Codes that have been deleted may remain in our database backups for up to <?php echo $privacyDaysText($privacyBackupDays); ?>, until those backups are themselves deleted;</li>
                             <?php } ?>
-                            <li id="retention-account">Account data is kept for the life of your account. When you erase it, your personal details are removed at once and only an anonymized record stays (<a href="#retention-erasure">section 7.1</a>);</li>
+                            <li id="retention-account">Account data is kept for the life of your account. When you erase it, your personal details are removed at once, apart from log entries (see below)<?php if ($privacyBackupDays !== null) { ?> and backups<?php } ?>, and only an anonymized record stays (<a href="#retention-erasure">section 7.1</a>);</li>
+                            <li id="retention-dynamic-counts">The daily counts of how your dynamic codes were used are kept for as long as your account exists, and after you erase it only against the anonymized record;</li>
                             <?php if ($privacyUnconfirmedDays !== null) { ?>
-                            <li id="retention-unconfirmed">If you sign up but never confirm your email address, we remove your email address, your name and your password <?php echo $privacyDaysText($privacyUnconfirmedDays); ?> after you signed up, by a scheduled clean-up. An anonymized record that somebody signed up, with its dates, is kept. You can sign up again at any time;</li>
+                            <li id="retention-unconfirmed">If you sign up but never confirm your email address, we remove your email address, your name and your password, apart from log entries (see below)<?php if ($privacyBackupDays !== null) { ?> and backups<?php } ?>, <?php echo $privacyDaysText($privacyUnconfirmedDays); ?> after you signed up, by a scheduled clean-up (up to <?php echo $privacyDaysText(CUERCODE_UNCONFIRMED_LINK_GRACE_DAYS); ?> later while a confirmation or password-reset link we sent you still works). An anonymized record that somebody signed up, with its dates, is kept. You can sign up again at any time;</li>
                             <?php } else { ?>
                             <li id="retention-unconfirmed">If you sign up but never confirm your email address, your details are kept and are not yet removed automatically;</li>
                             <?php } ?>
@@ -618,11 +619,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <h3 id="retention-erasure" class="h6 mt-3 mb-2">7.1 Retention After Account Erasure &mdash; Anonymization, Not Deletion</h3>
                         <p>
                             When you erase your account (Section&nbsp;11.1 below), we remove your personal
-                            identifiers immediately &mdash; your email address and display name are replaced
+                            identifiers immediately, apart from log entries (see above)<?php if ($privacyBackupDays !== null) { ?> and backups<?php } ?> &mdash; your email address and display name are replaced
                             with a non-reversible placeholder, your password is cleared so the account can
                             never be signed back into, your active sessions, API keys and linked sign-in
                             providers are all revoked or removed, and your email address is
-                            also removed from our email records and activity log entries. The records of
+                            also removed from our email records and activity log entries, and the internet address and
+                            browser name are removed from the activity log entries you made or that are about your account. The records of
                             your past sign-ins, one-time links and API keys stay, without the internet
                             addresses, browser names and key names that were in them. For every code
                             recorded against your account, saved or not (including ones you had already

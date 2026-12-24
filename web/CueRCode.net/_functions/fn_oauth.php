@@ -2238,6 +2238,33 @@ function decideOAuthAccountLinkAction(
 }
 
 // ==============================================================================
+// 📅 oauthNoteLinkUsed() - when a linked sign-in last signed somebody in (#237)
+// ==============================================================================
+
+/**
+ * 📅 Write "last used" on a linked sign-in (upgrade 0063). Call it only once a
+ *    session has actually been issued. A failure is logged and ignored.
+ *
+ * @param int $oauthID The tblUserOAuth record
+ * @return void
+ */
+function oauthNoteLinkUsed(int $oauthID): void
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+    if (recordColumnReady('tblUserOAuth', 'lastUsedAt') !== true) {
+        return;
+    }
+    try {
+        $stmt = dbQuery('UPDATE `tblUserOAuth` SET `lastUsedAt` = NOW() WHERE `oauthID` = ?', 'i', [$oauthID]);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'The last use of a linked sign-in could not be noted', get_class($e));
+        }
+    }
+}
+
+// ==============================================================================
 // 🗄️ applyOAuthAccountLink() - DB-touching wrapper around the decision table
 // ==============================================================================
 
@@ -2421,18 +2448,6 @@ function applyOAuthAccountLink(
                 }
             }
 
-            // 📅 #237: when it was last used (upgrade 0063).
-            if ($existingOAuthID !== null && $decision['action'] === 'login_existing' && array_key_exists('lastUsedAt', $lookupRow)) {
-                try {
-                    $usedStmt = dbQuery('UPDATE `tblUserOAuth` SET `lastUsedAt` = NOW() WHERE `oauthID` = ?', 'i', [$existingOAuthID]);
-                    $usedStmt->close();
-                } catch (\Throwable $e) {
-                    if (function_exists('logError')) {
-                        logError('warning', 'The last use of a linked sign-in could not be noted', get_class($e));
-                    }
-                }
-            }
-
             return [
                 'success'   => true,
                 'httpCode'  => $decision['httpCode'],
@@ -2442,6 +2457,8 @@ function applyOAuthAccountLink(
                     'userID'                => $decision['userID'],
                     'action'                => $decision['action'],
                     'sessionsValidFromSeen' => $linkedUserValidFrom,
+                    // 📅 #237: for oauthNoteLinkUsed(), once a session exists.
+                    'oauthID'               => $existingOAuthID,
                 ],
             ];
 

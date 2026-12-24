@@ -105,6 +105,8 @@ const CUERCODE_CONTENT_RESEAL_LOCK_PREFIX = 'cuercode_code_seal:';
 /** 📒 Notes in the small state table, one set per copy (codeRetentionNote()). */
 const CUERCODE_JOB_CONTENT_RESEAL_KEY = 'job:content_reseal';
 const CUERCODE_JOB_CONTENT_FILES_KEY  = 'job:content_files';
+/** 🧽 How many codes the last full search for leftover contents still found. */
+const CUERCODE_JOB_CONTENT_CLEAR_KEY  = 'job:content_clear';
 const CUERCODE_JOB_CONTENT_OPEN_KEY   = 'job:content_opened';
 const CUERCODE_JOB_CONTENT_NOW_KEY    = 'job:content_key_now';
 /** 🏷️ Followed by a key's name (at most 32 characters; the column holds 64). */
@@ -1203,9 +1205,19 @@ function contentResealRun(
             return microtime(true) < $stopAt && contentStoreEncryptNew() === true;
         };
 
-        // 🧽 a. Deleted codes, and codes of erased accounts.
+        // 🧽 a. Deleted codes, and codes of erased accounts. The search over
+        //    every record reads the whole table, so it runs once an hour
+        //    (every run while the last one still found some). In between only
+        //    codes deleted in the last 2 days are looked at.
+        $clearNote = codeRetentionReadNote(CUERCODE_JOB_CONTENT_CLEAR_KEY, $copy);
+        $clearFull = ($clearNote === null || $clearNote['value'] !== '0'
+            || $clearNote['ago'] < 0 || $clearNote['ago'] >= CUERCODE_CONTENT_RESEAL_FILES_EVERY);
+        $clearSql  = contentResealToClearSql();
+        if (!$clearFull) {
+            $clearSql .= ' AND `tblQRCodes`.`deletedAt` >= DATE_SUB(NOW(), INTERVAL 2 DAY)';
+        }
         $aside = [];
-        foreach (contentResealPick('tblQRCodes', 'qrID', contentResealToClearSql() . $own['sql'], $own['types'], $own['params'], $limit) as $qrID) {
+        foreach (contentResealPick('tblQRCodes', 'qrID', $clearSql . $own['sql'], $own['types'], $own['params'], $limit) as $qrID) {
             if (!$goOn()) {
                 break;
             }
@@ -1284,8 +1296,11 @@ function contentResealRun(
         }
 
         // 🔢 e. What is left.
-        $result['left'] = contentResealCount('SELECT COUNT(*) AS `total` FROM `tblQRCodes` WHERE ' . $waiting, $types, $values)
-            + contentResealCount('SELECT COUNT(*) AS `total` FROM `tblQRCodes` WHERE ' . contentResealToClearSql() . $own['sql'], $own['types'], $own['params']);
+        $toClear = contentResealCount('SELECT COUNT(*) AS `total` FROM `tblQRCodes` WHERE ' . $clearSql . $own['sql'], $own['types'], $own['params']);
+        if ($clearFull) {
+            codeRetentionNote(CUERCODE_JOB_CONTENT_CLEAR_KEY, (string) $toClear, $copy);
+        }
+        $result['left'] = contentResealCount('SELECT COUNT(*) AS `total` FROM `tblQRCodes` WHERE ' . $waiting, $types, $values) + $toClear;
         if ($styleWhere !== '') {
             $result['left'] += contentResealCount('SELECT COUNT(*) AS `total` FROM `tblQRRedirects` WHERE ' . $styleWhere, $styleTypes, $styleValues);
         }

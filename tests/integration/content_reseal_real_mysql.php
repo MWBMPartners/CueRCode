@@ -666,7 +666,20 @@ rsCheck($rsRun['left'] === 0 && $rsRun['stuck'] === 0 && $rsStatus['lastRun']['v
 rsCheck(contentResealPrivacyFacts()['allEncrypted'] === true, 'and the privacy page may say so');
 rsCheck($rsStatus['missing']['total'] === 1 && $rsStatus['unopened'] === 0 && contentResealRunState($rsStatus) === 'gaps', 'but the admin page does not say a plain "finished": one code has no picture file');
 
-// 🔎 A finished code is damaged later: it is found when it is opened again.
+// 🕐 #237: the search over every record runs once an hour; in between only
+//    codes deleted in the last 2 days are looked at.
+$rsLate = rsOld();
+rsSet($rsLate['uuid'], '`deletedAt` = DATE_SUB(NOW(), INTERVAL 3 DAY)');
+$rsRun = rsFinish(rsStart($rsOne));
+rsCheck($rsRun['cleared'] === 0 && rsRow($rsLate['uuid'])['qrPayload'] !== '', 'just after a full search, a code deleted 3 days ago waits ' . json_encode($rsRun));
+$rsDb->query("UPDATE `tblHumanCheckState` SET `checkedAt` = DATE_SUB(NOW(), INTERVAL 61 MINUTE) WHERE `stateKey` LIKE '%job:content_clear'");
+$rsRun = rsFinish(rsStart($rsOne));
+rsCheck($rsRun['cleared'] === 1 && rsRow($rsLate['uuid'])['qrPayload'] === '', 'and is cleared by the next hourly search ' . json_encode($rsRun));
+$rsFresh = rsOld();
+rsSet($rsFresh['uuid'], '`deletedAt` = NOW()');
+$rsRun = rsFinish(rsStart($rsOne));
+rsCheck($rsRun['cleared'] === 1 && rsRow($rsFresh['uuid'])['qrPayload'] === '', 'one deleted just now is cleared on the next run ' . json_encode($rsRun));
+
 $rsHurt = rsRow($rsSaved['uuid']);
 rsSet($rsSaved['uuid'], "`contentSealed` = CONCAT(LEFT(`contentSealed`, 60), 'AAAA', SUBSTRING(`contentSealed`, 65)), `updatedAt` = `updatedAt`");
 $rsRun = rsFinish(rsStart($rsOne));

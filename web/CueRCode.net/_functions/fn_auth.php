@@ -439,7 +439,7 @@ function issueEmailVerificationLink(int $userID, string $email, ?string $display
         try {
             $burnStmt = dbQuery(
                 'UPDATE `tblEmailVerifications` SET ' . authLinkEndSql('tblEmailVerifications', 'replaced') . '`usedAt` = NOW() '
-                . 'WHERE `userID` = ? AND `usedAt` IS NULL AND `verificationID` < ?',
+                . 'WHERE `userID` = ? AND `usedAt` IS NULL AND `expiresAt` > NOW() AND `verificationID` < ?',
                 'ii',
                 [$userID, $newVerificationID]
             );
@@ -2947,13 +2947,13 @@ function accountRemoveOtherWaysIn(int $userID, bool $alsoCancelVerificationLinks
     $statements = [
         'sessions_ended'                 => 'UPDATE `tblUserSessions` SET `revokedAt` = NOW() WHERE `userID` = ? AND `revokedAt` IS NULL',
         'api_keys_turned_off'            => 'UPDATE `tblAPIKeys` SET `isActive` = 0 WHERE `userID` = ? AND `isActive` = 1',
-        'password_reset_links_cancelled' => 'UPDATE `tblPasswordResets` SET ' . authLinkEndSql('tblPasswordResets', 'cancelled') . '`usedAt` = NOW() WHERE `userID` = ? AND `usedAt` IS NULL',
+        'password_reset_links_cancelled' => 'UPDATE `tblPasswordResets` SET ' . authLinkEndSql('tblPasswordResets', 'cancelled') . '`usedAt` = NOW() WHERE `userID` = ? AND `usedAt` IS NULL AND `expiresAt` > NOW()',
         'linked_sign_ins_removed'        => 'DELETE FROM `tblUserOAuth` WHERE `userID` = ?',
         'passkeys_removed'               => 'DELETE FROM `tblWebAuthnCredentials` WHERE `userID` = ?',
     ];
 
     if ($alsoCancelVerificationLinks) {
-        $statements['verification_links_cancelled'] = 'UPDATE `tblEmailVerifications` SET ' . authLinkEndSql('tblEmailVerifications', 'cancelled') . '`usedAt` = NOW() WHERE `userID` = ? AND `usedAt` IS NULL';
+        $statements['verification_links_cancelled'] = 'UPDATE `tblEmailVerifications` SET ' . authLinkEndSql('tblEmailVerifications', 'cancelled') . '`usedAt` = NOW() WHERE `userID` = ? AND `usedAt` IS NULL AND `expiresAt` > NOW()';
     }
 
     $removed = [];

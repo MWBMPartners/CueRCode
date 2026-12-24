@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Review fixes for keeping records (#237, 2026-12-24)
+
+- **Erasing an account, or emptying an unconfirmed one, now also removes the internet address and browser name from its activity log entries**, and the entries written during the erasure carry none. The privacy page says log entries and backups are the exception.
+- An unconfirmed account is left while a confirmation or password-reset link sent to it still works, for at most 7 extra days.
+- A one-time link that had already run out is no longer marked as used or given an end reason.
+- The privacy page says how long the daily counts of dynamic-code use are kept.
+- The search for deleted codes that still hold their contents runs once an hour (codes deleted in the last 2 days are still looked at every minute), instead of reading the whole table every minute.
+- A linked Google or Microsoft sign-in is marked as last used only when a sign-in actually happens.
+
 ### Fixed - Review fixes for API limits, bulk and refused keys (#236, 2026-12-24)
 
 - **"No limit" on bulk codes now means it.** It used to be read as 25. One request still takes at most 5,000 codes, whatever the plan or the person's own number says (a technical ceiling, not a plan rule).

@@ -2611,7 +2611,7 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
 /**
  * 🗑️ Erase the caller's OWN account by ANONYMIZATION (#37, epic #52).
  *
- * **ANONYMIZE, NEVER DELETE** (decisions 0120 and 0123 - see DEV_NOTES.md
+ * **ANONYMIZE, NEVER DELETE** (decisions 0120 and 0124 - see DEV_NOTES.md
  * "Account erasure: the details go, the record stays"):
  *   - tblUsers PII is cleared/replaced in place: `email` -> a non-reversible
  *     `deleted-<userID>@deleted.invalid` placeholder (buildErasedAccountEmail()),
@@ -2937,6 +2937,8 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         $sessionsRemovedAt = recordDetailsRemovedSql('tblUserSessions');
         recordLinkEndSql('tblPasswordResets', 'account_erased');
         recordColumnReady('tblLinkTrust', 'removedAt');
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_activity_log.php';
+        $activityRemovedAt = recordDetailsRemovedSql('tblActivityLog');
 
         $db->begin_transaction();
         $transactionStarted = true;
@@ -3072,6 +3074,10 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         // entries, lose the address too (accountEraseEmailRecords()).
         accountEraseEmailRecords((string) $lockedRow['email'], $anonymizedEmail, 'Account erased before this email was sent');
 
+        // 🧽 #237: the internet address and browser name in the activity log
+        //    lines of this account, or about it.
+        activityLogForgetVisitor($userID, $activityRemovedAt);
+
         // 📚 Every code of this account, saved or not, is set aside and its
         //    CONTENT blanked here, in the same transaction. The picture
         //    files are removed after the commit.
@@ -3157,6 +3163,11 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     //    tried again by the every-minute job
     //    (dynamicQrRetryErasedPictureFiles()).
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
+    // 🧽 #237: from here on this request writes no internet address or browser
+    //    name (account_erased below, switch-off lines, anything later), so no
+    //    line puts back what was just emptied.
+    activityLogOmitVisitorDetails(true);
+
     foreach (array_chunk($erasedCodeIds, 500) as $idChunk) {
         dynamicQrRemovePictureFiles($idChunk);
     }

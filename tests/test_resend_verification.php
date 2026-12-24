@@ -184,7 +184,7 @@ $rvRegister = substr($rvAuth, $rvRegStart, $rvRegEnd - $rvRegStart);
 assertContains('issueEmailVerificationLink(', $rvRegister, 'Guard: sign-up makes its link with the shared helper');
 assertFalse(str_contains($rvRegister, 'INSERT INTO `tblEmailVerifications`'), 'Guard: sign-up no longer has its own copy of the token insert');
 assertContains('issueEmailVerificationLink($userID, $normalizedEmail, $displayName, true)', $rvSection, 'Guard: the resend uses the same helper and retires earlier links');
-assertContains("`usedAt` IS NULL AND `verificationID` < ?", $rvAuth, 'Guard: earlier unused links are retired, never the new one');
+assertContains("`usedAt` IS NULL AND `expiresAt` > NOW() AND `verificationID` < ?", $rvAuth, 'Guard: earlier unused links are retired, never the new one');
 assertContains("(string) \$account['status'] === 'pending'", $rvSection, 'Guard: only a pending account is eligible');
 assertContains("\$account['emailVerifiedAt'] === null", $rvSection, 'Guard: only an account with no verified time is eligible');
 assertFalse(str_contains($rvSection, 'logError(\'error\', \'Resend-verification lookup failed\', $email'), 'Guard: errors never log the address');

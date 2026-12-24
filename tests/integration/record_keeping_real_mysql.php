@@ -320,9 +320,25 @@ $rkBefore = [];
 foreach ($rkKept as $rkTable) {
     $rkBefore[$rkTable] = rkCount('SELECT COUNT(*) FROM `' . $rkTable . '`');
 }
+$rkDb->query('INSERT INTO `tblPasswordResets` (`userID`, `tokenHash`, `expiresAt`, `requestIP`) VALUES (' . $rkGone['id'] . ", '" . hashToken('ran-out') . "', DATE_SUB(NOW(), INTERVAL 1 DAY), NULL)");
+$rkBefore['tblPasswordResets']++;
 rkCheck(rkSignedIn($rkGone['session']) && rkKeyWorks($rkGone['key']) && rkSignInLinkWorks($rkGone['signIn']), 'before: its session, key and sign-in link all work');
+// 📝 Real activity lines, written the way the site writes them: by the signed-in
+//    person, and about them. Then the erasure runs in the same "request".
+$_SERVER['REMOTE_ADDR']              = $rkGone['ip'];
+$_SERVER['HTTP_USER_AGENT']          = $rkGone['browser'];
+$_SESSION[CUERCODE_SESSION_TOKEN_KEY] = $rkGone['session'];
+logActivity('rk_by_them', 'Something they did');
+unset($_SESSION[CUERCODE_SESSION_TOKEN_KEY]);
+logActivity('rk_about_them', 'Something about them', 'user', $rkGone['id']);
+$_SESSION[CUERCODE_SESSION_TOKEN_KEY] = $rkGone['session'];
+rkCheck(rkCount("SELECT COUNT(*) FROM `tblActivityLog` WHERE `requestIP` = '" . $rkGone['ip'] . "' AND (`userID` = " . $rkGone['id'] . " OR `entityID` = " . $rkGone['id'] . ')') === 2, 'before: two activity lines hold its address');
 $rkErased = eraseUserAccount($rkGone['id'], $rkGone['password'], true, 'switch_off');
 rkCheck($rkErased['success'] === true, 'the account is erased (' . json_encode($rkErased['errorCode']) . ')');
+logActivity('rk_after', 'A later line of the same request', 'user', $rkGone['id']);
+unset($_SESSION[CUERCODE_SESSION_TOKEN_KEY], $_SERVER['REMOTE_ADDR'], $_SERVER['HTTP_USER_AGENT']);
+activityLogOmitVisitorDetails(false);
+rkCheck(rkCount("SELECT COUNT(*) FROM `tblActivityLog` WHERE `activityType` IN ('rk_by_them', 'rk_about_them', 'account_erased', 'rk_after') AND `requestIP` IS NULL AND `userAgent` IS NULL") === 4, 'its activity lines, account_erased and any later line have no address or browser name');
 foreach ($rkKept as $rkTable) {
     rkCheck(rkCount('SELECT COUNT(*) FROM `' . $rkTable . '`') === $rkBefore[$rkTable], $rkTable . ': every record is still there');
 }
@@ -334,7 +350,8 @@ rkCheck(!rkSignedIn($rkGone['session']) && !rkSignedIn($rkGone['oldSession']), '
 rkCheck(!rkKeyWorks($rkGone['key']), 'its API key does not work');
 rkCheck(!rkSignInLinkWorks($rkGone['signIn']) && rkRow('SELECT `status` FROM `tblEmailSignInRequests` WHERE `userID` = ' . $rkGone['id'])['status'] === 'cancelled', 'its emailed sign-in link does not');
 rkCheck(resetPasswordWithToken($rkGone['reset'], 'Another-Pass-77x!')['success'] === false && verifyEmailToken($rkGone['verify'], $rkGone['password'])['success'] === false, 'nor do its reset and email-check links');
-rkCheck(rkCount('SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = ' . $rkGone['id'] . ' AND `usedAt` IS NULL') === 0 && rkCount("SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = " . $rkGone['id'] . " AND `usedAt` = '2026-12-01 08:00:00'") === 1, 'a link that had ended before keeps the date it ended');
+rkCheck(rkCount('SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = ' . $rkGone['id'] . ' AND `usedAt` IS NULL AND `expiresAt` > NOW()') === 0
+    && rkCount("SELECT COUNT(*) FROM `tblPasswordResets` WHERE `tokenHash` = '" . hashToken('ran-out') . "' AND `usedAt` IS NULL") === 1 && rkCount("SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = " . $rkGone['id'] . " AND `usedAt` = '2026-12-01 08:00:00'") === 1, 'a link that had ended before keeps the date it ended, and one that had run out is not marked as used');
 $rkCodes = $rkDb->query('SELECT `qrPayload`, `keepUntil`, `deletedAt` FROM `tblQRCodes` WHERE `userID` = ' . $rkGone['id'] . ' ORDER BY `qrUUID`')->fetch_all(MYSQLI_ASSOC);
 rkCheck($rkCodes[0] === ['qrPayload' => '', 'keepUntil' => '2026-02-03 04:05:06', 'deletedAt' => '2026-02-03 04:06:00'], 'a code that had expired keeps the dates it expired and was deleted');
 rkCheck($rkCodes[1]['qrPayload'] === '' && $rkCodes[1]['keepUntil'] === null && $rkCodes[1]['deletedAt'] !== null, 'one that had not expired says only when it was deleted');
@@ -472,7 +489,9 @@ $rkSignIn = static function (string $rkProvider, string $rkSubject, string $rkEm
     return applyOAuthAccountLink($rkProvider, $rkSubject, $rkEmail, true, 'Somebody', null, null);
 };
 rkCheck(($rkSignIn('google', 'rk-google', $rkLinked['email'])['data']['userID'] ?? 0) === $rkLinked['id'], 'a linked sign-in works');
-rkCheck(rkRow("SELECT `lastUsedAt` FROM `tblUserOAuth` WHERE `providerSubjectID` = 'rk-google'")['lastUsedAt'] !== null, 'and notes when it was last used');
+rkCheck(rkRow("SELECT `lastUsedAt` FROM `tblUserOAuth` WHERE `providerSubjectID` = 'rk-google'")['lastUsedAt'] === null, 'checking it alone does not say it was used (no session yet)');
+oauthNoteLinkUsed((int) $rkSignIn('google', 'rk-google', $rkLinked['email'])['data']['oauthID']);
+rkCheck(rkRow("SELECT `lastUsedAt` FROM `tblUserOAuth` WHERE `providerSubjectID` = 'rk-google'")['lastUsedAt'] !== null, 'once a session is issued, when it was last used is noted');
 rkCheck(countLinkedOAuthProvidersForUser($rkLinked['id']) === 2, 'two are counted');
 $rkDb->query("UPDATE `tblUserOAuth` SET `endedAt` = NOW(), `endedReason` = 'test' WHERE `providerSubjectID` = 'rk-google'");
 $rkRowBefore = rkRow("SELECT * FROM `tblUserOAuth` WHERE `providerSubjectID` = 'rk-google'");
@@ -506,19 +525,28 @@ function rkSignedUp(string $rkName, int $rkDays, string $rkExtra = ''): int
     return $rkId;
 }
 $rkDb->query("DELETE FROM `tblUsers` WHERE `email` = 'again@records.example.test'");
-$rkOld     = rkSignedUp('old', 91);
+$rkOld     = rkSignedUp('old', 98);
 $rkYoung   = rkSignedUp('young', 89);
 $rkAdmin   = rkSignedUp('admin', 400, '`roleID` = 1');
 $rkActive  = rkSignedUp('active', 400, "`status` = 'active', `emailVerifiedAt` = NOW()");
 $rkSeen    = rkSignedUp('confirmed', 400, '`emailVerifiedAt` = NOW()');
 $rkBanned  = rkSignedUp('suspended', 400, "`status` = 'suspended'");
+$_SERVER['REMOTE_ADDR'] = '192.0.2.44';
+logActivity('rk_signed_up', 'They signed up', 'user', $rkOld);
+unset($_SERVER['REMOTE_ADDR']);
 $rkOldLink = bin2hex(random_bytes(32));
 $rkDb->query('INSERT INTO `tblEmailVerifications` (`userID`, `tokenHash`, `expiresAt`) VALUES (' . $rkOld . ", '" . hashToken($rkOldLink) . "', DATE_ADD(NOW(), INTERVAL 1 HOUR))");
 $rkDb->query("INSERT INTO `tblEmailQueue` (`toAddress`, `toName`, `templateKey`, `subject`, `status`, `sentAt`) VALUES ('old@waiting.example.test', 'Display old', 'email_verification', 'Confirm', 'sent', NOW()), ('old@waiting.example.test', 'Display old', 'email_verification', 'Confirm', 'queued', NULL)");
 $rkUserRow = static function (int $rkId): array {
     return rkRow('SELECT * FROM `tblUsers` WHERE `userID` = ' . $rkId);
 };
-$rkOthers = [$rkYoung, $rkAdmin, $rkActive, $rkSeen, $rkBanned];
+// ⏳ Due, but a link we sent still works: left for at most 7 days more.
+$rkHolding = [];
+foreach (['verify' => 'tblEmailVerifications', 'reset' => 'tblPasswordResets'] as $rkKind => $rkTable) {
+    $rkHolding[$rkKind] = rkSignedUp('holding-' . $rkKind, 96);
+    $rkDb->query('INSERT INTO `' . $rkTable . '` (`userID`, `tokenHash`, `expiresAt`) VALUES (' . $rkHolding[$rkKind] . ", '" . hashToken('holding-' . $rkKind) . "', DATE_ADD(NOW(), INTERVAL 1 HOUR))");
+}
+$rkOthers = [$rkYoung, $rkAdmin, $rkActive, $rkSeen, $rkBanned, $rkHolding['verify'], $rkHolding['reset']];
 $rkThen   = array_map($rkUserRow, $rkOthers);
 
 rkCheck(recordKeepingRun('beta')['skipped'] === 'not_live' && $rkUserRow($rkOld)['status'] === 'pending', 'a test site empties no account');
@@ -534,13 +562,19 @@ foreach (['old@waiting.example.test', 'Display old', 'First old', 'Last old'] as
     $rkWhere = rkFind($rkText);
     rkCheck($rkWhere === [], '"' . $rkText . '" is in no table ' . implode(', ', $rkWhere));
 }
+rkCheck(rkCount("SELECT COUNT(*) FROM `tblActivityLog` WHERE `entityType` = 'user' AND `entityID` = " . $rkOld . " AND (`requestIP` IS NOT NULL OR `userAgent` IS NOT NULL)") === 0
+    && rkCount("SELECT COUNT(*) FROM `tblActivityLog` WHERE `activityType` = 'account_expired' AND `entityID` = " . $rkOld) === 1, 'its activity lines have no address or browser name');
 rkCheck(rkCount('SELECT COUNT(*) FROM `tblUsers`') === $rkUsersNow && $rkNow['createdAt'] !== null, 'its record stays, with the date it was made');
 rkCheck(rkCount("SELECT COUNT(*) FROM `tblEmailQueue` WHERE `status` = 'queued' AND `toAddress` LIKE 'deleted-%'") === 0, 'no waiting email is sent to it');
 rkCheck(verifyEmailToken($rkOldLink, 'Waiting-pass-1')['success'] === false && loginUser('old@waiting.example.test', 'Waiting-pass-1', '192.0.2.5', 'x')['success'] === false && $rkUserRow($rkOld)['status'] === 'deleted', 'its link and password no longer work');
 rkCheck(rkRow('SELECT `endedReason` FROM `tblEmailVerifications` WHERE `userID` = ' . $rkOld)['endedReason'] === 'account_expired', 'the link says why');
-rkCheck(array_map($rkUserRow, $rkOthers) === $rkThen, 'untouched: 89 days old, a Global Admin, an active account, a confirmed address, a suspended account');
+rkCheck(array_map($rkUserRow, $rkOthers) === $rkThen, 'untouched: 89 days old, a Global Admin, an active account, a confirmed address, a suspended account, and two with a link that still works');
 rkCheck(recordKeepingRun('live')['done']['unconfirmed_accounts'] === 0 && $rkUserRow($rkOld) === $rkNow, 'a second run changes nothing');
 rkCheck(registerUser('old@waiting.example.test', 'Correct-Horse-91!')['success'] === true && rkCount("SELECT COUNT(*) FROM `tblUsers` WHERE `email` = 'old@waiting.example.test' AND `status` = 'pending'") === 1, 'the person can sign up again');
+$rkDb->query('UPDATE `tblEmailVerifications` SET `expiresAt` = DATE_SUB(NOW(), INTERVAL 1 SECOND) WHERE `userID` = ' . $rkHolding['verify']);
+rkCheck(recordKeepingRun('live')['done']['unconfirmed_accounts'] === 1 && $rkUserRow($rkHolding['verify'])['status'] === 'deleted' && $rkUserRow($rkHolding['reset'])['status'] === 'pending', 'once its link has run out it is emptied');
+$rkDb->query('UPDATE `tblUsers` SET `createdAt` = DATE_SUB(NOW(), INTERVAL 98 DAY) WHERE `userID` = ' . $rkHolding['reset']);
+rkCheck(recordKeepingRun('live')['done']['unconfirmed_accounts'] === 1 && $rkUserRow($rkHolding['reset'])['status'] === 'deleted', 'after 7 extra days it is emptied although a link still works');
 $rkDb->query("INSERT INTO `tblSettings` (`settingKey`, `settingValue`, `settingType`) VALUES ('unconfirmed_account_keep_days', '30', 'integer')");
 rkCheck(recordKeepingRun('live')['done']['unconfirmed_accounts'] === 1 && $rkUserRow($rkYoung)['status'] === 'deleted', 'a shorter time set by a Global Admin is followed');
 // 🏁 Confirmed between being found and being emptied: left alone.

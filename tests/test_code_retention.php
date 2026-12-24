@@ -215,7 +215,7 @@ assertEquals('14', array_column($crPost(['backup_keep_days' => '14'])['changes']
 $crBlanked = $crPost(['backup_keep_days' => ''], [], ['backup_keep_days' => '14']);
 assertEquals([[], ''], [$crBlanked['errors'], array_column($crBlanked['changes'], 'value', 'key')['backup_keep_days'] ?? null], 'and can be blanked again');
 $crPrivacy = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html/privacy.php');
-assertEquals(2, preg_match_all('/<\\?php if \\(\\$privacyBackupDays !== null\\) \\{ \\?>/', $crPrivacy), 'the privacy page speaks of backups in two places, each only when the period is known');
+assertEquals(5, preg_match_all('/<\\?php if \\(\\$privacyBackupDays !== null\\) \\{ \\?>/', $crPrivacy), 'the privacy page speaks of backups in five places, each only when the period is known');
 assertEquals(0, preg_match('/backup/i', (string) preg_replace('/<\\?php if \\(\\$privacyBackupDays !== null\\) \\{ \\?>.*?<\\?php \\} \\?>|<\\?php.*?\\?>/s', '', (string) substr($crPrivacy, (int) strpos($crPrivacy, '<section')))), 'and nowhere else');
 
 $crOff = array_column($crPost(['code_keep_until_deleted_allowed' => '0'])['changes'], 'value', 'key');

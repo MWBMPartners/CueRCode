@@ -138,7 +138,7 @@ function recordSwitchDateSql(string $table, bool $on): string
 
 /**
  * ❓ The piece that says why a one-time link ended (endedReason). One that had
- *    already ended keeps its own reason.
+ *    already ended (used, or run out) keeps its own reason or none.
  *
  * @param string $table  tblPasswordResets or tblEmailVerifications
  * @param string $reason One of CUERCODE_LINK_END_REASONS
@@ -150,7 +150,8 @@ function recordLinkEndSql(string $table, string $reason): string
         return '';
     }
 
-    return "`endedReason` = CASE WHEN `usedAt` IS NULL THEN '" . $reason . "' ELSE `endedReason` END, ";
+    // 🕰️ A link that had already run out ended by itself: it gets no reason.
+    return "`endedReason` = CASE WHEN `usedAt` IS NULL AND `expiresAt` > NOW() THEN '" . $reason . "' ELSE `endedReason` END, ";
 }
 
 /**
@@ -197,9 +198,9 @@ function recordCreatedAtSql(string $table): array
  *      - email-check links: used up (they hold no address);
  *      - emailed sign-in requests: cancelled, address and browser emptied.
  *
- * Every page that opens such a link refuses one that is used up or cancelled,
- * so none of these can ever work again. A link that had already ended keeps
- * the date it ended.
+ * Every page that opens such a link refuses one that is used up, run out or
+ * cancelled, so none of these can ever work again. Only a link that could
+ * still work is marked as used now; one that had already ended is not.
  *
  * Call inside the caller's transaction. A database error throws, so the caller
  * undoes everything.
@@ -214,9 +215,9 @@ function recordEndAccountLinks(int $userID, bool $signInsReady, string $reason =
 {
     $statements = [
         'UPDATE `tblPasswordResets` SET ' . recordLinkEndSql('tblPasswordResets', $reason) . recordDetailsRemovedSql('tblPasswordResets')
-            . '`usedAt` = COALESCE(`usedAt`, NOW()), `requestIP` = NULL WHERE `userID` = ?',
+            . '`usedAt` = CASE WHEN `usedAt` IS NULL AND `expiresAt` > NOW() THEN NOW() ELSE `usedAt` END, `requestIP` = NULL WHERE `userID` = ?',
         'UPDATE `tblEmailVerifications` SET ' . recordLinkEndSql('tblEmailVerifications', $reason)
-            . '`usedAt` = COALESCE(`usedAt`, NOW()) WHERE `userID` = ?',
+            . '`usedAt` = CASE WHEN `usedAt` IS NULL AND `expiresAt` > NOW() THEN NOW() ELSE `usedAt` END WHERE `userID` = ?',
     ];
     if ($signInsReady) {
         // 📌 Both columns are NOT NULL, so "none" is an empty text here.
@@ -379,10 +380,15 @@ function recordUnconfirmedPrivacyDays(): ?int
     return recordUnconfirmedKeepDays();
 }
 
+/** @var int Most extra days an account is left while a link we sent it still works. */
+const CUERCODE_UNCONFIRMED_LINK_GRACE_DAYS = 7;
+
 /**
- * ⌛ Which accounts are too old and still unconfirmed. Takes one value: the
- *    number of days. Somebody who ever confirmed an address or signed in, and
- *    a Global Admin, is never one of them.
+ * ⌛ Which accounts are too old and still unconfirmed. Takes TWO values, both
+ *    the number of days. Somebody who ever confirmed an address or signed in,
+ *    and a Global Admin, is never one of them. One with an unused, unexpired
+ *    email-check or password-reset link waits for it, but never more than
+ *    CUERCODE_UNCONFIRMED_LINK_GRACE_DAYS days longer.
  *
  * @return string An SQL condition on tblUsers
  */
@@ -391,7 +397,11 @@ function recordUnconfirmedDueSql(): string
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin.php';
 
     return "`status` = 'pending' AND `emailVerifiedAt` IS NULL AND `lastLoginAt` IS NULL AND `erasedAt` IS NULL "
-        . 'AND `createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY) AND ' . adminSqlNotGlobalAdminCondition();
+        . 'AND `createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY) '
+        . 'AND (`createdAt` < DATE_SUB(DATE_SUB(NOW(), INTERVAL ? DAY), INTERVAL ' . CUERCODE_UNCONFIRMED_LINK_GRACE_DAYS . ' DAY) OR ('
+        . 'NOT EXISTS (SELECT 1 FROM `tblEmailVerifications` AS `v` WHERE `v`.`userID` = `tblUsers`.`userID` AND `v`.`usedAt` IS NULL AND `v`.`expiresAt` > NOW()) '
+        . 'AND NOT EXISTS (SELECT 1 FROM `tblPasswordResets` AS `p` WHERE `p`.`userID` = `tblUsers`.`userID` AND `p`.`usedAt` IS NULL AND `p`.`expiresAt` > NOW()))) '
+        . 'AND ' . adminSqlNotGlobalAdminCondition();
 }
 
 /**
@@ -419,10 +429,13 @@ function recordUnconfirmedExpire(int $userID, int $days): bool
         $clearDays = '`codeKeepDays` = NULL, ';
     }
 
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_activity_log.php';
+    $activityRemovedAt = recordDetailsRemovedSql('tblActivityLog');
+
     $db = getDB();
     $db->begin_transaction();
     try {
-        $stmt = dbQuery('SELECT `email` FROM `tblUsers` WHERE `userID` = ? AND ' . recordUnconfirmedDueSql() . ' FOR UPDATE', 'ii', [$userID, $days]);
+        $stmt = dbQuery('SELECT `email` FROM `tblUsers` WHERE `userID` = ? AND ' . recordUnconfirmedDueSql() . ' FOR UPDATE', 'iii', [$userID, $days, $days]);
         $row  = $stmt->get_result()->fetch_assoc();
         $stmt->close();
         if (!is_array($row)) {
@@ -441,6 +454,7 @@ function recordUnconfirmedExpire(int $userID, int $days): bool
         $stmt->close();
         recordEndAccountLinks($userID, $signInsReady, 'account_expired');
         accountEraseEmailRecords((string) $row['email'], $placeholder, 'Account expired before this email was sent');
+        activityLogForgetVisitor($userID, $activityRemovedAt);
         $db->commit();
     } catch (\Throwable $e) {
         try {
@@ -453,7 +467,7 @@ function recordUnconfirmedExpire(int $userID, int $days): bool
 
     // 🙈 The account NUMBER only, never the address.
     if (function_exists('logActivity')) {
-        logActivity('account_expired', 'An account whose email address was never confirmed was emptied', 'user', $userID, []);
+        logActivity('account_expired', 'An account whose email address was never confirmed was emptied', 'user', $userID, [], false);
     }
 
     return true;
@@ -481,7 +495,7 @@ function recordUnconfirmedRun(float $stopAt, int $batch): array
 
     $after = 0;
     while (true) {
-        $stmt = dbQuery('SELECT `userID` FROM `tblUsers` WHERE ' . recordUnconfirmedDueSql() . ' AND `userID` > ? ORDER BY `userID` LIMIT ?', 'iii', [$days, $after, $batch]);
+        $stmt = dbQuery('SELECT `userID` FROM `tblUsers` WHERE ' . recordUnconfirmedDueSql() . ' AND `userID` > ? ORDER BY `userID` LIMIT ?', 'iiii', [$days, $days, $after, $batch]);
         $ids  = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'userID');
         $stmt->close();
         foreach ($ids as $id) {
