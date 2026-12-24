@@ -384,6 +384,75 @@ function logActivityChecked(
 }
 
 // ==============================================================================
+// 🗓️ logActivityOncePerDay() - the same event about one thing, once a day
+// ==============================================================================
+
+/**
+ * 🗓️ Write an activity line about one thing only if none of the same type was
+ *    written for it in the last 24 hours. For events that anybody can repeat
+ *    as often as they like (a dead API key being retried), so they cannot
+ *    fill the log.
+ *
+ * A short database "named lock" stops two requests at the same moment both
+ * writing; a request that does not get it leaves the writing to the other.
+ *
+ * @param string $type       Activity type
+ * @param string $entityType What it is about, for example 'api_key'
+ * @param int    $entityID   Which one
+ * @param string $detail     Plain description; never a secret
+ * @return bool False when it is already recorded (or being recorded); true
+ *              when this is the first today, also if it could not be written
+ */
+function logActivityOncePerDay(string $type, string $entityType, int $entityID, string $detail): bool
+{
+    if (!function_exists('dbQuery')) {
+        return true;
+    }
+
+    // 🔒 Lock names are shared by the whole database server and are at most 64
+    //    characters, so the database's name is part of what is hashed.
+    $database = '';
+    if (defined('DB_NAME')) {
+        $database = DB_NAME;
+    }
+    $lockName = 'cuercode_once_' . substr(hash('sha256', $database . '|' . $type . '|' . $entityType . '|' . $entityID), 0, 40);
+
+    try {
+        $lockStmt = dbQuery('SELECT GET_LOCK(?, 0) AS `lockResult`', 's', [$lockName]);
+        $lockRow  = $lockStmt->get_result()->fetch_assoc();
+        $lockStmt->close();
+        if (!is_array($lockRow) || (int) $lockRow['lockResult'] !== 1) {
+            return false;
+        }
+
+        try {
+            $stmt = dbQuery(
+                'SELECT `activityID` FROM `tblActivityLog` WHERE `entityType` = ? AND `entityID` = ? AND `activityType` = ? '
+                . 'AND `createdAt` > DATE_SUB(NOW(), INTERVAL 24 HOUR) LIMIT 1',
+                'sis',
+                [$entityType, $entityID, $type]
+            );
+            $row = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if (is_array($row)) {
+                return false;
+            }
+
+            logActivity($type, $detail, $entityType, $entityID);
+
+            return true;
+        } finally {
+            $releaseStmt = dbQuery('SELECT RELEASE_LOCK(?)', 's', [$lockName]);
+            $releaseStmt->close();
+        }
+    } catch (\Throwable $e) {
+        error_log('CueRCode: a once-a-day activity line could not be written (' . get_class($e) . ')');
+
+        return true;
+    }
+}
+
+// ==============================================================================
 // 📋 getRecentActivity() - Fetch recent activity log entries
 // ==============================================================================
 

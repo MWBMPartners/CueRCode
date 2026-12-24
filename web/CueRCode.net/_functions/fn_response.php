@@ -396,6 +396,9 @@ function apiRefusalIsRoutine(int $httpCode, string $errorCode): bool
  *                          plan-gating denial. Keys here never overwrite 'success'/
  *                          'message'/'data' (existing callers are completely unaffected
  *                          by this additive parameter).
+ * @param bool   $routine   True when this ONE refusal is routine and must not be
+ *                          written to the error log, although its code is one that
+ *                          is logged elsewhere.
  *
  * @return void (script execution terminates via exit)
  *
@@ -408,7 +411,7 @@ function apiRefusalIsRoutine(int $httpCode, string $errorCode): bool
  *   errorResponse('Rate limit exceeded', 429, 'RATE_LIMIT');
  *   errorResponse('Too many items.', 413, 'BULK_TOO_MANY_ITEMS', ['upgrade_url' => '/pricing']);
  */
-function errorResponse(string $message, int $httpCode = 400, string $errorCode = '', array $extraData = []): void
+function errorResponse(string $message, int $httpCode = 400, string $errorCode = '', array $extraData = [], bool $routine = false): void
 {
     // 📋 Build the error response payload
     $payload = [
@@ -456,7 +459,7 @@ function errorResponse(string $message, int $httpCode = 400, string $errorCode =
     // 📝 Log errors with severity >= 400 to the error log
     // Client errors (4xx) are logged as warnings; server errors (5xx) as errors.
     // 🚪 Routine refusals are not faults and are not logged (plan 1.6).
-    if (function_exists('logError') && !apiRefusalIsRoutine($httpCode, $errorCode)) {
+    if (function_exists('logError') && !$routine && !apiRefusalIsRoutine($httpCode, $errorCode)) {
         if ($httpCode >= 500) {
             $severity = 'error';
         } else {

@@ -127,9 +127,10 @@ function apiLimitSettings(): array
 }
 
 /**
- * 🔢 One of those limits as it applies now. A stored value that is not a
- *    whole number from 1 to the most allowed counts as the default, so a
- *    damaged setting can neither open the API nor shut everyone out.
+ * 🔢 One of those limits as it applies now. A stored value above the most
+ *    allowed counts as the most allowed. Anything that is not a whole number
+ *    of at least 1 counts as the default, so a damaged setting can neither
+ *    open the API nor shut everyone out.
  *
  * @param string $key A key of apiLimitSettings()
  * @return int
@@ -141,16 +142,30 @@ function apiLimitSetting(string $key): int
         return $facts['default'];
     }
 
-    $number = filter_var(
-        getConfig($key, $facts['default']),
-        FILTER_VALIDATE_INT,
-        ['options' => ['min_range' => 1, 'max_range' => $facts['max']]]
-    );
-    if (!is_int($number)) {
-        return $facts['default'];
+    $stored = getConfig($key, $facts['default']);
+    $number = filter_var($stored, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+    if (is_int($number)) {
+        return min($number, $facts['max']);
+    }
+    // 🔢 A plain whole number too long for PHP to hold is above the most too.
+    if (is_string($stored) && preg_match('/^\s*[1-9][0-9]*\s*$/D', $stored) === 1) {
+        return $facts['max'];
     }
 
-    return $number;
+    return $facts['default'];
+}
+
+/**
+ * 👤 The limits for calls without a key, by address.
+ *
+ * @return array{perMin: int, perDay: int}
+ */
+function apiAnonymousRateLimits(): array
+{
+    return [
+        'perMin' => apiLimitSetting('api_rate_limit_anonymous_per_min'),
+        'perDay' => apiLimitSetting('api_rate_limit_anonymous_per_day'),
+    ];
 }
 
 /**
@@ -202,16 +217,11 @@ function apiRefusedKeyRateLimits(): array
 function authenticateAPIRequest(): array
 {
     // 📌 Default result: unauthenticated anonymous request
-    $anonPerMin = apiLimitSetting('api_rate_limit_anonymous_per_min');
-    $anonPerDay = apiLimitSetting('api_rate_limit_anonymous_per_day');
     $result = [
         'authenticated' => false,
         'method'        => 'anonymous',
         'apiKeyId'      => null,
-        'rateLimits'    => [
-            'perMin' => $anonPerMin,
-            'perDay' => $anonPerDay,
-        ],
+        'rateLimits'    => apiAnonymousRateLimits(),
         // 🔒 Epic E7 stage 1 (#54): the AUTHENTICATED key's granted scopes
         // (decoded tblAPIKeys.permissions). Always an array (never null) so
         // apiKeyRequestHasScope() below never has to null-check. Irrelevant
@@ -536,6 +546,7 @@ function validateAPIKey(string $apiKey): array
     if ((int) $row['isActive'] !== 1) {
         // 📝 Refused keys are counted in the request log, not written to the
         //    error log (plan 1.6: a program retrying a dead key filled it).
+        apiRecordRefusedKey((int) $row['apiKeyID'], 'switched off');
         return $result;
     }
 
@@ -549,6 +560,7 @@ function validateAPIKey(string $apiKey): array
     // #158: never compare the stored UTC text with PHP's clock, which follows
     // the site's time zone. A missing answer counts as expired.
     if ($row['expiresAt'] !== null && (!isset($row['isExpired']) || (int) $row['isExpired'] !== 0)) {
+        apiRecordRefusedKey((int) $row['apiKeyID'], 'expired');
         return $result;
     }
 
@@ -564,6 +576,7 @@ function validateAPIKey(string $apiKey): array
     // account (userID NULL) is unaffected.
     // ==================================================================
     if ($row['userID'] !== null && (!isset($row['accountStatus']) || (string) $row['accountStatus'] !== 'active')) {
+        apiRecordRefusedKey((int) $row['apiKeyID'], 'its account is not active (suspended, waiting or deleted)');
         return $result;
     }
 
@@ -635,6 +648,26 @@ function validateAPIKey(string $apiKey): array
     }
 
     return $result;
+}
+
+// ==============================================================================
+// 📝 apiRecordRefusedKey() - which dead key is still being used
+// ==============================================================================
+
+/**
+ * 📝 Note that a switched-off, expired or suspended key is still being used:
+ *    one activity line per key per day, so the owner or an admin can find the
+ *    program that still holds it. Never the key itself, only its number.
+ *
+ * @param int    $apiKeyId The tblAPIKeys.apiKeyID
+ * @param string $reason   Why it was refused, in plain words
+ * @return void
+ */
+function apiRecordRefusedKey(int $apiKeyId, string $reason): void
+{
+    if (function_exists('logActivityOncePerDay')) {
+        logActivityOncePerDay('api_key_refused', 'api_key', $apiKeyId, 'API key ' . $apiKeyId . ' was used but refused: ' . $reason);
+    }
 }
 
 // ==============================================================================

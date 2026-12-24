@@ -110,6 +110,38 @@ if (basename($scriptFilename) === basename(__FILE__)) {
 // ==============================================================================
 
 /**
+ * @var int The most items ONE request may hold, whatever the plan or the
+ * person's own number says ("no limit" included). This is a technical safety
+ * ceiling (one request makes every picture before it answers), not a plan
+ * rule: it sits well above the largest plan the site starts with.
+ */
+if (!defined('CUERCODE_BULK_TECHNICAL_MAX_ITEMS')) {
+    define('CUERCODE_BULK_TECHNICAL_MAX_ITEMS', 5000);
+}
+
+/**
+ * 🔢 The item cap for one bulk request, from the caller's limit. PURE.
+ *
+ *   -1 = no limit: the technical ceiling. 0 or any other negative number is a
+ *   damaged plan: 25, the starting plan's number, so bulk is never unusable.
+ *   A number above the ceiling counts as the ceiling.
+ *
+ * @param int $limit limitFor('bulk_batch_size', ...)
+ * @return int
+ */
+function bulkMaxItemsFor(int $limit): int
+{
+    if ($limit === -1) {
+        return CUERCODE_BULK_TECHNICAL_MAX_ITEMS;
+    }
+    if ($limit <= 0) {
+        return 25;
+    }
+
+    return min($limit, CUERCODE_BULK_TECHNICAL_MAX_ITEMS);
+}
+
+/**
  * @var array Reserved customization column names for CSV parsing. A CSV column
  * whose (lower-cased) header matches one of these is folded into the row's
  * customization rather than treated as a QR input field. Mirrors EVERY key
@@ -876,13 +908,9 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
         $maxItems = 25;
     }
 
-    // 📌 A resolved limit of 0 or less would make bulk generation entirely
-    // unusable even for the most restrictive real tier - that should never
-    // happen for a correctly-seeded 'anonymous' plan (bulk_batch_size: 25),
-    // but guard against a misconfigured plan row zeroing this out by mistake.
-    if ($maxItems <= 0) {
-        $maxItems = 25;
-    }
+    // 📌 -1 (no limit) and very large numbers get the technical ceiling; a
+    //    zeroed or damaged plan row gets 25 (bulkMaxItemsFor()).
+    $maxItems = bulkMaxItemsFor($maxItems);
 
     $validationError = validateBulkRequest($items, $maxItems);
 
@@ -902,7 +930,7 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
         // upgrade hint. Every other validation error (empty batch, malformed
         // item, ...) is unrelated to plan tier and gets no extra data.
         $extraData = [];
-        if ($errorCode === 'BULK_TOO_MANY_ITEMS' && function_exists('resolveUpgradeUrl')) {
+        if ($errorCode === 'BULK_TOO_MANY_ITEMS' && $maxItems < CUERCODE_BULK_TECHNICAL_MAX_ITEMS && function_exists('resolveUpgradeUrl')) {
             $extraData = [
                 'upgrade_url' => resolveUpgradeUrl(),
                 'plan_limit'  => $maxItems,

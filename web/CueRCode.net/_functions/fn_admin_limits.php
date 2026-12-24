@@ -19,7 +19,8 @@
  *
  *   Any limit that some plan has can be set this way (plan 1.4: the screen
  *   lists them all, except the few in adminLimitsPlanOnly()), so no
- *   commercial rule is fixed in code; a name no plan has is refused. The
+ *   commercial rule is fixed in code; a number for a name no plan has is
+ *   refused, but one already held can still be removed. The
  *   function checks itself that the caller is a working Global Admin. The
  *   screen that calls it is /admin/limits/ (WP4c, #166), which also uses
  *   adminLimitsPersonOverview() and adminLimitsListOverrides() below.
@@ -296,8 +297,12 @@ function adminSetUserLimitOverride(array $admin, int $userID, string $limitKey, 
     }
 
     // 🏷️ Review M3: only a limit some plan actually has (a typo would be
-    //    saved and do nothing).
-    $known = adminLimitKeyIsKnown($limitKey);
+    //    saved and do nothing). Removing is always allowed: a plan may have
+    //    lost a limit after somebody was given their own number for it.
+    $known = true;
+    if ($checked['value'] !== null) {
+        $known = adminLimitKeyIsKnown($limitKey);
+    }
     if ($known === null) {
         return ['ok' => false, 'message' => 'The plans could not be read, so nothing was saved. Please try again.'];
     }
@@ -527,6 +532,30 @@ function adminLimitsPersonOverview(int $userID, array $limitKeys): ?array
     }
 
     return ['person' => $person, 'limits' => $limits];
+}
+
+/**
+ * 🗂️ The limits one person has, or had, their own number for. The screen
+ *    shows these even when no plan has the limit any more.
+ *
+ * @param int $userID
+ * @return array<int, string>|null Null when it could not be read
+ */
+function adminLimitsPersonOwnKeys(int $userID): ?array
+{
+    if (!adminTableExists('tblUserLimitOverrides')) {
+        return [];
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `limitKey` FROM `tblUserLimitOverrides` WHERE `userID` = ? ORDER BY `limitKey`', 'i', [$userID]);
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    return array_map('strval', array_column($rows, 'limitKey'));
 }
 
 /**

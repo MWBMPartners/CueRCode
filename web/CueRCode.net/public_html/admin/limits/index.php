@@ -54,7 +54,24 @@ $limitsMessages = [];
 $limitsKeys     = adminLimitsKnownKeys();
 $limitsPlanOnly = adminLimitsPlanOnly();
 
-// 🎯 The one being changed: only a limit from that list, '' = none chosen.
+// 👤 The person being looked at (GET, or the save form's POST), and the limits
+//    they hold their own number for, which may include one no plan has now.
+$limitsPersonId = 0;
+foreach ([$_GET, $_POST] as $limitsSource) {
+    if ($limitsPersonId === 0 && isset($limitsSource['person']) && is_string($limitsSource['person']) && preg_match('/^[1-9][0-9]{0,9}$/D', $limitsSource['person']) === 1) {
+        $limitsPersonId = (int) $limitsSource['person'];
+    }
+}
+$limitsHeldKeys = [];
+if ($limitsPersonId > 0) {
+    $limitsHeldKeys = adminLimitsPersonOwnKeys($limitsPersonId);
+    if ($limitsHeldKeys === null) {
+        $limitsHeldKeys = [];
+        $limitsMessages[] = ['type' => 'warning', 'text' => 'Their own numbers could not all be read just now. Please reload the page.'];
+    }
+}
+
+// 🎯 The one being changed: only a limit from those lists, '' = none chosen.
 $limitsKey      = '';
 $limitsKeyAsked = null;
 if (isset($_POST['limit_key'])) {
@@ -62,7 +79,7 @@ if (isset($_POST['limit_key'])) {
 } elseif (isset($_GET['limit'])) {
     $limitsKeyAsked = $_GET['limit'];
 }
-if (is_string($limitsKeyAsked) && $limitsKeys !== null && in_array($limitsKeyAsked, $limitsKeys, true)) {
+if (is_string($limitsKeyAsked) && $limitsKeys !== null && in_array($limitsKeyAsked, array_merge($limitsKeys, $limitsHeldKeys), true)) {
     $limitsKey = $limitsKeyAsked;
 }
 
@@ -137,18 +154,10 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
 // ==============================================================================
 // 📥 What the page shows
 // ==============================================================================
-$limitsPersonId = 0;
-if (isset($_GET['person']) && is_string($_GET['person']) && preg_match('/^[1-9][0-9]{0,9}$/D', $_GET['person']) === 1) {
-    $limitsPersonId = (int) $_GET['person'];
-}
-if ($limitsPersonId === 0 && isset($_POST['person']) && is_string($_POST['person']) && preg_match('/^[1-9][0-9]{0,9}$/D', $_POST['person']) === 1) {
-    $limitsPersonId = (int) $_POST['person'];
-}
-
 $limitsPerson = null;
 $limitsAll    = [];
 if ($limitsPersonId > 0 && $limitsKeys !== null) {
-    $limitsOverview = adminLimitsPersonOverview($limitsPersonId, $limitsKeys);
+    $limitsOverview = adminLimitsPersonOverview($limitsPersonId, array_merge($limitsKeys, array_values(array_diff($limitsHeldKeys, $limitsKeys))));
     if ($limitsOverview === null) {
         $limitsMessages[] = ['type' => 'warning', 'text' => 'That person was not found, or their limits could not be read just now.'];
     } else {
@@ -260,11 +269,16 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     $limitsPlanText = 'not set';
                                 }
                                 $limitsLocked   = isset($limitsPlanOnly[$limitsRowKey]);
+                                // 🕳️ No plan has it now: it can only be removed.
+                                $limitsOrphan   = !in_array((string) $limitsRowKey, $limitsKeys, true);
+                                if ($limitsOrphan) {
+                                    $limitsName['help'] = 'No plan has this limit now, so a number for it can only be removed.';
+                                }
                                 ?>
                                 <li class="list-group-item px-0" id="limit-<?php echo adminEscape((string) $limitsRowKey); ?>">
                                     <div class="d-flex flex-wrap justify-content-between align-items-baseline gap-2">
                                         <h4 class="h6 mb-0"><?php echo adminEscape($limitsName['name']); ?></h4>
-                                        <?php if (!$limitsLocked) { ?>
+                                        <?php if (!$limitsLocked && (!$limitsOrphan || $limitsOne['own'] !== null)) { ?>
                                         <a href="/admin/limits/?person=<?php echo $limitsUserNumber; ?>&amp;limit=<?php echo rawurlencode((string) $limitsRowKey); ?>#change-limit"<?php if ($limitsRowKey === $limitsKey) { ?> aria-current="true"<?php } ?>>Change<span class="visually-hidden"> <?php echo adminEscape($limitsName['name']); ?></span></a>
                                         <?php } ?>
                                     </div>
@@ -299,9 +313,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </div>
                     </div>
 
-                    <?php if ($limitsKey !== '' && !isset($limitsPlanOnly[$limitsKey]) && isset($limitsAll[$limitsKey])) { ?>
+                    <?php if ($limitsKey !== '' && !isset($limitsPlanOnly[$limitsKey]) && isset($limitsAll[$limitsKey])
+                        && (in_array($limitsKey, $limitsKeys, true) || $limitsAll[$limitsKey]['own'] !== null)) { ?>
                     <?php
                     $limitsChosen     = adminLimitsDescribe($limitsKey);
+                    $limitsRemoveOnly = !in_array($limitsKey, $limitsKeys, true);
                     $limitsOwnValue   = '';
                     if ($limitsAll[$limitsKey]['own'] !== null) {
                         $limitsOwnValue = (string) (int) $limitsAll[$limitsKey]['own']['limitValue'];
@@ -330,6 +346,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <input type="hidden" name="limits_action" value="save">
                                 <input type="hidden" name="person" value="<?php echo $limitsUserNumber; ?>">
                                 <input type="hidden" name="limit_key" value="<?php echo adminEscape($limitsKey); ?>">
+                                <?php if ($limitsRemoveOnly) { ?>
+                                <input type="hidden" name="remove" value="1">
+                                <p>No plan has this limit now, so their own number can only be removed.</p>
+                                <?php } else { ?>
                                 <div class="mb-3">
                                     <label class="form-label" for="limits-number">Their own number (<?php echo adminEscape($limitsChosen['name']); ?>)</label>
                                     <input class="form-control" type="text" inputmode="numeric" id="limits-number" name="own_number" maxlength="8"
@@ -343,6 +363,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <input class="form-check-input" type="checkbox" value="1" id="limits-remove" name="remove">
                                     <label class="form-check-label" for="limits-remove">Remove their own number (the plan's number applies again)</label>
                                 </div>
+                                <?php } ?>
                                 <div class="mb-3">
                                     <label class="form-label" for="limits-reason">Reason (required)</label>
                                     <input class="form-control" type="text" id="limits-reason" name="reason" maxlength="500" required
@@ -350,7 +371,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <div class="form-text" id="limits-reason-help">One line, up to 500 characters. It is kept in the admin change log.</div>
                                 </div>
                                 <button type="submit" class="btn btn-primary">
-                                    <i class="fa-solid fa-floppy-disk me-1" aria-hidden="true"></i> Save their own number
+                                    <i class="fa-solid fa-floppy-disk me-1" aria-hidden="true"></i> <?php if ($limitsRemoveOnly) { ?>Remove their own number<?php } else { ?>Save their own number<?php } ?>
                                 </button>
                             </form>
                             <?php } else { ?>

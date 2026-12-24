@@ -25,6 +25,12 @@
  *   G. The limits for calls without a working key are changed on the settings
  *      screen; a test site uses the stricter value.
  *
+ *   H. A plan with no API limit leaves keys their stored numbers and logs the
+ *      set-up fault once; /health with a wrong key has the anonymous limit; a
+ *      missing scope and a "../" address do not fill the error log; a dead key
+ *      is recorded once a day; a number for a limit no plan has can be
+ *      removed; "no limit" on bulk is not 25.
+ *
  * Nothing is sent anywhere.
  *
  * ⚠️ SAFETY: it creates and DROPS a whole database and refuses to run (exit 2)
@@ -532,6 +538,81 @@ alCheck(apiRefusedKeyRateLimits() === ['perMin' => 2, 'perDay' => 40] && apiLimi
 siteCopyValuesPretend(null);
 clearConfigCache();
 alCheck(apiRefusedKeyRateLimits() === ['perMin' => 3, 'perDay' => 40], 'live is not affected');
+
+echo 'H. Review fixes' . PHP_EOL;
+$alDb->query('DELETE FROM `tblAPIRateLog`');
+$alDb->query('DELETE FROM `tblUserLimitOverrides`');
+$alFreeLimits = alValue("SELECT `limitsJSON` FROM `tblSubscriptionPlans` WHERE `planKey` = 'free'");
+$alDb->query("UPDATE `tblSubscriptionPlans` SET `limitsJSON` = JSON_REMOVE(`limitsJSON`, '$.api_rate_limit_per_min') WHERE `planKey` = 'free'");
+$alDb->query('UPDATE `tblAPIKeys` SET `rateLimitPerMin` = 77 WHERE `apiKeyID` = ' . $alKey['id']);
+$alErrorsBefore = (int) alValue($alErrorRows);
+$alSeen = [$alLimitNow($alKey), $alLimitNow($alKey), $alLimitNow($alKey)];
+alCheck($alSeen === ['77', '77', '77'], 'a plan with no per-minute limit: the key keeps its stored 77 (' . implode(' ', $alSeen) . ')');
+alCheck((int) alValue($alErrorRows) === $alErrorsBefore + 1, 'and the set-up fault is logged once, not on every call (' . ((int) alValue($alErrorRows) - $alErrorsBefore) . ')');
+$alDb->query('UPDATE `tblAPIKeys` SET `rateLimitPerMin` = 0 WHERE `apiKeyID` = ' . $alKey['id']);
+alCheck($alLimitNow($alKey) === '60', 'a key stored with 0 is not left blocked (60)');
+featuresCacheStore('clearAll');
+alCheck(resolveClampedApiKeyRateLimits($alMember) === [60, 1000], 'a key made meanwhile would be stored with the ordinary 60 and 1000, not 0');
+$alDb->query("UPDATE `tblSubscriptionPlans` SET `limitsJSON` = '" . $alDb->real_escape_string($alFreeLimits) . "' WHERE `planKey` = 'free'");
+alCheck($alLimitNow($alKey) === '30', 'the limit put back applies again');
+
+$alDb->query('DELETE FROM `tblAPIRateLog`');
+$alAnswer = alRequest('GET', $alUrl . '/api/v1/health', ['X-API-Key: cuercode_' . str_repeat('0', 40)], null, $alNone);
+alCheck(($alAnswer['headers']['x-ratelimit-limit'] ?? '') === '4', '/health with a wrong key has the limit of a call without a key (' . ($alAnswer['headers']['x-ratelimit-limit'] ?? '') . ')');
+
+$alDb->query('DELETE FROM `tblAPIRateLog`');
+$alNarrow = $alMakeKey($alMember, 30, 2000);
+$alDb->query('DELETE FROM `tblUserLimitOverrides`');
+$alErrorsBefore = (int) alValue($alErrorRows);
+$alSeen = [];
+for ($alCall = 0; $alCall < 45; $alCall++) {
+    $alSeen[] = alRequest('DELETE', $alUrl . '/api/v1/qrcodes/00000000-0000-4000-8000-000000000000', ['X-API-Key: ' . $alNarrow['raw']], null, $alNone)['status'];
+}
+$alCounts = array_count_values($alSeen);
+alCheck($alCounts === [403 => 30, 429 => 15] && (int) alValue($alErrorRows) - $alErrorsBefore === 30, 'a missing scope counts against the key: 30 answered and logged, then 429 (' . json_encode($alCounts) . ')');
+
+$alErrorsBefore = (int) alValue($alErrorRows);
+// 🔌 Sent by hand: the address must arrive with its ".." untouched.
+$alSocket = stream_socket_client('tcp://' . substr($alUrl, 7));
+fwrite($alSocket, "GET /api/v1/../x HTTP/1.1\r\nHost: " . substr($alUrl, 7) . "\r\nConnection: close\r\n\r\n");
+$alRaw = (string) stream_get_contents($alSocket);
+fclose($alSocket);
+alCheck(str_contains($alRaw, 'BAD_REQUEST') && (int) alValue($alErrorRows) === $alErrorsBefore, 'a "../" address is refused and not logged as an error');
+
+$alDb->query('DELETE FROM `tblActivityLog` WHERE `activityType` = \'api_key_refused\'');
+foreach (['off' => $alOff, 'ended' => $alEnded, 'suspended' => $alSuspended] as $alWhich => $alDead) {
+    $alDb->query('DELETE FROM `tblAPIRateLog`');
+    for ($alCall = 0; $alCall < 3; $alCall++) {
+        alRequest('GET', $alUrl . '/api/v1/types', ['X-API-Key: ' . $alDead['raw']], null, $alNone);
+    }
+    $alRows = 'SELECT COUNT(*) FROM `tblActivityLog` WHERE `activityType` = \'api_key_refused\' AND `entityID` = ' . $alDead['id'];
+    alCheck(alValue($alRows) === '1', 'key ' . $alWhich . ': used 3 times, recorded once (' . alValue($alRows) . ')');
+}
+$alDb->query('UPDATE `tblActivityLog` SET `createdAt` = DATE_SUB(NOW(), INTERVAL 25 HOUR) WHERE `activityType` = \'api_key_refused\'');
+$alDb->query('DELETE FROM `tblAPIRateLog`');
+alRequest('GET', $alUrl . '/api/v1/types', ['X-API-Key: ' . $alOff['raw']], null, $alNone);
+alCheck(alValue('SELECT COUNT(*) FROM `tblActivityLog` WHERE `activityType` = \'api_key_refused\' AND `entityID` = ' . $alOff['id']) === '2', 'and again after a day');
+alCheck(alValue('SELECT COUNT(*) FROM `tblActivityLog` WHERE `activityDetail` LIKE \'%cuercode\\_%\' AND `activityType` = \'api_key_refused\'') === '0', 'the key itself is never written');
+
+$alDb->query('INSERT INTO `tblUserLimitOverrides` (`userID`, `limitKey`, `limitValue`, `reason`) VALUES (' . $alMember . ", 'gone_limit', 9, 'Old plan')");
+$alPage = alRequest('GET', $alUrl . $alPersonPath . '&limit=gone_limit', [], null, $alAdminJar);
+if (!str_contains($alPage['body'], 'id="limits-reason"')) {
+    $alPost('/admin/reauth/', ['reauth_submit' => '1', 'current_password' => $alPassword, 'next' => '/admin/limits/'], $alAdminJar);
+    $alPage = alRequest('GET', $alUrl . $alPersonPath . '&limit=gone_limit', [], null, $alAdminJar);
+}
+alCheck(str_contains($alPage['body'], '<h4 class="h6 mb-0">Gone limit</h4>') && str_contains($alPage['body'], 'No plan has this limit now') && !str_contains($alPage['body'], 'id="limits-number"'), 'a number for a limit no plan has is shown, with removal only');
+$alRefused = adminSetUserLimitOverride($alAsAdmin, $alMember, 'gone_limit', 12, 'More');
+alCheck($alRefused['ok'] === false, 'it cannot be changed to another number');
+$alPost('/admin/limits/?person=' . $alMember . '&limit=gone_limit', ['limits_action' => 'save', 'person' => (string) $alMember, 'limit_key' => 'gone_limit', 'remove' => '1', 'reason' => 'Tidy'], $alAdminJar);
+alCheck(alValue("SELECT CONCAT(`limitValue`, '/', `reason`) FROM `tblUserLimitOverrides` WHERE `limitKey` = 'gone_limit'") === '0/Tidy', 'and is removed on the screen, the row kept');
+
+// 📦 "No limit" for bulk: 26 items are taken (25 was the old answer).
+$alDb->query('INSERT INTO `tblUserLimitOverrides` (`userID`, `limitKey`, `limitValue`, `reason`) VALUES (' . $alMember . ", 'bulk_batch_size', -1, 'IT')");
+$alBulkKey = $alMakeKey($alMember, 30, 2000);
+$alDb->query('UPDATE `tblAPIKeys` SET `permissions` = \'["bulk"]\' WHERE `apiKeyID` = ' . $alBulkKey['id']);
+$alItems = array_fill(0, 26, ['type' => 'url', 'input' => ['url' => 'https://example.test/']]);
+$alAnswer = alRequest('POST', $alUrl . '/api/v1/bulk-generate', ['X-API-Key: ' . $alBulkKey['raw'], $alJson], (string) json_encode(['items' => $alItems]), $alNone);
+alCheck($alAnswer['status'] === 200, '26 items with "no limit" are made (' . $alAnswer['status'] . ' ' . $alAnswer['code'] . ')');
 
 // 🧹 Stop the server and remove the database and the logs.
 itWebServerStop($alServer);

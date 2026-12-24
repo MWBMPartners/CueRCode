@@ -432,6 +432,13 @@ function resolveClampedApiKeyRateLimits(int $userId): array
         //    applies its own stricter numbers when the key is used).
         $perMin = liveLimitFor('api_rate_limit_per_min', $userId);
         $perDay = liveLimitFor('api_rate_limit_per_day', $userId);
+        // 🧯 A plan with no number here is a set-up fault: the new key gets
+        //    the table's ordinary numbers, never 0 (which would block it).
+        if (function_exists('apiKeyPlanLimitMissing') && apiKeyPlanLimitMissing(effectivePlanForGating($userId), $perMin, $perDay)) {
+            apiKeyPlanLimitFaultNote(effectivePlanForGating($userId));
+            $perMin = CUERCODE_API_KEY_DEFAULT_PER_MIN;
+            $perDay = CUERCODE_API_KEY_DEFAULT_PER_DAY;
+        }
     } else {
         // 📌 Defensive fallback only - fn_features.php is always loaded
         // alongside this file by the router in normal operation.

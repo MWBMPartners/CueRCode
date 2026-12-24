@@ -215,7 +215,10 @@ if (isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI']) && func
     $route = apiRouteFromRequestUri($_SERVER['REQUEST_URI']);
 }
 if ($route === null) {
-    errorResponse('The request address could not be understood.', 400, 'BAD_REQUEST');
+    // 🚪 Anyone can send such a path as often as they like, so it is not
+    //    written to the error log (the last argument). Other BAD_REQUEST
+    //    answers still are.
+    errorResponse('The request address could not be understood.', 400, 'BAD_REQUEST', [], true);
     exit;
 }
 $route = trim($route, '/');
@@ -869,6 +872,44 @@ if (($matchedRoute['auth'] === true || $badKeyRefused) && $auth['authenticated']
 }
 
 // ==============================================================================
+// ⏱️ Rate Limiting
+// ==============================================================================
+// Check and enforce rate limits if the route requires it. The health
+// endpoint is exempt from rate limiting.
+// It comes BEFORE the scope and feature checks, so a key that is refused by
+// them still uses up its own limit: without that, a program retrying one
+// wrong call wrote an error-log line every time, without end.
+// @see fn_api_auth.php - apiEnforceRateLimit(); fn_client_ip.php - getClientIP()
+// ==============================================================================
+
+if ($matchedRoute['rateLimit'] === true) {
+    if (isset($segments[0])) {
+        $routeSegment = $segments[0];
+    } else {
+        $routeSegment = 'unknown';
+    }
+
+    // 🚫 #230: the /auth/* routes refuse a wrong key themselves, later (403),
+    //    so it is counted with the other refused keys here. /health is the one
+    //    route that ignores the key, so there it counts as anonymous, with
+    //    the anonymous limits.
+    $routeLimits = $auth['rateLimits'];
+    if ($auth['method'] === 'api_key'
+        && $auth['authenticated'] === false
+        && empty($auth['unavailable'])
+    ) {
+        if ($matchedRoute['pattern'] === 'health') {
+            $routeLimits = apiAnonymousRateLimits();
+        } else {
+            $routeSegment = CUERCODE_API_REFUSED_KEY_ENDPOINT;
+        }
+    }
+
+    // 📌 Check, set the X-RateLimit-* headers and record (fn_api_auth.php).
+    apiEnforceRateLimit($auth['apiKeyId'], $routeLimits, $routeSegment);
+}
+
+// ==============================================================================
 // 🔒 Scope Enforcement (Epic E7 stage 1, #54)
 // ==============================================================================
 // Enforces a route's 'requiredScope' (see the route table comment above), but
@@ -968,36 +1009,6 @@ if (isset($matchedRoute['requiredFeature']) && $matchedRoute['requiredFeature'] 
             );
         }
     }
-}
-
-// ==============================================================================
-// ⏱️ Rate Limiting
-// ==============================================================================
-// Check and enforce rate limits if the route requires it. The health
-// endpoint is exempt from rate limiting.
-// @see fn_api_auth.php - apiEnforceRateLimit(); fn_client_ip.php - getClientIP()
-// ==============================================================================
-
-if ($matchedRoute['rateLimit'] === true) {
-    if (isset($segments[0])) {
-        $routeSegment = $segments[0];
-    } else {
-        $routeSegment = 'unknown';
-    }
-
-    // 🚫 #230: the /auth/* routes refuse a wrong key themselves, later (403),
-    //    so it is counted with the other refused keys here. /health is the one
-    //    route that ignores the key, so there it counts as anonymous.
-    if ($auth['method'] === 'api_key'
-        && $auth['authenticated'] === false
-        && empty($auth['unavailable'])
-        && $matchedRoute['pattern'] !== 'health'
-    ) {
-        $routeSegment = CUERCODE_API_REFUSED_KEY_ENDPOINT;
-    }
-
-    // 📌 Check, set the X-RateLimit-* headers and record (fn_api_auth.php).
-    apiEnforceRateLimit($auth['apiKeyId'], $auth['rateLimits'], $routeSegment);
 }
 
 // ==============================================================================

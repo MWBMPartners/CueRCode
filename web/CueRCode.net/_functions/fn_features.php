@@ -1073,11 +1073,76 @@ function liveLimitFor(string $limitKey, int $userID): int
     return resolveLimitWithOverride($planLimit, userLimitOverrideFor($userID, $limitKey), $pastDue);
 }
 
+/** @var int Calls a minute for a key when neither plan nor key has a number (tblAPIKeys' own default). */
+if (!defined('CUERCODE_API_KEY_DEFAULT_PER_MIN')) {
+    define('CUERCODE_API_KEY_DEFAULT_PER_MIN', 60);
+}
+
+/** @var int Calls a day, likewise. */
+if (!defined('CUERCODE_API_KEY_DEFAULT_PER_DAY')) {
+    define('CUERCODE_API_KEY_DEFAULT_PER_DAY', 1000);
+}
+
+/**
+ * 🧯 Is an API rate limit MISSING from the plan, with no own number to stand
+ *    in? A 0 written in the plan is a deliberate "none" and is not missing.
+ *    PURE.
+ *
+ * @param array<string, mixed> $plan   From effectivePlanForGating()
+ * @param int                  $perMin liveLimitFor() per minute
+ * @param int                  $perDay liveLimitFor() per day
+ * @return bool
+ */
+function apiKeyPlanLimitMissing(array $plan, int $perMin, int $perDay): bool
+{
+    // 🧪 On a test copy, live's own limits are the ones keys are stored with.
+    $limits = $plan['limits'];
+    if (isset($plan['liveLimits']) && is_array($plan['liveLimits'])) {
+        $limits = $plan['liveLimits'];
+    }
+
+    foreach (['api_rate_limit_per_min' => $perMin, 'api_rate_limit_per_day' => $perDay] as $limitKey => $applies) {
+        if ($applies === 0 && (!isset($limits[$limitKey]) || !is_numeric($limits[$limitKey]))) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
+/**
+ * 🧯 Log the set-up fault above, at most once per plan per day (it would
+ *    otherwise be written on every API call).
+ *
+ * @param array<string, mixed> $plan The plan with the missing limit
+ * @return void
+ */
+function apiKeyPlanLimitFaultNote(array $plan): void
+{
+    $cacheKey = 'api_limit_fault:' . $plan['planID'];
+    if (featuresCacheStore('has', $cacheKey)) {
+        return;
+    }
+    featuresCacheStore('set', $cacheKey, true);
+
+    $detail = 'The plan "' . $plan['planKey'] . '" has no number for api_rate_limit_per_min or api_rate_limit_per_day. '
+        . 'Its API keys keep the numbers stored on them until the plan has both.';
+    if (function_exists('logActivityOncePerDay')
+        && !logActivityOncePerDay('plan_limit_missing', 'plan', (int) $plan['planID'], $detail)
+    ) {
+        return;
+    }
+    if (function_exists('logError')) {
+        logError('error', 'Set-up fault: a plan has no API call limit', $detail);
+    }
+}
+
 /**
  * 🔑 Plan 1.4: the rate limits an account's plan and own number give its API
  *    keys right now, as LIVE counts them (liveLimitFor()), or null when that
  *    could not be read. Null also covers a missing plan row (the starting
- *    data is not loaded): "no such plan" is not "no allowance".
+ *    data is not loaded) and a plan with no API limit in it: "no such plan"
+ *    and "no such number" are not "no allowance".
  *
  *    The key columns have no "no limit" value (unlike the -1 in a plan's
  *    limits), so -1 becomes a very large number.
@@ -1095,6 +1160,12 @@ function apiKeyPlanRateLimits(int $userID): ?array
     $perMin = liveLimitFor('api_rate_limit_per_min', $userID);
     $perDay = liveLimitFor('api_rate_limit_per_day', $userID);
     if ((int) $plan['planID'] === 0 || featuresReadFailed()) {
+        return null;
+    }
+    // 🧯 A plan that says nothing about a limit (and no own number fills it)
+    //    is a set-up fault, not "no calls allowed".
+    if (apiKeyPlanLimitMissing($plan, $perMin, $perDay)) {
+        apiKeyPlanLimitFaultNote($plan);
         return null;
     }
 
@@ -1127,6 +1198,18 @@ function apiKeyRateLimitsNow(int $userID, int $storedMin, int $storedDay): array
 {
     $now = apiKeyPlanRateLimits($userID);
     if ($now === null) {
+        // 🧯 A key stored with 0 while a plan lacked the limit would stay
+        //    blocked for ever; it gets the table's ordinary numbers instead.
+        $plan = effectivePlanForGating($userID);
+        if ((int) $plan['planID'] !== 0 && !featuresReadFailed()) {
+            if ($storedMin === 0) {
+                $storedMin = CUERCODE_API_KEY_DEFAULT_PER_MIN;
+            }
+            if ($storedDay === 0) {
+                $storedDay = CUERCODE_API_KEY_DEFAULT_PER_DAY;
+            }
+        }
+
         return [$storedMin, $storedDay];
     }
 

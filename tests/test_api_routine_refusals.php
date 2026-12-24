@@ -60,10 +60,23 @@ $rrChild = <<<'CODE'
 requireFn('fn_api_auth.php');
 function getConfig(string $key, mixed $default = null): mixed { return $GLOBALS['rrStored']; }
 $rrOut = [];
-foreach (['7', 7, '1000', '0', '-1', '1001', 'abc', '', null, '7.5'] as $rrStored) {
+foreach (['7', 7, '1000', '0', '-1', '1001', 'abc', '', null, '7.5', '999999999999999999999999'] as $rrStored) {
     $rrOut[] = apiLimitSetting('api_rate_limit_refused_key_per_min');
 }
 echo '@@RESULT@@' . json_encode($rrOut);
 CODE;
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATOR . 'child_php.php';
-assertEquals([7, 7, 1000, 10, 10, 10, 10, 10, 10, 10], testRunPhpChild($rrChild, '128M', sys_get_temp_dir())['result'], 'a value outside 1 to the most allowed counts as the default');
+assertEquals([7, 7, 1000, 10, 10, 1000, 10, 10, 10, 10, 1000], testRunPhpChild($rrChild, '128M', sys_get_temp_dir())['result'], 'above the most allowed counts as the most; otherwise not a number of 1 or more counts as the default');
+
+// 📦 Bulk: "no limit" is the technical ceiling, not the starting plan's 25.
+requireFn('fn_api_bulk.php');
+assertEquals([5000, 25, 25, 1, 2000, 5000], array_map('bulkMaxItemsFor', [-1, 0, -2, 1, 2000, 1000000]), 'bulk: -1 is the ceiling, a damaged number is 25, nothing is above the ceiling');
+
+// 🧯 A limit missing from a plan is told apart from a 0 written in it.
+requireFn('fn_features.php');
+$rrBoth = ['api_rate_limit_per_min' => 30, 'api_rate_limit_per_day' => 2000];
+assertFalse(apiKeyPlanLimitMissing(['limits' => $rrBoth], 30, 2000), 'both there: not missing');
+assertFalse(apiKeyPlanLimitMissing(['limits' => ['api_rate_limit_per_min' => 0, 'api_rate_limit_per_day' => 0]], 0, 0), 'a written 0 is deliberate');
+assertTrue(apiKeyPlanLimitMissing(['limits' => ['api_rate_limit_per_day' => 2000]], 0, 2000), 'one not there: missing');
+assertFalse(apiKeyPlanLimitMissing(['limits' => ['api_rate_limit_per_day' => 2000]], 90, 2000), 'an own number stands in for it');
+assertTrue(apiKeyPlanLimitMissing(['limits' => $rrBoth, 'liveLimits' => []], 0, 0), 'on a test copy, live\'s own limits are what count');

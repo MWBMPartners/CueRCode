@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Review fixes for API limits, bulk and refused keys (#236, 2026-12-24)
+
+- **"No limit" on bulk codes now means it.** It used to be read as 25. One request still takes at most 5,000 codes, whatever the plan or the person's own number says (a technical ceiling, not a plan rule).
+- **A plan with no API call limit written in it no longer blocks its keys.** They keep the numbers stored on them (60 a minute and 1,000 a day if none), and the set-up fault is logged once a day for each plan.
+- **More refusals no longer fill the error log without end:** an address containing ".." is not logged, and a call refused for a missing permission now counts against the key's own limit first.
+- A wrong key on `/health` is limited like a call without a key, not like a refused key.
+- A person's own number can be removed, and is shown, when no plan has that limit any more.
+- A limit setting stored above the most allowed now counts as the most allowed, not as the default.
+- **A switched-off, expired or suspended key that is still being used is now noted** in the activity log: which key (never the key itself), at most once a day for each.
+
 ### Added - Records say when and why they ended; unconfirmed accounts are emptied, stage 2 (#237, decisions 0120 to 0122, 2026-12-24)
 
 - **Two database upgrades, `0062_record_dates` and `0063_ended_sign_ins`.** They only add empty columns and one index. Apply them promptly: while an upgrade waits, the plans, prices and settings screens are closed. Older records keep an empty date, which means "not known".
