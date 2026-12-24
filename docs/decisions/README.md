@@ -113,5 +113,7 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0114](0114-privacy-page-states-backups-with-a-time-limit.md) | 2026-12-24 | Owner: the privacy page says backups may hold deleted codes, up to a stated limit | Current; built (#232); the owner has still to confirm the period and set it |
 | [0115](0115-erasure-and-download-cover-unsaved-codes.md) | 2026-12-24 | Owner: erasing an account and "Download my data" both cover codes made but never saved | Current; built |
 | [0116](0116-emergency-admin-recovery-by-uploaded-file.md) | 2026-12-24 | Owner: emergency Global Admin recovery is by an uploaded one-time file | Current; built (#234) |
+| [0117](0117-key-expiry-reminder-recipients-are-configurable.md) | 2026-12-24 | Owner: aPI key expiry reminders go to the account owner and Global Admins, configurably | Current; not built |
+| [0118](0118-routine-api-call-records-are-kept.md) | 2026-12-24 | Owner: routine API call records are kept for ever | Current; built |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.
