@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - A "save" only API key could change codes already saved (#232, 2026-12-24)
+
+- **Security:** an API key with the `save` scope but not `qrcodes:write` could, through `POST /save` on a code already saved, give it a keeping time (so it was later deleted for good), rename it or make it public. Such a change now answers `403` `INSUFFICIENT_SCOPE`. Saving again with nothing to change still answers `200`; first saves and signed-in people are unaffected.
+- **Behaviour change:** an app that renames or re-times saved codes through `/save` needs `qrcodes:write` as well.
+- The privacy page now says that the date set for old codes made without an account does not move when the time is changed later, and both it and the account page list codes made but not saved among what "Download my data" holds.
+
 ### Fixed - Sideways scrolling on the account page and in the top bar (#235, 2026-12-24)
 
 - The session list no longer makes the account page scroll sideways: the long session number and device names now wrap. A very long API key name wraps too.

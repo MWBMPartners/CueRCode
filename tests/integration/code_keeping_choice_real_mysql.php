@@ -512,6 +512,35 @@ kcCheck(kcRow($kcEver) !== [] && kcRow($kcPlain) !== [] && kcRow($kcDynamic) !==
 kcCheck($kcDates() === $kcDatesBefore && kcKept($kcChosen) === ['chosen', 200], 'an admin\'s shorter times move no account\'s date');
 
 // ------------------------------------------------------------------------
+echo 'F2. A key with "save" but not "qrcodes:write"' . PHP_EOL;
+$kcKeys['saver'] = 'cuercode_' . bin2hex(random_bytes(20));
+$kcHashed = hashAPIKey($kcKeys['saver']);
+$kcPrefix = substr($kcKeys['saver'], 0, 12);
+$kcScopes = '["generate","save"]';
+$kcStmt   = $kcDb->prepare('INSERT INTO `tblAPIKeys` (`apiKeyHash`, `apiKeyPrefix`, `userID`, `permissions`, `rateLimitPerMin`, `rateLimitPerDay`) VALUES (?, ?, ?, ?, 5000, 50000)');
+$kcStmt->bind_param('ssis', $kcHashed, $kcPrefix, $kcUsers['ada'], $kcScopes);
+$kcStmt->execute();
+$kcMine   = kcMake('saver');
+$kcAnswer = kcApi('saver', 'POST', 'save', ['uuid' => $kcMine, 'label' => 'First', 'keep_days' => 9]);
+kcCheck($kcAnswer['status'] === 201 && kcKept($kcMine) === ['saved', 9] && kcRow($kcMine)['qrLabel'] === 'First', 'a first save may name it and choose a time');
+$kcState = static function () use ($kcMine): array {
+    $kcNow = kcRow($kcMine);
+    return [$kcNow['qrLabel'], (int) $kcNow['isPublic'], $kcNow['keepUntil'], $kcNow['keepRule'], $kcNow['updatedAt']];
+};
+$kcWas = $kcState();
+foreach ([['keep_days' => 1], ['keep_days' => 9], ['keep_days' => -1], ['label' => 'Other'], ['label' => ''], ['is_public' => true], ['label' => 'First', 'is_public' => true]] as $kcChange) {
+    $kcAnswer = kcApi('saver', 'POST', 'save', ['uuid' => $kcMine] + $kcChange);
+    kcCheck($kcAnswer['status'] === 403 && $kcAnswer['code'] === 'INSUFFICIENT_SCOPE' && $kcState() === $kcWas, 'refused, nothing changed: ' . json_encode($kcChange) . ' (' . $kcAnswer['status'] . ')');
+}
+foreach ([[], ['label' => 'First'], ['is_public' => false]] as $kcSame) {
+    $kcAnswer = kcApi('saver', 'POST', 'save', ['uuid' => $kcMine] + $kcSame);
+    kcCheck($kcAnswer['status'] === 200 && $kcState() === $kcWas, 'saving again with nothing to change: ' . json_encode($kcSame) . ' (' . $kcAnswer['status'] . ')');
+}
+$kcAnswer = kcApi('ada', 'POST', 'save', ['uuid' => $kcMine, 'keep_days' => -1]);
+kcCheck($kcAnswer['status'] === 200 && kcKept($kcMine) === ['saved', null], 'a key with "qrcodes:write" may change it');
+kcCheck(kcApi('saver', 'POST', 'save', ['uuid' => $kcMine, 'keep_days' => -1])['status'] === 200, '-1 on a code already kept until deleted changes nothing');
+
+// ------------------------------------------------------------------------
 echo 'G. Download my data, erasing, and the public pages' . PHP_EOL;
 $kcPatch(120);
 kcApi('ada', 'POST', 'save', ['uuid' => $kcBad, 'keep_days' => 20]);

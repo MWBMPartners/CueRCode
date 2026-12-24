@@ -950,6 +950,10 @@ function regenerateQrOutputForPatch(string $payload, array $customization): arra
  * Request body: {"uuid": "...", "label": "..." (optional), "is_public": bool (optional),
  * "keep_days": days or -1 (optional: a saved code is otherwise kept until deleted)}
  *
+ * An API key with "save" may claim a code. Changing one that is already saved
+ * (keeping time, name, public) also needs "qrcodes:write" (403 without it):
+ * otherwise "save" alone could have a saved code deleted or made public.
+ *
  * @param array $requestBody The parsed JSON request body.
  * @param array $auth        The router's authentication context (fn_api_auth.php).
  *
@@ -996,10 +1000,15 @@ function handleSaveQRCode(array $requestBody, array $auth): void
     if ($isPublicProvided) {
         $isPublic = (bool) $requestBody['is_public'];
     }
+    // 🔐 #232: may this caller change a code that is already saved? A signed-in
+    //    person may; an API key only with "qrcodes:write". Fails closed.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_auth.php';
+    $editAllowed = isInteractiveSessionAuth($auth) || apiKeyRequestHasScope($auth, 'qrcodes:write');
+
     $outcome = saveQrCodeForUser(
         $currentUserId,
         $uuid,
-        ['labelProvided' => $labelValidation['provided'], 'label' => $labelValidation['value'], 'isPublic' => $isPublic, 'keepDays' => $keepDays]
+        ['labelProvided' => $labelValidation['provided'], 'label' => $labelValidation['value'], 'isPublic' => $isPublic, 'keepDays' => $keepDays, 'editAllowed' => $editAllowed]
     );
 
     // ==================================================================
@@ -1010,6 +1019,16 @@ function handleSaveQRCode(array $requestBody, array $auth): void
     if ($outcome['type'] === 'unavailable') {
         errorResponse('The saved-codes service is temporarily unavailable.', 503, 'SERVICE_UNAVAILABLE');
         return; // @codeCoverageIgnore - errorResponse() exits
+    }
+
+    if ($outcome['type'] === 'edit_not_allowed') {
+        errorResponse(
+            'This code is already saved. Changing its name, visibility or keeping time needs an API key with the "qrcodes:write" scope.',
+            403,
+            'INSUFFICIENT_SCOPE',
+            ['required_scope' => 'qrcodes:write']
+        );
+        return; // @codeCoverageIgnore - errorResponse exits
     }
 
     if ($outcome['type'] === 'dynamic') {
@@ -1103,13 +1122,15 @@ function handleSaveQRCode(array $requestBody, array $auth): void
  *
  * @param int                                                                            $currentUserId The member
  * @param string                                                                         $uuid          A well-formed code id
- * @param array{labelProvided: bool, label: string|null, isPublic: bool|null, keepDays: int|null} $wanted
+ * @param array{labelProvided: bool, label: string|null, isPublic: bool|null, keepDays: int|null, editAllowed?: bool} $wanted
  *        isPublic null: as it is (a new claim is private); keepDays null: until
  *        deleted, or as it is when already saved; -1: until deleted. The
- *        caller has checked label and keepDays
+ *        caller has checked label and keepDays. editAllowed false (left out:
+ *        true): a code already saved is not written to at all, and asking for
+ *        a change to it is refused
  * @return array<string, mixed> 'type': 'success' (with 'row' and 'isNewClaim'),
  *        'limit_reached' (with 'limit'), 'not_found', 'dynamic', 'conflict',
- *        'busy', 'save_failed' or 'unavailable'
+ *        'busy', 'save_failed', 'edit_not_allowed' or 'unavailable'
  */
 function saveQrCodeForUser(int $currentUserId, string $uuid, array $wanted): array
 {
@@ -1162,6 +1183,24 @@ function saveQrCodeForUser(int $currentUserId, string $uuid, array $wanted): arr
     }
 
     $isNewClaim = ($existingOwnerId === null);
+
+    // 🔐 #232: a caller that may not edit can only repeat a save that changes
+    //    nothing. A number of days always sets a new date; -1 changes only a
+    //    code that has a date. Nothing is written either way.
+    $editAllowed = true;
+    if (isset($wanted['editAllowed'])) {
+        $editAllowed = $wanted['editAllowed'];
+    }
+    if (!$isNewClaim && !$editAllowed) {
+        $keepChanges = $wanted['keepDays'] !== null
+            && ($wanted['keepDays'] !== -1 || $row['keepUntil'] !== null);
+        $labelChanges  = $wanted['labelProvided'] && $wanted['label'] !== $row['qrLabel'];
+        $publicChanges = $wanted['isPublic'] !== null && $wanted['isPublic'] !== (bool) $row['isPublic'];
+        if ($keepChanges || $labelChanges || $publicChanges) {
+            return ['type' => 'edit_not_allowed'];
+        }
+        return ['type' => 'success', 'row' => $row, 'isNewClaim' => false];
+    }
 
     // 📌 Resolve the effective label/is_public to persist - an omitted field
     // preserves the row's EXISTING value (so calling /save a second time on an
@@ -1303,9 +1342,16 @@ function saveQrCodeForUser(int $currentUserId, string $uuid, array $wanted): arr
                     // both "win" the claim - defence in depth alongside the
                     // per-user advisory lock above, which closes the
                     // DIFFERENT-qrID race the WHERE guard alone cannot.
+                    // 🔐 #232: a caller that may not edit only ever writes
+                    //    to a code nobody has saved, even if one was saved
+                    //    between the read above and here.
+                    $claimableBy = '(`userID` IS NULL OR `userID` = ?)';
+                    if (!$editAllowed) {
+                        $claimableBy = '(`userID` IS NULL AND ? > 0)';
+                    }
                     $updateStmt = dbQuery(
                         'UPDATE `tblQRCodes` SET ' . $keepSaved . '`userID` = ?, `qrLabel` = ?, `isPublic` = ?, `updatedAt` = NOW() '
-                        . 'WHERE `qrID` = ? AND (`userID` IS NULL OR `userID` = ?) AND `deletedAt` IS NULL',
+                        . 'WHERE `qrID` = ? AND ' . $claimableBy . ' AND `deletedAt` IS NULL',
                         $keepTypes . 'isiii',
                         array_merge($keepValues, [$currentUserId, $effectiveLabel, $effectiveIsPublic, (int) $row['qrID'], $currentUserId])
                     );

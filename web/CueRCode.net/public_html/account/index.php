@@ -1564,7 +1564,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <h3 class="h6 fw-bold">Download my data</h3>
                     <p class="text-body-secondary">
                         Get a complete, machine-readable (JSON) copy of your profile, saved QR codes,
-                        dynamic QR codes, active sessions, subscriptions and payment history, linked sign-in
+                        codes you made but have not saved, dynamic QR codes, active sessions, subscriptions and payment history, linked sign-in
                         providers, and API keys. Secrets, password hashes, session tokens, and SSO access/refresh tokens are
                         never included.
                     </p>
