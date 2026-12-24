@@ -26,6 +26,21 @@ These apply to every session and every AI tool. Where one differs from an older 
 - **Branches:** keep a single work branch (currently `work-in-progress`).
 - **Status:** report ALL queued tasks regularly in an easy-to-read table, and carry on working after showing it.
 
+## Standing Rule: keep records, flag them, don't delete (owner directive, 2026-12-24)
+
+This applies to every session and every AI tool.
+
+**Unless legally required, database records are not removed.** Flag them instead (inactive, expired, revoked and so on, as fits), and log on the record:
+
+- when it was first created,
+- when it was last updated,
+- when it was deactivated,
+- when it expired.
+
+**Why:** it allows far more for troubleshooting, debugging and tracing.
+
+**Reading of "legally required" (Claude's, not the owner's words):** where data protection law requires personal data to go (an erasure request, or the end of a stated keeping time), empty the personal data and keep the flagged record with its dates.
+
 ## Standing Instructions
 
 These instructions MUST be followed for EVERY prompt/action:

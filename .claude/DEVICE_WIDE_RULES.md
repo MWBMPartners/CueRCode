@@ -106,3 +106,17 @@ updates; do the same for any hand-made security fix. Where there are several
 branches, merge the lower tiers first and the main branch last. Alerts GitHub
 flags must be checked and fixed, not left open.
 
+## Standing Rule: keep records, flag them, don't delete (owner directive, 2026-12-24)
+
+Applies to every PHP and web project, in every AI tool.
+
+**Unless legally required, database records are not removed.** Flag them instead (inactive, expired, revoked and so on, as fits), and log on the record:
+
+- when it was first created,
+- when it was last updated,
+- when it was deactivated,
+- when it expired.
+
+**Why:** it allows far more for troubleshooting, debugging and tracing.
+
+**Reading of "legally required" (Claude's, not the owner's words):** where data protection law requires personal data to go (an erasure request, or the end of a stated keeping time), empty the personal data and keep the flagged record with its dates.
