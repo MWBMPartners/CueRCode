@@ -47,6 +47,7 @@ if (isset($_SERVER['SCRIPT_FILENAME']) && realpath((string) $_SERVER['SCRIPT_FIL
 
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_encryption.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_uploads.php';
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
 
 /**
  * 🚨 Stored contents that cannot be opened (or sealed). Its message never
@@ -60,6 +61,9 @@ class ContentStoreException extends \RuntimeException
 
 /** 🧪 The text a key's check phrase holds, followed by the key's name. */
 const CUERCODE_CONTENT_KEY_CHECK_PHRASE = 'CueRCode content key check:';
+
+/** 🗝️ Said with every message about a missing or wrong key, so nobody throws away the only key that opens something. */
+const CUERCODE_CONTENT_KEEP_KEYS = 'Never delete or overwrite a key without keeping a safe copy of the old one: whatever was encrypted with a lost key can never be read again.';
 
 /** 🏷️ The first line of a sealed picture's decrypted text. */
 const CUERCODE_SEALED_PICTURE_MARK = 'CUERCODE-PICTURE-1';
@@ -216,7 +220,7 @@ function contentStorePrepareWrite(): array
         } elseif ($current === null) {
             $problem = 'no usable content key is set in auth_creds.php';
         } elseif (!contentStoreKeyReady($current['name'], $current['key'])) {
-            $problem = 'the content key does not match the one the other records use, or could not be checked';
+            $problem = 'the content key is not shown to be the one the live copy recorded (see Code encryption in the admin menu)';
         } else {
             return ['mode' => 'sealed', 'name' => $current['name'], 'key' => $current['key']];
         }
@@ -231,36 +235,59 @@ function contentStorePrepareWrite(): array
 }
 
 /**
- * 🚦 Why the switch may not be turned on from this copy ('' when it may).
- *    Writes nothing, so it is safe inside the settings screen's transaction.
+ * 🚦 Why this copy may not encrypt, or turn the switch on ('' when it may).
  *
+ * @param string|null $copy   null = this copy
+ * @param bool        $record True when the switch is being turned on: live then
+ *                            also records the check phrase of its key, so that
+ *                            every other copy is compared with it from the
+ *                            start. In a caller's transaction the phrase is
+ *                            stored, or undone, together with the switch.
  * @return string Plain words for the admin
  */
-function contentStoreSwitchOnProblem(): string
+function contentStoreSwitchOnProblem(?string $copy = null, bool $record = false): string
 {
+    if ($copy === null) {
+        $copy = siteCopyValuesCopy();
+    }
     if (!contentStoreReady(false)) {
         return 'Database upgrade 0047 is not applied yet: apply it on the upgrades page first.';
     }
     $current = contentStoreCurrentKey();
     if ($current === null) {
-        return 'This copy has no usable content key. Add CUERCODE_CONTENT_KEYS to auth_creds.php on every copy first (see the install notes).';
-    }
-    if (!contentStoreKeyReady($current['name'], $current['key'], false)) {
-        return 'The content key "' . $current['name'] . '" on this copy does not match the one already in use under that name, or could not be checked. Put the same key on every copy first.';
+        return 'This copy has no usable content key. Add CUERCODE_CONTENT_KEYS to auth_creds.php on every copy first (see the install notes). ' . CUERCODE_CONTENT_KEEP_KEYS;
     }
 
-    // 🔑 Every key already used by something stored must be held here too, or
-    //    this copy could not read what other copies wrote.
+    // 🔑 The current key, and every key already used by something stored: this
+    //    copy could not read what other copies wrote without them.
     try {
         $inUse = contentStoreKeyNamesInUse();
     } catch (\Throwable $e) {
         return 'Which content keys are already in use could not be read. Try again.';
     }
     $held = contentStoreKeys();
-    foreach ($inUse as $name) {
-        if (!isset($held[$name]) || !contentStoreKeyReady($name, $held[$name], false)) {
-            return 'Stored codes use a content key named "' . preg_replace('/[^A-Za-z0-9_-]/', '', $name) . '" that this copy does not hold (or holds differently). Add the same key to auth_creds.php first.';
+    foreach (array_unique(array_merge([$current['name']], $inUse)) as $name) {
+        $shown = preg_replace('/[^A-Za-z0-9_-]/', '', $name);
+        if (!isset($held[$name])) {
+            return 'Stored codes use a content key named "' . $shown . '" that this copy does not hold. Add that key to auth_creds.php, beside the ones already there. ' . CUERCODE_CONTENT_KEEP_KEYS;
         }
+        if (contentStoreKeyReady($name, $held[$name], ($record && $name === $current['name']), $copy)) {
+            continue;
+        }
+        try {
+            $state = contentStoreKeyState($name, $held[$name]);
+        } catch (\Throwable $e) {
+            return 'The content key "' . $shown . '" could not be checked just now. Try again.';
+        }
+        if ($state === 'same' || ($state === 'unchecked' && siteCopyRunsSharedJobs($copy))) {
+            return 'The content key "' . $shown . '" could not be checked just now. Try again.';
+        }
+        if ($state === 'unchecked') {
+            return 'The live copy has not recorded its content key "' . $shown . '" yet, so this copy cannot show that it holds the same one. It is compared by itself once the live copy\'s every-minute job has run.';
+        }
+
+        return 'The content key "' . $shown . '" on this copy does not match the one already in use under that name. Every copy needs the same key under the same name: correct the copy that is wrong. '
+            . 'If the matching key is lost and nothing was encrypted with it, use a new name for the new key. ' . CUERCODE_CONTENT_KEEP_KEYS;
     }
 
     return '';
@@ -402,64 +429,102 @@ function contentStoreCurrentKey(#[\SensitiveParameter] ?array $list = null): ?ar
 }
 
 /**
- * 🧪 Before anything is written with a key: can this copy open the check
- *    phrase stored for the key's name? Every copy shares the database, so a
- *    copy holding a different key under the same name would write records the
- *    others cannot read. The first copy to use a name stores the phrase - but
- *    only after showing that its key opens a record already stored under that
- *    name, when there is one (the phrase may have been lost, for example in a
- *    partly restored database).
- *
- * ⚠️ Call this BEFORE opening a database transaction, never inside one: the
- *    stored phrase must not be undone by a rollback, and it must not hold
- *    other requests up until a transaction ends.
+ * 🧪 Is this copy's key the one the live copy recorded under that name? A
+ *    database problem throws.
  *
  * @param string $name  The key's name
  * @param string $key   The key
- * @param bool   $store False to check only, storing no phrase
+ * @param bool   $fresh True to read the phrase as it is now, even inside a
+ *                      transaction that began earlier
+ * @return string 'same'; 'other' (it is a different key, or opens nothing that
+ *                is stored under the name); or 'unchecked' (live has recorded
+ *                none yet, so nothing shows that it is the same)
+ */
+function contentStoreKeyState(string $name, #[\SensitiveParameter] string $key, bool $fresh = false): string
+{
+    $lock = '';
+    if ($fresh) {
+        $lock = ' LOCK IN SHARE MODE';
+    }
+    $stmt = dbQuery('SELECT `checkPhrase` FROM `tblContentKeys` WHERE `keyName` = ? LIMIT 1' . $lock, 's', [$name]);
+    $row  = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+
+    if (is_array($row)) {
+        try {
+            $phrase = decryptValue((string) $row['checkPhrase'], $key);
+        } catch (\Throwable $e) {
+            return 'other';
+        }
+        if ($phrase === CUERCODE_CONTENT_KEY_CHECK_PHRASE . $name) {
+            return 'same';
+        }
+        return 'other';
+    }
+
+    // 🚫 Records already use this name: this key must open them.
+    if (!contentStoreKeyOpensStored($name, $key)) {
+        return 'other';
+    }
+
+    return 'unchecked';
+}
+
+/**
+ * 🧪 Before anything is written with a key: is it shown to be the right one?
+ *    Every copy shares the database, so a copy holding a different key under
+ *    the same name would write records the others cannot read.
+ *
+ *    Only the LIVE copy records the check phrase that the others are compared
+ *    with, and only after showing that its key opens a record already stored
+ *    under that name, when there is one (the phrase may have been lost, for
+ *    example in a partly restored database). Any other copy may write only
+ *    once its key opens the phrase live recorded. Were a test copy with a
+ *    mistyped key to record it first, live would be locked out.
+ *
+ * ⚠️ Call this BEFORE opening a database transaction, not inside one: the
+ *    stored phrase must not be undone by a rollback, and it must not hold
+ *    other requests up until a transaction ends. (The one exception is turning
+ *    the switch on: contentStoreSwitchOnProblem().)
+ *
+ * @param string      $name  The key's name
+ * @param string      $key   The key
+ * @param bool        $store False to check only, recording no phrase
+ * @param string|null $copy  null = this copy
  * @return bool False when it cannot be shown to be the same key (write nothing)
  */
-function contentStoreKeyReady(string $name, #[\SensitiveParameter] string $key, bool $store = true): bool
+function contentStoreKeyReady(string $name, #[\SensitiveParameter] string $key, bool $store = true, ?string $copy = null): bool
 {
     if (!function_exists('dbQuery')) {
         return false;
     }
 
     try {
-        $read = static function (string $lock = '') use ($name): ?string {
-            $stmt = dbQuery('SELECT `checkPhrase` FROM `tblContentKeys` WHERE `keyName` = ? LIMIT 1' . $lock, 's', [$name]);
-            $row  = $stmt->get_result()->fetch_assoc();
-            $stmt->close();
-            if (!is_array($row)) {
-                return null;
-            }
-            return (string) $row['checkPhrase'];
-        };
-
-        $stored = $read();
-        if ($stored === null) {
-            // 🚫 Records already use this name: this key must open them.
-            if (!contentStoreKeyOpensStored($name, $key)) {
-                return false;
-            }
-            if (!$store) {
-                return true;
-            }
-            // 📌 IGNORE: another request may have stored it a moment ago; the
-            //    phrase that is actually stored is read and checked below.
-            $insert = dbQuery(
-                'INSERT IGNORE INTO `tblContentKeys` (`keyName`, `checkPhrase`) VALUES (?, ?)',
-                'ss',
-                [$name, encryptValue(CUERCODE_CONTENT_KEY_CHECK_PHRASE . $name, $key)]
-            );
-            $insert->close();
-            $stored = $read(' LOCK IN SHARE MODE');
+        $state = contentStoreKeyState($name, $key);
+        if ($state !== 'unchecked') {
+            return $state === 'same';
         }
-        if ($stored === null) {
+
+        if ($copy === null) {
+            $copy = siteCopyValuesCopy();
+        }
+        if (!siteCopyRunsSharedJobs($copy)) {
             return false;
         }
+        if (!$store) {
+            return true;
+        }
 
-        return decryptValue($stored, $key) === CUERCODE_CONTENT_KEY_CHECK_PHRASE . $name;
+        // 📌 IGNORE: another request may have stored it a moment ago; the
+        //    phrase that is actually stored is read and checked below.
+        $insert = dbQuery(
+            'INSERT IGNORE INTO `tblContentKeys` (`keyName`, `checkPhrase`) VALUES (?, ?)',
+            'ss',
+            [$name, encryptValue(CUERCODE_CONTENT_KEY_CHECK_PHRASE . $name, $key)]
+        );
+        $insert->close();
+
+        return contentStoreKeyState($name, $key, true) === 'same';
     } catch (\Throwable $e) {
         return false;
     }

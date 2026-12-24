@@ -479,7 +479,7 @@ function adminSettingsRegistry(): array
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_CONTENT_ENCRYPT, 'section' => 'generator', 'kind' => 'bool', 'group' => 'qr_defaults', 'type' => 'boolean',
         'label' => 'Encrypt stored codes (every copy of the site is ready)',
-        'help' => 'Off by default. While it is on, what a new or redrawn code contains, its style and its picture are stored encrypted, and so is the style kept with each new dynamic code (including its frame wording and uploaded logo; its destination address is not). Turn it on ONLY when every copy of the site that shares this database (live and every test site) runs the current program, has database upgrade 0047 and has the same content key in auth_creds.php. A copy still running an older program would send out the encrypted file instead of the picture, redraw encrypted codes as empty ones and not clear them when an account is deleted. While it is on, a copy without the right key stores nothing: the code is made and shown, but not saved, and dynamic codes cannot be made. Turning it off later does not decrypt anything, so do not go back to an older program after encrypting. Codes stored before are then encrypted by the scheduled job: see Code encryption in the admin menu. Back up the database and the stored pictures first. Set on the live site only.',
+        'help' => 'Off by default. While it is on, what a new or redrawn code contains, its style and its picture are stored encrypted, and so is the style kept with each new dynamic code (including its frame wording and uploaded logo; its destination address is not). Turn it on ONLY when every copy of the site that shares this database (live and every test site) runs the current program, has database upgrade 0047 and has the same content key in auth_creds.php (Code encryption in the admin menu must say "Same key" for each). A copy still running an older program would send out the encrypted file instead of the picture, redraw encrypted codes as empty ones and not clear them when an account is deleted. While it is on, a copy without the right key stores nothing: the code is made and shown, but not saved, and dynamic codes cannot be made. Turning it off later does not decrypt anything, so do not go back to an older program after encrypting. Codes stored before are then encrypted by the scheduled job: see Code encryption in the admin menu. Back up the database and the stored pictures first. Set on the live site only.',
         'default' => '0', 'rowOptional' => true,
         'confirmText' => 'I have checked that every copy of the site runs the current program and holds the same content key.',
         'description' => 'Store new code contents and pictures encrypted (every copy is ready)',
@@ -3127,9 +3127,11 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
 
     // 🔐 2b. #225: turning encryption on is checked here, before this call
     //        opens its transaction (it reads the key and stored records).
+    //        Live's key is recorded here too, so that every test copy is
+    //        compared with it before anything is encrypted.
     $contentSwitchProblem = '';
     if ($key === CUERCODE_SETTING_CONTENT_ENCRYPT && filter_var($newValue, FILTER_VALIDATE_BOOLEAN)) {
-        $contentSwitchProblem = contentStoreSwitchOnProblem();
+        $contentSwitchProblem = contentStoreSwitchOnProblem(null, true);
     }
 
     // 🧾 3. No change without its audit row: the audit table must exist.

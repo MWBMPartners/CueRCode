@@ -47,19 +47,20 @@ $sealReady  = ($sealStatus !== null && $sealStatus['ready'] === true);
 // 🗣️ How the last run of the job on this copy ended.
 $sealRunWords = [
     'done'    => ['good', 'Finished: nothing readable is left'],
+    'gaps'    => ['warning', 'Nothing readable is left, but some codes cannot be opened or have no picture file (see below)'],
     'working' => ['neutral', 'Working through what is left'],
     'off'     => ['neutral', 'Waiting: encryption is switched off, so nothing is changed'],
     'switch'  => ['warning', 'Stopped: the encryption switch could not be read'],
-    'key'     => ['bad', 'Stopped: a content key is missing or wrong on this copy'],
-    'copies'  => ['warning', 'Waiting: the copies of the site do not all use the same current key (see below)'],
+    'key'     => ['bad', 'Stopped: a content key is missing, different or not compared yet on this copy (see below). Never overwrite a key without keeping the old one'],
+    'copies'  => ['warning', 'Waiting: the copies of the site are not all shown to use the same current key (see below)'],
     'clock'   => ['warning', 'Stopped: the database\'s clock and the web server\'s differ by more than an hour'],
     'folder'  => ['bad', 'Stopped: the folder of stored pictures cannot be reached or written to'],
     'stuck'   => ['warning', 'Some codes cannot be opened, so they were left as they are. Their record numbers are in the error log'],
 ];
 $sealKeyStates = [
     'same'      => ['good', 'Same key'],
-    'unchecked' => ['neutral', 'Held, not compared yet (keys are compared once encryption is on)'],
-    'other'     => ['bad', 'A DIFFERENT key under this name, or it could not be checked'],
+    'unchecked' => ['neutral', 'Held, but not shown to be the same key yet: the live copy\'s every-minute job must run first, then that of this copy'],
+    'other'     => ['bad', 'A DIFFERENT key under this name. Correct the copy that is wrong, and keep a safe copy of every key'],
     'gone'      => ['neutral', 'No longer held'],
 ];
 
@@ -131,8 +132,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <?php if ($sealStatus['lastRun'] === null) { ?>
                                         <?php echo adminStatusHtml('warning', 'Never'); ?>
                                     <?php } else { ?>
-                                        <?php if (isset($sealRunWords[$sealStatus['lastRun']['value']])) { ?>
-                                            <?php echo adminStatusHtml($sealRunWords[$sealStatus['lastRun']['value']][0], $sealRunWords[$sealStatus['lastRun']['value']][1]); ?><br>
+                                        <?php $sealRunState = contentResealRunState($sealStatus); ?>
+                                        <?php if (isset($sealRunWords[$sealRunState])) { ?>
+                                            <?php echo adminStatusHtml($sealRunWords[$sealRunState][0], $sealRunWords[$sealRunState][1]); ?><br>
                                         <?php } ?>
                                         <?php echo adminEscape($sealStatus['lastRun']['at']); ?> UTC
                                         <?php if ($sealStatus['lastRun']['ago'] > CUERCODE_ADMIN_EMAIL_OVERDUE_MINUTES * 60) { ?>
@@ -169,7 +171,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <dt class="col-sm-7">Deleted codes that still hold something, to be cleared</dt>
                                 <dd class="col-sm-5" id="left-clear"><?php echo (int) $sealStatus['toClear']; ?></dd>
                                 <dt class="col-sm-7">Old codes with no known maker and no last day</dt>
-                                <dd class="col-sm-5" id="left-undated"><?php echo (int) $sealStatus['undated']; ?></dd>
+                                <dd class="col-sm-5" id="left-undated">
+                                    <?php echo (int) $sealStatus['undated']; ?>
+                                    <?php if ($sealStatus['undated'] > 0 && $sealStatus['older'] !== []) { ?>
+                                        <br><?php echo adminStatusHtml('warning', 'Waiting: not every copy that deletes codes runs this version yet (' . implode(', ', array_map('siteCopyLabel', $sealStatus['older'])) . ')'); ?>
+                                    <?php } ?>
+                                </dd>
                                 <dt class="col-sm-7">Damaged codes (left as they are)</dt>
                                 <dd class="col-sm-5" id="left-damaged">
                                     <?php if ($sealStatus['damaged'] > 0) { ?>
@@ -178,10 +185,36 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         0
                                     <?php } ?>
                                 </dd>
+                                <dt class="col-sm-7">Encrypted codes that did not open when last checked</dt>
+                                <dd class="col-sm-5" id="left-unopened">
+                                    <?php if ($sealStatus['unopened'] > 0) { ?>
+                                        <?php echo adminStatusHtml('warning', (string) $sealStatus['unopened']); ?>
+                                    <?php } else { ?>
+                                        0
+                                    <?php } ?>
+                                </dd>
+                                <dt class="col-sm-7">Codes with no picture file</dt>
+                                <dd class="col-sm-5" id="left-missing">
+                                    <?php if ($sealStatus['missing'] === null) { ?>
+                                        <?php echo adminStatusHtml('warning', 'The folder of pictures could not be read'); ?>
+                                    <?php } else { ?>
+                                        <?php if ($sealStatus['missing']['total'] > 0) { ?>
+                                            <?php echo adminStatusHtml('warning', (string) $sealStatus['missing']['total']); ?>
+                                        <?php } else { ?>
+                                            0
+                                        <?php } ?>
+                                        <?php if ($sealStatus['missing']['finished'] !== true) { ?>
+                                            <br><?php echo adminStatusHtml('warning', 'Not all codes could be checked in time'); ?>
+                                        <?php } ?>
+                                    <?php } ?>
+                                </dd>
                             </dl>
                             <p class="small text-body-secondary mt-3 mb-0">
                                 These count every copy's codes. A picture file that no code uses any more is removed by the live
                                 site's daily tidy-up, not at once, so the number of files can reach 0 a day or more after the others.
+                                The scheduled job opens a few encrypted codes and their pictures at a time to check them (this copy's
+                                last check is shown); the numbers of those that did not open are in the error log. A code with no
+                                picture file keeps its contents: redrawing it through the API gives it a picture again.
                                 Old codes with no last day are given one when they are dealt with: at least
                                 <?php echo (int) CUERCODE_CODE_OLD_GRACE_DAYS; ?> days later.
                             </p>

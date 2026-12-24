@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Review of the encryption of older codes (#232, 2026-12-24)
+
+- **A mistyped content key on a test copy can no longer lock the live site out.** Only the live copy now records the phrase that keys are compared with. It does so when its every-minute job runs, before encryption is switched on, or at the latest as the switch is turned on. Any other copy stores no code until its key is shown to be the same, and "not compared yet" no longer counts as agreement between the copies.
+- **The 7 days promised to old codes are safe from a copy running an older version.** Old codes get a last day only when every copy whose deletion job ran in the last day has also said which content keys it holds. `docs/INSTALL.md` now says that every copy needs this version before the switch goes on.
+- Encrypted picture files may be 1.4 times the size limit for a picture, so large ones can be moved to a new key.
+- **Behaviour change:** a picture that is empty, damaged, too large, shared or not the code's own no longer keeps the code's contents readable. The contents are encrypted, and the picture and its path stay as they are.
+- A picture is no longer removed when another code names it and its own record names none.
+- The job opens a few encrypted codes and their pictures each run (at most one round an hour through all of them) and reports those that do not open. **Admin > Code encryption** shows them, and codes with no picture file, and no longer says "Finished" while there are any.
+- Messages about a missing or wrong content key say to keep the old key.
+- No database upgrade.
+
 ### Added - Emergency recovery for a locked-out Global Admin, without a command line (#234, 2026-12-24)
 
 - A Global Admin who can upload files to the hosting can set a new password at `/admin-recovery/`, even when email, Microsoft or Google sign-in and the human check are all broken (decision 0116). Steps: `docs/INSTALL.md`, section 5c.

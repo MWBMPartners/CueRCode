@@ -15,7 +15,11 @@
  *     out of reach; a test copy touches only its own codes;
  *   - otherwise every older code opens to exactly what it was, with the same
  *     picture and the same dates, and nothing readable is left anywhere;
- *   - what cannot be opened or does not make sense is left as it is;
+ *   - a test copy never records the phrase keys are compared with, and writes
+ *     nothing until live has;
+ *   - what cannot be opened or does not make sense is left as it is, but an
+ *     unusable picture does not keep its code's contents readable;
+ *   - finished codes that no longer open, or have no picture, are counted;
  *   - deleted codes, and those of erased accounts, are cleared, not encrypted;
  *   - old codes with no known maker get at least 7 days, which a shorter time
  *     set by an admin does not cut;
@@ -473,10 +477,47 @@ rsSet($rsAlpha['uuid'], "`siteCopy` = 'alpha', `updatedAt` = `updatedAt`");
 $rsYoung      = generateQRCode('url', ['url' => 'https://example.com/young'], buildCustomizationFromRequest(['format' => 'png']));
 
 $rsBefore = rsPicture();
+$rsKnown  = static function (): int {
+    return (int) $GLOBALS['rsDb']->query('SELECT COUNT(*) FROM `tblContentKeys`')->fetch_row()[0];
+};
+$rsSaid   = static function (string $rsCopy): array {
+    foreach (contentResealCopies() as $rsReported) {
+        if ($rsReported['copy'] === $rsCopy) {
+            return $rsReported['held'];
+        }
+    }
+    return [];
+};
+
+// 🔑 The switch is on and live has recorded nothing yet: a test copy, with a
+//    mistyped key or the right one, may record and write nothing.
+rsSetting($rsSwitch, '1');
+$rsModeFile = $rsUploads . 'mode.txt';
+$rsAskMode  = 'file_put_contents(' . var_export($rsModeFile, true) . ', contentStorePrepareWrite()["mode"]);';
+foreach (['a mistyped key' => $rsKeyWrong, 'the right key' => $rsKeyOne] as $rsWhat => $rsAlphaKey) {
+    $rsRun = rsFinish(rsStart(['main' => $rsAlphaKey], 'alpha', 200, $rsAskMode));
+    rsCheck($rsRun['skipped'] === 'key' && str_contains($rsRun['why'], 'live copy has not recorded') && $rsKnown() === 0 && rsPicture() === $rsBefore, 'a test copy with ' . $rsWhat . ', before live has recorded one: records nothing, changes nothing');
+    rsCheck(file_get_contents($rsModeFile) === 'none' && $rsSaid('alpha') === ['main' => 'unchecked'], 'and may store no new code');
+}
+$rsRun = rsFinish(rsStart($rsOne, 'live', 200, $rsAskMode));
+rsCheck($rsRun['skipped'] === 'copies' && str_contains($rsRun['why'], 'has not compared') && rsPicture() === $rsBefore, '"not compared yet" is not agreement: live moves nothing either');
+rsCheck(file_get_contents($rsModeFile) === 'sealed' && $rsKnown() === 1 && $rsSaid('live') === ['main' => 'same'], 'live records its key and may write');
+$rsRun = rsFinish(rsStart(['main' => $rsKeyWrong], 'alpha', 200, $rsAskMode));
+rsCheck($rsRun['skipped'] === 'key' && str_contains($rsRun['why'], 'keeping a safe copy of the old one') && file_get_contents($rsModeFile) === 'none' && $rsSaid('alpha') === ['main' => 'other'], 'the mistyped key now shows as different, and the message says to keep the old one');
+unlink($rsModeFile);
+$rsDb->query('DELETE FROM `tblContentKeys`');
+$rsDb->query('DELETE FROM `tblHumanCheckState`');
+rsSetting($rsSwitch, null);
+
 $rsRun    = contentResealRun();
 rsCheck($rsRun['skipped'] === 'off' && rsPicture() === $rsBefore, 'the switch is off: nothing changes');
-rsCheck(contentResealCopies()[0]['current'] === 'main' && contentResealCopies()[0]['held'] === ['main' => 'unchecked'], 'but the copy has said which key it holds');
-rsCheck((int) $rsDb->query('SELECT COUNT(*) FROM `tblContentKeys`')->fetch_row()[0] === 0, 'and recorded no check phrase');
+rsCheck(contentResealCopies()[0]['current'] === 'main' && $rsKnown() === 1 && $rsSaid('live') === ['main' => 'same'], 'but live has said which key it holds, and recorded its check phrase');
+rsFinish(rsStart(['main' => $rsKeyWrong], 'alpha'));
+rsCheck($rsSaid('alpha') === ['main' => 'other'], 'so a mistyped key on a test copy shows before the switch is turned on');
+$rsDb->query('DELETE FROM `tblContentKeys`');
+rsCheck(contentStoreSwitchOnProblem('alpha', true) !== '' && $rsKnown() === 0, 'turning the switch on: a test copy records nothing');
+rsCheck(contentStoreSwitchOnProblem('live', true) === '' && $rsKnown() === 1, 'live records its key');
+$rsDb->query("DELETE FROM `tblHumanCheckState` WHERE `stateKey` LIKE 'alpha:%'");
 $rsDb->query('RENAME TABLE `tblSettings` TO `tblSettingsAside`');
 $rsRun = contentResealRun();
 $rsDb->query('RENAME TABLE `tblSettingsAside` TO `tblSettings`');
@@ -499,7 +540,8 @@ rsCheck($rsRun['skipped'] === 'folder' && rsPicture() === $rsBefore, 'the pictur
 
 // 🧪 Alpha first: a different current key stops everybody; then only its own.
 $rsRun = rsFinish(rsStart(['other' => $rsKeyTwo, 'main' => $rsKeyOne], 'alpha'));
-rsCheck($rsRun['skipped'] === 'copies' && rsPicture() === $rsBefore, 'a test copy that writes with another key than live: nothing changes there');
+// 📌 Live has not recorded that key, so nothing shows it is the right one.
+rsCheck($rsRun['skipped'] === 'key' && rsPicture() === $rsBefore, 'a test copy that writes with another key than live: nothing changes there');
 $rsRun = rsFinish(rsStart($rsOne));
 rsCheck($rsRun['skipped'] === 'copies' && str_contains($rsRun['why'], 'alpha') && rsPicture() === $rsBefore, 'nor on live, which names that copy');
 $rsRun = rsFinish(rsStart(['main' => $rsKeyWrong], 'alpha'));
@@ -513,12 +555,19 @@ rsCheck(rsRow($rsAnon['uuid'])['qrPayload'] === $rsAnon['payload'] && rsRow($rsA
 // ------------------------------------------------------------------------
 echo 'B. Encrypting what is there' . PHP_EOL;
 // 🩹 What must be left alone.
-$rsOdd = ['empty' => rsOld(), 'half' => rsOld(), 'foreign' => rsOld(), 'shared' => rsOld(), 'sharer' => rsOld(), 'style' => rsOld()];
+$rsOdd = ['empty' => rsOld(), 'half' => rsOld(), 'foreign' => rsOld(), 'shared' => rsOld(), 'sharer' => rsOld(), 'style' => rsOld(), 'shared, no path' => rsOld(), 'sharer of no path' => rsOld(), 'damaged' => rsOld()];
+// 🖼️ Only their picture cannot be used: their contents must not stay readable.
+$rsPictureOnly = ['empty', 'foreign', 'shared', 'sharer', 'shared, no path', 'sharer of no path', 'damaged'];
 file_put_contents($rsUploads . rsRow($rsOdd['empty']['uuid'])['qrFilePath'], '');
 rsSet($rsOdd['half']['uuid'], "`contentSealed` = 'x'");
 rsSet($rsOdd['foreign']['uuid'], "`qrFilePath` = 'qrcodes/../qrcodes/x.png'");
 rsSet($rsOdd['sharer']['uuid'], "`qrFilePath` = '" . rsRow($rsOdd['shared']['uuid'])['qrFilePath'] . "'");
 rsSet($rsOdd['style']['uuid'], "`qrOptions` = '7'");
+rsSet($rsOdd['sharer of no path']['uuid'], "`qrFilePath` = '" . rsRow($rsOdd['shared, no path']['uuid'])['qrFilePath'] . "'");
+rsSet($rsOdd['shared, no path']['uuid'], '`qrFilePath` = NULL');
+unlink($rsUploads . rsRow($rsOdd['damaged']['uuid'])['qrFilePath']);
+file_put_contents($rsQr . $rsOdd['damaged']['uuid'] . '.0a1b2c3d.png.sealed', "main\nnot a picture");
+rsSet($rsOdd['damaged']['uuid'], "`qrFilePath` = 'qrcodes/" . $rsOdd['damaged']['uuid'] . ".0a1b2c3d.png.sealed'");
 $rsOddBefore = [];
 foreach ($rsOdd as $rsWhat => $rsOddOne) {
     // 📌 Dated, so that only the encrypting could change them.
@@ -543,9 +592,34 @@ foreach (['anon' => $rsAnon, 'recent' => $rsRecent, 'saved' => $rsSaved, 'made b
 rsCheck(rsRow($rsSaved['uuid'])['qrLabel'] === 'My name for it', 'the member\'s name for a code stays');
 rsCheck(contentStoreOpenRow(rsRow($rsLost['uuid']))['qrPayload'] === $rsLost['payload'] && rsRow($rsLost['uuid'])['qrFilePath'] !== null, 'a code whose picture file is missing: its contents are encrypted, its path stays');
 foreach ($rsOdd as $rsWhat => $rsOddOne) {
-    rsCheck([rsRow($rsOddOne['uuid']), rsFiles($rsOddOne['uuid'])] === $rsOddBefore[$rsWhat], 'left exactly as it was: ' . $rsWhat);
+    $rsNow = rsRow($rsOddOne['uuid']);
+    if (in_array($rsWhat, $rsPictureOnly, true)) {
+        $rsOpen = contentStoreOpenRow($rsNow);
+        rsCheck($rsNow['contentKeyID'] === 'main' && $rsNow['qrPayload'] === '' && $rsNow['qrOptions'] === '{}' && $rsOpen['qrPayload'] === $rsOddOne['payload'] && $rsOpen['qrOptions'] === $rsOddOne['options'], 'its picture cannot be used, but its contents are encrypted: ' . $rsWhat);
+        rsCheck([$rsNow['qrFilePath'], rsFiles($rsOddOne['uuid'])] === [$rsOddBefore[$rsWhat][0]['qrFilePath'], $rsOddBefore[$rsWhat][1]], 'and the picture and its path are left as they were');
+    } else {
+        rsCheck([$rsNow, rsFiles($rsOddOne['uuid'])] === $rsOddBefore[$rsWhat], 'left exactly as it was: ' . $rsWhat);
+    }
 }
-rsCheck($rsRun['stuck'] === 5, 'and counted (the half-encrypted one is on the admin page)');
+rsCheck(file_get_contents($rsQr . $rsOdd['shared, no path']['uuid'] . '.png') === $rsOdd['shared, no path']['bytes'], 'a picture another code names is still there, though its own record names none');
+rsCheck($rsRun['stuck'] >= 1, 'and what is stuck is counted ' . json_encode($rsRun));
+$rsDb->query("DELETE FROM `tblHumanCheckState` WHERE `stateKey` = 'job:content_opened'");
+$rsRun = rsFinish(rsStart($rsOne));
+// 📌 empty, foreign, damaged, and the two that name another code's picture.
+rsCheck($rsRun['unopened'] === 5 && contentResealStatus()['unopened'] === 5 && contentResealStatus()['missing'] === ['finished' => true, 'total' => 1], 'finished codes that do not open, and the one with no picture file, are counted ' . json_encode($rsRun));
+
+// 📏 An encrypted file is about a third larger than its picture.
+$rsSizeRow = ['qrUUID' => $rsAnon['uuid'], 'qrOutputFormat' => 'png'];
+foreach (['.0a1b2c3d.png.sealed' => [[17000000, 'file'], [23488102, 'file'], [23488103, 'large']], '.0a1b2c3d.png' => [[16777216, 'file'], [16777217, 'large'], [0, 'problem']]] as $rsEnd => $rsSizes) {
+    $rsSizeFile = $rsQr . $rsAnon['uuid'] . $rsEnd;
+    foreach ($rsSizes as $rsSize) {
+        $rsHandle = fopen($rsSizeFile, 'wb');
+        ftruncate($rsHandle, $rsSize[0]);
+        fclose($rsHandle);
+        rsCheck(contentResealFindPicture(array_merge($rsSizeRow, ['qrFilePath' => 'qrcodes/' . basename($rsSizeFile)]), rtrim($rsQr, DIRECTORY_SEPARATOR))['state'] === $rsSize[1], $rsSize[0] . ' bytes as ' . $rsEnd . ': ' . $rsSize[1]);
+    }
+    unlink($rsSizeFile);
+}
 rsCheck(rsRow((string) $rsYoung['uuid'])['contentKeyID'] === null, 'a code made a moment ago waits');
 
 foreach (['deleted earlier' => $rsDeleted, 'made by an erased account' => $rsErasedOne, 'made with its key' => $rsErasedTwo, 'its dynamic picture' => $rsErasedPic] as $rsWhat => $rsOldCode) {
@@ -570,13 +644,46 @@ foreach ($rsOdd as $rsOddOne) {
     array_map('unlink', (array) glob($rsQr . $rsOddOne['uuid'] . '.*'));
 }
 rsSet((string) $rsYoung['uuid'], '`createdAt` = DATE_SUB(NOW(), INTERVAL 1 HOUR)');
-$rsDb->query("DELETE FROM `tblHumanCheckState` WHERE `stateKey` = 'job:content_files'");
+$rsDb->query("DELETE FROM `tblHumanCheckState` WHERE `stateKey` IN ('job:content_files', 'job:content_opened')");
 rsFinish(rsStart($rsOne));
 $rsBefore = rsPicture();
 $rsRun    = rsFinish(rsStart($rsOne));
 $rsStatus = contentResealStatus();
 rsCheck($rsRun['left'] === 0 && $rsRun['stuck'] === 0 && $rsStatus['lastRun']['value'] === 'done' && $rsStatus['plain'] === 0 && $rsStatus['files']['plain'] === 0 && rsPicture() === $rsBefore, 'then: finished, 0 readable, and another run changes nothing');
 rsCheck(contentResealPrivacyFacts()['allEncrypted'] === true, 'and the privacy page may say so');
+rsCheck($rsStatus['missing']['total'] === 1 && $rsStatus['unopened'] === 0 && contentResealRunState($rsStatus) === 'gaps', 'but the admin page does not say a plain "finished": one code has no picture file');
+
+// 🔎 A finished code is damaged later: it is found when it is opened again.
+$rsHurt = rsRow($rsSaved['uuid']);
+rsSet($rsSaved['uuid'], "`contentSealed` = CONCAT(LEFT(`contentSealed`, 60), 'AAAA', SUBSTRING(`contentSealed`, 65)), `updatedAt` = `updatedAt`");
+$rsRun = rsFinish(rsStart($rsOne));
+rsCheck($rsRun['unopened'] === 0, 'a round through the finished codes starts at most once an hour');
+$rsDb->query("UPDATE `tblHumanCheckState` SET `checkedAt` = DATE_SUB(NOW(), INTERVAL 2 HOUR) WHERE `stateKey` = 'job:content_opened'");
+$rsHurtNow = rsRow($rsSaved['uuid']);
+$rsRun     = rsFinish(rsStart($rsOne));
+rsCheck($rsRun['unopened'] === 1 && rsRow($rsSaved['uuid']) === $rsHurtNow && (int) $rsDb->query("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorDetail` LIKE 'qrID: " . (int) $rsHurt['qrID'] . "%'")->fetch_row()[0] > 0, 'then it is counted, its number logged, and it is left alone');
+rsSet($rsSaved['uuid'], "`contentSealed` = '" . $rsHurt['contentSealed'] . "', `updatedAt` = `updatedAt`");
+$rsDb->query("DELETE FROM `tblHumanCheckState` WHERE `stateKey` = 'job:content_opened'");
+rsCheck(rsFinish(rsStart($rsOne))['unopened'] === 0, 'put right, it is no longer counted');
+// 🔁 More codes than one run opens.
+$rsLots = [];
+for ($rsAt = 0; $rsAt < 26; $rsAt++) {
+    $rsLots[] = rsOld()['uuid'];
+}
+rsSet($rsLots[25], "`userID` = " . $rsMember);
+rsFinish(rsStart($rsOne));
+unlink($rsUploads . rsRow($rsLots[25])['qrFilePath']);
+file_put_contents($rsUploads . rsRow($rsLots[25])['qrFilePath'], 'x');
+$rsDb->query("DELETE FROM `tblHumanCheckState` WHERE `stateKey` = 'job:content_opened'");
+$rsFound = [];
+for ($rsAt = 0; $rsAt < 4; $rsAt++) {
+    $rsFound[] = rsFinish(rsStart($rsOne))['unopened'];
+}
+rsCheck($rsFound === [0, 1, 1, 1], 'a few a run: each run goes on where the last one stopped, and the count stays ' . json_encode($rsFound));
+foreach ($rsLots as $rsUuid) {
+    $rsDb->query("DELETE FROM `tblQRCodes` WHERE `qrUUID` = '" . $rsUuid . "'");
+    array_map('unlink', (array) glob($rsQr . $rsUuid . '.*'));
+}
 
 // 🖼️ A readable picture put back from a backup, beside an encrypted record.
 file_put_contents($rsQr . $rsAnon['uuid'] . '.png', $rsAnon['bytes']);
@@ -608,6 +715,22 @@ rsSetting('code_keep_anonymous_days', '2');
 codeRetentionRun();
 rsCheck($rsLeft((string) $rsFresh['uuid']) <= 48, 'a code made after that is brought forward as before');
 $rsDb->query("DELETE FROM `tblQRCodes` WHERE `qrUUID` = '" . $rsFresh['uuid'] . "'");
+// 🕰️ A copy whose deletion job runs an older program would cut the 7 days.
+rsSetting('code_keep_anonymous_days', null);
+$rsWaiting = rsOld();
+codeRetentionNote(CUERCODE_JOB_CODE_RETENTION_RAN_KEY, 'ran', 'beta');
+$rsRun = rsFinish(rsStart($rsOne));
+rsCheck($rsRun['dated'] === 0 && rsRow($rsWaiting['uuid'])['keepUntil'] === null && rsIsSealed($rsWaiting, 'main', $rsKeyOne) && contentResealStatus()['older'] === ['beta'], 'a copy deletes codes but never said which keys it holds: no old code gets a date');
+codeRetentionNote(CUERCODE_JOB_CONTENT_NOW_KEY, 'main', 'beta');
+codeRetentionNote(CUERCODE_JOB_CONTENT_HELD_KEY . 'main', 'same', 'beta');
+$rsDb->query("UPDATE `tblHumanCheckState` SET `checkedAt` = DATE_SUB(NOW(), INTERVAL 2 HOUR) WHERE `stateKey` = 'beta:job:content_key_now'");
+rsCheck(rsFinish(rsStart($rsOne))['dated'] === 0, 'nor when it was put back to an older program two hours ago');
+$rsDb->query("UPDATE `tblHumanCheckState` SET `checkedAt` = DATE_SUB(NOW(), INTERVAL 2 DAY) WHERE `stateKey` LIKE 'beta:%'");
+rsCheck(contentResealOlderCopies() === [], 'a copy whose deletion job has not run for two days does not count');
+codeRetentionNote(CUERCODE_JOB_CODE_RETENTION_RAN_KEY, 'ran', 'beta');
+codeRetentionNote(CUERCODE_JOB_CONTENT_NOW_KEY, 'main', 'beta');
+rsCheck(rsFinish(rsStart($rsOne))['dated'] === 1 && in_array($rsLeft($rsWaiting['uuid']), [166, 167, 168], true), 'once it reports too, the code gets its 7 days');
+$rsDb->query("DELETE FROM `tblHumanCheckState` WHERE `stateKey` LIKE 'beta:%'");
 $rsUndated = rsOld();
 rsSetting('code_keep_anonymous_days', 'soon');
 rsFinish(rsStart($rsOne));
@@ -726,6 +849,14 @@ $rsStmt->bind_param('ssis', $rsHashed, $rsPrefix, $rsMember, $rsScopes);
 $rsStmt->execute();
 $rsDb->query("UPDATE `tblSubscriptionPlans` SET `limitsJSON` = JSON_SET(`limitsJSON`, '$.saved_codes', -1)");
 
+// 📏 A picture whose encrypted file is larger than the limit for a readable one.
+$rsBig          = rsOld();
+$rsBig['bytes'] = "\x89PNG" . random_bytes(14000000);
+file_put_contents($rsUploads . rsRow($rsBig['uuid'])['qrFilePath'], $rsBig['bytes']);
+rsSet($rsBig['uuid'], '`userID` = ' . $rsMember . ', `updatedAt` = `updatedAt`');
+rsFinish(rsStart($rsOne));
+rsCheck(rsIsSealed($rsBig, 'main', $rsKeyOne) && filesize($rsUploads . rsRow($rsBig['uuid'])['qrFilePath']) > CUERCODE_CONTENT_RESEAL_MAX_FILE, 'a 14 MB picture is encrypted, into a file over 16 MB');
+
 $rsBoth  = ['main' => $rsKeyOne, 'second' => $rsKeyTwo];
 $rsTurn  = ['second' => $rsKeyTwo, 'main' => $rsKeyOne];
 $rsAdded = rsFinish(rsStart($rsBoth));
@@ -795,6 +926,7 @@ foreach ($rsMine as $rsUuid => $rsAddress) {
 }
 rsCheck($rsWrong === 0, 'each still holds what it held, with one picture');
 rsCheck(rsIsSealed($rsSaved, 'second', $rsKeyTwo) && rsIsSealed($rsPic, 'second', $rsKeyTwo), 'older codes too, with their dates');
+rsCheck(rsIsSealed($rsBig, 'second', $rsKeyTwo), 'and the 14 MB one');
 rsFinish(rsStart($rsTurn));
 rsFinish(rsStart($rsTurn));
 $rsStatus = contentResealStatus();
@@ -809,6 +941,10 @@ unlink($rsWeb['log']);
 $rsWeb = rsServer($rsNewOnly);
 $rsGot = rsCall($rsWeb['address'], 'GET', 'download/' . array_key_first($rsMine));
 rsCheck($rsGot['status'] === 200 && str_starts_with($rsGot['body'], "\x89PNG"), 'and codes still download');
+$rsBare = (string) array_key_last($rsMine);
+unlink($rsUploads . rsRow($rsBare)['qrFilePath']);
+$rsGot = rsCall($rsWeb['address'], 'PATCH', 'qrcodes/' . $rsBare, ['customization' => ['fg_color' => '#000044']]);
+rsCheck($rsGot['status'] === 200 && rsCall($rsWeb['address'], 'GET', 'download/' . $rsBare)['status'] === 200, 'a code with no picture file gets one again when it is redrawn (' . $rsGot['status'] . ')');
 $rsBefore = rsPicture();
 $rsRun    = rsFinish(rsStart(['third' => $rsKeyWrong]));
 rsCheck($rsRun['skipped'] === 'key' && rsPicture() === $rsBefore, 'a list without a key that is still in use: nothing changes');

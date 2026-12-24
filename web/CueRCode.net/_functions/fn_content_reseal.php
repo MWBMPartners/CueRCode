@@ -24,14 +24,16 @@
  * ⚠️ THIS FILE REWRITES PEOPLE'S CODES. Its rules, all on the side of keeping:
  *   1. Nothing at all is changed while the switch is off or cannot be read,
  *      while this copy lacks (or cannot prove) any key in use, while the
- *      copies do not all use the same current key, or while the clocks differ.
+ *      copies are not all shown to use the same current key, or while the
+ *      clocks differ. Only live records the phrase keys are compared with.
  *   2. The new picture is a NEW file, read back from the disk and opened, and
  *      the new bundle is opened, before anything is switched.
  *   3. The switch is made with the record LOCKED, and only if every column
  *      that matters, and the old picture's bytes, are still as they were read.
  *   4. The old picture goes only after the switch is safely stored.
  *   5. Anything that cannot be opened, or does not make sense, is left exactly
- *      as it is and counted.
+ *      as it is and counted. A picture that cannot be used is left too, but
+ *      does not keep the contents of its code readable.
  *   6. A test site touches only what was made on it, and a copy that cannot
  *      tell which copy it is touches nothing.
  *   Stopping at any moment is safe: a record is either as it was or switched,
@@ -72,8 +74,15 @@ const CUERCODE_CONTENT_RESEAL_GROUP = 50;
 /** 🐣 A code younger than this (minutes) may still be being written: it is left until later. */
 const CUERCODE_CONTENT_RESEAL_MIN_AGE = 10;
 
-/** 🖼️ The largest picture file handled (bytes): encrypting needs about six times this in memory. */
+/** 🖼️ The largest picture handled (bytes): encrypting needs about six times this in memory. */
 const CUERCODE_CONTENT_RESEAL_MAX_FILE = 16777216;
+
+/** 🔒 The same for an encrypted file, which is about a third larger than its picture: 1.4 times. */
+const CUERCODE_CONTENT_RESEAL_MAX_SEALED = 23488102;
+
+/** 🔎 Finished records opened again in one run, and seconds between two rounds through all of them. */
+const CUERCODE_CONTENT_RESEAL_OPEN_BATCH = 25;
+const CUERCODE_CONTENT_RESEAL_OPEN_EVERY = 3600;
 
 /** ⏳ Seconds between two looks through the whole picture folder. */
 const CUERCODE_CONTENT_RESEAL_FILES_EVERY = 3600;
@@ -81,8 +90,14 @@ const CUERCODE_CONTENT_RESEAL_FILES_EVERY = 3600;
 /** ⏱️ Longest time (seconds) the admin page spends counting files. */
 const CUERCODE_CONTENT_RESEAL_COUNT_SECONDS = 4;
 
+/** ⏱️ Longest time (seconds) the admin page spends looking for codes with no picture file. */
+const CUERCODE_CONTENT_RESEAL_MISSING_SECONDS = 3;
+
 /** 👂 A copy that reported within this time (seconds) must agree on the current key. */
 const CUERCODE_CONTENT_COPY_HEARD = 86400;
+
+/** 🕰️ A copy whose last deletion run is newer than its last word about its keys by more than this (seconds) runs an older program. */
+const CUERCODE_CONTENT_COPY_OLDER = 3600;
 
 /** 🔒 One run at a time for each copy (dynamicQrJobLock()). */
 const CUERCODE_CONTENT_RESEAL_LOCK_PREFIX = 'cuercode_code_seal:';
@@ -90,6 +105,7 @@ const CUERCODE_CONTENT_RESEAL_LOCK_PREFIX = 'cuercode_code_seal:';
 /** 📒 Notes in the small state table, one set per copy (codeRetentionNote()). */
 const CUERCODE_JOB_CONTENT_RESEAL_KEY = 'job:content_reseal';
 const CUERCODE_JOB_CONTENT_FILES_KEY  = 'job:content_files';
+const CUERCODE_JOB_CONTENT_OPEN_KEY   = 'job:content_opened';
 const CUERCODE_JOB_CONTENT_NOW_KEY    = 'job:content_key_now';
 /** 🏷️ Followed by a key's name (at most 32 characters; the column holds 64). */
 const CUERCODE_JOB_CONTENT_HELD_KEY   = 'job:content_key:';
@@ -102,44 +118,18 @@ const CUERCODE_CONTENT_KEY_NONE = '(none)';
 // ==============================================================================
 
 /**
- * 🧪 Is this copy's key the same as the others' under that name? A database
- *    problem throws.
- *
- * @param string $name The key's name
- * @param string $key  The key
- * @return string 'same', 'other' (a different key, or it could not be shown to
- *                be the same) or 'unchecked' (no copy has recorded one yet)
- */
-function contentResealKeyState(string $name, #[\SensitiveParameter] string $key): string
-{
-    $stmt = dbQuery('SELECT COUNT(*) AS `total` FROM `tblContentKeys` WHERE `keyName` = ?', 's', [$name]);
-    $row  = $stmt->get_result()->fetch_assoc();
-    $stmt->close();
-    $known = ((int) $row['total'] > 0);
-    if (!contentStoreKeyReady($name, $key, false)) {
-        return 'other';
-    }
-    if (!$known) {
-        return 'unchecked';
-    }
-
-    return 'same';
-}
-
-/**
  * 📣 Note which content keys this copy holds and which one it writes with.
  *    Only names and "the same or not" are noted, never a key.
  *
- * While encryption is on, the live copy also records the check phrase of each
- * key it holds, so that a new key can be compared on every copy BEFORE anyone
- * writes with it. Only live does, so a mistyped key on a test site can never
- * become the one the others are compared with.
+ * The live copy also records the check phrase of each key it holds, before
+ * encryption is even switched on, so that a mistyped key on another copy shows
+ * BEFORE anyone writes with it. Only live does, so a mistyped key on a test
+ * site can never become the one the others are compared with.
  *
- * @param string    $copy   The copy
- * @param bool|null $switch The encryption switch (contentStoreEncryptNew())
+ * @param string $copy The copy
  * @return void
  */
-function contentResealReportKeys(string $copy, ?bool $switch): void
+function contentResealReportKeys(string $copy): void
 {
     $current = contentStoreCurrentKey();
     $name    = CUERCODE_CONTENT_KEY_NONE;
@@ -149,10 +139,10 @@ function contentResealReportKeys(string $copy, ?bool $switch): void
 
     $held = contentStoreKeys();
     foreach ($held as $heldName => $key) {
-        if ($switch === true && siteCopyRunsSharedJobs($copy)) {
-            contentStoreKeyReady($heldName, $key);
+        if (siteCopyRunsSharedJobs($copy)) {
+            contentStoreKeyReady($heldName, $key, true, $copy);
         }
-        codeRetentionNote(CUERCODE_JOB_CONTENT_HELD_KEY . $heldName, contentResealKeyState($heldName, $key), $copy);
+        codeRetentionNote(CUERCODE_JOB_CONTENT_HELD_KEY . $heldName, contentStoreKeyState($heldName, $key), $copy);
     }
 
     // 🧹 A key this copy no longer holds is noted as gone.
@@ -226,14 +216,49 @@ function contentResealCopiesProblem(array $copies, string $name): string
             continue;
         }
         if ($copy['current'] !== $name) {
-            return 'the ' . siteCopyLabel($copy['copy']) . ' copy writes with the content key "' . $copy['current'] . '" and this copy with "' . $name . '". Make the same key the first one on every copy.';
+            return 'the ' . siteCopyLabel($copy['copy']) . ' copy writes with the content key "' . $copy['current'] . '" and this copy with "' . $name . '". Every copy needs the same key as the first one in its list, with the old one kept after it. ' . CUERCODE_CONTENT_KEEP_KEYS;
         }
-        if (!isset($copy['held'][$name]) || $copy['held'][$name] === 'other' || $copy['held'][$name] === 'gone') {
-            return 'the ' . siteCopyLabel($copy['copy']) . ' copy holds a different content key under the name "' . $name . '". Put the same key on every copy.';
+        $state = '';
+        if (isset($copy['held'][$name])) {
+            $state = $copy['held'][$name];
+        }
+        if ($state === 'unchecked') {
+            return 'the ' . siteCopyLabel($copy['copy']) . ' copy has not compared its content key "' . $name . '" with the live copy\'s yet. It does so by itself when its every-minute job next runs.';
+        }
+        // 📌 Anything but "the same" is not agreement.
+        if ($state !== 'same') {
+            return 'the ' . siteCopyLabel($copy['copy']) . ' copy does not hold the same content key under the name "' . $name . '". Correct the copy that is wrong. ' . CUERCODE_CONTENT_KEEP_KEYS;
         }
     }
 
     return '';
+}
+
+/**
+ * 🕰️ Which copies' deletion job ran within the last day without that copy also
+ *    saying which content keys it holds? Those run an older program, whose
+ *    deletions know nothing of the 7 days promised to old codes
+ *    (codeRetentionBringForward()). A database problem throws.
+ *
+ * @return array<int, string> Copy names
+ */
+function contentResealOlderCopies(): array
+{
+    $older = [];
+    foreach (siteCopyNames() as $copy) {
+        $ran = codeRetentionReadNote(CUERCODE_JOB_CODE_RETENTION_RAN_KEY, $copy);
+        if ($ran === null || $ran['ago'] > CUERCODE_CONTENT_COPY_HEARD) {
+            continue;
+        }
+        // 📌 One run does both, the deletions first: a copy put back to an
+        //    older program keeps deleting while its last word grows old.
+        $said = codeRetentionReadNote(CUERCODE_JOB_CONTENT_NOW_KEY, $copy);
+        if ($said === null || $said['ago'] - $ran['ago'] > CUERCODE_CONTENT_COPY_OLDER) {
+            $older[] = $copy;
+        }
+    }
+
+    return $older;
 }
 
 // ==============================================================================
@@ -428,17 +453,15 @@ function contentResealReadRow(int $qrID, string $copy, bool $lock): ?array
  *
  * @param array<string, mixed> $row    From contentResealReadRow()
  * @param string               $folder The real qrcodes folder
- * @return array{state: 'file'|'none'|'problem', path: string, ext: string}
- *         none: there is no such file. problem: there is one, but it is not
- *         plainly this code's own good picture, so nothing may be done
+ * @return array{state: 'file'|'none'|'large'|'problem', path: string, ext: string}
+ *         none: there is no such file. large: too large to handle here.
+ *         problem: it is not plainly this code's own good picture. With the
+ *         last two the file must be left as it is
  */
 function contentResealFindPicture(array $row, string $folder): array
 {
     $answer = ['state' => 'problem', 'path' => '', 'ext' => ''];
-    $stored = (string) $row['qrFilePath'];
-    if ($stored === '') {
-        $stored = 'qrcodes/' . (string) $row['qrUUID'] . '.' . strtolower(trim((string) $row['qrOutputFormat']));
-    }
+    $stored   = contentResealStoredPath($row);
     $relative = uploadsRelativeFromStored($stored, 'qrcodes');
     if ($relative === null || substr_count($relative, '/') !== 1) {
         return $answer;
@@ -460,7 +483,15 @@ function contentResealFindPicture(array $row, string $folder): array
     }
     $real = uploadsResolve($stored, 'qrcodes');
     $size = @filesize($path);
-    if ($real === null || $size === false || $size < 1 || $size > CUERCODE_CONTENT_RESEAL_MAX_FILE) {
+    if ($real === null || $size === false || $size < 1) {
+        return $answer;
+    }
+    $most = CUERCODE_CONTENT_RESEAL_MAX_FILE;
+    if (contentStorePictureIsSealed($name)) {
+        $most = CUERCODE_CONTENT_RESEAL_MAX_SEALED;
+    }
+    if ($size > $most) {
+        $answer['state'] = 'large';
         return $answer;
     }
 
@@ -468,42 +499,65 @@ function contentResealFindPicture(array $row, string $folder): array
 }
 
 /**
- * 🔗 Which of these codes' files does another record name too? Such a file is
- *    never removed, so its code is left alone.
+ * 🔗 The stored path of a code's picture; for a record that has none, the usual
+ *    one, as a download uses. PURE.
+ *
+ * @param array<string, mixed> $row With qrUUID, qrFilePath and qrOutputFormat
+ * @return string
+ */
+function contentResealStoredPath(array $row): string
+{
+    $stored = (string) $row['qrFilePath'];
+    if ($stored === '') {
+        $stored = 'qrcodes/' . (string) $row['qrUUID'] . '.' . strtolower(trim((string) $row['qrOutputFormat']));
+    }
+
+    return $stored;
+}
+
+/**
+ * 🔗 Which of these codes' files does another record use too (named in it, or
+ *    its usual name when it names none)? Such a file is never removed.
  *
  * @param array<int, int> $ids Codes
- * @return array<int, bool> qrID => true for the ones to leave alone
+ * @return array<int, bool> qrID => true for the ones whose picture stays
  */
 function contentResealSharedFiles(array $ids): array
 {
     if ($ids === []) {
         return [];
     }
-    $marks = implode(', ', array_fill(0, count($ids), '?'));
-    $stmt  = dbQuery(
-        "SELECT `qrID`, SUBSTRING_INDEX(`qrFilePath`, '/', -1) AS `fileName` FROM `tblQRCodes` WHERE `qrFilePath` IS NOT NULL AND `qrFilePath` <> '' AND `qrID` IN (" . $marks . ')',
-        str_repeat('i', count($ids)),
-        $ids
-    );
+    // 🔤 Compared by file name alone, in small letters, so an older full path
+    //    counts too.
+    $nameOf = static function (array $row): string {
+        $parts = explode('/', contentResealStoredPath($row));
+        return strtolower((string) end($parts));
+    };
+    $select = 'SELECT `qrID`, `qrUUID`, `qrFilePath`, `qrOutputFormat` FROM `tblQRCodes` WHERE ';
+
+    $stmt  = dbQuery($select . '`qrID` IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')', str_repeat('i', count($ids)), $ids);
     $names = [];
     foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
-        $names[strtolower((string) $row['fileName'])][] = (int) $row['qrID'];
+        $names[$nameOf($row)][] = (int) $row['qrID'];
     }
     $stmt->close();
     if ($names === []) {
         return [];
     }
 
+    // 🔎 Records that name one of them, and records that name none but whose
+    //    usual file it is.
     $wanted = array_map('strval', array_keys($names));
-    $stmt   = dbQuery(
-        "SELECT `qrID`, SUBSTRING_INDEX(`qrFilePath`, '/', -1) AS `fileName` FROM `tblQRCodes` WHERE SUBSTRING_INDEX(`qrFilePath`, '/', -1) IN ("
-        . implode(', ', array_fill(0, count($wanted), '?')) . ')',
-        str_repeat('s', count($wanted)),
-        $wanted
-    );
+    $uuids  = array_values(array_unique(array_filter(array_map('uploadsPictureFileUuid', $wanted))));
+    $where  = "SUBSTRING_INDEX(`qrFilePath`, '/', -1) IN (" . implode(', ', array_fill(0, count($wanted), '?')) . ')';
+    if ($uuids !== []) {
+        $where .= " OR ((`qrFilePath` IS NULL OR `qrFilePath` = '') AND `qrUUID` IN (" . implode(', ', array_fill(0, count($uuids), '?')) . '))';
+    }
+    $values = array_merge($wanted, $uuids);
+    $stmt   = dbQuery($select . $where, str_repeat('s', count($values)), $values);
     $shared = [];
     foreach ($stmt->get_result()->fetch_all(MYSQLI_ASSOC) as $row) {
-        $name = strtolower((string) $row['fileName']);
+        $name = $nameOf($row);
         if (!isset($names[$name])) {
             continue;
         }
@@ -527,12 +581,13 @@ function contentResealSharedFiles(array $ids): array
  * @param string                            $copy   The copy acting
  * @param array{name: string, key: string}  $write  The current key, already proven
  * @param string                            $folder The real qrcodes folder
+ * @param bool                              $shared True when another record names its picture file too
  * @return string As contentResealCodeOnce()
  */
-function contentResealCode(int $qrID, string $copy, #[\SensitiveParameter] array $write, string $folder): string
+function contentResealCode(int $qrID, string $copy, #[\SensitiveParameter] array $write, string $folder, bool $shared = false): string
 {
     $before  = contentResealReadRow($qrID, $copy, false);
-    $outcome = contentResealCodeOnce($qrID, $copy, $write, $folder);
+    $outcome = contentResealCodeOnce($qrID, $copy, $write, $folder, $shared);
     if ($outcome === 'stuck' && contentResealReadRow($qrID, $copy, false) !== $before) {
         return 'changed';
     }
@@ -542,7 +597,10 @@ function contentResealCode(int $qrID, string $copy, #[\SensitiveParameter] array
 
 /**
  * 🔐 Encrypt one code (contents, style and picture) with the current key, or
- *    leave it exactly as it is.
+ *    leave it exactly as it is. A picture that cannot be used (empty, too
+ *    large, shared, not the code's own, or not to be opened) does not keep the
+ *    contents readable: the record is encrypted, and the picture and its path
+ *    stay as they are.
  *
  * A database problem throws, after the spare file has been tidied away.
  *
@@ -550,13 +608,16 @@ function contentResealCode(int $qrID, string $copy, #[\SensitiveParameter] array
  * @param string                            $copy   The copy acting
  * @param array{name: string, key: string}  $write  The current key, already proven
  * @param string                            $folder The real qrcodes folder
+ * @param bool                              $shared True when another record names its picture file too
  * @return string 'done';
- *                'no_picture' - done, but the record's picture file is not there;
- *                'nothing'    - it needed nothing;
- *                'changed'    - it was deleted or changed meanwhile: left alone;
- *                'stuck'      - it cannot be read or does not make sense: left alone
+ *                'no_picture'   - done, but the record's picture file is not there;
+ *                'picture_left' - the record is done, its picture left as it was;
+ *                'nothing'      - it needed nothing;
+ *                'changed'      - it was deleted or changed meanwhile: left alone;
+ *                'stuck'        - it cannot be read or does not make sense, or
+ *                                 only its unusable picture is left: left alone
  */
-function contentResealCodeOnce(int $qrID, string $copy, #[\SensitiveParameter] array $write, string $folder): string
+function contentResealCodeOnce(int $qrID, string $copy, #[\SensitiveParameter] array $write, string $folder, bool $shared): string
 {
     // 1️⃣ Read it. Nothing is locked while the slow work is done.
     $row = contentResealReadRow($qrID, $copy, false);
@@ -572,46 +633,61 @@ function contentResealCodeOnce(int $qrID, string $copy, #[\SensitiveParameter] a
         return 'stuck';
     }
 
-    $picture = contentResealFindPicture($row, $folder);
-    if ($picture['state'] === 'problem') {
-        return 'stuck';
-    }
-    $fileIsCurrent = ($picture['state'] === 'none' || contentStorePictureFileKey($picture['path']) === $write['name']);
-    if ($sealedBefore && (string) $row['contentKeyID'] === $write['name'] && $fileIsCurrent) {
-        return 'nothing';
+    $recordIsCurrent = ($sealedBefore && (string) $row['contentKeyID'] === $write['name']);
+    $picture         = contentResealFindPicture($row, $folder);
+    $leavePicture    = ($picture['state'] === 'problem' || $picture['state'] === 'large' || ($shared && $picture['state'] === 'file'));
+    if ($recordIsCurrent) {
+        if ($leavePicture) {
+            return 'stuck';
+        }
+        if ($picture['state'] === 'none' || contentStorePictureFileKey($picture['path']) === $write['name']) {
+            return 'nothing';
+        }
     }
 
     // 2️⃣ Prepare the new bundle and the new file, and prove that both open.
-    $newPath = null;
-    $oldHash = '';
     try {
         $open   = contentStoreOpenRow($row);
         $sealed = contentStoreSealRow($qrID, (string) $open['qrPayload'], (string) $open['qrOptions'], $write['key']);
         $proof  = contentStoreOpenRow(['qrID' => $qrID, 'contentSealed' => $sealed, 'contentKeyID' => $write['name']], [$write['name'] => $write['key']]);
-        if ($proof['qrPayload'] !== (string) $open['qrPayload'] || $proof['qrOptions'] !== (string) $open['qrOptions']) {
-            return 'stuck';
-        }
+    } catch (ContentStoreException $e) {
+        return 'stuck';
+    }
+    if ($proof['qrPayload'] !== (string) $open['qrPayload'] || $proof['qrOptions'] !== (string) $open['qrOptions']) {
+        return 'stuck';
+    }
 
-        if ($picture['state'] === 'file') {
-            $oldHash = (string) @hash_file('sha256', $picture['path']);
-            $bytes   = contentStoreReadPicture($picture['path'], (string) $row['qrUUID']);
-            if ($oldHash === '' || $bytes === '') {
+    $newPath = null;
+    $oldHash = '';
+    if ($picture['state'] === 'file' && !$leavePicture) {
+        $bytes   = '';
+        $oldHash = (string) @hash_file('sha256', $picture['path']);
+        try {
+            $bytes = contentStoreReadPicture($picture['path'], (string) $row['qrUUID']);
+        } catch (ContentStoreException $e) {
+            // 📌 Damaged, or it cannot be read: it stays where it is.
+            $bytes = '';
+        }
+        if ($oldHash === '' || $bytes === '') {
+            if ($recordIsCurrent) {
                 return 'stuck';
             }
+            $leavePicture = true;
+        } else {
             $newPath = contentStoreWritePicture($bytes, (string) $row['qrUUID'], $picture['ext'], $write['name'], $write['key']);
             if ($newPath === null) {
                 return 'stuck';
             }
-            if (contentStoreReadPicture($newPath, (string) $row['qrUUID'], [$write['name'] => $write['key']]) !== $bytes) {
+            try {
+                $opens = (contentStoreReadPicture($newPath, (string) $row['qrUUID'], [$write['name'] => $write['key']]) === $bytes);
+            } catch (ContentStoreException $e) {
+                $opens = false;
+            }
+            if (!$opens) {
                 @unlink($newPath);
                 return 'stuck';
             }
         }
-    } catch (ContentStoreException $e) {
-        if ($newPath !== null) {
-            @unlink($newPath);
-        }
-        return 'stuck';
     }
 
     // 3️⃣ Switch it, with the record locked, only if nothing has changed.
@@ -621,10 +697,10 @@ function contentResealCodeOnce(int $qrID, string $copy, #[\SensitiveParameter] a
         $db = getDB();
         $db->begin_transaction();
         $same = (contentResealReadRow($qrID, $copy, true) === $row);
-        if ($same && $picture['state'] === 'file') {
+        if ($same && $newPath !== null) {
             // 🖼️ An older program redraws over the same file name.
             clearstatcache();
-            $same = ((string) @hash_file('sha256', $picture['path']) === $oldHash && is_file((string) $newPath));
+            $same = ((string) @hash_file('sha256', $picture['path']) === $oldHash && is_file($newPath));
         }
         if (!$same) {
             $db->rollback();
@@ -690,6 +766,9 @@ function contentResealCodeOnce(int $qrID, string $copy, #[\SensitiveParameter] a
     //    daily tidy-up tries again (it is a file the code no longer uses).
     if ($newPath !== null && !@unlink($picture['path']) && is_file($picture['path']) && function_exists('logError')) {
         logError('warning', 'A replaced picture could not be removed; the daily tidy-up tries again', 'qrID: ' . $qrID);
+    }
+    if ($leavePicture) {
+        return 'picture_left';
     }
     if ($picture['state'] === 'none') {
         return 'no_picture';
@@ -910,6 +989,51 @@ function contentResealCountFiles(int $seconds): ?array
 }
 
 /**
+ * 🔢 How many codes have no picture file: their contents are safe, but there is
+ *    nothing to download until they are redrawn. A code made in the last few
+ *    minutes may still be waiting for its picture and is not counted. A
+ *    database problem throws.
+ *
+ * @param array<string, mixed> $files   File name => anything, for files known to be there
+ * @param int                  $seconds Longest time to spend
+ * @return array{finished: bool, total: int}|null Null when the folder cannot be reached
+ */
+function contentResealCountMissing(array $files, int $seconds): ?array
+{
+    $folder = contentResealFolder();
+    if ($folder === null) {
+        return null;
+    }
+
+    $count  = ['finished' => true, 'total' => 0];
+    $stopAt = microtime(true) + $seconds;
+    $last   = 0;
+    do {
+        $stmt = dbQuery(
+            'SELECT `qrID`, `qrUUID`, `qrFilePath`, `qrOutputFormat` FROM `tblQRCodes` WHERE `deletedAt` IS NULL AND `qrID` > ? '
+            . 'AND `createdAt` <= DATE_SUB(NOW(), INTERVAL ' . CUERCODE_CONTENT_RESEAL_MIN_AGE . ' MINUTE) ORDER BY `qrID` LIMIT 1000',
+            'i',
+            [$last]
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+        foreach ($rows as $row) {
+            if (microtime(true) >= $stopAt) {
+                $count['finished'] = false;
+                return $count;
+            }
+            $last = (int) $row['qrID'];
+            // 📌 Not in the list is not proof: it may have been redrawn since.
+            if (!isset($files[basename((string) $row['qrFilePath'])]) && contentResealFindPicture($row, $folder)['state'] === 'none') {
+                $count['total']++;
+            }
+        }
+    } while ($rows !== []);
+
+    return $count;
+}
+
+/**
  * 📂 The live codes whose own file is readable or uses another key although the
  *    record itself is done (a picture put back from a backup, or one still
  *    being written when its record was switched).
@@ -945,8 +1069,8 @@ function contentResealCodesOfFiles(array $uuids, string $copy): array
 // ==============================================================================
 
 /**
- * 🚦 May anything be changed now? Stores a missing check phrase for the current
- *    key, so call it outside any transaction. A database problem throws.
+ * 🚦 May anything be changed now? On live it stores a missing check phrase for
+ *    the current key, so call it outside any transaction. A database problem throws.
  *
  * @param string    $copy   The copy
  * @param bool|null $switch The encryption switch
@@ -969,9 +1093,9 @@ function contentResealGate(string $copy, ?bool $switch): array
 
     // 🔑 The current key, and EVERY key something stored needs, must be held
     //    here and be the right one.
-    $problem = contentStoreSwitchOnProblem();
+    $problem = contentStoreSwitchOnProblem($copy);
     $current = contentStoreCurrentKey();
-    if ($problem === '' && ($current === null || !contentStoreKeyReady($current['name'], $current['key']))) {
+    if ($problem === '' && ($current === null || !contentStoreKeyReady($current['name'], $current['key'], true, $copy))) {
         $problem = 'The current content key could not be checked.';
     }
     if ($problem !== '' || $current === null) {
@@ -998,7 +1122,9 @@ function contentResealGate(string $copy, ?bool $switch): array
  * @param int         $limit   Most records of each kind
  * @param bool        $logStuck True to log which records could not be handled
  * @param int         $seconds Longest time to spend
- * @return array{ok: bool, skipped: string, why: string, codes: int, noPicture: int, styles: int, cleared: int, dated: int, stuck: int, left: int, clockGap: int}
+ * @return array{ok: bool, skipped: string, why: string, codes: int, noPicture: int, pictureLeft: int, styles: int, cleared: int, dated: int, stuck: int, left: int, unopened: int, clockGap: int}
+ *         pictureLeft: of codes, those whose unusable picture was left.
+ *         unopened: finished codes known not to open (contentResealOpenSome()).
  *         skipped: '', 'copy_unknown', 'upgrade', 'clock', 'off', 'switch',
  *         'key', 'copies', 'folder' (the pictures cannot be reached) or 'busy'
  */
@@ -1008,7 +1134,7 @@ function contentResealRun(
     bool $logStuck = false,
     int $seconds = CUERCODE_CONTENT_RESEAL_SECONDS
 ): array {
-    $result = ['ok' => true, 'skipped' => '', 'why' => '', 'codes' => 0, 'noPicture' => 0, 'styles' => 0, 'cleared' => 0, 'dated' => 0, 'stuck' => 0, 'left' => 0, 'clockGap' => 0];
+    $result = ['ok' => true, 'skipped' => '', 'why' => '', 'codes' => 0, 'noPicture' => 0, 'pictureLeft' => 0, 'styles' => 0, 'cleared' => 0, 'dated' => 0, 'stuck' => 0, 'left' => 0, 'unopened' => 0, 'clockGap' => 0];
     if ($copy === null) {
         $copy = siteCopyValuesCopy();
     }
@@ -1041,7 +1167,7 @@ function contentResealRun(
         }
 
         $switch = contentStoreEncryptNew();
-        contentResealReportKeys($copy, $switch);
+        contentResealReportKeys($copy);
         $gate              = contentResealGate($copy, $switch);
         $result['skipped'] = $gate['skipped'];
         $result['why']     = $gate['why'];
@@ -1076,8 +1202,9 @@ function contentResealRun(
         $result['cleared'] = count($aside);
         dynamicQrRemovePictureFiles($aside, false);
 
-        // 🕊️ b. A last day for old codes that never had one.
-        if ($goOn()) {
+        // 🕊️ b. A last day for old codes that never had one. Not while a copy
+        //    still runs a program that would cut their 7 days short.
+        if ($goOn() && contentResealOlderCopies() === []) {
             $result['dated'] = codeRetentionDateOldCodes($copy);
         }
 
@@ -1089,12 +1216,15 @@ function contentResealRun(
                     if (!$goOn()) {
                         return false;
                     }
-                    $outcome = 'stuck';
-                    if (!isset($shared[$qrID])) {
-                        $outcome = contentResealCode($qrID, $copy, $write, $folder);
-                    }
-                    if ($outcome === 'done' || $outcome === 'no_picture') {
+                    $outcome = contentResealCode($qrID, $copy, $write, $folder, isset($shared[$qrID]));
+                    if (in_array($outcome, ['done', 'no_picture', 'picture_left'], true)) {
                         $result['codes']++;
+                    }
+                    if ($outcome === 'picture_left') {
+                        $result['pictureLeft']++;
+                        if (function_exists('logError')) {
+                            logError('warning', 'A stored code was encrypted, but its picture cannot be used and was left as it is', 'qrID: ' . $qrID);
+                        }
                     }
                     if ($outcome === 'no_picture') {
                         $result['noPicture']++;
@@ -1158,6 +1288,9 @@ function contentResealRun(
             $filesClean = contentResealFilesStep($copy, $write['name'], (int) max(1, $stopAt - microtime(true)), $handle);
         }
         $result['stuck'] = count($stuckCodes) + $stuckStyles;
+
+        // 🔎 g. Do finished codes still open?
+        $result['unopened'] = contentResealOpenSome($copy, $write['name'], $folder, $goOn);
 
         $note = 'working';
         if ($result['left'] === 0 && $result['stuck'] === 0 && $filesClean) {
@@ -1235,6 +1368,102 @@ function contentResealFilesStep(string $copy, string $keyName, int $seconds, cal
 }
 
 /**
+ * 🔎 Open a few finished codes, contents and picture, going through all of them
+ *    in rounds of at least an hour apart, and note how many do not open. It
+ *    changes no code. Each one found is logged once a round.
+ *
+ * The note is "<last code looked at>|<not opened so far>|<not opened in the
+ * round before>". A database problem throws.
+ *
+ * @param string   $copy    The copy acting
+ * @param string   $keyName The current key's name
+ * @param string   $folder  The real qrcodes folder
+ * @param callable $goOn    False when it is time to stop
+ * @return int How many are known not to open
+ */
+function contentResealOpenSome(string $copy, string $keyName, string $folder, callable $goOn): int
+{
+    $at     = 0;
+    $bad    = 0;
+    $before = 0;
+    $note   = codeRetentionReadNote(CUERCODE_JOB_CONTENT_OPEN_KEY, $copy);
+    if ($note !== null && preg_match('/^(\d+)\|(\d+)\|(\d+)$/D', $note['value'], $match) === 1) {
+        $at     = (int) $match[1];
+        $bad    = (int) $match[2];
+        $before = (int) $match[3];
+        if ($at === 0 && $note['ago'] >= 0 && $note['ago'] < CUERCODE_CONTENT_RESEAL_OPEN_EVERY) {
+            return $before;
+        }
+    }
+
+    $own  = codeRetentionOwnSql($copy);
+    $stmt = dbQuery(
+        'SELECT `tblQRCodes`.`qrID` FROM `tblQRCodes` WHERE `tblQRCodes`.`deletedAt` IS NULL AND `tblQRCodes`.`contentKeyID` = ? AND `tblQRCodes`.`contentSealed` IS NOT NULL '
+        . 'AND `tblQRCodes`.`qrID` > ?' . $own['sql'] . ' ORDER BY `tblQRCodes`.`qrID` LIMIT ' . CUERCODE_CONTENT_RESEAL_OPEN_BATCH,
+        'si' . $own['types'],
+        array_merge([$keyName, $at], $own['params'])
+    );
+    $ids = array_map('intval', array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'qrID'));
+    $stmt->close();
+
+    $ended = (count($ids) < CUERCODE_CONTENT_RESEAL_OPEN_BATCH);
+    foreach ($ids as $qrID) {
+        if (!$goOn()) {
+            $ended = false;
+            break;
+        }
+        if (!contentResealOpens($qrID, $copy, $folder)) {
+            $bad++;
+            if (function_exists('logError')) {
+                logError('error', 'An encrypted code, or its picture, cannot be opened', 'qrID: ' . $qrID);
+            }
+        }
+        $at = $qrID;
+    }
+    if ($ended) {
+        $at     = 0;
+        $before = $bad;
+        $bad    = 0;
+    }
+    codeRetentionNote(CUERCODE_JOB_CONTENT_OPEN_KEY, $at . '|' . $bad . '|' . $before, $copy);
+
+    return max($bad, $before);
+}
+
+/**
+ * 🔎 Does this finished code open, with its picture? One with no picture file is
+ *    counted elsewhere (contentResealCountMissing()), one too large to open
+ *    here is not judged, and one changed meanwhile is fine.
+ *
+ * @param int    $qrID   The code
+ * @param string $copy   The copy acting
+ * @param string $folder The real qrcodes folder
+ * @return bool
+ */
+function contentResealOpens(int $qrID, string $copy, string $folder): bool
+{
+    $row = contentResealReadRow($qrID, $copy, false);
+    if ($row === null || $row['deletedAt'] !== null) {
+        return true;
+    }
+
+    $opens = true;
+    try {
+        contentStoreOpenRow($row);
+        $picture = contentResealFindPicture($row, $folder);
+        if ($picture['state'] === 'problem') {
+            $opens = false;
+        } elseif ($picture['state'] === 'file') {
+            $opens = (contentStoreReadPicture($picture['path'], (string) $row['qrUUID']) !== '');
+        }
+    } catch (ContentStoreException $e) {
+        $opens = false;
+    }
+
+    return $opens || contentResealReadRow($qrID, $copy, false) !== $row;
+}
+
+/**
  * 🗣️ A run in plain words. PURE.
  *
  * @param array<string, mixed> $result From contentResealRun()
@@ -1276,6 +1505,12 @@ function contentResealLines(array $result): array
     }
     if ($result['dated'] > 0) {
         $words['lines'][] = $prefix . (int) $result['dated'] . ' old code(s) with no known maker were given a last day.';
+    }
+    if ($result['pictureLeft'] > 0) {
+        $words['problems'][] = $prefix . (int) $result['pictureLeft'] . ' of the encrypted code(s) have a picture that cannot be used (empty, shared, damaged or too large), so the picture was left as it was. Their numbers are in the error log.';
+    }
+    if ($result['unopened'] > 0) {
+        $words['problems'][] = $prefix . (int) $result['unopened'] . ' encrypted code(s), or their pictures, cannot be opened. Their numbers are in the error log.';
     }
     if ($result['stuck'] > 0) {
         $words['problems'][] = $prefix . (int) $result['stuck'] . ' code(s) or style(s) cannot be opened or do not make sense, so they were left as they are. Their numbers are in the error log.';
@@ -1321,7 +1556,17 @@ function contentResealStatus(?string $copy = null): ?array
             'styles'   => 0,
             'files'    => contentResealCountFiles(CUERCODE_CONTENT_RESEAL_COUNT_SECONDS),
             'keys'     => [],
+            'missing'  => null,
+            'unopened' => 0,
+            'older'    => contentResealOlderCopies(),
         ];
+        if ($status['files'] !== null) {
+            $status['missing'] = contentResealCountMissing($status['files']['files'], CUERCODE_CONTENT_RESEAL_MISSING_SECONDS);
+        }
+        $opened = codeRetentionReadNote(CUERCODE_JOB_CONTENT_OPEN_KEY, $copy);
+        if ($opened !== null && preg_match('/^\d+\|(\d+)\|(\d+)$/D', $opened['value'], $match) === 1) {
+            $status['unopened'] = max((int) $match[1], (int) $match[2]);
+        }
         $current = contentStoreCurrentKey();
         if ($current !== null) {
             $status['current'] = $current['name'];
@@ -1378,6 +1623,23 @@ function contentResealStatus(?string $copy = null): ?array
     } catch (\Throwable $e) {
         return null;
     }
+}
+
+/**
+ * 🚦 How the last run ended, for the admin page. PURE. "Finished" is not said
+ *    plainly while a code is known not to open or to have no picture file.
+ *
+ * @param array<string, mixed> $status From contentResealStatus(), with a lastRun
+ * @return string The run's note, or 'gaps'
+ */
+function contentResealRunState(array $status): string
+{
+    $state = (string) $status['lastRun']['value'];
+    if ($state === 'done' && ($status['unopened'] > 0 || $status['damaged'] > 0 || ($status['missing'] !== null && $status['missing']['total'] > 0))) {
+        return 'gaps';
+    }
+
+    return $state;
 }
 
 /**

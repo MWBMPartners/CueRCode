@@ -699,7 +699,9 @@ function codeRetentionUndatedSql(): string
  *
  * With a setting that cannot be read, or makes no sense, nothing is dated. The
  * note is written first: without it a shorter time set by an admin could cut
- * the 7 days short (codeRetentionBringForward()).
+ * the 7 days short (codeRetentionBringForward()). A copy running an older
+ * program would cut them too, so the caller first makes sure that none does
+ * (contentResealOlderCopies()).
  *
  * @param string $copy The copy acting
  * @return int How many were given a date

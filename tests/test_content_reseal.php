@@ -37,6 +37,8 @@ $ceCases = [
     'a test copy still writes with the old key'     => [false, [$ceCopy('alpha', 'old', 60, ['new' => 'same', 'old' => 'same'])]],
     'a test copy has no key'                        => [false, [$ceCopy('beta', CUERCODE_CONTENT_KEY_NONE, 60, [])]],
     'a test copy has a different key, same name'    => [false, [$ceCopy('beta', 'new', 60, ['new' => 'other'])]],
+    'a test copy has not compared its key yet'       => [false, [$ceCopy('beta', 'new', 60, ['new' => 'unchecked'])]],
+    'its note says something unknown'               => [false, [$ceCopy('beta', 'new', 60, ['new' => 'maybe'])]],
     'its note does not say it holds it'             => [false, [$ceCopy('beta', 'new', 60, [])]],
     'a copy last heard from two days ago'           => [true, [$ceCopy('rc', 'old', 172800, ['old' => 'same'])]],
     'a copy heard from exactly a day ago counts'    => [false, [$ceCopy('rc', 'old', CUERCODE_CONTENT_COPY_HEARD, ['old' => 'same'])]],
@@ -46,6 +48,26 @@ foreach ($ceCases as $ceWhat => $ceCase) {
 }
 assertTrue(preg_match('/^[A-Za-z0-9_-]{1,32}$/D', CUERCODE_CONTENT_KEY_NONE) === 0, 'the word for "no key" can never be a key\'s name');
 assertTrue(strlen(siteCopyScopedName(CUERCODE_JOB_CONTENT_HELD_KEY . str_repeat('k', 32), 'alpha')) <= 64, 'the longest note name fits its column');
+
+// 🗝️ No message about a missing or wrong key leaves out keeping the old one.
+foreach ([['alpha', 'old', ['old' => 'same']], ['alpha', 'new', ['new' => 'other']], ['alpha', 'new', []]] as $ceSaid) {
+    assertContains(CUERCODE_CONTENT_KEEP_KEYS, contentResealCopiesProblem([$ceCopy($ceSaid[0], $ceSaid[1], 60, $ceSaid[2])], 'new'), 'the message says to keep the old key');
+}
+assertContains('keeping a safe copy of the old one', CUERCODE_CONTENT_KEEP_KEYS, 'in those words');
+
+// 🔗 The usual file name is used when a record names none.
+assertEquals('qrcodes/AB.png', contentResealStoredPath(['qrUUID' => 'AB', 'qrFilePath' => null, 'qrOutputFormat' => ' PNG ']), 'no stored path: the usual name');
+assertEquals('qrcodes/x.svg', contentResealStoredPath(['qrUUID' => 'AB', 'qrFilePath' => 'qrcodes/x.svg', 'qrOutputFormat' => 'png']), 'else the stored one');
+assertEquals(intdiv(CUERCODE_CONTENT_RESEAL_MAX_FILE * 7, 5), CUERCODE_CONTENT_RESEAL_MAX_SEALED, 'an encrypted file may be 1.4 times as large');
+assertTrue(CUERCODE_CONTENT_RESEAL_MAX_SEALED > (CUERCODE_CONTENT_RESEAL_MAX_FILE + 1000) * 4 / 3, 'which holds the largest picture encrypted');
+
+// 🚦 "Finished" is not said plainly while something is wrong.
+$ceRan = ['lastRun' => ['value' => 'done'], 'unopened' => 0, 'damaged' => 0, 'missing' => ['finished' => true, 'total' => 0]];
+assertEquals('done', contentResealRunState($ceRan), 'finished');
+foreach ([['unopened' => 1], ['damaged' => 1], ['missing' => ['finished' => false, 'total' => 2]]] as $ceWrong) {
+    assertEquals('gaps', contentResealRunState(array_merge($ceRan, $ceWrong)), 'not plainly finished: ' . json_encode($ceWrong));
+}
+assertEquals('off', contentResealRunState(array_merge($ceRan, ['lastRun' => ['value' => 'off'], 'unopened' => 1])), 'any other state is shown as it is');
 
 // 🔎 What is picked.
 assertContains('`contentKeyID` IS NULL AND `tblQRCodes`.`contentSealed` IS NULL', contentResealWaitingSql(), 'a half-encrypted record is not picked as a readable one');
@@ -88,7 +110,7 @@ foreach ([null, ['finished' => false, 'unknown' => 0], ['finished' => true, 'unk
 }
 
 // 🗣️ What the job says.
-$ceZero = ['ok' => true, 'skipped' => '', 'why' => '', 'codes' => 0, 'noPicture' => 0, 'styles' => 0, 'cleared' => 0, 'dated' => 0, 'stuck' => 0, 'left' => 0, 'clockGap' => 0];
+$ceZero = ['ok' => true, 'skipped' => '', 'why' => '', 'codes' => 0, 'noPicture' => 0, 'styles' => 0, 'cleared' => 0, 'dated' => 0, 'stuck' => 0, 'left' => 0, 'pictureLeft' => 0, 'unopened' => 0, 'clockGap' => 0];
 assertEquals(['lines' => [], 'problems' => []], contentResealLines($ceZero), 'nothing done, nothing said');
 foreach (['off', 'busy', 'upgrade'] as $ceSkipped) {
     assertEquals(['lines' => [], 'problems' => []], contentResealLines(array_merge($ceZero, ['skipped' => $ceSkipped])), $ceSkipped . ' is not a problem');
@@ -98,6 +120,9 @@ foreach (['copy_unknown', 'clock', 'switch', 'key', 'copies', 'folder'] as $ceSk
 }
 assertContains('3 stored code(s) encrypted with the current key (1 of them have no picture file).', implode(' ', contentResealLines(array_merge($ceZero, ['codes' => 3, 'noPicture' => 1]))['lines']), 'codes are counted');
 assertContains('left as they are', implode(' ', contentResealLines(array_merge($ceZero, ['stuck' => 2]))['problems']), 'what cannot be opened is a problem');
+
+assertContains('left as it was', implode(' ', contentResealLines(array_merge($ceZero, ['pictureLeft' => 1]))['problems']), 'so is a picture that cannot be used');
+assertContains('cannot be opened', implode(' ', contentResealLines(array_merge($ceZero, ['unopened' => 1]))['problems']), 'and a finished code that no longer opens');
 
 // 🔐 The order of the steps, and the page.
 $ceSource = php_strip_whitespace(CUERCODE_FUNCTIONS_DIR . 'fn_content_reseal.php');
