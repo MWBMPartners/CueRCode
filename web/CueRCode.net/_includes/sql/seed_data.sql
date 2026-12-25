@@ -125,9 +125,11 @@ INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settin
 --     future Workspace driver can slot in without a schema change.
 --
 -- 🧹 Clean-up settings (#122): email_queue_retention_days (default 30) and
---     email_queue_failed_retention_days (default 90) say how many days the
---     queue runner keeps sent/skipped and given-up email records before it
---     deletes them. Existing installs do NOT get these two rows (there is no
+--     email_queue_failed_retention_days (default 90) say after how many
+--     days the queue runner takes the personal details out of sent/skipped and
+--     given-up email records (the records stay, decision 0120). The two
+--     descriptions below still say "deletes": they must match upgrade 0002,
+--     which may not be changed. Existing installs do NOT get these two rows (there is no
 --     upgrade script yet, #113); the code uses the same defaults when the rows
 --     are missing, and DEV_NOTES.md ("Email queue clean-up and privacy") has
 --     the SQL to add them so the owner can change the values.

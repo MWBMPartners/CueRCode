@@ -428,7 +428,7 @@ rkCheck($rkClock['skipped'] === 'clock' && rkHasDetails($rkOldRevoked), 'nor doe
 $rkLive = rkRow("SELECT * FROM `tblUserSessions` WHERE `sessionID` = '" . $rkStay['session'] . "'");
 $rkRows = rkCount('SELECT COUNT(*) FROM `tblUserSessions`');
 $rkRun  = recordKeepingRun('live', 1);
-rkCheck($rkRun['ok'] && !$rkRun['more'] && $rkRun['done'] === ['erased_sessions' => 1, 'erased_key_names' => 1, 'ended_sessions' => 2, 'ended_reset_links' => 1, 'unconfirmed_accounts' => 0, 'retry_labels' => 0, 'app_references' => 0], 'it empties what is due, one at a time: ' . json_encode($rkRun));
+rkCheck($rkRun['ok'] && !$rkRun['more'] && $rkRun['done'] === ['erased_sessions' => 1, 'erased_key_names' => 1, 'ended_sessions' => 2, 'ended_reset_links' => 1, 'ended_sign_in_requests' => 0, 'unconfirmed_accounts' => 0, 'retry_labels' => 0, 'app_references' => 0], 'it empties what is due, one at a time: ' . json_encode($rkRun));
 rkCheck(!rkHasDetails($rkOldRevoked) && !rkHasDetails($rkOldRunOut), 'a session that ended 91 days ago, either way, has no address or browser name');
 rkCheck(rkHasDetails($rkNewRevoked), 'one that ended 89 days ago keeps them');
 rkCheck(rkRow("SELECT * FROM `tblUserSessions` WHERE `sessionID` = '" . $rkStay['session'] . "'") === $rkLive, 'a live one is untouched');
@@ -450,6 +450,140 @@ $rkDb->query("INSERT INTO `tblGo2MyLinkCallHours` (`callHour`, `calls`) VALUES (
 go2mylinkPaceNoteHour(false);
 rkCheck(rkCount("SELECT COUNT(*) FROM `tblScanTotalRefreshes` WHERE `refreshHour` = '2026-01-01 10:00:00'") === 1, 'an old hour of scan totals is still there after a new one is counted');
 rkCheck(rkCount('SELECT COUNT(*) FROM `tblGo2MyLinkCallHours`') === 2, 'and an old hour of calls to Go2My.Link');
+
+// ------------------------------------------------------------------------
+echo 'D2. Old records lose their personal details and stay (stage 3)' . PHP_EOL;
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_email.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_url_reputation.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php';
+/**
+ * 🔎 One value.
+ */
+function rkValue(string $rkSql): mixed
+{
+    return array_values(rkRow($rkSql))[0];
+}
+/**
+ * 🧽 Does every one of these records say when it was emptied? (Before upgrade
+ *    0062 there is no such date.)
+ */
+function rkDated(string $rkTable, string $rkWhere): bool
+{
+    if ($GLOBALS['rkBeforeDates']) {
+        return true;
+    }
+    return rkCount('SELECT COUNT(*) FROM `' . $rkTable . '` WHERE ' . $rkWhere . ' AND `detailsRemovedAt` IS NULL') === 0;
+}
+$rkEmail = static function (string $rkTo, string $rkState, int $rkTries, int $rkDays) use ($rkDb): int {
+    $rkDb->query('INSERT INTO `tblEmailQueue` (`toAddress`, `toName`, `templateKey`, `paramsJSON`, `subject`, `status`, `attempts`, `lastError`, `createdAt`, `updatedAt`) VALUES '
+        . "('" . $rkTo . "', 'Olga Old', 'receipt', '{\"a\":1}', 'Olga subject', '" . $rkState . "', " . $rkTries . ", 'Olga error', DATE_SUB(NOW(), INTERVAL " . $rkDays . ' DAY), DATE_SUB(NOW(), INTERVAL ' . $rkDays . ' DAY))');
+    return (int) $rkDb->insert_id;
+};
+$rkSent    = $rkEmail('olga@old.example.test', 'sent', 1, 31);
+$rkErased  = $rkEmail('deleted-7@deleted.invalid', 'sent', 1, 31);
+$rkGaveUp  = $rkEmail('olga@old.example.test', 'failed', 5, 91);
+$rkFresh   = $rkEmail('new@old.example.test', 'sent', 1, 29);
+$rkTryAgain = $rkEmail('wait@old.example.test', 'failed', 2, 400);
+if (!$rkBeforeDates) {
+    // 👋 Emptied when its account was erased, but for a placeholder and the subject.
+    $rkDb->query('UPDATE `tblEmailQueue` SET `detailsRemovedAt` = \'2026-12-01 00:00:00\' WHERE `emailID` = ' . $rkErased);
+}
+$rkUpdated = rkValue('SELECT `updatedAt` FROM `tblEmailQueue` WHERE `emailID` = ' . $rkSent);
+$rkAll     = rkCount('SELECT COUNT(*) FROM `tblEmailQueue`');
+rkCheck(emptyFinishedEmailQueueRows(30, 1) === 1 && emptyFinishedEmailQueueRows(30, 500) === 1 && emptyGivenUpEmailQueueRows(90, 500) === 1, 'emails: the old finished ones are emptied, at most as many as asked for');
+rkCheck(emptyFinishedEmailQueueRows(30, 500) === 0 && emptyGivenUpEmailQueueRows(90, 500) === 0 && rkCount('SELECT COUNT(*) FROM `tblEmailQueue`') === $rkAll, 'a second run changes nothing, and no record was removed');
+foreach ([$rkSent => 'sent', $rkErased => 'sent', $rkGaveUp => 'failed'] as $rkId => $rkState) {
+    $rkNow = rkRow('SELECT * FROM `tblEmailQueue` WHERE `emailID` = ' . $rkId);
+    rkCheck([$rkNow['toAddress'], $rkNow['toName'], $rkNow['subject'], $rkNow['paramsJSON'], $rkNow['lastError'], $rkNow['status'], $rkNow['templateKey']] === ['', null, '', null, null, $rkState, 'receipt'] && rkDated('tblEmailQueue', '`emailID` = ' . $rkId), 'emptied: only the kind of email, how it ended and its dates are left (' . $rkState . ')');
+}
+rkCheck(rkValue('SELECT `updatedAt` FROM `tblEmailQueue` WHERE `emailID` = ' . $rkSent) === $rkUpdated, 'when the email ended can still be read');
+rkCheck(rkCount("SELECT COUNT(*) FROM `tblEmailQueue` WHERE `emailID` IN (" . $rkFresh . ', ' . $rkTryAgain . ") AND `toName` = 'Olga Old' AND `paramsJSON` IS NOT NULL") === 2, 'a recent one, and an old one still waiting for another try, are untouched');
+
+// 📋 The activity log's email entries, among other entries.
+$rkEntry = static function (string $rkType, string $rkEntity, string $rkDetail, int $rkDays) use ($rkDb): int {
+    $rkDb->prepare("INSERT INTO `tblActivityLog` (`activityType`, `entityType`, `activityDetail`, `additionalData`, `requestIP`, `userAgent`, `createdAt`) VALUES (?, ?, ?, '{\"to\":\"olga@old.example.test\"}', '192.0.2.77', 'OlgaBrowser', DATE_SUB(NOW(), INTERVAL ? DAY))")
+        ->execute([$rkType, $rkEntity, $rkDetail, $rkDays]);
+    return (int) $rkDb->insert_id;
+};
+$rkDb->query('DELETE FROM `tblActivityLog`');
+$rkLines = [
+    'old1'   => $rkEntry('email_sent', 'email', 'To: olga@old.example.test | Subject: Hello | sent', 40),
+    'other'  => $rkEntry('email_sent', 'user', 'To: olga@old.example.test | not an email entry', 40),
+    'old2'   => $rkEntry('email_sent', 'email', 'To: olga@old.example.test | Subject: Hello | refused olga@old.example.test', 39),
+    'failed' => $rkEntry('email_failed', 'email', 'To: olga@old.example.test | Subject: Hello | failed', 39),
+    'odd'    => $rkEntry('email_skipped', 'email', 'olga@old.example.test in another form', 38),
+    'new'    => $rkEntry('email_sent', 'email', 'To: olga@old.example.test | Subject: Hello | sent', 5),
+    'late'   => $rkEntry('email_sent', 'email', 'To: olga@old.example.test | Subject: Hello | sent', 41),
+];
+$rkDb->query("DELETE FROM `tblSettings` WHERE `settingKey` IN ('activity_email_details_cleared_to', 'error_log_details_cleared_to')");
+rkCheck(emptyOldEmailActivityRows(30, 90, 2) === 2 && emptyOldEmailActivityRows(30, 90, 2) === 1 && emptyOldEmailActivityRows(30, 90, 2) === 0, 'email entries: a few at a time, each once');
+$rkText = static function (string $rkWhich) use ($rkLines): array {
+    return array_values(rkRow('SELECT `activityDetail`, `requestIP`, `userAgent` FROM `tblActivityLog` WHERE `activityID` = ' . $rkLines[$rkWhich]));
+};
+rkCheck($rkText('old1') === ['To: [address removed] | Subject: Hello | sent', null, null] && $rkText('old2') === ['To: [address removed] | Subject: Hello | refused [address removed]', null, null] && $rkText('odd') === ['[address removed]', null, null], 'the address is gone wherever it was, and so are the internet address and browser name; what was sent stays');
+rkCheck(rkDated('tblActivityLog', '`activityID` IN (' . $rkLines['old1'] . ', ' . $rkLines['old2'] . ', ' . $rkLines['odd'] . ')') && !str_contains((string) rkValue('SELECT GROUP_CONCAT(`additionalData`) FROM `tblActivityLog` WHERE `activityID` IN (' . $rkLines['old1'] . ', ' . $rkLines['old2'] . ')'), 'olga'), 'the extra data has it no more, and the entry says when');
+rkCheck($rkText('failed')[1] === '192.0.2.77' && $rkText('new')[1] === '192.0.2.77' && $rkText('other')[1] === '192.0.2.77', 'a failed one keeps it for the longer time; a recent one and other entries are untouched');
+rkCheck($rkText('late')[1] === '192.0.2.77', 'one written out of time order waits...');
+$rkDb->query('UPDATE `tblActivityLog` SET `createdAt` = DATE_SUB(NOW(), INTERVAL 95 DAY) WHERE `activityID` IN (' . $rkLines['new'] . ', ' . $rkLines['failed'] . ')');
+rkCheck(emptyOldEmailActivityRows(30, 90, 500) === 3 && $rkText('late')[1] === null && rkCount('SELECT COUNT(*) FROM `tblActivityLog`') === 7, '...and is not missed; no entry was removed');
+
+// ⚠️ The error log.
+$rkDb->query('DELETE FROM `tblErrorLog`');
+$rkFault = "INSERT INTO `tblErrorLog` (`errorSeverity`, `errorCode`, `errorTitle`, `errorDetail`, `errorBacktrace`, `requestURL`, `requestMethod`, `requestHeaders`, `requestIP`, `userAgent`, `userID`, `sessionID`, `fileName`, `lineNumber`, `additionalData`, `createdAt`) VALUES ('error', '1062', ?, 'Olga', 'Olga', '/olga', 'GET', '{}', '192.0.2.77', 'OlgaBrowser', " . $rkStay['id'] . ", 'olga', '/a.php', 7, '{\"a\":\"olga\"}', DATE_SUB(NOW(), INTERVAL ? DAY))";
+foreach ([['A plain title', 91], ['Uncaught Exception: Duplicate entry Olga', 91], ['Fatal Error: Uncaught Olga', 91], ['A recent one', 89]] as $rkCase) {
+    $rkDb->prepare($rkFault)->execute($rkCase);
+}
+rkCheck(emptyOldErrorLogRows(90, 2) === 2 && emptyOldErrorLogRows(90, 2) === 1 && emptyOldErrorLogRows(90, 2) === 0, 'error log: a few at a time, each once');
+rkCheck(rkValue("SELECT GROUP_CONCAT(`errorTitle` ORDER BY `errorID` SEPARATOR '/') FROM `tblErrorLog`") === 'A plain title/Uncaught Exception/Fatal Error/A recent one'
+    && rkCount("SELECT COUNT(*) FROM `tblErrorLog` WHERE COALESCE(`errorDetail`, `errorBacktrace`, `requestURL`, `requestHeaders`, `requestIP`, `userAgent`, `userID`, `sessionID`, `additionalData`) IS NULL AND `errorCode` = '1062' AND `fileName` = '/a.php' AND `lineNumber` = 7") === 3
+    && rkDated('tblErrorLog', "`errorTitle` <> 'A recent one'"), 'only when, how serious, the title, the code and the place are left; a quoted message is cut from the title');
+rkCheck(rkCount("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorTitle` = 'A recent one' AND `requestIP` = '192.0.2.77' AND `errorDetail` = 'Olga'") === 1, 'a recent one keeps everything');
+
+// 🔗 Link checks, harmful addresses and the change history of a code.
+$rkDb->query("INSERT INTO `tblQRRedirects` (`shortCode`, `destinationURL`, `ownerUserID`) VALUES ('rkStage3', 'https://live.example.test/', " . $rkStay['id'] . ')');
+$rkLink = (int) $rkDb->insert_id;
+foreach ([['safe', 8, 'olga-old'], ['safe', 6, 'olga-new'], ['waiting', 400, 'olga-wait']] as $rkCase) {
+    $rkDecided = 'NULL';
+    if ($rkCase[0] !== 'waiting') {
+        $rkDecided = 'DATE_SUB(UTC_TIMESTAMP(), INTERVAL ' . $rkCase[1] . ' DAY)';
+    }
+    $rkDb->query("INSERT INTO `tblLinkCheckQueue` (`redirectID`, `destinationURL`, `occasion`, `requestedByUserID`, `status`, `lastReason`, `decidedAt`) VALUES (" . $rkLink . ", 'https://" . $rkCase[2] . ".example.test/', 'change', " . $rkStay['id'] . ", '" . $rkCase[0] . "', 'checked', " . $rkDecided . ')');
+}
+rkCheck(linkCheckEmptyClosedEntries(5000, ['queueKeepDays' => 7]) === 1 && linkCheckEmptyClosedEntries(5000, ['queueKeepDays' => 7]) === 0, 'link checks: a finished one older than 7 days is emptied, once');
+rkCheck(rkValue('SELECT GROUP_CONCAT(CONCAT(`status`, `destinationURL`) ORDER BY `queueID`) FROM `tblLinkCheckQueue` WHERE `redirectID` = ' . $rkLink) === 'safe,safehttps://olga-new.example.test/,waitinghttps://olga-wait.example.test/' && rkDated('tblLinkCheckQueue', "`destinationURL` = ''"), 'its outcome stays; a newer one and one still waiting are untouched');
+rkCheck(linkCheckForgetClosedForErasedOwners(5000, $rkStay['id']) === 1 && rkValue("SELECT GROUP_CONCAT(`destinationURL` SEPARATOR '') FROM `tblLinkCheckQueue` WHERE `redirectID` = " . $rkLink) === 'https://olga-wait.example.test/', 'erasing its owner empties every finished one at once');
+foreach ([[91, 90], [89, 88]] as $rkCase) {
+    $rkDb->query("INSERT INTO `tblLinkSafetyHits` (`urlHash`, `destinationURL`, `provider`, `threatTypes`, `occasion`, `redirectID`, `userID`, `expiresAt`, `canonicalHash`, `pageHash`, `createdAt`) VALUES (REPEAT('a', 64), 'https://olga-bad.example.test/', 'webrisk', 'MALWARE', 'create', " . $rkLink . ', ' . $rkStay['id'] . ', DATE_SUB(UTC_TIMESTAMP(), INTERVAL ' . $rkCase[1] . " DAY), REPEAT('b', 64), REPEAT('c', 64), DATE_SUB(UTC_TIMESTAMP(), INTERVAL " . $rkCase[0] . ' DAY))');
+}
+rkCheck(urlReputationEmptyOldHits(90, 1000) === 1 && urlReputationEmptyOldHits(90, 1000) === 0, 'harmful addresses: one older than 90 days is emptied, once');
+$rkHits = [rkRow('SELECT * FROM `tblLinkSafetyHits` ORDER BY `hitID` LIMIT 1'), rkRow('SELECT * FROM `tblLinkSafetyHits` ORDER BY `hitID` DESC LIMIT 1')];
+rkCheck([$rkHits[0]['urlHash'], $rkHits[0]['destinationURL'], $rkHits[0]['userID'], $rkHits[0]['canonicalHash'], $rkHits[0]['pageHash'], $rkHits[0]['threatTypes']] === ['', '', null, null, null, 'MALWARE'] && $rkHits[1]['userID'] !== null && $rkHits[1]['pageHash'] !== null && rkDated('tblLinkSafetyHits', "`destinationURL` = ''"), 'no address, fingerprint or account is left in it, only what was found; a newer one is untouched');
+$rkDb->query('INSERT INTO `tblDynamicCodeChangeHistory` (`redirectID`, `changeKind`, `leftAddressHash`, `changedAt`) VALUES '
+    . '(' . $rkLink . ", 'address', REPEAT('d', 64), DATE_SUB(UTC_TIMESTAMP(), INTERVAL 400 DAY)), (" . $rkLink . ", 'switch_off', NULL, DATE_SUB(UTC_TIMESTAMP(), INTERVAL 400 DAY)), (" . $rkLink . ", 'address', REPEAT('e', 64), UTC_TIMESTAMP())");
+rkCheck(dynamicQrEmptyOldChangeHistory() === 1 && dynamicQrEmptyOldChangeHistory() === 0 && rkCount('SELECT COUNT(*) FROM `tblDynamicCodeChangeHistory` WHERE `redirectID` = ' . $rkLink) === 3 && rkCount('SELECT COUNT(*) FROM `tblDynamicCodeChangeHistory` WHERE `leftAddressHash` IS NOT NULL') === 1 && rkDated('tblDynamicCodeChangeHistory', "`changeKind` = 'address' AND `leftAddressHash` IS NULL"), 'change history: the old fingerprint goes, once; every change stays');
+
+// 📧 Emailed sign-in requests.
+$rkDb->query("INSERT INTO `tblEmailSignInRequests` (`userID`, `tokenHash`, `bindingHash`, `requestIP`, `userAgent`, `status`, `expiresAt`) VALUES (" . $rkStay['id'] . ", REPEAT('1', 64), REPEAT('2', 64), '192.0.2.77', 'OlgaBrowser', 'used', DATE_SUB(NOW(), INTERVAL 25 HOUR)), (" . $rkStay['id'] . ", REPEAT('3', 64), REPEAT('4', 64), '192.0.2.77', 'OlgaBrowser', 'used', DATE_SUB(NOW(), INTERVAL 23 HOUR))");
+rkCheck(recordKeepingRun('live')['done']['ended_sign_in_requests'] === 1 && recordKeepingRun('live')['done']['ended_sign_in_requests'] === 0
+    && rkRow("SELECT `requestIP`, `userAgent`, `status` FROM `tblEmailSignInRequests` WHERE `tokenHash` = REPEAT('1', 64)") === ['requestIP' => '', 'userAgent' => '', 'status' => 'used']
+    && rkCount("SELECT COUNT(*) FROM `tblEmailSignInRequests` WHERE `requestIP` = '192.0.2.77'") === 1 && rkDated('tblEmailSignInRequests', "`tokenHash` = REPEAT('1', 64)"), 'an emailed sign-in request is emptied a day after it ran out, once, and stays');
+
+// 🧪 A test site's own queue job leaves all of this to live.
+siteCopyValuesPretend('alpha');
+$rkGateway = emailQueueDatabaseGateway();
+siteCopyValuesPretend(null);
+rkCheck([$rkGateway['purgeFinished'], $rkGateway['purgeGivenUp'], $rkGateway['purgeEmailLog'], $rkGateway['purgeErrorLog']] === array_fill(0, 4, 'emailQueueHousekeepingLiveOnly'), 'a test site empties none of them');
+
+if (!$rkBeforeDates) {
+    // 🔎 Upgrade 0069: the search goes to records that still hold an address.
+    foreach ([
+        'idx_email_queue_details' => "SELECT `emailID` FROM `tblEmailQueue` WHERE `status` IN ('sent', 'skipped') AND `toAddress` > '' AND `createdAt` < DATE_SUB(NOW(), INTERVAL 30 DAY) LIMIT 500",
+        'idx_link_queue_address'  => "SELECT `queueID` FROM `tblLinkCheckQueue` WHERE `destinationURL` = CONCAT('la1:', 'x')",
+        'idx_safety_hit_address'  => "SELECT `hitID` FROM `tblLinkSafetyHits` WHERE `destinationURL` = CONCAT('la1:', 'x')",
+    ] as $rkIndex => $rkSql) {
+        rkCheck(str_contains((string) rkRow('EXPLAIN ' . $rkSql)['possible_keys'], $rkIndex), 'the search can use ' . $rkIndex);
+    }
+}
 
 if ($rkBeforeDates) {
     // 🕰️ Old enough to be emptied, but there is nowhere to record it yet.

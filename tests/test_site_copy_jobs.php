@@ -139,7 +139,7 @@ assertContains('if ($siteCopyRunsShared) {' . PHP_EOL . '            $stuckAlert
 assertContains("if (\$parsedArguments['check'] !== true && \$siteCopyRunsShared) {", $sjMinute, 'the watch on the test copies runs on live only');
 assertContains('dynamicQrCopyJobsWatch()', $sjMinute, '...and is called');
 assertTrue(strpos($sjDaily, 'siteCopyJobDatabaseRefusal()') !== false && strpos($sjDaily, 'siteCopyJobDatabaseRefusal()') < strpos($sjDaily, 'dynamicQrDailyLock(true)'), 'the daily job asks the database gate before it takes its lock');
-assertTrue(strpos($sjDaily, 'if (!$dailyRunsShared) {') !== false && strpos($sjDaily, 'if (!$dailyRunsShared) {') < strpos($sjDaily, 'urlReputationPurgeOldHits(') && strpos($sjDaily, 'dynamicQrPurgeOldChangeHistory()') > strpos($sjDaily, '} else {'), 'the daily clean-ups run on live only');
+assertTrue(strpos($sjDaily, 'if (!$dailyRunsShared) {') !== false && strpos($sjDaily, 'if (!$dailyRunsShared) {') < strpos($sjDaily, 'urlReputationEmptyOldHits(') && strpos($sjDaily, 'dynamicQrEmptyOldChangeHistory()') > strpos($sjDaily, '} else {'), 'the daily clean-ups run on live only');
 assertTrue(strpos($sjDaily, 'if ($dailyRunsShared) {' . PHP_EOL . '    $dailyReport = dynamicQrMonitorReport(') !== false, 'the daily email is live\'s alone');
 assertContains('siteCopyJobNoteRan(CUERCODE_JOB_DAILY_RAN_KEY)', $sjDaily, 'the daily job notes that it ran');
 

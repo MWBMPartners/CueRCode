@@ -55,7 +55,7 @@ foreach ($svcRegistry as $svcKey => $svcField) {
 }
 $svcSeed = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . '..' . DIRECTORY_SEPARATOR . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . 'seed_data.sql');
 foreach (array_merge(siteCopySettingOwnKeys(), siteCopySettingSharedKeys()) as $svcKey) {
-    $svcKnown = isset($svcRegistry[$svcKey]) || str_contains($svcSeed, "'" . $svcKey . "'") || in_array($svcKey, ['activity_visitor_details_cleared_to', 'activity_log_scrubbed_to', 'error_log_scrubbed_to'], true);
+    $svcKnown = isset($svcRegistry[$svcKey]) || str_contains($svcSeed, "'" . $svcKey . "'") || in_array($svcKey, ['activity_visitor_details_cleared_to', 'activity_log_scrubbed_to', 'error_log_scrubbed_to', 'activity_email_details_cleared_to', 'error_log_details_cleared_to'], true);
     // 📧 #210 P6: the testers list is on a TEST site's screen only.
     if ($svcKey === 'test_site_email_testers') {
         siteCopyValuesPretend('alpha');

@@ -1645,17 +1645,18 @@ function linkCheckSupersedeWaitingQuietly(int $redirectId): int
 /**
  * 🧹 Round-twelve review, Low 4 (#193): the waiting list holds addresses
  *    only while they wait. A CLOSED entry (checked, refused, replaced or
- *    cancelled) is deleted after the keeping period (a Global Admin
+ *    cancelled) loses its address after the keeping period (a Global Admin
  *    setting, 7 days by default), and at once - whatever its age - when
- *    its code's owner has deleted their account. An entry still waiting is
- *    never deleted here (one that already went live is still checked after
+ *    its code's owner has deleted their account. The entry itself stays, with
+ *    its outcome and dates (decision 0120, #237). An entry still waiting is
+ *    never changed here (one that already went live is still checked after
  *    a deletion). At most $limit a run. Throws nothing.
  *
  * @param int        $limit
  * @param array|null $settings linkCheckSettings() (tests)
- * @return int|null Entries deleted, or null on a database problem
+ * @return int|null Entries emptied, or null on a database problem
  */
-function linkCheckPurgeClosedEntries(int $limit = 5000, ?array $settings = null): ?int
+function linkCheckEmptyClosedEntries(int $limit = 5000, ?array $settings = null): ?int
 {
     if (!function_exists('dbQuery') || !linkCheckUpgrade0013Ready()) {
         return 0;
@@ -1663,18 +1664,20 @@ function linkCheckPurgeClosedEntries(int $limit = 5000, ?array $settings = null)
     if ($settings === null) {
         $settings = linkCheckSettings();
     }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
 
     try {
+        // 📌 `destinationURL` > '' finds only entries that still hold an address.
         $old = dbQuery(
-            "DELETE FROM `tblLinkCheckQueue` WHERE `status` <> 'waiting' AND `decidedAt` IS NOT NULL AND `decidedAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT ?",
+            'UPDATE `tblLinkCheckQueue` SET ' . recordDetailsRemovedSql('tblLinkCheckQueue') . "`destinationURL` = '' WHERE `destinationURL` > '' AND `status` <> 'waiting' AND `decidedAt` IS NOT NULL AND `decidedAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT ?",
             'ii',
             [(int) $settings['queueKeepDays'], $limit]
         );
-        $deleted = (int) $old->affected_rows;
+        $emptied = (int) $old->affected_rows;
         $old->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
-            logError('error', 'Old closed link-check entries could not be deleted', get_class($e));
+            logError('error', 'Old closed link-check entries could not be emptied', get_class($e));
         }
         return null;
     }
@@ -1684,11 +1687,11 @@ function linkCheckPurgeClosedEntries(int $limit = 5000, ?array $settings = null)
         return null;
     }
 
-    return $deleted + $erased;
+    return $emptied + $erased;
 }
 
 /**
- * 🗑️ #193 L4: delete the CLOSED waiting-list entries of codes whose owner
+ * 🧽 #193 L4: take the address out of the CLOSED waiting-list entries of codes whose owner
  *    has deleted their account (upgrade 0011's mark), or of one owner just
  *    now ($ownerUserId, called inside the account deletion's transaction,
  *    after its waiting ones were cancelled). Entries still waiting (live
@@ -1706,15 +1709,26 @@ function linkCheckForgetClosedForErasedOwners(int $limit = 5000, ?int $ownerUser
         return 0;
     }
 
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+    $removedAt = recordDetailsRemovedSql('tblLinkCheckQueue');
+
     if ($ownerUserId !== null) {
+        // 📌 Found by number first, then changed, so the date piece needs no
+        //    table name. The owner's row is locked, so nothing is added.
         $stmt = dbQuery(
-            "DELETE `q` FROM `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `q`.`redirectID` WHERE `r`.`ownerUserID` = ? AND `q`.`status` <> 'waiting'",
+            "SELECT `q`.`queueID` FROM `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `q`.`redirectID` WHERE `r`.`ownerUserID` = ? AND `q`.`status` <> 'waiting' AND `q`.`destinationURL` > ''",
             'i',
             [$ownerUserId]
         );
-        $deleted = (int) $stmt->affected_rows;
+        $ids = array_map('intval', array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'queueID'));
         $stmt->close();
-        return $deleted;
+        $emptied = 0;
+        foreach (array_chunk($ids, 500) as $group) {
+            $stmt = dbQuery('UPDATE `tblLinkCheckQueue` SET ' . $removedAt . "`destinationURL` = '' WHERE `status` <> 'waiting' AND `queueID` IN (" . implode(', ', array_fill(0, count($group), '?')) . ')', str_repeat('i', count($group)), $group);
+            $emptied += (int) $stmt->affected_rows;
+            $stmt->close();
+        }
+        return $emptied;
     }
 
     if (!function_exists('dynamicQrUpgrade0011Ready') || !dynamicQrUpgrade0011Ready()) {
@@ -1722,7 +1736,7 @@ function linkCheckForgetClosedForErasedOwners(int $limit = 5000, ?int $ownerUser
     }
     try {
         $idsStmt = dbQuery(
-            "SELECT `q`.`queueID` FROM `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `q`.`redirectID` WHERE `r`.`ownerErasedAt` IS NOT NULL AND `q`.`status` <> 'waiting' LIMIT ?",
+            "SELECT `q`.`queueID` FROM `tblLinkCheckQueue` AS `q` INNER JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `q`.`redirectID` WHERE `r`.`ownerErasedAt` IS NOT NULL AND `q`.`status` <> 'waiting' AND `q`.`destinationURL` > '' LIMIT ?",
             'i',
             [$limit]
         );
@@ -1731,17 +1745,17 @@ function linkCheckForgetClosedForErasedOwners(int $limit = 5000, ?int $ownerUser
         if ($ids === []) {
             return 0;
         }
-        $stmt = dbQuery('DELETE FROM `tblLinkCheckQueue` WHERE `queueID` IN (' . implode(', ', array_fill(0, count($ids), '?')) . ')', str_repeat('i', count($ids)), $ids);
-        $deleted = (int) $stmt->affected_rows;
+        $stmt = dbQuery('UPDATE `tblLinkCheckQueue` SET ' . $removedAt . "`destinationURL` = '' WHERE `status` <> 'waiting' AND `queueID` IN (" . implode(', ', array_fill(0, count($ids), '?')) . ')', str_repeat('i', count($ids)), $ids);
+        $emptied = (int) $stmt->affected_rows;
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
-            logError('error', 'Closed link-check entries of deleted accounts could not be deleted', get_class($e));
+            logError('error', 'Closed link-check entries of deleted accounts could not be emptied', get_class($e));
         }
         return null;
     }
 
-    return $deleted;
+    return $emptied;
 }
 
 /**

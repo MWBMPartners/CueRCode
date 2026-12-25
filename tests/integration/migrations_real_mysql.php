@@ -684,6 +684,12 @@ function itLaterUpgrades(): array
         '0067_suspended_address_hash' => ['steps' => 2, 'redirectPieces' => ['suspendedAddressHash', 'idx_redirect_suspended_address'], 'tables' => []],
         // 📣 #225: the address as it was reported, and refused switch-offs.
         '0068_reported_address_and_refused_ends' => ['steps' => 2, 'redirectPieces' => ['endRefusedSince'], 'tables' => []],
+        // 🔎 #237: finding old records that still hold an address.
+        '0069_kept_record_indexes' => ['steps' => 3, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
+            'tblEmailQueue' => ['idx_email_queue_details'],
+            'tblLinkCheckQueue' => ['idx_link_queue_address'],
+            'tblLinkSafetyHits' => ['idx_safety_hit_address'],
+        ]],
     ];
 }
 

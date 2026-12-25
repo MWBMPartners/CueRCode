@@ -342,7 +342,7 @@ function adminSettingsSections(): array
             'saveLabel' => 'Save record periods',
             'title' => 'Email records and logs',
             'icon'  => 'fa-solid fa-broom',
-            'intro' => 'How long the record of each sent or given-up email is kept before it is deleted (the same two periods apply to the email activity-log entries, which name the recipient), how long error-log entries are kept, and how long activity entries keep the visitor\'s internet address and browser name. Whole days, 1 to 3650. The scheduled email queue job does the clean-up. The privacy page shows the periods set here.',
+            'intro' => 'After how many days the personal details are removed from old records: from the record of each sent or given-up email (the same two periods apply to the email activity-log entries, which name the recipient), from error-log entries and from activity entries. The bare records stay, with their dates, so that problems can still be traced. Whole days, 1 to 3650. The scheduled email queue job does the clean-up. The privacy page shows the periods set here.',
         ],
         'signin' => [
             'saveLabel' => 'Save sign-in provider settings',
@@ -704,26 +704,26 @@ function adminSettingsRegistry(): array
     // -------------------------------------------------------- 2. Email records
     $fields[] = adminSettingsField([
         'key' => 'email_queue_retention_days', 'section' => 'email-records', 'kind' => 'int', 'group' => 'email', 'type' => 'integer',
-        'label' => 'Keep sent and skipped email records for (days)',
-        'help' => 'Whole days, 1 to 3650. The default is 30. Also covers activity-log entries for queued, sent and skipped emails.',
+        'label' => 'Remove personal details from sent and skipped email records after (days)',
+        'help' => 'Whole days, 1 to 3650. The default is 30. The address, name, subject and error text go; which email it was, how it ended and its dates stay. Also covers activity-log entries for queued, sent and skipped emails.',
         'min' => 1, 'max' => 3650,
-        'description' => 'Days to keep a sent or skipped email record',
+        'description' => 'Days a sent or skipped email record keeps its personal details',
     ]);
     $fields[] = adminSettingsField([
         'key' => 'email_queue_failed_retention_days', 'section' => 'email-records', 'kind' => 'int', 'group' => 'email', 'type' => 'integer',
-        'label' => 'Keep given-up (failed) email records for (days)',
+        'label' => 'Remove personal details from given-up (failed) email records after (days)',
         'help' => 'Whole days, 1 to 3650. The default is 90. Longer, because support is asked about these. Also covers activity-log entries for failed emails.',
         'min' => 1, 'max' => 3650,
-        'description' => 'Days to keep a given-up email record',
+        'description' => 'Days a given-up email record keeps its personal details',
     ]);
     // 🗑️ #179: the error log, and the visitor details of activity entries.
     //    No seeded rows: the code uses the default until an admin saves one.
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_ERROR_LOG_RETENTION_DAYS, 'section' => 'email-records', 'kind' => 'int', 'group' => 'security', 'type' => 'integer',
-        'label' => 'Keep error-log entries for (days)',
-        'help' => 'Whole days, 1 to 3650. The default is ' . CUERCODE_ERROR_LOG_RETENTION_DAYS_DEFAULT . '. Each entry holds the page address, the visitor\'s internet address and browser name; after this many days it is deleted. Email addresses are never stored in it (they are replaced with [address]).',
+        'label' => 'Remove personal details from error-log entries after (days)',
+        'help' => 'Whole days, 1 to 3650. The default is ' . CUERCODE_ERROR_LOG_RETENTION_DAYS_DEFAULT . '. Each entry holds the full message, the page address, the visitor\'s internet address and browser name; after this many days they are removed. When it happened, how serious it was, its title and the place in the program stay. Email addresses are never stored in it (they are replaced with [address]).',
         'min' => 1, 'max' => 3650, 'rowOptional' => true, 'default' => CUERCODE_ERROR_LOG_RETENTION_DAYS_DEFAULT,
-        'description' => 'Days to keep an error-log entry (#179)',
+        'description' => 'Days an error-log entry keeps its personal details (#179)',
     ]);
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_ACTIVITY_VISITOR_DETAILS_RETENTION_DAYS, 'section' => 'email-records', 'kind' => 'int', 'group' => 'security', 'type' => 'integer',
@@ -761,18 +761,18 @@ function adminSettingsRegistry(): array
     // 🛡️ #168: the record of every "unsafe" answer from a link-safety provider.
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_LINK_SAFETY_HITS_RETENTION_DAYS, 'section' => 'email-records', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
-        'label' => 'Keep the record of destinations found harmful for (days)',
-        'help' => 'Whole days, 1 to 3650. The default is ' . CUERCODE_URL_REPUTATION_HITS_RETENTION_DAYS_DEFAULT . '. Each time the link-safety check finds a destination harmful, the address, the account that asked and the time are kept for the admins; the daily dynamic-code job deletes them after this many days, but never sooner than the days a member\'s failed links are counted over (decision 0053), because they are counted from this record.',
+        'label' => 'Remove the address from the record of destinations found harmful after (days)',
+        'help' => 'Whole days, 1 to 3650. The default is ' . CUERCODE_URL_REPUTATION_HITS_RETENTION_DAYS_DEFAULT . '. Each time the link-safety check finds a destination harmful, the address, the account that asked and the time are kept for the admins; the daily dynamic-code job removes the address and the account after this many days (that a check found something harmful, and when, stays), but never sooner than the days a member\'s failed links are counted over (decision 0053), because they are counted from this record.',
         'min' => 1, 'max' => 3650, 'rowOptional' => true, 'default' => CUERCODE_URL_REPUTATION_HITS_RETENTION_DAYS_DEFAULT,
-        'description' => 'Days a record of a destination found harmful by the link-safety check is kept (#168)',
+        'description' => 'Days a record of a destination found harmful keeps its address and account (#168)',
     ]);
     // 🧹 #193 L4: the link-check waiting list keeps addresses only while they wait.
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_LINK_CHECK_QUEUE_KEEP_DAYS, 'section' => 'email-records', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
-        'label' => 'Keep a finished link-check waiting entry for (days)',
-        'help' => 'Whole days, 1 to 365. The default is ' . CUERCODE_LINK_CHECK_QUEUE_KEEP_DAYS_DEFAULT . '. While a new or changed destination waits for its link-safety check, its address is kept on the waiting list; once it has been checked (or replaced, refused or cancelled) the daily dynamic-code job deletes it after this many days - at once when the code\'s owner has deleted their account. The privacy notice states this number.',
+        'label' => 'Remove the address from a finished link-check waiting entry after (days)',
+        'help' => 'Whole days, 1 to 365. The default is ' . CUERCODE_LINK_CHECK_QUEUE_KEEP_DAYS_DEFAULT . '. While a new or changed destination waits for its link-safety check, its address is kept on the waiting list; once it has been checked (or replaced, refused or cancelled) the daily dynamic-code job removes the address after this many days - at once when the code\'s owner has deleted their account. The privacy notice states this number.',
         'min' => 1, 'max' => 365, 'rowOptional' => true, 'default' => CUERCODE_LINK_CHECK_QUEUE_KEEP_DAYS_DEFAULT,
-        'description' => 'Days a finished link-check waiting entry (with its address) is kept (#193)',
+        'description' => 'Days a finished link-check waiting entry keeps its address (#193)',
     ]);
 
     // ------------------------------------------------------------ 3. Sign in

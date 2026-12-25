@@ -132,5 +132,6 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0133](0133-go2mylink-keeps-full-scan-data-wording-to-be-fixed.md) | 2026-12-24 | Owner: Go2My.Link keeps full scan data for QR scans too; its wording is to be fixed | Current; wording fix owed |
 | [0134](0134-members-see-and-stop-their-short-links.md) | 2026-12-25 | Owner: members get a list of their short links and can stop any of them | Current; built (switched off with short links) |
 | [0135](0135-reported-and-suspended-addresses-of-short-links.md) | 2026-12-25 | Lead (owner may overrule): evidence, takedown and blocking for web-link short links | Current (unapproved); built (switched off with short links) |
+| [0136](0136-what-stays-in-a-kept-record.md) | 2026-12-25 | Lead (owner may overrule): what stays, and what goes, when an old record is emptied instead of deleted | Current (unapproved); stage 3 built |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.

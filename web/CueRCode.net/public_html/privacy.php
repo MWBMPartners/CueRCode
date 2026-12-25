@@ -485,10 +485,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             checked as soon as possible, for a limited number of their addresses at a time and a
                             limited number a day beyond their own share; after that their addresses wait too.
                             While an address waits, we keep it with the code, the account and the time it started
-                            waiting. Once it has been checked, we delete it from the waiting list after
+                            waiting. Once it has been checked, we remove the address from the waiting list after
                             <?php echo (int) $privacyQueueKeepDays; ?>&nbsp;days, and straight away if the account has
-                            been deleted. To limit how often a code is changed back and forth, we keep the times its
-                            address was changed for up to <?php echo (int) $privacyChangeHistoryDays; ?>&nbsp;days, with a
+                            been deleted; that a check was made, how it ended and when is kept. To limit how often a code is changed back and forth, we keep the times its
+                            address was changed, and for up to <?php echo (int) $privacyChangeHistoryDays; ?>&nbsp;days a
                             one-way fingerprint of the address it left, never the address itself.
                         </p>
                         <p>
@@ -500,7 +500,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             When a trusted member&rsquo;s addresses are
                             listed several times in a short period, we stop trusting them until our team has looked. We keep a record of each such
                             answer &mdash; the address, the account it belongs to and the time &mdash; for
-                            <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days. How Google handles the
+                            <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days. After that, only what the address was
+                            listed for, which code it was and the dates stay. How Google handles the
                             information is described in <a href="https://policies.google.com/privacy" rel="noopener">Google&rsquo;s privacy policy</a>.
                         </p>
                         <?php if ($privacyWebLinks) { ?>
@@ -648,11 +649,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php } else { ?>
                             <li id="retention-unconfirmed">If you sign up but never confirm your email address, your details are kept and are not yet removed automatically;</li>
                             <?php } ?>
-                            <li id="retention-sessions">The internet address and browser name stored with each time you sign in, and the internet address stored with a request to reset your password, are removed <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days after that sign-in or reset link has ended, by a scheduled clean-up. The record itself, with its dates, is kept;</li>
-                            <li id="retention-logs">Our error log, which can include your internet address, the name of your browser and the address of the page you were on (never your email address, and never the code from a one-time link), is deleted after <?php echo (int) $privacyEmailPeriods['errorLogRetentionDays']; ?>&nbsp;days; the internet address and browser name stored with other entries in our activity log are removed after <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days (the entry itself, saying what happened and when, is kept), by a scheduled clean-up. Our record of changes made by administrators keeps the administrator's internet address;</li>
+                            <li id="retention-sessions">The internet address and browser name stored with each time you sign in, and the internet address stored with a request to reset your password, are removed <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days after that sign-in or reset link has ended, by a scheduled clean-up. If you sign in with a link sent by email, the internet address and browser name stored with that request are removed within two days. The record itself, with its dates, is kept;</li>
+                            <li id="retention-logs">Our error log, which can include your internet address, the name of your browser and the address of the page you were on (never your email address, and never the code from a one-time link), loses these details, the full message and the account number after <?php echo (int) $privacyEmailPeriods['errorLogRetentionDays']; ?>&nbsp;days (when a fault happened, its short title and the place in our program are kept); the internet address and browser name stored with other entries in our activity log are removed after <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days (the entry itself, saying what happened and when, is kept), by a scheduled clean-up. Our record of changes made by administrators keeps the administrator's internet address;</li>
                             <li id="retention-abuse-reports">The reporter&rsquo;s email address, description and address fingerprints in a report about a QR code (<a href="#abuse-reports">section 5.3</a>) are removed <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has been dealt with (for a report about a code that does not exist on our service, <?php echo (int) $privacyEmailPeriods['unknownCodeReportRetentionDays']; ?>&nbsp;days after it arrived), by a scheduled clean-up;</li>
-                            <li id="retention-link-safety">The record of a QR code&rsquo;s web address that Google Web Risk listed as harmful (the address, the account and the time, <a href="#link-safety">section 5.2</a>) is deleted after <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days by a scheduled clean-up;</li>
-                            <li id="retention-email">Records of the emails we send you, and the matching entries in our activity log (both include your email address), are deleted after <?php echo (int) $privacyEmailPeriods['retentionDays']; ?>&nbsp;days for emails that were sent or deliberately not sent, and after <?php echo (int) $privacyEmailPeriods['givenUpRetentionDays']; ?>&nbsp;days for emails that could not be delivered, by a scheduled clean-up;</li>
+                            <li id="retention-link-safety">The record of a QR code&rsquo;s web address that Google Web Risk listed as harmful (<a href="#link-safety">section 5.2</a>) loses the address and the account after <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days, by a scheduled clean-up. A bare record that something harmful was found, for which code and when, is kept;</li>
+                            <li id="retention-email">Your email address and name, the subject and any error message are removed from our records of the emails we send you, and your email address, internet address and browser name from the matching entries in our activity log, after <?php echo (int) $privacyEmailPeriods['retentionDays']; ?>&nbsp;days for emails that were sent or deliberately not sent, and after <?php echo (int) $privacyEmailPeriods['givenUpRetentionDays']; ?>&nbsp;days for emails that could not be delivered, by a scheduled clean-up. A bare record is kept: which kind of email it was, whether it was sent, and when;</li>
                             <li>Records we must keep for legal, tax or accounting reasons are retained for the period required by law.</li>
                         </ul>
                         <p>

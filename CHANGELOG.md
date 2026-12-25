@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Old records are emptied, not deleted: stage 3 (#237, decisions 0120 and 0136, 2026-12-25)
+
+- **Old emails, email entries in the activity log, error-log entries, finished link checks, records of harmful addresses, the change history of dynamic codes and emailed sign-in requests** are no longer deleted. When their time is up, the personal details in them are removed and the bare record stays, with its dates and, where upgrade `0062` is applied, the date it was emptied. The times are the same as before.
+- **Settings and the cron output** say "remove personal details after" instead of "keep for". The privacy page (sections 5.2 and 7) says what is removed and what stays.
+- Emailed sign-in requests are emptied by the daily clean-up on the live site, instead of whenever somebody signs in that way.
+- **Database upgrade `0069_kept_record_indexes`** adds three indexes, so the clean-ups stay quick as the tables grow. Everything works without it.
+
 ### Fixed - Suspended addresses, reports and stopped links: second review (#225, decision 0135, 2026-12-25)
 
 - **Dynamic codes cannot lead to a suspended address either**, whoever's code was suspended: refused with the new `DESTINATION_NOT_ALLOWED` for a new code, a change, an undo, a switch-on, and one that waited for its safety check. The answer does not say why.

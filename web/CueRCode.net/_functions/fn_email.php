@@ -45,8 +45,9 @@
  *   - the details are cleared in the same database update that marks an
  *     email sent or skipped, and 24 hours after an email is given up (so the
  *     owner can still re-send it after an outage);
- *   - old email records are deleted: sent and skipped ones after 30 days,
- *     given-up ones after 90 days (two settings);
+ *   - old email records are emptied (address, name, subject, details and
+ *     error text; the bare record stays, #237): sent and skipped ones after
+ *     30 days, given-up ones after 90 days (two settings);
  *   - an email whose one-time link has expired (or has under 2 minutes left)
  *     is marked "skipped" instead of being sent;
  *   - all of this is done by the queue runner, while it holds its lock and
@@ -1234,8 +1235,8 @@ function computeEmailBackoffMinutes(int $attemptsAfterFailure): int
 //   6. Clean-up (#122/#123) - runEmailQueueHousekeeping(), run inside
 //      runEmailQueueBatch() ONLY while it holds the lock, and BEFORE anything
 //      is claimed: it skips emails whose one-time link has expired, clears the
-//      stored details of given-up emails after 24 hours, and deletes old
-//      finished records. A sent or skipped email loses its details in the
+//      stored details of given-up emails after 24 hours, and empties
+//      old finished records (they stay, #237). A sent or skipped email loses its details in the
 //      same statement that finishes it.
 //
 // 🛡️ Three layers stop the same email being sent twice:
@@ -1410,10 +1411,10 @@ if (!defined('CUERCODE_EMAIL_QUEUE_GATEWAY_KEYS')) {
         'markSkipped',      // 🛑 #122/#123: a claimed email that must never be sent
         'skipExpired',      // ⏳ #123: waiting emails whose link has expired
         'clearGivenUp',     // 🧹 #122: clear given-up emails' details after 24 hours
-        'purgeFinished',    // 🗑️ #122: delete old sent/skipped records
-        'purgeGivenUp',     // 🗑️ #122: delete old given-up records
-        'purgeEmailLog',    // 🗑️ #129: delete old email entries from the activity log
-        'purgeErrorLog',    // 🗑️ #179: delete old error-log rows
+        'purgeFinished',    // 🧽 #122, #237: empty old sent/skipped records (the records stay)
+        'purgeGivenUp',     // 🧽 #122, #237: empty old given-up records
+        'purgeEmailLog',    // 🧽 #129, #237: take the recipient out of old email entries in the activity log
+        'purgeErrorLog',    // 🧽 #179, #237: empty old error-log rows
         'clearVisitorDetails', // 🙈 #179: clear visitor address and browser name of old activity entries
         'clearAbuseReportDetails', // 📣 decision 0046: remove personal details of abuse reports dealt with long ago
         'scrubLogSecrets', // 🎫 #227: take session ids and sign-in tokens out of older log rows
@@ -1484,8 +1485,8 @@ if (!defined('CUERCODE_EMAIL_QUEUE_TIDY_BATCH')) {
 }
 
 /**
- * @var int Default days to keep a SENT or SKIPPED email record before it is
- * deleted (#122, owner decision 1). Long enough to answer "I never got my
+ * @var int Default days before a SENT or SKIPPED email record loses its
+ * personal details (#122, owner decision 1; the record stays, #237). Long enough to answer "I never got my
  * email" questions. Used when the email_queue_retention_days setting is
  * missing (every install from before #122) or not a valid number.
  */
@@ -1494,8 +1495,8 @@ if (!defined('CUERCODE_EMAIL_QUEUE_RETENTION_DAYS_DEFAULT')) {
 }
 
 /**
- * @var int Default days to keep a GIVEN-UP (failed) email record (#122, owner
- * decision 1). Longer than sent ones, because given-up emails are the ones
+ * @var int Default days before a GIVEN-UP (failed) email record loses its
+ * personal details (#122, owner decision 1). Longer than sent ones, because given-up emails are the ones
  * support gets asked about later, and there are few of them.
  */
 if (!defined('CUERCODE_EMAIL_QUEUE_GIVEN_UP_RETENTION_DAYS_DEFAULT')) {
@@ -2098,7 +2099,7 @@ function emailQueueRunnerUsage(): string
         '',
         'What it prints: counts and plain-English problems only, never an email address, subject, body or one-time link. That is about what it PRINTS. The site\'s activity log in the database is separate and does keep the full recipient address of each queued and sent email.',
         '',
-        'It also tidies up: one-time links are removed once an email is sent, emails whose link has expired are skipped, and old email records are deleted - see DEV_NOTES.md, "Email queue clean-up".',
+        'It also tidies up: one-time links are removed once an email is sent, emails whose link has expired are skipped, and old email records and log entries lose their personal details (the records stay) - see DEV_NOTES.md, "Email queue clean-up".',
         '',
         'Run it from a DreamHost cron job every minute - see DEV_NOTES.md, "Email queue runner".',
     ];
@@ -2147,9 +2148,9 @@ function emptyEmailQueueRunResult(): array
         'expired'              => 0,  // ⏳ #123: waiting emails skipped because their link had expired (clean-up step + per-email check)
         'unsendable'           => 0,  // 🛑 #122: claimed emails skipped because their details were removed or their link is missing
         'detailsCleared'       => 0,  // 🧹 #122: given-up emails whose stored details were cleared
-        'purged'               => 0,  // 🗑️ #122: old finished records deleted
-        'logPurged'            => 0,  // 🗑️ #129: old email entries deleted from the activity log
-        'errorLogPurged'       => 0,  // 🗑️ #179: old error-log rows deleted
+        'purged'               => 0,  // 🧽 #122: old finished records emptied (they stay, #237)
+        'logPurged'            => 0,  // 🧽 #129: old email entries in the activity log that lost their recipient
+        'errorLogPurged'       => 0,  // 🧽 #179: old error-log rows emptied
         'visitorDetailsCleared' => 0, // 🙈 #179: activity entries whose visitor address and browser name were cleared
         'abuseReportDetailsCleared' => 0, // 📣 decision 0046: abuse reports whose personal details were removed
         'logSecretsScrubbed'   => 0,  // 🎫 #227: older log rows that lost a session id or sign-in token
@@ -2606,16 +2607,16 @@ function formatEmailQueueTidyLines(array $result): array
     }
 
     if ($purged > 0 || $detailsCleared > 0) {
-        $lines[] = 'Tidied up: deleted ' . $purged . ' old email record(s) and removed the stored details of '
+        $lines[] = 'Tidied up: removed the personal details from ' . $purged . ' old email record(s) and the stored details of '
             . $detailsCleared . ' given-up email(s).';
     }
 
     if ($logPurged > 0) {
-        $lines[] = 'Tidied up: removed ' . $logPurged . ' old email entries from the activity log.';
+        $lines[] = 'Tidied up: removed the recipient from ' . $logPurged . ' old email entries in the activity log (the entries themselves are kept).';
     }
 
     if ($errorPurged > 0) {
-        $lines[] = 'Tidied up: deleted ' . $errorPurged . ' old error-log entries.';
+        $lines[] = 'Tidied up: removed the personal details from ' . $errorPurged . ' old error-log entries (the entries themselves are kept).';
     }
 
     if ($visitorCleared > 0) {
@@ -2665,7 +2666,7 @@ function validateEmailQueueGateway(array $gateway): void
 /**
  * 🧹 The queue clean-up (#122, #123): skip waiting emails whose one-time link
  * has expired, clear the stored details of given-up emails once the re-send
- * window has passed, and delete old FINISHED records.
+ * window has passed, and empty old FINISHED records (they stay, #237).
  *
  * ⚠️ The caller MUST hold the queue lock. These are range statements (they
  * walk an index and lock a range of rows for a moment). Run at the same time
@@ -2693,10 +2694,10 @@ function validateEmailQueueGateway(array $gateway): void
  *                                    purgeFinished, purgeGivenUp and
  *                                    purgeEmailLog are used).
  * @param array $linkLifetimes        Seconds by template key (normalised).
- * @param int   $retentionDays        Days to keep sent/skipped records.
- * @param int   $givenUpRetentionDays Days to keep given-up records.
+ * @param int   $retentionDays        Days sent/skipped records keep their details.
+ * @param int   $givenUpRetentionDays Days given-up records keep their details.
  * @param int   $tidyLimit            Most rows per statement.
- * @param int   $errorLogDays         #179: days to keep error-log rows.
+ * @param int   $errorLogDays         #179: days error-log rows keep their details.
  * @param int   $visitorDetailsDays   #179: days activity entries keep the visitor's
  *                                    address and browser name.
  * @param int   $abuseReportDays      Decision 0046: days a dealt-with abuse report
@@ -2764,7 +2765,8 @@ function runEmailQueueHousekeeping(
         $counts['failures']++;
     }
 
-    // 3️⃣ #122: delete old FINISHED records (never waiting or in-flight ones).
+    // 3️⃣ #122: empty old FINISHED records (never waiting or in-flight ones). The
+    //    records stay without their personal details (decision 0120, #237).
     $purges = [
         'purgeFinished' => $retentionDays,
         'purgeGivenUp'  => $givenUpRetentionDays,
@@ -2784,8 +2786,8 @@ function runEmailQueueHousekeeping(
         }
     }
 
-    // 4️⃣ #129: the activity log's email entries name the recipient, so they are
-    //    kept no longer than the queue records: the same two periods.
+    // 4️⃣ #129: the activity log's email entries name the recipient. The name
+    //    goes after the same two periods; the entries stay.
     try {
         $changed = $gateway['purgeEmailLog']($retentionDays, $givenUpRetentionDays, $tidyLimit);
     } catch (\Throwable $e) {
@@ -2799,8 +2801,8 @@ function runEmailQueueHousekeeping(
     }
 
     // 5️⃣ #179: the error log and the visitor details of the activity log.
-    //    Error-log rows are deleted; activity entries are KEPT (the admin and
-    //    security history stays), only their address and browser name go.
+    //    Both are KEPT: old error-log rows lose everything that is about a
+    //    person, activity entries their address and browser name.
     //    tblAdminAuditLog is never touched here.
     //    Decision 0046: dealt-with abuse reports lose the reporter's email,
     //    description and address hash; a bare record stays.
@@ -4267,23 +4269,23 @@ function settleEmailQueueFailure(int $emailID, int $attemptsBefore, int $maxAtte
 // ==============================================================================
 
 /**
- * ✏️ Run one clean-up write and report how many rows it changed or deleted.
+ * ✏️ Run one clean-up write and report how many rows it changed.
  *
  * The same shape as emailQueueChangeOneRow(): null when the database layer is
  * missing, any error is logged (logError()) and returned as null, and the
  * statement is always closed.
  *
- * affected_rows counts rows actually CHANGED or DELETED (mysqli is not opened
- * with MYSQLI_CLIENT_FOUND_ROWS). Every statement that uses this helper either
- * deletes, or changes a column that is not already that value (status, or
- * paramsJSON guarded by "IS NOT NULL"), so the count is exact.
+ * affected_rows counts rows actually CHANGED (mysqli is not opened with
+ * MYSQLI_CLIENT_FOUND_ROWS). Every statement that uses this helper changes a
+ * column that is not already that value (status, or paramsJSON guarded by
+ * "IS NOT NULL"), so the count is exact.
  *
  * @param string $sql        SQL with ? placeholders.
  * @param string $types      bind_param() types.
  * @param array  $params     Values to bind.
  * @param string $errorTitle Short title for the error log.
  *
- * @return int|null The number of rows changed or deleted, or null on error.
+ * @return int|null The number of rows changed, or null on error.
  */
 function emailQueueChangeRows(string $sql, string $types, array $params, string $errorTitle): ?int
 {
@@ -4441,160 +4443,357 @@ function clearGivenUpEmailQueueDetails(int $olderThanHours, int $limit): ?int
 }
 
 /**
- * 🗑️ Q: delete old SENT and SKIPPED email records (#122).
+ * 🧽 Empty the personal details of old finished emails (decision 0120, #237).
  *
- * ⚠️ This deletes data, and that cannot be undone. It ONLY ever matches
- * status 'sent' or 'skipped'. It never matches a queued row, a row being
- * sent, or a failed row (given-up ones have their own statement and period;
- * failed rows with attempts left are still waiting). The source-text tests
- * check this statement never mentions those statuses.
+ * The record STAYS: which template, how it ended, how many tries, and its
+ * dates. The address, name, subject, details and error text go. This used to
+ * delete the row.
  *
- * 📌 Counted from `createdAt`, not sentAt/updatedAt: it never changes, it has
- * an index (idx_email_created), and every email reaches its final state
- * within about a day of being queued, so the difference is at most a day.
- * updatedAt changes whenever anything touches a row, and sentAt only exists
- * for sent rows.
+ * 📌 Found by what is still in it (an address), not by detailsRemovedAt: an
+ * erased account's emails already have that date, but still a placeholder
+ * address and a subject. So this works before upgrade 0062 too, and a second
+ * run finds nothing. Index idx_email_queue_details (upgrade 0069) keeps the
+ * search to records that still hold an address, however many are kept.
  *
- * 📌 ORDER BY createdAt, emailID (oldest first) matches idx_email_created,
- * whose entries are stored as (createdAt, emailID), so the delete walks only
- * the old end of the index. The comparison is strict ("<"): a record exactly
- * N days old is kept until the next run.
+ * 📌 Found first without a lock, then changed by number, so a page queuing an
+ * email never waits for the search. The state is checked again when changing.
+ *
+ * `updatedAt` = `updatedAt` keeps the time the email ended readable.
  *
  * Only ever called under the queue lock (runEmailQueueHousekeeping()).
  *
- * @param int $olderThanDays Delete records queued more than this many days ago.
- * @param int $limit         Most rows to delete in this run.
+ * @param string $endedSql      Fixed SQL saying which emails have ended.
+ * @param int    $olderThanDays Queued more than this many days ago.
+ * @param int    $limit         Most rows changed by this call.
  *
- * @return int|null How many rows were deleted, or null on error.
+ * @return int|null How many were emptied, or null on error.
  */
-function purgeFinishedEmailQueueRows(int $olderThanDays, int $limit): ?int
+function emptyOldEmailQueueRows(string $endedSql, int $olderThanDays, int $limit): ?int
 {
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+
+    try {
+        // 📌 No ORDER BY, on purpose - see skipExpiredEmailQueueRows().
+        $stmt = dbQuery(
+            'SELECT `emailID` FROM `tblEmailQueue` WHERE ' . $endedSql
+            . " AND `toAddress` > '' AND `createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY) LIMIT ?",
+            'ii',
+            [$olderThanDays, $limit]
+        );
+        $ids = array_map('intval', array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'emailID'));
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Old email records could not be read for the clean-up', $e->getMessage());
+        }
+        return null;
+    }
+    if ($ids === []) {
+        return 0;
+    }
+
     return emailQueueChangeRows(
-        'DELETE FROM `tblEmailQueue` '
-        . "WHERE `status` IN ('sent', 'skipped') "
-        . 'AND `createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY) '
-        . 'ORDER BY `createdAt` ASC, `emailID` ASC '
-        . 'LIMIT ?',
-        'ii',
-        [$olderThanDays, $limit],
-        'Email queue old-record delete failed'
+        'UPDATE `tblEmailQueue` SET ' . recordDetailsRemovedSql('tblEmailQueue')
+        . "`toAddress` = '', `toName` = NULL, `subject` = '', `paramsJSON` = NULL, `lastError` = NULL, `updatedAt` = `updatedAt` "
+        . 'WHERE `emailID` IN (' . implode(', ', array_fill(0, count($ids), '?')) . ') AND ' . $endedSql,
+        str_repeat('i', count($ids)),
+        $ids,
+        'Emptying old email records failed'
     );
 }
 
 /**
- * 🗑️ R: delete old GIVEN-UP email records (failed, no attempts left) (#122).
+ * 🧽 Q: empty old SENT and SKIPPED email records (#122, #237).
  *
- * ⚠️ This deletes data, and that cannot be undone. It ONLY ever matches
- * status 'failed' WITH no attempts left. It never matches a queued row, a row
- * being sent, or a failed row that still has attempts left (code from before
- * #112 wrote 'failed' for rows still being retried, and they are still
- * waiting). The source-text tests check this statement never mentions the
- * waiting or in-flight statuses.
+ * It ONLY ever matches status 'sent' or 'skipped'. It never matches a queued
+ * row, a row being sent, or a failed row (given-up ones have their own period;
+ * failed rows with attempts left are still waiting).
  *
+ * 📌 Counted from `createdAt`, not sentAt/updatedAt: it never changes, and
+ * every email reaches its final state within about a day of being queued. The
+ * comparison is strict ("<"): a record exactly N days old waits for the next run.
+ *
+ * @param int $olderThanDays Empty records queued more than this many days ago.
+ * @param int $limit         Most rows emptied by this run.
+ *
+ * @return int|null How many rows were emptied, or null on error.
+ */
+function emptyFinishedEmailQueueRows(int $olderThanDays, int $limit): ?int
+{
+    return emptyOldEmailQueueRows("`status` IN ('sent', 'skipped')", $olderThanDays, $limit);
+}
+
+/**
+ * 🧽 R: empty old GIVEN-UP email records (failed, no attempts left) (#122, #237).
+ *
+ * It ONLY ever matches status 'failed' WITH no attempts left: a failed row
+ * with attempts left is still waiting (code from before #112 wrote that).
  * Kept longer than sent ones (default 90 days), because support is asked
- * about these. Counted from `createdAt` and ordered oldest first - see
- * purgeFinishedEmailQueueRows() for why.
+ * about these.
  *
- * Only ever called under the queue lock (runEmailQueueHousekeeping()).
+ * @param int $olderThanDays Empty records queued more than this many days ago.
+ * @param int $limit         Most rows emptied by this run.
  *
- * @param int $olderThanDays Delete records queued more than this many days ago.
- * @param int $limit         Most rows to delete in this run.
- *
- * @return int|null How many rows were deleted, or null on error.
+ * @return int|null How many rows were emptied, or null on error.
  */
-function purgeGivenUpEmailQueueRows(int $olderThanDays, int $limit): ?int
+function emptyGivenUpEmailQueueRows(int $olderThanDays, int $limit): ?int
 {
-    return emailQueueChangeRows(
-        'DELETE FROM `tblEmailQueue` '
-        . "WHERE `status` = 'failed' "
-        . 'AND `attempts` >= `maxAttempts` '
-        . 'AND `createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY) '
-        . 'ORDER BY `createdAt` ASC, `emailID` ASC '
-        . 'LIMIT ?',
-        'ii',
-        [$olderThanDays, $limit],
-        'Email queue old given-up record delete failed'
-    );
+    return emptyOldEmailQueueRows("`status` = 'failed' AND `attempts` >= `maxAttempts`", $olderThanDays, $limit);
 }
 
 /**
- * 🗑️ S: delete old email entries from the ACTIVITY LOG (#129).
+ * @var string The tblSettings row holding how far the two clean-ups below have
+ * got (JSON: activity type => activityID; and one number for the error log).
+ * Internal, like CUERCODE_VISITOR_DETAILS_MARK_KEY; deleting one only starts
+ * again from the first entry.
+ */
+if (!defined('CUERCODE_EMAIL_ENTRIES_MARK_KEY')) {
+    define('CUERCODE_EMAIL_ENTRIES_MARK_KEY', 'activity_email_details_cleared_to');
+    define('CUERCODE_ERROR_DETAILS_MARK_KEY', 'error_log_details_cleared_to');
+}
+
+/**
+ * 📖 One of the clean-up marks, straight from tblSettings (never getConfig(),
+ * which may remember an older value). A database error throws.
  *
- * logEmailAttempt() writes the recipient's address into tblActivityLog. Those
- * entries are kept no longer than the email records themselves: queued, sent
- * and skipped entries for the sent/skipped period, failed ones for the
- * (longer) given-up period.
+ * @param string $key
+ * @return string '' when there is none yet
+ */
+function logCleanUpMark(string $key): string
+{
+    $stmt = dbQuery('SELECT `settingValue` FROM `tblSettings` WHERE `settingKey` = ? LIMIT 1', 's', [$key]);
+    $row  = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!is_array($row) || !is_string($row['settingValue'])) {
+        return '';
+    }
+
+    return $row['settingValue'];
+}
+
+/**
+ * 📒 Save a clean-up mark.
  *
- * ⚠️ This deletes data, and that cannot be undone. It ONLY ever matches rows
- * with entityType 'email' and one of the four email activity types. Nothing
- * else in the activity log is touched.
+ * @param string $key
+ * @param string $value
+ * @param string $what  For the description of the row
+ * @return bool
+ */
+function logCleanUpMarkSave(string $key, string $value, string $what): bool
+{
+    $saved = emailQueueChangeRows(
+        'INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settingType`, `isSensitive`, `isEditable`, `description`) '
+        . "VALUES ('email', ?, ?, 'string', 0, 0, ?) ON DUPLICATE KEY UPDATE `settingValue` = ?",
+        'ssss',
+        [$key, $value, $what, $value],
+        'A log clean-up could not save how far it got'
+    );
+
+    return $saved !== null;
+}
+
+/**
+ * 🧽 One email entry of the activity log without its recipient. PURE.
  *
- * 📌 No ORDER BY, so the database can go straight to these activity types
- * (idx_activity_type) instead of walking every old row of the log - see
- * skipExpiredEmailQueueRows() for the same choice.
+ * logEmailAttempt() writes "To: <address> | Subject: ... | <outcome>". An
+ * entry that is not written like that keeps none of its text, because where
+ * an address might be in it cannot be told.
+ *
+ * @param string|null $detail
+ * @param string|null $additionalData
+ * @return array{detail: string, additionalData: string|null}
+ */
+function emailEntryWithoutRecipient(?string $detail, ?string $additionalData): array
+{
+    if ($detail !== null && preg_match('/^To: (.+?) \| /su', $detail, $found) === 1) {
+        if ($found[1] === CUERCODE_ACTIVITY_REMOVED_ADDRESS) {
+            // 👋 Its account was erased: the address is gone already.
+            return ['detail' => $detail, 'additionalData' => $additionalData];
+        }
+        $without = activityLogEntryWithoutAddress($detail, $additionalData, $found[1]);
+        if ($without !== null) {
+            return $without;
+        }
+    }
+
+    return ['detail' => CUERCODE_ACTIVITY_REMOVED_ADDRESS, 'additionalData' => null];
+}
+
+/**
+ * 🧽 S: take the recipient out of old email entries in the ACTIVITY LOG
+ * (#129, #237).
+ *
+ * logEmailAttempt() writes the recipient's address into tblActivityLog. It is
+ * kept there no longer than in the email records themselves: queued, sent and
+ * skipped entries for the sent/skipped period, failed ones for the (longer)
+ * given-up period. The visitor's address and browser name of the entry go at
+ * the same time. The entry STAYS: what was sent, when, and how it ended. It
+ * used to be deleted.
+ *
+ * ONLY entries with entityType 'email' and one of the four email types are
+ * changed. Each type is worked through in row-number order from a remembered
+ * mark, like clearOldActivityVisitorDetails(): one run looks at no more than
+ * $limit entries of a type, however long the log is (idx_activity_type).
  *
  * Only ever called under the queue lock (runEmailQueueHousekeeping()).
  *
  * @param int $olderThanDays       Age limit for queued, sent and skipped entries.
  * @param int $failedOlderThanDays Age limit for failed entries.
- * @param int $limit               Most rows each of the two statements deletes.
+ * @param int $limit               Most entries of each type looked at.
  *
- * @return int|null How many rows were deleted, or null if either statement failed.
+ * @return int|null How many entries were changed, or null on a database error.
  */
-function purgeOldEmailActivityRows(int $olderThanDays, int $failedOlderThanDays, int $limit): ?int
+function emptyOldEmailActivityRows(int $olderThanDays, int $failedOlderThanDays, int $limit): ?int
 {
-    $finished = emailQueueChangeRows(
-        'DELETE FROM `tblActivityLog` '
-        . "WHERE `activityType` IN ('email_queued', 'email_sent', 'email_skipped') "
-        . "AND `entityType` = 'email' "
-        . 'AND `createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY) '
-        . 'LIMIT ?',
-        'ii',
-        [$olderThanDays, $limit],
-        'Email activity-log clean-up failed'
-    );
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
 
-    $failed = emailQueueChangeRows(
-        'DELETE FROM `tblActivityLog` '
-        . "WHERE `activityType` = 'email_failed' "
-        . "AND `entityType` = 'email' "
-        . 'AND `createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY) '
-        . 'LIMIT ?',
-        'ii',
-        [$failedOlderThanDays, $limit],
-        'Email activity-log clean-up (failed entries) failed'
-    );
+    $periods = [
+        'email_queued'  => $olderThanDays,
+        'email_sent'    => $olderThanDays,
+        'email_skipped' => $olderThanDays,
+        'email_failed'  => $failedOlderThanDays,
+    ];
+    $changed = 0;
 
-    if ($finished === null || $failed === null) {
+    try {
+        $marks = json_decode(logCleanUpMark(CUERCODE_EMAIL_ENTRIES_MARK_KEY), true);
+        if (!is_array($marks)) {
+            $marks = [];
+        }
+        $before = $marks;
+
+        foreach ($periods as $type => $days) {
+            $mark = 0;
+            if (isset($marks[$type]) && is_int($marks[$type])) {
+                $mark = $marks[$type];
+            }
+            $stmt = dbQuery(
+                'SELECT `activityID`, `entityType`, `activityDetail`, `additionalData`, `requestIP`, `userAgent`, '
+                . '(`createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY)) AS `isOld` '
+                . 'FROM `tblActivityLog` WHERE `activityType` = ? AND `activityID` > ? ORDER BY `activityID` LIMIT ?',
+                'isii',
+                [$days, $type, $mark, $limit]
+            );
+            $entries = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+            $stmt->close();
+
+            foreach ($entries as $entry) {
+                // 🕰️ Never past an entry that is not old yet, so one written
+                //    out of time order is delayed, not missed.
+                if ((int) $entry['isOld'] !== 1) {
+                    break;
+                }
+                if ($entry['entityType'] === 'email') {
+                    $without = emailEntryWithoutRecipient($entry['activityDetail'], $entry['additionalData']);
+                    if ($without['detail'] !== $entry['activityDetail'] || $entry['requestIP'] !== null || $entry['userAgent'] !== null) {
+                        $stmt = dbQuery(
+                            'UPDATE `tblActivityLog` SET ' . recordDetailsRemovedSql('tblActivityLog')
+                            . '`activityDetail` = ?, `additionalData` = ?, `requestIP` = NULL, `userAgent` = NULL WHERE `activityID` = ?',
+                            'ssi',
+                            [$without['detail'], $without['additionalData'], (int) $entry['activityID']]
+                        );
+                        $changed += max(0, (int) $stmt->affected_rows);
+                        $stmt->close();
+                    }
+                }
+                $marks[$type] = (int) $entry['activityID'];
+            }
+        }
+    } catch (\Throwable $e) {
+        // 📌 The marks are not saved: the next run looks at the same entries
+        //    again, finds the changed ones done and goes on.
+        if (function_exists('logError')) {
+            logError('error', 'Email activity-log clean-up failed', $e->getMessage());
+        }
         return null;
     }
 
-    return $finished + $failed;
+    if ($marks !== $before && !logCleanUpMarkSave(CUERCODE_EMAIL_ENTRIES_MARK_KEY, (string) json_encode($marks), 'Internal: the clean-up has taken the recipient out of every email entry up to these numbers')) {
+        return null;
+    }
+
+    return $changed;
 }
 
 /**
- * 🗑️ #179: delete error-log rows (tblErrorLog) older than $olderThanDays.
+ * 🧽 #179, #237: empty the personal details of error-log entries older than
+ * $olderThanDays. The entry STAYS: when, how serious, the code, the title, and
+ * which file and line. The full message, the page address, the headers, the
+ * visitor's address, browser name, account and session, and the extra data go.
+ * It used to be deleted.
  *
- * The error log holds the visitor's address, browser name and the page
- * address of each fault, so it is kept no longer than needed to look into a
- * fault. Nothing else depends on its rows (the admin change log is its own
- * table). Oldest first is not needed: every matching row goes in the end.
+ * 📌 The title of an uncaught exception or fatal error repeats the program's
+ * own message, which can quote a value somebody typed, so those two titles are
+ * cut to their first words.
+ *
+ * It works through the log in row-number order from a remembered mark, like
+ * clearOldActivityVisitorDetails(), so kept entries are never read again.
  *
  * Only ever called under the queue lock (runEmailQueueHousekeeping()).
  *
  * @param int $olderThanDays Age limit.
- * @param int $limit         Most rows deleted by this call.
+ * @param int $limit         Most entries looked at by this call.
  *
- * @return int|null How many rows were deleted, or null on a database error.
+ * @return int|null How many entries were changed, or null on a database error.
  */
-function purgeOldErrorLogRows(int $olderThanDays, int $limit): ?int
+function emptyOldErrorLogRows(int $olderThanDays, int $limit): ?int
 {
-    return emailQueueChangeRows(
-        'DELETE FROM `tblErrorLog` WHERE `createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY) LIMIT ?',
+    if (!function_exists('dbQuery')) {
+        return null;
+    }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+
+    try {
+        $mark   = 0;
+        $stored = logCleanUpMark(CUERCODE_ERROR_DETAILS_MARK_KEY);
+        if (ctype_digit($stored)) {
+            $mark = (int) $stored;
+        }
+        $stmt = dbQuery(
+            'SELECT `errorID`, (`createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY)) AS `isOld` FROM `tblErrorLog` WHERE `errorID` > ? ORDER BY `errorID` LIMIT ?',
+            'iii',
+            [$olderThanDays, $mark, $limit]
+        );
+        $entries = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Error-log clean-up failed', $e->getMessage());
+        }
+        return null;
+    }
+
+    $newMark = $mark;
+    foreach ($entries as $entry) {
+        if ((int) $entry['isOld'] !== 1) {
+            break;
+        }
+        $newMark = (int) $entry['errorID'];
+    }
+    if ($newMark === $mark) {
+        return 0;
+    }
+
+    $changed = emailQueueChangeRows(
+        'UPDATE `tblErrorLog` SET ' . recordDetailsRemovedSql('tblErrorLog')
+        . "`errorTitle` = CASE WHEN `errorTitle` LIKE 'Uncaught Exception: %' THEN 'Uncaught Exception' WHEN `errorTitle` LIKE 'Fatal Error: %' THEN 'Fatal Error' ELSE `errorTitle` END, "
+        . '`errorDetail` = NULL, `errorBacktrace` = NULL, `requestURL` = NULL, `requestHeaders` = NULL, `requestIP` = NULL, `userAgent` = NULL, '
+        . '`userID` = NULL, `sessionID` = NULL, `additionalData` = NULL WHERE `errorID` > ? AND `errorID` <= ?',
         'ii',
-        [$olderThanDays, $limit],
+        [$mark, $newMark],
         'Error-log clean-up failed'
     );
+    if ($changed === null || !logCleanUpMarkSave(CUERCODE_ERROR_DETAILS_MARK_KEY, (string) $newMark, 'Internal: the clean-up has emptied every error-log entry up to this number')) {
+        return null;
+    }
+
+    return $changed;
 }
 
 /**
@@ -5138,10 +5337,10 @@ function emailQueueDatabaseGateway(): array
         'markSkipped'   => 'skipClaimedEmailQueueRow',
         'skipExpired'   => 'skipExpiredEmailQueueRows',
         'clearGivenUp'  => 'clearGivenUpEmailQueueDetails',
-        'purgeFinished' => 'purgeFinishedEmailQueueRows',
-        'purgeGivenUp'  => 'purgeGivenUpEmailQueueRows',
-        'purgeEmailLog' => 'purgeOldEmailActivityRows',
-        'purgeErrorLog'       => 'purgeOldErrorLogRows',
+        'purgeFinished' => 'emptyFinishedEmailQueueRows',
+        'purgeGivenUp'  => 'emptyGivenUpEmailQueueRows',
+        'purgeEmailLog' => 'emptyOldEmailActivityRows',
+        'purgeErrorLog'       => 'emptyOldErrorLogRows',
         'clearVisitorDetails' => 'clearOldActivityVisitorDetails',
         'clearAbuseReportDetails' => 'clearOldAbuseReportDetails',
         'scrubLogSecrets' => 'scrubOldLogSecrets',
@@ -5534,11 +5733,11 @@ function emailQueueRunnerCheck(array $settings, array $gateway, callable $out, c
     }
 
     $lines[] = 'Clean-up: one-time links are removed as soon as an email is sent or skipped, and '
-        . CUERCODE_EMAIL_QUEUE_RESEND_WINDOW_HOURS . ' hours after it is given up; sent and skipped records are deleted after '
+        . CUERCODE_EMAIL_QUEUE_RESEND_WINDOW_HOURS . ' hours after it is given up; sent and skipped records lose their address, subject and other details after '
         . $retentionDays . ' days and given-up ones after ' . $givenUpRetentionDays
-        . ' days. Email entries in the activity log are deleted after the same two periods. Error-log entries are deleted after '
+        . ' days. Email entries in the activity log lose the recipient after the same two periods. Error-log entries lose everything about the visitor after '
         . $errorLogDays . ' days, and other activity-log entries lose the visitor address and browser name after ' . $visitorDetailsDays
-        . ' days (the entries are kept). Abuse reports lose the reporter\'s email, description and visitor fingerprint '
+        . ' days (the records and entries themselves are kept). Abuse reports lose the reporter\'s email, description and visitor fingerprint '
         . $abuseReportDays . ' days after they are dealt with (decision 0046), and reports about codes that do not exist here lose them '
         . $unknownCodeReportDays . ' days after they arrive (decision 0051). This also runs while sending is switched off.';
 

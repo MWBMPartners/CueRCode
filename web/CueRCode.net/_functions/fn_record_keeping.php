@@ -17,7 +17,8 @@
  *   - recordEndAccountLinks(): what happens to an account's emailed links when
  *     its details are removed;
  *   - recordKeepingRun(): the once-a-day clean-up of internet addresses and
- *     browser names in sessions and password-reset links that ended long ago,
+ *     browser names in sessions, password-reset links and emailed sign-in
+ *     requests that ended long ago,
  *     of accounts whose email address was never confirmed (decision 0122), and
  *     of labels for repeating an API call whose time is up (#236).
  *
@@ -305,6 +306,16 @@ function recordKeepingTasks(): array
             'days'   => true,
             'table'  => 'tblPasswordResets',
             'empty'  => '`requestIP` = NULL WHERE `resetID` IN ',
+            'idType' => 'i',
+        ],
+        // 📧 Emailed sign-in requests, a day after they ran out. The number of
+        //    days is fixed: nothing ever looks at one after its 15 minutes.
+        'ended_sign_in_requests' => [
+            'find'   => "SELECT `requestID` AS `id` FROM `tblEmailSignInRequests` WHERE (`requestIP` <> '' OR `userAgent` <> '') "
+                . 'AND `expiresAt` < DATE_SUB(NOW(), INTERVAL 1 DAY) LIMIT ?',
+            'days'   => false,
+            'table'  => 'tblEmailSignInRequests',
+            'empty'  => "`requestIP` = '', `userAgent` = '' WHERE `requestID` IN ",
             'idType' => 'i',
         ],
     ];
@@ -621,6 +632,10 @@ function recordKeepingRun(?string $copy = null, int $batch = CUERCODE_RECORD_KEE
         // 🗓️ The same period as visitor details in the activity log (0043).
         $days = emailQueueHousekeepingOptions('getConfig')['visitorDetailsRetentionDays'];
         foreach (recordKeepingTasks() as $name => $task) {
+            // 📧 Upgrade 0005 made this table; without it there is nothing to do.
+            if ($task['table'] === 'tblEmailSignInRequests' && recordColumnReady($task['table'], 'requestIP') !== true) {
+                continue;
+            }
             $ran                     = recordKeepingTaskRun($task, $days, $stopAt, $batch);
             $result['done'][$name]   = $ran['done'];
             $result['more']          = $result['more'] || $ran['more'];
@@ -679,6 +694,7 @@ function recordKeepingLines(array $result): array
         'erased_key_names'  => 'API key(s) of erased accounts: name removed.',
         'ended_sessions'    => 'session(s) that ended long ago: address and browser name removed.',
         'ended_reset_links' => 'password-reset link(s) that ended long ago: address removed.',
+        'ended_sign_in_requests' => 'emailed sign-in request(s) that ran out over a day ago: address and browser name removed.',
         'unconfirmed_accounts' => 'account(s) never confirmed: emptied and marked as expired.',
         'retry_labels'         => 'API repeat label(s) whose time was up: marked as ended, request fingerprint removed.',
         'app_references'       => 'deleted code(s) that still had an app\'s reference: reference removed.',

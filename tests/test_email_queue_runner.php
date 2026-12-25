@@ -564,8 +564,8 @@ $eqrMakeGateway = static function (\stdClass $eqrStore, string $eqrRunner) use (
 
             return $eqrChanged;
         },
-        // Q: DELETE status IN ('sent','skipped') AND createdAt < NOW() - days,
-        //    ORDER BY createdAt, emailID, at most $limit.
+        // Q: empty status IN ('sent','skipped') AND createdAt < NOW() - days that
+        //    still hold an address, at most $limit. The rows stay (#237).
         'purgeFinished' => static function (int $eqrDays, int $eqrLimit) use ($eqrStore, $eqrShouldFail): ?int {
             if ($eqrShouldFail($eqrStore, 'purgeFinished')) {
                 return null;
@@ -575,6 +575,7 @@ $eqrMakeGateway = static function (\stdClass $eqrStore, string $eqrRunner) use (
 
             foreach ($eqrStore->rows as $eqrRow) {
                 if (($eqrRow['status'] === 'sent' || $eqrRow['status'] === 'skipped')
+                    && $eqrRow['toAddress'] !== ''
                     && $eqrRow['createdAt'] < $eqrStore->now - ($eqrDays * 86400)
                 ) {
                     $eqrFound[] = $eqrRow;
@@ -589,17 +590,17 @@ $eqrMakeGateway = static function (\stdClass $eqrStore, string $eqrRunner) use (
                 return $eqrLeft['emailID'] <=> $eqrRight['emailID'];
             });
 
-            $eqrDeleted = 0;
+            $eqrEmptied = 0;
 
             foreach (array_slice($eqrFound, 0, $eqrLimit) as $eqrRow) {
-                unset($eqrStore->rows[$eqrRow['emailID']]);
-                $eqrDeleted++;
+                $eqrStore->rows[$eqrRow['emailID']]['toAddress']  = '';
+                $eqrStore->rows[$eqrRow['emailID']]['paramsJSON'] = null;
+                $eqrEmptied++;
             }
 
-            return $eqrDeleted;
+            return $eqrEmptied;
         },
-        // R: DELETE status = 'failed' AND attempts >= maxAttempts AND createdAt < NOW() - days,
-        //    ORDER BY createdAt, emailID, at most $limit.
+        // R: the same for status = 'failed' AND attempts >= maxAttempts.
         'purgeGivenUp' => static function (int $eqrDays, int $eqrLimit) use ($eqrStore, $eqrShouldFail): ?int {
             if ($eqrShouldFail($eqrStore, 'purgeGivenUp')) {
                 return null;
@@ -609,6 +610,7 @@ $eqrMakeGateway = static function (\stdClass $eqrStore, string $eqrRunner) use (
 
             foreach ($eqrStore->rows as $eqrRow) {
                 if ($eqrRow['status'] === 'failed'
+                    && $eqrRow['toAddress'] !== ''
                     && $eqrRow['attempts'] >= $eqrRow['maxAttempts']
                     && $eqrRow['createdAt'] < $eqrStore->now - ($eqrDays * 86400)
                 ) {
@@ -624,16 +626,17 @@ $eqrMakeGateway = static function (\stdClass $eqrStore, string $eqrRunner) use (
                 return $eqrLeft['emailID'] <=> $eqrRight['emailID'];
             });
 
-            $eqrDeleted = 0;
+            $eqrEmptied = 0;
 
             foreach (array_slice($eqrFound, 0, $eqrLimit) as $eqrRow) {
-                unset($eqrStore->rows[$eqrRow['emailID']]);
-                $eqrDeleted++;
+                $eqrStore->rows[$eqrRow['emailID']]['toAddress']  = '';
+                $eqrStore->rows[$eqrRow['emailID']]['paramsJSON'] = null;
+                $eqrEmptied++;
             }
 
-            return $eqrDeleted;
+            return $eqrEmptied;
         },
-        // S (#129): delete old email entries from the activity log. The
+        // S (#129): take the recipient out of old email entries in the activity log. The
         //    stand-in only records what it was asked.
         'purgeEmailLog' => static function (int $eqrDays, int $eqrFailedDays, int $eqrLimit) use ($eqrStore, $eqrShouldFail): ?int {
             if ($eqrShouldFail($eqrStore, 'purgeEmailLog')) {
@@ -644,7 +647,7 @@ $eqrMakeGateway = static function (\stdClass $eqrStore, string $eqrRunner) use (
 
             return $eqrStore->logRows;
         },
-        // T (#179): delete old error-log rows; U (#179): clear the visitor
+        // T (#179): empty old error-log rows; U (#179): clear the visitor
         //    address and browser name of old activity entries. The stand-ins
         //    only record what they were asked.
         'purgeErrorLog' => static function (int $eqrDays, int $eqrLimit) use ($eqrStore, $eqrShouldFail): ?int {
@@ -1709,7 +1712,7 @@ $eqrCaseResult                   = emptyEmailQueueRunResult();
 $eqrCaseResult['purged']         = 3;
 $eqrCaseResult['detailsCleared'] = 1;
 $eqrTidyText                     = implode(' ', formatEmailQueueTidyLines($eqrCaseResult));
-assertContains('deleted 3', $eqrTidyText, 'formatEmailQueueTidyLines: purged 3 -> says deleted 3');
+assertContains('personal details from 3 old email record(s)', $eqrTidyText, 'formatEmailQueueTidyLines: purged 3 -> says 3 were emptied');
 assertContains('details of 1', $eqrTidyText, 'formatEmailQueueTidyLines: detailsCleared 1 -> says details of 1');
 $eqrCaseResult                         = emptyEmailQueueRunResult();
 $eqrCaseResult['housekeepingFailures'] = 1;
@@ -1806,24 +1809,25 @@ assertEquals($eqrStore->now - 86000, $eqrStore->rows[2]['updatedAt'], $eqrLabel 
 assertEquals('failed', $eqrStore->rows[2]['status'], $eqrLabel . ': it is still failed');
 assertEquals(1, $eqrResult['detailsCleared'], $eqrLabel . ': detailsCleared 1');
 
-// --- #122: deleting old finished records ------------------------------------------------------
+// --- #122, #237: emptying old finished records ------------------------------------------------------
 $eqrStore = $eqrNewStore();
 $eqrAddRow($eqrStore, 1, ['status' => 'sent', 'createdAt' => $eqrStore->now - (30 * $eqrDay) - 1]);
 $eqrAddRow($eqrStore, 2, ['status' => 'sent', 'createdAt' => $eqrStore->now - (30 * $eqrDay)]);
 $eqrAddRow($eqrStore, 3, ['status' => 'skipped', 'createdAt' => $eqrStore->now - (40 * $eqrDay)]);
 $eqrResult = $eqrRun($eqrStore, 'A');
-$eqrLabel  = 'old sent and skipped records are deleted after 30 days; newer ones are kept';
-assertFalse(isset($eqrStore->rows[1]), $eqrLabel . ': sent 30 days and 1 second ago -> deleted');
-assertTrue(isset($eqrStore->rows[2]), $eqrLabel . ': sent exactly 30 days ago -> kept');
-assertFalse(isset($eqrStore->rows[3]), $eqrLabel . ': skipped 40 days ago -> deleted');
+$eqrLabel  = 'old sent and skipped records are emptied after 30 days; newer ones are not';
+assertEquals('', $eqrStore->rows[1]['toAddress'], $eqrLabel . ': sent 30 days and 1 second ago -> emptied, and still there');
+assertTrue($eqrStore->rows[2]['toAddress'] !== '', $eqrLabel . ': sent exactly 30 days ago -> untouched');
+assertEquals('', $eqrStore->rows[3]['toAddress'], $eqrLabel . ': skipped 40 days ago -> emptied');
 assertEquals(2, $eqrResult['purged'], $eqrLabel . ': purged 2');
+assertEquals(0, $eqrRun($eqrStore, 'A')['purged'], $eqrLabel . ': a second run changes nothing');
 
 $eqrStore = $eqrNewStore();
 $eqrAddRow($eqrStore, 1, ['status' => 'failed', 'attempts' => 5, 'createdAt' => $eqrStore->now - (31 * $eqrDay)]);
 $eqrAddRow($eqrStore, 2, ['status' => 'failed', 'attempts' => 5, 'createdAt' => $eqrStore->now - (91 * $eqrDay)]);
 $eqrRun($eqrStore, 'A');
-assertTrue(isset($eqrStore->rows[1]), 'given-up records are kept for 90 days, then deleted: given up 31 days ago -> kept');
-assertFalse(isset($eqrStore->rows[2]), 'given-up records are kept for 90 days, then deleted: given up 91 days ago -> deleted');
+assertTrue($eqrStore->rows[1]['toAddress'] !== '', 'given-up records are emptied after 90 days: given up 31 days ago -> untouched');
+assertEquals('', $eqrStore->rows[2]['toAddress'], 'given-up records are emptied after 90 days: given up 91 days ago -> emptied');
 
 $eqrStore = $eqrNewStore();
 $eqrAddRow($eqrStore, 1, ['templateKey' => 'receipt', 'paramsJSON' => '{"orderNumber":"R-1","amount":"9.99"}', 'createdAt' => $eqrStore->now - (100 * $eqrDay), 'nextAttemptAt' => $eqrStore->now + $eqrDay]);
@@ -1831,20 +1835,20 @@ $eqrAddRow($eqrStore, 2, ['status' => 'sending', 'updatedAt' => $eqrStore->now -
 $eqrAddRow($eqrStore, 3, ['templateKey' => 'receipt', 'paramsJSON' => '{"orderNumber":"R-3","amount":"1.00"}', 'status' => 'failed', 'attempts' => 2, 'createdAt' => $eqrStore->now - (100 * $eqrDay), 'nextAttemptAt' => $eqrStore->now + $eqrDay]);
 $eqrRowsBefore = $eqrStore->rows;
 $eqrRun($eqrStore, 'A');
-assertEquals($eqrRowsBefore, $eqrStore->rows, 'the clean-up never deletes or changes an email that is waiting, being sent or still has attempts left');
+assertEquals($eqrRowsBefore, $eqrStore->rows, 'the clean-up never changes an email that is waiting, being sent or still has attempts left');
 
 $eqrStore = $eqrNewStore();
 $eqrAddRow($eqrStore, 1, ['status' => 'sent', 'createdAt' => $eqrStore->now - (8 * $eqrDay)]);
 $eqrAddRow($eqrStore, 2, ['status' => 'failed', 'attempts' => 5, 'createdAt' => $eqrStore->now - (11 * $eqrDay)]);
 $eqrRun($eqrStore, 'A', ['retentionDays' => 7, 'givenUpRetentionDays' => 10]);
-assertFalse(isset($eqrStore->rows[1]), 'retention options change the clean-up: retentionDays 7 deletes a record sent 8 days ago');
-assertFalse(isset($eqrStore->rows[2]), 'retention options change the clean-up: givenUpRetentionDays 10 deletes a record given up 11 days ago');
+assertEquals('', $eqrStore->rows[1]['toAddress'], 'retention options change the clean-up: retentionDays 7 empties a record sent 8 days ago');
+assertEquals('', $eqrStore->rows[2]['toAddress'], 'retention options change the clean-up: givenUpRetentionDays 10 empties a record given up 11 days ago');
 
 foreach ([0, 'abc', -3] as $eqrBadRetention) {
     $eqrStore = $eqrNewStore();
     $eqrAddRow($eqrStore, 1, ['status' => 'sent', 'createdAt' => $eqrStore->now - (10 * $eqrDay)]);
     $eqrRun($eqrStore, 'A', ['retentionDays' => $eqrBadRetention]);
-    assertTrue(isset($eqrStore->rows[1]), 'an invalid retention option falls back to the default (never "delete everything"): retentionDays ' . var_export($eqrBadRetention, true) . ' keeps a record sent 10 days ago');
+    assertTrue($eqrStore->rows[1]['toAddress'] !== '', 'an invalid retention option falls back to the default (never "empty everything"): retentionDays ' . var_export($eqrBadRetention, true) . ' keeps a record sent 10 days ago');
 }
 
 $eqrStore = $eqrNewStore();
@@ -1854,7 +1858,7 @@ for ($eqrId = 1; $eqrId <= 3; $eqrId++) {
 }
 
 assertEquals(2, $eqrRun($eqrStore, 'A', ['tidyLimit' => 2])['purged'], 'the clean-up is capped per run: tidyLimit 2 -> purged 2');
-assertEquals(1, $eqrRun($eqrStore, 'A', ['tidyLimit' => 2])['purged'], 'the clean-up is capped per run: the next run deletes the last 1');
+assertEquals(1, $eqrRun($eqrStore, 'A', ['tidyLimit' => 2])['purged'], 'the clean-up is capped per run: the next run empties the last 1');
 
 // --- #122: clean-up failures, and the lock ------------------------------------------------------
 $eqrStore = $eqrNewStore();
@@ -1889,7 +1893,7 @@ $eqrStore->logRows = 4;
 $eqrResult         = $eqrRun($eqrStore, 'A');
 assertEquals([[30, 90, 500]], $eqrStore->logPurges, '#129: each run removes old email entries from the activity log, with the same 30 and 90 day periods');
 assertEquals(4, $eqrResult['logPurged'] ?? null, '#129: ...and reports how many');
-assertContains('4 old email entries from the activity log', implode(' ', formatEmailQueueTidyLines($eqrResult)), '#129: ...in plain words');
+assertContains('recipient from 4 old email entries in the activity log', implode(' ', formatEmailQueueTidyLines($eqrResult)), '#129: ...in plain words');
 
 $eqrStore = $eqrNewStore();
 $eqrRun($eqrStore, 'A', ['retentionDays' => 7, 'givenUpRetentionDays' => 10]);
@@ -1909,7 +1913,7 @@ $eqrStore              = $eqrNewStore();
 $eqrStore->errorRows   = 6;
 $eqrStore->visitorRows = 9;
 $eqrResult             = $eqrRun($eqrStore, 'A');
-assertEquals([[90, 500]], $eqrStore->errorPurges, '#179: each run deletes error-log rows older than the default 90 days');
+assertEquals([[90, 500]], $eqrStore->errorPurges, '#179: each run empties error-log rows older than the default 90 days');
 assertEquals([[90, 500]], $eqrStore->visitorClears, '#179: each run clears the visitor address and browser name of activity entries older than the default 90 days');
 assertEquals(6, $eqrResult['errorLogPurged'] ?? null, '#179: ...and reports how many error-log rows went');
 assertEquals(9, $eqrResult['visitorDetailsCleared'] ?? null, '#179: ...and how many activity entries lost their visitor details');
@@ -1975,12 +1979,18 @@ $eqrStore->failOps['scrubLogSecrets'] = 'throw';
 assertEquals(1, $eqrRun($eqrStore, 'A')['housekeepingFailures'], '#227: a failing log clean-up is reported (exit code 3)');
 
 $eqrEmailCode = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_email.php');
-foreach (['purgeOldErrorLogRows', 'clearOldActivityVisitorDetails'] as $eqrCleanFn) {
+foreach (['emptyOldErrorLogRows', 'emptyOldEmailActivityRows', 'clearOldActivityVisitorDetails'] as $eqrCleanFn) {
     $eqrCleanStart = (int) strpos($eqrEmailCode, 'function ' . $eqrCleanFn . '(');
     $eqrCleanBody  = substr($eqrEmailCode, $eqrCleanStart, (int) strpos($eqrEmailCode, "\n}\n", $eqrCleanStart) - $eqrCleanStart);
     assertTrue($eqrCleanStart > 0 && !str_contains($eqrCleanBody, 'tblAdminAuditLog'), '#179: ' . $eqrCleanFn . '() never touches the admin change log');
 }
-assertTrue(str_contains($eqrEmailCode, "'UPDATE `tblActivityLog` SET `requestIP` = NULL, `userAgent` = NULL '") && !str_contains($eqrEmailCode, 'DELETE FROM `tblActivityLog` WHERE `createdAt`'), '#179: activity entries are kept (only their visitor details are cleared); only email entries are ever deleted');
+assertTrue(str_contains($eqrEmailCode, "'UPDATE `tblActivityLog` SET `requestIP` = NULL, `userAgent` = NULL '") && !str_contains($eqrEmailCode, 'DELETE FROM `tblActivityLog` WHERE `createdAt`'), '#179: activity entries are kept (only their visitor details are cleared)');
+
+// 🧽 #237: one email entry without its recipient.
+$eqrEntry = emailEntryWithoutRecipient('To: Ann@Example.test | Subject: Hello | refused for ann@example.test', '{"to":"Ann@Example.test"}');
+assertEquals(['detail' => 'To: [address removed] | Subject: Hello | refused for [address removed]', 'additionalData' => '{"to":"[address removed]"}'], $eqrEntry, '#237: every copy of the address goes, whatever its capitals; the rest stays');
+assertEquals($eqrEntry, emailEntryWithoutRecipient($eqrEntry['detail'], $eqrEntry['additionalData']), '#237: a second look changes nothing');
+assertEquals(['detail' => '[address removed]', 'additionalData' => null], emailEntryWithoutRecipient('Sent to ann@example.test', '{"to":"ann@example.test"}'), '#237: an entry written another way keeps none of its text');
 
 // --- #123: expired links ---------------------------------------------------------------------------
 $eqrStore = $eqrNewStore();
@@ -2069,7 +2079,7 @@ $eqrIo   = $eqrNewIo();
 $eqrCode = $eqrMain($eqrStore, $eqrIo, ['--quiet'], $eqrOffSettings);
 $eqrLabel = 'email switched off, quiet: the clean-up runs silently (exit 0)';
 assertEquals(0, $eqrCode, $eqrLabel . ': exit 0');
-assertFalse(isset($eqrStore->rows[1]), $eqrLabel . ': the 40-day-old record is gone');
+assertEquals('', $eqrStore->rows[1]['toAddress'], $eqrLabel . ': the 40-day-old record is emptied');
 assertEquals([], array_merge($eqrIo->out, $eqrIo->err), $eqrLabel . ': nothing printed');
 
 $eqrStore = $eqrNewStore();
@@ -2079,7 +2089,7 @@ $eqrCode = $eqrMain($eqrStore, $eqrIo, [], $eqrOffSettings);
 $eqrText = implode(' ', $eqrIo->out);
 assertEquals(0, $eqrCode, 'email switched off, normal: says what was tidied: exit 0');
 assertContains('switched off', $eqrText, 'email switched off, normal: says what was tidied: says switched off');
-assertContains('Tidied up: deleted 1', $eqrText, 'email switched off, normal: says what was tidied: says deleted 1');
+assertContains('Tidied up: removed the personal details from 1', $eqrText, 'email switched off, normal: says what was tidied: says 1 was emptied');
 
 $eqrStore = $eqrNewStore();
 $eqrAddRow($eqrStore, 1, ['status' => 'sent', 'createdAt' => $eqrStore->now - (40 * $eqrDay)]);
@@ -2098,7 +2108,7 @@ $eqrIo   = $eqrNewIo();
 $eqrCode = $eqrMain($eqrStore, $eqrIo, ['--quiet'], $eqrGappySettings);
 $eqrLabel = 'email on but settings incomplete: the clean-up still runs; exit 4';
 assertEquals(4, $eqrCode, $eqrLabel . ': exit 4');
-assertFalse(isset($eqrStore->rows[1]), $eqrLabel . ': the old record is gone');
+assertEquals('', $eqrStore->rows[1]['toAddress'], $eqrLabel . ': the old record is emptied');
 assertEquals(0, $eqrStore->claimCalls, $eqrLabel . ': nothing claimed');
 
 $eqrStore = $eqrNewStore();
@@ -2163,21 +2173,24 @@ foreach (['`updatedAt` = `updatedAt`', '`attempts` >= `maxAttempts`', '`paramsJS
     assertContains($eqrNeedle, $eqrClearBody, 'clearGivenUpEmailQueueDetails contains ' . $eqrNeedle);
 }
 
-$eqrPurgeBody = $eqrFunctionBody($eqrEmailSource, 'purgeFinishedEmailQueueRows');
+$eqrEmptyBody = $eqrFunctionBody($eqrEmailSource, 'emptyOldEmailQueueRows');
 
-foreach (['DELETE FROM `tblEmailQueue`', "`status` IN ('sent', 'skipped')", '`createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY)', 'LIMIT ?'] as $eqrNeedle) {
-    assertContains($eqrNeedle, $eqrPurgeBody, 'purgeFinishedEmailQueueRows contains ' . $eqrNeedle);
+foreach (['UPDATE `tblEmailQueue` SET', "`toAddress` = '', `toName` = NULL, `subject` = '', `paramsJSON` = NULL, `lastError` = NULL", '`updatedAt` = `updatedAt`', '`createdAt` < DATE_SUB(NOW(), INTERVAL ? DAY)', 'LIMIT ?', "') AND ' . $endedSql"] as $eqrNeedle) {
+    assertContains($eqrNeedle, $eqrEmptyBody, 'emptyOldEmailQueueRows contains ' . $eqrNeedle);
 }
 
-assertFalse(str_contains($eqrPurgeBody, 'queued') || str_contains($eqrPurgeBody, 'sending'), 'purgeFinishedEmailQueueRows never mentions queued or sending (it only ever deletes finished rows)');
+$eqrPurgeBody = $eqrFunctionBody($eqrEmailSource, 'emptyFinishedEmailQueueRows');
+assertContains("`status` IN ('sent', 'skipped')", $eqrPurgeBody, 'emptyFinishedEmailQueueRows is about sent and skipped emails');
 
-$eqrPurgeGivenUpBody = $eqrFunctionBody($eqrEmailSource, 'purgeGivenUpEmailQueueRows');
+assertFalse(str_contains($eqrPurgeBody, 'queued') || str_contains($eqrPurgeBody, 'sending'), 'emptyFinishedEmailQueueRows never mentions queued or sending (it only ever changes finished rows)');
 
-foreach (['DELETE FROM', "`status` = 'failed'", '`attempts` >= `maxAttempts`'] as $eqrNeedle) {
-    assertContains($eqrNeedle, $eqrPurgeGivenUpBody, 'purgeGivenUpEmailQueueRows contains ' . $eqrNeedle);
+$eqrPurgeGivenUpBody = $eqrFunctionBody($eqrEmailSource, 'emptyGivenUpEmailQueueRows');
+
+foreach (["`status` = 'failed'", '`attempts` >= `maxAttempts`'] as $eqrNeedle) {
+    assertContains($eqrNeedle, $eqrPurgeGivenUpBody, 'emptyGivenUpEmailQueueRows contains ' . $eqrNeedle);
 }
 
-assertFalse(str_contains($eqrPurgeGivenUpBody, 'queued') || str_contains($eqrPurgeGivenUpBody, 'sending'), 'purgeGivenUpEmailQueueRows never mentions queued or sending (it only ever deletes given-up rows)');
+assertFalse(str_contains($eqrPurgeGivenUpBody, 'queued') || str_contains($eqrPurgeGivenUpBody, 'sending'), 'emptyGivenUpEmailQueueRows never mentions queued or sending (it only ever changes given-up rows)');
 assertContains('TIMESTAMPDIFF(SECOND, `createdAt`, NOW()) AS `ageSeconds`', $eqrFunctionBody($eqrEmailSource, 'loadClaimedEmailQueueRow'), 'loadClaimedEmailQueueRow measures the age on the database clock');
 
 $eqrBatchBody     = $eqrFunctionBody($eqrEmailSource, 'runEmailQueueBatch');

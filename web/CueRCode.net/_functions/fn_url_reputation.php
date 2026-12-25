@@ -176,12 +176,12 @@ if (!defined('CUERCODE_SETTING_LINK_SAFETY_TIMEOUT')) {
     define('CUERCODE_SETTING_LINK_SAFETY_TIMEOUT', 'link_safety_timeout_seconds');
 }
 
-/** @var string tblSettings key - days a tblLinkSafetyHits row is kept (no seeded row). */
+/** @var string tblSettings key - days a tblLinkSafetyHits row keeps its address (no seeded row). */
 if (!defined('CUERCODE_SETTING_LINK_SAFETY_HITS_RETENTION_DAYS')) {
     define('CUERCODE_SETTING_LINK_SAFETY_HITS_RETENTION_DAYS', 'link_safety_hits_retention_days');
 }
 
-/** @var int Days a tblLinkSafetyHits row is kept by default (the same as the error log, decision 0043). */
+/** @var int Days a tblLinkSafetyHits row keeps its address by default (the same as the error log, decision 0043). */
 if (!defined('CUERCODE_URL_REPUTATION_HITS_RETENTION_DAYS_DEFAULT')) {
     define('CUERCODE_URL_REPUTATION_HITS_RETENTION_DAYS_DEFAULT', 90);
 }
@@ -1315,35 +1315,50 @@ function urlReputationOlderHitFor(string $url): ?array
 }
 
 /**
- * 🧹 Delete hits older than the keeping period (an admin setting, 90 days by
- *    default; never one that is still unexpired), at most $limit a run.
+ * 🧽 Empty hits older than the keeping period (an admin setting, 90 days by
+ *    default; never one that is still unexpired), at most $limit a run. The
+ *    address, its fingerprints and the account number go. The record stays:
+ *    who said so, what for, on which occasion and code, and the dates
+ *    (decision 0120, #237).
  *
  * @param int $olderThanDays
  * @param int $limit
- * @return int|null How many were deleted; null on a database problem
+ * @return int|null How many were emptied; null on a database problem
  */
-function urlReputationPurgeOldHits(int $olderThanDays, int $limit): ?int
+function urlReputationEmptyOldHits(int $olderThanDays, int $limit): ?int
 {
     if (!urlReputationHitsTableReady()) {
         return 0;
     }
 
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+    $fingerprints = '';
+    if (urlReputationHitsCanonicalReady()) {
+        $fingerprints = '`canonicalHash` = NULL, ';
+    }
+    if (urlReputationHitsPageReady()) {
+        $fingerprints = $fingerprints . '`pageHash` = NULL, ';
+    }
+
     try {
+        // 📌 No reader ever looks at one this old: each asks for hits that have
+        //    not expired, or for recent ones of one account.
         $stmt = dbQuery(
-            'DELETE FROM `tblLinkSafetyHits` WHERE `createdAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) AND `expiresAt` < UTC_TIMESTAMP() ORDER BY `hitID` LIMIT ?',
+            'UPDATE `tblLinkSafetyHits` SET ' . recordDetailsRemovedSql('tblLinkSafetyHits') . $fingerprints
+            . "`urlHash` = '', `userID` = NULL, `destinationURL` = '' WHERE `destinationURL` > '' AND `createdAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) AND `expiresAt` < UTC_TIMESTAMP() ORDER BY `hitID` LIMIT ?",
             'ii',
             [$olderThanDays, $limit]
         );
-        $deleted = (int) $stmt->affected_rows;
+        $emptied = (int) $stmt->affected_rows;
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
-            logError('error', 'Old link-safety hits could not be deleted', get_class($e));
+            logError('error', 'Old link-safety hits could not be emptied', get_class($e));
         }
         return null;
     }
 
-    return $deleted;
+    return $emptied;
 }
 
 /**

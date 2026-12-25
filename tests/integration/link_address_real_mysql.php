@@ -251,7 +251,7 @@ ldCheck(array_column($laKept, 'purpose') === ['check', 'link'] || array_column($
 ldRun("UPDATE `tblQRRedirects` SET `erasureSwitchOffDueAt` = '2026-01-01 00:00:00' WHERE `ownerUserID` = ?", 'i', [$laAmy]);
 dynamicQrApplyErasureSwitchOffs(LinkServices::options());
 ldRun("UPDATE `tblLinkCheckQueue` SET `status` = 'cancelled', `decidedAt` = UTC_TIMESTAMP() WHERE `status` = 'waiting'");
-linkCheckPurgeClosedEntries();
+linkCheckEmptyClosedEntries();
 ldRun("UPDATE `tblLinkAddresses` SET `createdAt` = '2026-01-01 00:00:00'");
 linkAddressTidy();
 ldCheck((int) ldValue("SELECT COUNT(*) FROM `tblLinkAddresses` WHERE (`userID` = ? OR `redirectID` IN (SELECT `redirectID` FROM `tblQRRedirects` WHERE `ownerUserID` = ?)) AND `emptiedAt` IS NULL", 'ii', [$laAmy, $laAmy]) === 0, 'once they are switched off, no address of theirs is left');

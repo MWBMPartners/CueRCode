@@ -13,7 +13,7 @@
  *   A. Before upgrade 0042: live's jobs see every row, as before; a test
  *      copy's jobs refuse to start (they could only act on live's rows).
  *   B. After it, the email queue: each copy finds, claims and counts only
- *      its own emails; the clean-up deletes old records on live only (a
+ *      its own emails; the clean-up empties old records on live only (a
  *      test copy's clean-up steps change nothing).
  *   C. Takedowns, deleted accounts' codes and the re-check: each copy's step
  *      picks only its own codes; a takedown of another copy's code is left
@@ -359,11 +359,11 @@ srCheck('B', claimEmailQueueRow($sjBetaEmail) === false, 'live cannot claim beta
 $srServer->query("UPDATE `tblEmailQueue` SET `status` = 'sent', `sentAt` = NOW() - INTERVAL 200 DAY, `createdAt` = NOW() - INTERVAL 200 DAY, `updatedAt` = NOW() - INTERVAL 200 DAY WHERE `emailID` IN (" . $sjOldEmails[1] . ', ' . $sjBetaEmail . ')');
 srAs('beta');
 $sjBetaGateway = emailQueueDatabaseGateway();
-srCheck('B', $sjBetaGateway['purgeFinished'](30, 100) === 0 && srCount($srServer, 'SELECT COUNT(*) FROM `tblEmailQueue` WHERE `emailID` = ?', 'i', [$sjBetaEmail]) === 1, 'beta\'s clean-up deletes nothing (not even its own old email: the keeping periods are shared, live cleans)');
+srCheck('B', $sjBetaGateway['purgeFinished'](30, 100) === 0 && srCount($srServer, "SELECT COUNT(*) FROM `tblEmailQueue` WHERE `emailID` = ? AND `toAddress` <> ''", 'i', [$sjBetaEmail]) === 1, 'beta\'s clean-up empties nothing (not even its own old email: the keeping periods are shared, live cleans)');
 srAs('live');
 $sjLiveGateway = emailQueueDatabaseGateway();
 $sjPurged = $sjLiveGateway['purgeFinished'](30, 100);
-srCheck('B', $sjPurged === 2 && srCount($srServer, 'SELECT COUNT(*) FROM `tblEmailQueue` WHERE `emailID` IN (?, ?)', 'ii', [$sjOldEmails[1], $sjBetaEmail]) === 0, 'live\'s clean-up deletes every copy\'s old email (' . var_export($sjPurged, true) . ')');
+srCheck('B', $sjPurged === 2 && srCount($srServer, "SELECT COUNT(*) FROM `tblEmailQueue` WHERE `emailID` IN (?, ?) AND `toAddress` = ''", 'ii', [$sjOldEmails[1], $sjBetaEmail]) === 2, 'live\'s clean-up empties every copy\'s old email (' . var_export($sjPurged, true) . ')');
 
 // ==============================================================================
 // C. Takedowns, deleted accounts' codes and the re-check

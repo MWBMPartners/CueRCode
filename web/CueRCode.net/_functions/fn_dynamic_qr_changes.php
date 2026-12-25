@@ -582,9 +582,9 @@ function adminDynamicCodeCoolingOffList(): ?array
 // ==============================================================================
 
 /**
- * 🗓️ Days a code's change history is kept: the longest period any limit
+ * 🗓️ Days a code's change history keeps its address fingerprints: the longest period any limit
  *    looks back over (the undo window and the counting period), plus one.
- *    The daily job deletes older rows; the privacy notice states it.
+ *    The daily job empties older ones; the privacy notice states it.
  *
  * @param array|null $settings dynamicQrChangeLimitSettings() (tests)
  * @return int
@@ -599,30 +599,32 @@ function dynamicQrChangeHistoryKeepDays(?array $settings = null): int
 }
 
 /**
- * 🧹 Delete history rows older than the longest period a limit looks back
- *    over (the undo window and the counting period, whichever is longer).
- *    At most $limit rows a run.
+ * 🧽 Take the address fingerprint out of history rows older than the longest
+ *    period a limit looks back over (the undo window and the counting period,
+ *    whichever is longer). The rows stay: that a code was changed, and when
+ *    (decision 0120, #237). At most $limit rows a run.
  *
  * @param int $limit
- * @return int|null Rows deleted, or null on a database problem
+ * @return int|null Rows emptied, or null on a database problem
  */
-function dynamicQrPurgeOldChangeHistory(int $limit = 5000): ?int
+function dynamicQrEmptyOldChangeHistory(int $limit = 5000): ?int
 {
     if (!function_exists('dbQuery') || !dynamicQrUpgrade0017Ready()) {
         return 0;
     }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
     $keepDays = dynamicQrChangeHistoryKeepDays();
 
     try {
-        $stmt = dbQuery('DELETE FROM `tblDynamicCodeChangeHistory` WHERE `changedAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT ?', 'ii', [$keepDays, $limit]);
-        $deleted = (int) $stmt->affected_rows;
+        $stmt = dbQuery('UPDATE `tblDynamicCodeChangeHistory` SET ' . recordDetailsRemovedSql('tblDynamicCodeChangeHistory') . '`leftAddressHash` = NULL WHERE `leftAddressHash` IS NOT NULL AND `changedAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY) LIMIT ?', 'ii', [$keepDays, $limit]);
+        $emptied = (int) $stmt->affected_rows;
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
-            logError('error', 'Old dynamic-code change history could not be deleted', get_class($e));
+            logError('error', 'Old dynamic-code change history could not be emptied', get_class($e));
         }
         return null;
     }
 
-    return $deleted;
+    return $emptied;
 }

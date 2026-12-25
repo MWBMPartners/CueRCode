@@ -587,7 +587,7 @@ dbQuery('DELETE FROM `tblGo2MyLinkCallHours`', '', [])->close();
 siteCopyValuesPretend('alpha');
 $svAlphaTag = go2mylinkPaceTag(['apiBaseUrl' => 'https://go2my.link/api/v1', 'apiKey' => $svAlphaKey]);
 svCheck('H', preg_match('/^[0-9a-f]{16}$/', $svAlphaTag) === 1 && go2mylinkPaceTag(['apiBaseUrl' => 'x', 'apiKey' => 'y'], 'live') === '', 'alpha\'s tag is a 16-character one-way code; live\'s is empty');
-$svSmall = ['perMinute' => 3, 'priorityReserve' => 0, 'memberReserve' => 0];
+$svSmall = ['perMinute' => 3, 'priorityReserve' => 0, 'memberReserve' => 0, 'stopReserve' => 0];
 foreach ([1, 2, 3] as $svCall) {
     go2mylinkPaceTake('member', ['paceTag' => $svAlphaTag, 'paceSettings' => $svSmall]);
 }

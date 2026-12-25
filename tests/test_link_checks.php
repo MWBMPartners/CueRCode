@@ -210,9 +210,9 @@ foreach (['_functions/fn_link_checks.php', '_functions/fn_dynamic_qr_member.php'
     assertFalse((bool) preg_match('/next day at the latest|\\(UTC\\) at the latest/i', $lcPromiseText), '#193 L5: ' . $lcPromiseFile . ' makes no "at the latest" promise about a waiting check');
 }
 assertContains('usually within a day', linkCheckQueuedMessage('change', 'cap_reached'), '#193 L5: the member is told "usually within a day" instead');
-$lcPurge = $lcBody($lcFn('fn_link_checks.php'), 'linkCheckPurgeClosedEntries');
-assertTrue(str_contains($lcPurge, "WHERE `status` <> 'waiting' AND `decidedAt` IS NOT NULL AND `decidedAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)") && str_contains($lcPurge, 'linkCheckForgetClosedForErasedOwners($limit)'), '#193 L4: finished waiting-list entries go after the keeping period, and a deleted account\'s at once; none still waiting');
-assertContains('linkCheckForgetClosedForErasedOwners(5000, $userId);', $lcBody($lcFn('fn_dynamic_qr_member.php'), 'dynamicQrMarkOwnerErased'), '#193 L4: deleting an account removes its finished waiting-list entries in the same transaction');
+$lcPurge = $lcBody($lcFn('fn_link_checks.php'), 'linkCheckEmptyClosedEntries');
+assertTrue(str_contains($lcPurge, "`destinationURL` = '' WHERE `destinationURL` > '' AND `status` <> 'waiting' AND `decidedAt` IS NOT NULL AND `decidedAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? DAY)") && str_contains($lcPurge, 'linkCheckForgetClosedForErasedOwners($limit)'), '#193 L4: finished waiting-list entries lose their address after the keeping period, and a deleted account\'s at once; none still waiting');
+assertContains('linkCheckForgetClosedForErasedOwners(5000, $userId);', $lcBody($lcFn('fn_dynamic_qr_member.php'), 'dynamicQrMarkOwnerErased'), '#193 L4: deleting an account empties its finished waiting-list entries in the same transaction');
 
 // ↩️ Decision 0059 in the source.
 $lcChanges = $lcFn('fn_dynamic_qr_changes.php');

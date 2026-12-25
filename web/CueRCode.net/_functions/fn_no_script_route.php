@@ -976,10 +976,9 @@ function noScriptSignInCreate(array $check, #[\SensitiveParameter] string $rawBi
             [(int) $row['userID'], hashToken($rawToken), hashToken($rawBinding), $check['sessionsValidFromSeen'], mb_substr($ip, 0, 45), mb_substr($userAgent, 0, 500), CUERCODE_NO_SCRIPT_SIGN_IN_TTL_MINUTES]
         );
         $insertStmt->close();
-
-        // 🧹 Finished or expired requests older than a day are of no use.
-        $tidyStmt = dbQuery('DELETE FROM `tblEmailSignInRequests` WHERE `expiresAt` < DATE_SUB(NOW(), INTERVAL 1 DAY) LIMIT 100', '', []);
-        $tidyStmt->close();
+        // 🧽 A day after it ran out, the daily clean-up takes the address and
+        //    browser name out of the request (recordKeepingTasks()). The
+        //    request stays (decision 0120, #237).
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('error', 'Email sign-in request could not be saved', get_class($e));

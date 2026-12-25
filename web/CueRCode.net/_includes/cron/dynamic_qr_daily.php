@@ -205,19 +205,19 @@ if ($dailyRecheck['ok'] !== true) {
 // 🧹 Step 5: old link-safety records
 // ==============================================================================
 // 🤝 #185: they are also how a member's failed links are counted (decision
-//    0053), so none is deleted while it is still inside that window.
+//    0053), so none is emptied while it is still inside that window.
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php';
 $dailyKeepDays = max(urlReputationHitsRetentionDays(), (int) linkCheckSettings()['failureWindowDays']);
 if (!$dailyRunsShared) {
     $dailyLines[] = 'Clean-up of old records: done by the live copy only (the keeping periods are shared by every copy, #210).';
 } else {
-    $dailyPurged = urlReputationPurgeOldHits($dailyKeepDays, 1000);
+    $dailyPurged = urlReputationEmptyOldHits($dailyKeepDays, 1000);
     if ($dailyPurged === null) {
-        $dailyProblems[] = 'Link-safety records: the old ones could not be deleted (database problem, see the error log).';
+        $dailyProblems[] = 'Link-safety records: the old ones could not be emptied (database problem, see the error log).';
         $dailyExit = 3;
     } elseif ($dailyPurged > 0) {
-        $dailyLines[] = 'Link-safety records: deleted ' . $dailyPurged . ' older than ' . $dailyKeepDays . ' days.';
+        $dailyLines[] = 'Link-safety records: removed the address and account from ' . $dailyPurged . ' older than ' . $dailyKeepDays . ' days (the records are kept).';
 }
 // 🧹 Decision 0056: a reviewed flag loses its harmful address with the record.
 if (linkReviewFlagsForgetOld($dailyKeepDays) === null) {
@@ -226,8 +226,8 @@ if (linkReviewFlagsForgetOld($dailyKeepDays) === null) {
 }
 // 🧹 #193 L4: closed waiting-list entries after their keeping period, and at
 //    once for codes of deleted accounts.
-if (linkCheckPurgeClosedEntries() === null) {
-    $dailyProblems[] = 'Link-check waiting list: the closed entries could not be deleted (database problem, see the error log).';
+if (linkCheckEmptyClosedEntries() === null) {
+    $dailyProblems[] = 'Link-check waiting list: the addresses of closed entries could not be removed (database problem, see the error log).';
     $dailyExit = 3;
 }
 // 🧹 Decision 0132: encrypted link addresses nothing refers to any more.
@@ -240,8 +240,8 @@ try {
     $dailyExit = 3;
 }
 // 🧹 Decision 0059: dynamic codes' change history older than any limit looks back.
-if (dynamicQrPurgeOldChangeHistory() === null) {
-    $dailyProblems[] = 'Dynamic-code change history: the old rows could not be deleted (database problem, see the error log).';
+if (dynamicQrEmptyOldChangeHistory() === null) {
+    $dailyProblems[] = 'Dynamic-code change history: the old address fingerprints could not be removed (database problem, see the error log).';
     $dailyExit = 3;
 }
 }

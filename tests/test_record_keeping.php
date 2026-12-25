@@ -62,16 +62,12 @@ $rkAllowed = [
     '_functions/fn_api_account.php'        => 2, // erasure: linked sign-ins, passkeys (stage 4)
     '_functions/fn_api_auth.php'           => 1, // API rate marks (stage 5)
     '_functions/fn_auth.php'               => 2, // password reset: linked sign-ins, passkeys (stage 4)
-    '_functions/fn_dynamic_qr_changes.php' => 1, // change history (stage 3)
-    '_functions/fn_email.php'              => 5, // emails, activity log, error log (stage 3)
     '_functions/fn_go2mylink.php'          => 1, // call marks (stage 5)
     '_functions/fn_human_check.php'        => 1, // human-check marks (stage 5)
-    '_functions/fn_link_checks.php'        => 3, // finished link checks (stage 3)
-    '_functions/fn_no_script_route.php'    => 2, // emailed sign-ins (stage 3), form marks (stage 5)
+    '_functions/fn_no_script_route.php'    => 1, // form marks (stage 5)
     '_functions/fn_oauth.php'              => 1, // a member unlinks a sign-in (stage 4)
     '_functions/fn_site_copy_plans.php'    => 1, // a test site's own plan (stage 5)
     '_functions/fn_site_copy_values.php'   => 1, // a test site's own setting (stage 5)
-    '_functions/fn_url_reputation.php'     => 1, // harmful-address records (stage 3)
 ];
 $rkSite  = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'web' . DIRECTORY_SEPARATOR . 'CueRCode.net' . DIRECTORY_SEPARATOR;
 $rkFound = [];
@@ -95,7 +91,7 @@ assertEquals($rkAllowed, $rkFound, 'decision 0120: records are flagged, not remo
 // 📋 What the daily clean-up empties: only personal parts, only once, and
 //    never a live session.
 $rkTasks = recordKeepingTasks();
-assertEquals(['erased_sessions', 'erased_key_names', 'ended_sessions', 'ended_reset_links'], array_slice(array_keys($rkTasks), 0, 4), 'the daily clean-up\'s jobs');
+assertEquals(['erased_sessions', 'erased_key_names', 'ended_sessions', 'ended_reset_links', 'ended_sign_in_requests'], array_slice(array_keys($rkTasks), 0, 5), 'the daily clean-up\'s jobs');
 assertFalse(recordKeepingIsDue('alpha'), 'the clean-up is never due on a test site');
 assertFalse(recordKeepingIsDue('unknown'), 'nor on a copy that cannot tell which it is');
 assertEquals('not_live', recordKeepingRun('beta')['skipped'], 'and does nothing there when called');

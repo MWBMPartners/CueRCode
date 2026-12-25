@@ -19,7 +19,7 @@
  * 8 counts; and for #122/#123: 9 details cleared on send; 10 expired links
  * skipped (the real bulk UPDATE); 10b the per-email expiry check (real
  * TIMESTAMPDIFF); 11 given-up details cleared after 24 hours with updatedAt
- * kept; 12 old records deleted (the real DELETEs - and nothing waiting is
+ * kept; 12 old records emptied (the real UPDATEs - and nothing waiting is
  * touched); 13 cleared details are never sent; 14 the runner's main with
  * email switched off still tidies up and sends nothing.
  *
@@ -818,9 +818,9 @@ itCheck('11 given-up details', $itRowNew['paramsJSON'] !== null, 'a row given up
 itCheck('11 given-up details', $itResult['detailsCleared'] === 1, 'detailsCleared 1');
 
 // ==============================================================================
-// 1️⃣2️⃣ #122: old records are deleted (the real DELETEs); nothing waiting is touched
+// 1️⃣2️⃣ #122: old records are emptied (the real UPDATEs); nothing waiting is touched
 // ==============================================================================
-echo PHP_EOL . 'Scenario 12: old records deleted (#122)' . PHP_EOL;
+echo PHP_EOL . 'Scenario 12: old records emptied, and kept (#122, #237)' . PHP_EOL;
 itClear();
 $itIds       = itQueue(5);
 $itReceiptQ  = itQueueOne('it-06@it.cuercode.invalid', 'receipt', ['orderNumber' => 'IT-1', 'amount' => '1.00']);
@@ -844,30 +844,37 @@ foreach ([[$itReceiptQ, 'queued', 0], [$itReceiptF, 'failed', 2]] as $itSetup) {
     );
 }
 
+/** 🧽 Is this record still there, with none of its personal details? */
+$itEmptied = static function (int $itId, string $itState): bool {
+    $itNow = itRow($itId);
+    return $itNow !== [] && [$itNow['status'], $itNow['toAddress'], $itNow['toName'], $itNow['subject'], $itNow['paramsJSON'], $itNow['lastError']] === [$itState, '', null, '', null, null];
+};
 $itSendCalls = 0;
 $itResult    = runEmailQueueBatch($itGateway, $itOkSender, []);
-itCheck('12 old records deleted', itRow($itIds[0]) === [], 'a record sent 31 days ago is deleted');
-itCheck('12 old records deleted', itRow($itIds[2]) === [], 'a record skipped 31 days ago is deleted');
-itCheck('12 old records deleted', itRow($itIds[4]) === [], 'a record given up 91 days ago is deleted');
-itCheck('12 old records deleted', $itResult['purged'] === 3, 'purged 3 (' . (int) $itResult['purged'] . ')');
-itCheck('12 old records deleted', itRow($itIds[1]) !== [], 'a record sent 29 days ago is kept');
-itCheck('12 old records deleted', itRow($itIds[3]) !== [], 'a record given up 31 days ago is kept (90-day period)');
-itCheck('12 old records deleted', itStatus($itReceiptQ) === 'queued', 'a 100-day-old QUEUED email is never deleted or changed');
-itCheck('12 old records deleted', itStatus($itReceiptF) === 'failed', 'a 100-day-old failed email that still has attempts left is never deleted');
-itCheck('12 old records deleted', $itSendCalls === 0, 'nothing was sent (nothing was due)');
+itCheck('12 old records emptied', $itEmptied($itIds[0], 'sent'), 'a record sent 31 days ago is emptied, and kept');
+itCheck('12 old records emptied', $itEmptied($itIds[2], 'skipped'), 'a record skipped 31 days ago is emptied');
+itCheck('12 old records emptied', $itEmptied($itIds[4], 'failed'), 'a record given up 91 days ago is emptied');
+itCheck('12 old records emptied', $itResult['purged'] === 3, 'purged 3 (' . (int) $itResult['purged'] . ')');
+itCheck('12 old records emptied', itRow($itIds[1])['toAddress'] !== '', 'a record sent 29 days ago keeps its details');
+itCheck('12 old records emptied', itRow($itIds[3])['toAddress'] !== '', 'a record given up 31 days ago keeps its details (90-day period)');
+itCheck('12 old records emptied', itStatus($itReceiptQ) === 'queued', 'a 100-day-old QUEUED email is never changed');
+itCheck('12 old records emptied', itRow($itReceiptF)['toAddress'] !== '', 'a 100-day-old failed email that still has attempts left is never emptied');
+itCheck('12 old records emptied', $itSendCalls === 0, 'nothing was sent (nothing was due)');
+itCheck('12 old records emptied', runEmailQueueBatch($itGateway, $itOkSender, [])['purged'] === 0, 'a second run changes nothing');
 
 // ------------------------------------------------------------------------------
-// #129: the activity log's email entries (they name the recipient) are deleted
-// after the same periods. Everything else in the log is left alone.
+// #129: the recipient goes from the activity log's email entries after the
+// same periods; the entries stay (#237). Everything else in the log is left alone.
 // ------------------------------------------------------------------------------
 itExec("DELETE FROM `tblActivityLog` WHERE `entityType` = ? OR `activityType` = 'it_other'", 's', ['email']);
+itExec('DELETE FROM `tblSettings` WHERE `settingKey` = ?', 's', ['activity_email_details_cleared_to']);
 $itLogCases = [
     'sent-old'    => ['email_sent', 'email', 31, false],
     'sent-new'    => ['email_sent', 'email', 29, true],
     'queued-old'  => ['email_queued', 'email', 31, false],
     'skipped-old' => ['email_skipped', 'email', 31, false],
-    'failed-31'   => ['email_failed', 'email', 31, true],
     'failed-old'  => ['email_failed', 'email', 91, false],
+    'failed-31'   => ['email_failed', 'email', 31, true],
     'other-old'   => ['it_other', 'user', 400, true],
 ];
 foreach ($itLogCases as $itTag => $itCase) {
@@ -880,16 +887,17 @@ foreach ($itLogCases as $itTag => $itCase) {
 $itResult = runEmailQueueBatch($itGateway, $itOkSender, []);
 foreach ($itLogCases as $itTag => $itCase) {
     $itLeft = (int) itSelect('SELECT COUNT(*) AS `n` FROM `tblActivityLog` WHERE `activityDetail` = ?', 's', ['To: it-' . $itTag . '@it.cuercode.invalid | Subject: x | y'])[0]['n'];
-    itCheck('12b old email log entries deleted', ($itLeft === 1) === $itCase[3], 'activity log: ' . $itCase[0] . ' entry ' . $itCase[2] . ' days old is ' . ($itCase[3] ? 'kept' : 'deleted'));
+    itCheck('12b old email log entries emptied', ($itLeft === 1) === $itCase[3], 'activity log: ' . $itCase[0] . ' entry ' . $itCase[2] . ' days old ' . ($itCase[3] ? 'is untouched' : 'loses the address'));
 }
-itCheck('12b old email log entries deleted', ($itResult['logPurged'] ?? null) === 4, 'the run reports 4 activity-log entries removed');
-itCheck('12b old email log entries deleted', $itResult['housekeepingFailures'] === 0, 'no clean-up step failed');
+itCheck('12b old email log entries emptied', ($itResult['logPurged'] ?? null) === 4, 'the run reports 4 activity-log entries changed');
+itCheck('12b old email log entries emptied', (int) itSelect("SELECT COUNT(*) AS `n` FROM `tblActivityLog` WHERE `activityDetail` = ?", 's', ['To: [address removed] | Subject: x | y'])[0]['n'] === 4, 'and all four are still there, saying what was sent');
+itCheck('12b old email log entries emptied', $itResult['housekeepingFailures'] === 0, 'no clean-up step failed');
 $itResult = runEmailQueueBatch($itGateway, $itOkSender, ['retentionDays' => 7, 'givenUpRetentionDays' => 10]);
-itCheck('12b old email log entries deleted', ($itResult['logPurged'] ?? null) === 2, 'shorter periods set by the admin apply to the log too (the 29-day sent and 31-day failed entries go)');
+itCheck('12b old email log entries emptied', ($itResult['logPurged'] ?? null) === 2, 'shorter periods set by the admin apply to the log too (the 29-day sent and 31-day failed entries lose the address)');
 itExec("DELETE FROM `tblActivityLog` WHERE `entityType` = ? OR `activityType` = 'it_other'", 's', ['email']);
 
 // ------------------------------------------------------------------------------
-// #179: the error log is deleted after its period; other activity entries keep
+// #179: the error log is emptied after its period (#237: the entries stay); other activity entries keep
 // their visitor address and browser name only for theirs (the entries stay);
 // the admin change log is never touched.
 // ------------------------------------------------------------------------------
@@ -900,7 +908,8 @@ itExec('DELETE FROM `tblErrorLog` WHERE `errorTitle` LIKE ?', 's', ['it-179-%'])
 //    wrote recent entries first, so they are removed (the database is this
 //    script's own throwaway one) and the old entry is written first.
 itExec('DELETE FROM `tblActivityLog` WHERE `activityID` > ?', 'i', [0]);
-itExec('DELETE FROM `tblSettings` WHERE `settingKey` = ?', 's', ['activity_visitor_details_cleared_to']);
+itExec('DELETE FROM `tblErrorLog` WHERE `errorID` > ?', 'i', [0]);
+itExec('DELETE FROM `tblSettings` WHERE `settingKey` IN (?, ?)', 'ss', ['activity_visitor_details_cleared_to', 'error_log_details_cleared_to']);
 foreach (['old' => 91, 'new' => 89] as $itTag => $itDays) {
     itExec(
         "INSERT INTO `tblErrorLog` (`errorSeverity`, `errorTitle`, `requestIP`, `userAgent`, `createdAt`) VALUES ('warning', ?, '203.0.113.179', 'IT browser', DATE_SUB(NOW(), INTERVAL ? DAY))",
@@ -939,7 +948,7 @@ $itCount179 = static function (string $itSql, string $itValue): int {
     return (int) itSelect($itSql, 's', [$itValue])[0]['n'];
 };
 $itResult = runEmailQueueBatch($itGateway, $itOkSender, []);
-itCheck('12c error log and visitor details (#179)', $itCount179('SELECT COUNT(*) AS `n` FROM `tblErrorLog` WHERE `errorTitle` = ?', 'it-179-old') === 0 && $itCount179('SELECT COUNT(*) AS `n` FROM `tblErrorLog` WHERE `errorTitle` = ?', 'it-179-new') === 1, 'an error-log row 91 days old is deleted, one 89 days old is kept (default 90 days)');
+itCheck('12c error log and visitor details (#179)', $itCount179('SELECT COUNT(*) AS `n` FROM `tblErrorLog` WHERE `errorTitle` = ? AND `requestIP` IS NULL AND `userAgent` IS NULL', 'it-179-old') === 1 && $itCount179('SELECT COUNT(*) AS `n` FROM `tblErrorLog` WHERE `errorTitle` = ? AND `requestIP` IS NOT NULL', 'it-179-new') === 1, 'an error-log row 91 days old is emptied and stays, one 89 days old keeps its details (default 90 days)');
 $itOldEntry = itSelect('SELECT `requestIP`, `userAgent`, `activityDetail` FROM `tblActivityLog` WHERE `activityType` = ?', 's', ['it_179_old']);
 $itNewEntry = itSelect('SELECT `requestIP`, `userAgent` FROM `tblActivityLog` WHERE `activityType` = ?', 's', ['it_179_new']);
 itCheck('12c error log and visitor details (#179)', count($itOldEntry) === 1 && $itOldEntry[0]['requestIP'] === null && $itOldEntry[0]['userAgent'] === null && $itOldEntry[0]['activityDetail'] === 'IT 179', 'an activity entry 91 days old is KEPT, without its visitor address and browser name');
@@ -952,7 +961,7 @@ if ($itHasAuditLog) {
 itCheck('12c error log and visitor details (#179)', ($itResult['errorLogPurged'] ?? 0) >= 1 && ($itResult['visitorDetailsCleared'] ?? 0) >= 1 && $itResult['housekeepingFailures'] === 0, 'the run reports what it removed, and no clean-up step failed: ' . json_encode([$itResult['errorLogPurged'] ?? null, $itResult['visitorDetailsCleared'] ?? null]));
 $itResult = runEmailQueueBatch($itGateway, $itOkSender, ['errorLogRetentionDays' => 30, 'visitorDetailsRetentionDays' => 30]);
 $itNewEntry = itSelect('SELECT `requestIP` FROM `tblActivityLog` WHERE `activityType` = ?', 's', ['it_179_new']);
-itCheck('12c error log and visitor details (#179)', $itCount179('SELECT COUNT(*) AS `n` FROM `tblErrorLog` WHERE `errorTitle` = ?', 'it-179-new') === 0 && count($itNewEntry) === 1 && $itNewEntry[0]['requestIP'] === null, 'shorter periods set by an admin (30 days) apply to both');
+itCheck('12c error log and visitor details (#179)', $itCount179('SELECT COUNT(*) AS `n` FROM `tblErrorLog` WHERE `errorTitle` = ? AND `requestIP` IS NULL', 'it-179-new') === 1 && count($itNewEntry) === 1 && $itNewEntry[0]['requestIP'] === null, 'shorter periods set by an admin (30 days) apply to both');
 itExec('DELETE FROM `tblErrorLog` WHERE `errorTitle` LIKE ?', 's', ['it-179-%']);
 itExec('DELETE FROM `tblActivityLog` WHERE `activityType` LIKE ?', 's', ['it_179_%']);
 if ($itHasAuditLog) {
@@ -1179,10 +1188,10 @@ $itExit    = emailQueueRunnerMain(parseEmailQueueRunnerArgs(['process_email_queu
 $itOutText = implode(' ', $itOutLines);
 itCheck('14 switched off still tidies', (int) getConfig('email_enabled', 0) === 0, 'email_enabled is 0 (as seeded)');
 itCheck('14 switched off still tidies', $itExit === 0, 'exit code 0 (' . $itExit . ')');
-itCheck('14 switched off still tidies', itRow($itIds[0]) === [], 'the 31-day-old sent record is gone');
+itCheck('14 switched off still tidies', itRow($itIds[0])['toAddress'] === '', 'the 31-day-old sent record is emptied');
 itCheck('14 switched off still tidies', itStatus($itIds[1]) === 'queued', 'the fresh email is still queued');
 itCheck('14 switched off still tidies', $itSendCalls === 0, 'nothing was sent');
-itCheck('14 switched off still tidies', str_contains($itOutText, 'switched off') && str_contains($itOutText, 'Tidied up: deleted 1'), 'the output says it is switched off and what was tidied');
+itCheck('14 switched off still tidies', str_contains($itOutText, 'switched off') && str_contains($itOutText, 'Tidied up: removed the personal details from 1'), 'the output says it is switched off and what was tidied');
 
 // ==============================================================================
 // 🧹 Clean up and report

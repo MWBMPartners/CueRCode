@@ -160,7 +160,7 @@ assertContains('dynamicQrRecheckAllDue()', $tdDaily, 'the daily job runs the WHO
 assertContains('dynamicQrDailyLock(true)', $tdDaily, 'the daily job takes its per-database lock (#183 Low 3)');
 assertFalse(str_contains($tdDaily, "'cuercode_dynamic_daily'"), '...never one fixed name shared by every database on the server');
 assertEquals("CONCAT(?, LEFT(SHA2(COALESCE(DATABASE(), ''), 256), 32))", CUERCODE_DYNAMIC_DAILY_LOCK_NAME_SQL, '...named like the email queue\'s lock: the prefix and the database\'s own hash');
-assertContains('urlReputationPurgeOldHits(', $tdDaily, 'the daily job deletes old link-safety records');
+assertContains('urlReputationEmptyOldHits(', $tdDaily, 'the daily job empties old link-safety records');
 assertTrue(is_file(CUERCODE_EMAIL_TEMPLATES_DIR . 'dynamic_qr_notice.php') && isValidEmailTemplateKey('dynamic_qr_notice'), 'the notice email template exists and is allowed');
 [$tdSubject, $tdBody] = renderEmailTemplate('dynamic_qr_notice', ['subject' => 'Test <b>', 'lines' => ['A line with <script>'], 'linkUrl' => 'javascript:alert(1)']);
 assertTrue($tdSubject === 'Test <b>' && str_contains($tdBody, 'A line with &lt;script&gt;') && !str_contains($tdBody, 'javascript:'), 'the notice template escapes every value and only links to an https address');
