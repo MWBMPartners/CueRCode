@@ -995,7 +995,8 @@ function abuseReportNotify(array $report, ?array $row, array $result, bool $coun
     if ($mailbox !== '' && $mayEmail) {
         $lines = ['A report about the code "' . $report['code'] . '": ' . $categoryText . '.'];
         if ($row !== null) {
-            $lines[] = 'It matches the ' . linkRowWord($row) . ' ' . dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . '). Destination (written so it is not a link): ' . dynamicQrDefangUrl((string) $row['destinationURL']) . '.';
+            $lines[] = 'It matches the ' . linkRowWord($row) . ' ' . dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . ').';
+            $lines[] = dynamicQrDestinationLine($row, 'Destination (written so it is not a link): ');
         } else {
             $lines[] = 'No code here has that short code (it may be mistyped, or not one of ours).';
         }
@@ -1267,6 +1268,20 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
             logError('error', 'An abuse report could not be changed', get_class($e));
         }
         return ['ok' => false, 'message' => 'Not changed. Please try again.'];
+    }
+
+    // 🧹 #225: the address of an ended link was kept for this report; when it
+    //    was the last one open, it is emptied now (or by the every-minute job).
+    try {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+        $about = siteCopyRedirectOfReport($reportId);
+        if ($about !== null) {
+            webLinkForgetSettledAddress($about);
+        }
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'The address of an ended link could not be emptied yet', 'reportID: ' . $reportId . ' | ' . get_class($e));
+        }
     }
 
     return ['ok' => true, 'message' => 'Report #' . $reportId . ' is now "' . $status . '".'];

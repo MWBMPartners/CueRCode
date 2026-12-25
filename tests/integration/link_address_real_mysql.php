@@ -52,6 +52,11 @@ if ($laStep === 'first') {
     $laSecret = (string) $laGiven['secret'];
     ldStartSite($laName, $laSecret, $laGiven['keys']);
 }
+// 📂 A fresh copy of the repository has no picture folder yet (it is not in
+//    git), and the key change rightly refuses to run without one.
+if (!is_dir(CUERCODE_UPLOADS_DIR . 'qrcodes')) {
+    mkdir(CUERCODE_UPLOADS_DIR . 'qrcodes', 0755, true);
+}
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_monitor.php';

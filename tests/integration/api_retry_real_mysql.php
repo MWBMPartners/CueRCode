@@ -252,8 +252,8 @@ $arFolder = $arUploads . 'upgrades' . DIRECTORY_SEPARATOR;
 mkdir($arFolder, 0700);
 foreach ((array) glob(migrationDefaultDirectory() . DIRECTORY_SEPARATOR . '*.php') as $arFile) {
     // 🔗 0065 adds a column to that same table, so it cannot go first either,
-    //    and 0066 an index on a column 0065 adds.
-    if (!in_array(basename((string) $arFile), ['0061_api_retry_labels.php', '0065_web_links.php', '0066_web_link_visitors.php'], true)) {
+    //    and 0066 an index on a column 0065 adds. 0067 comes after them.
+    if (!in_array(basename((string) $arFile), ['0061_api_retry_labels.php', '0065_web_links.php', '0066_web_link_visitors.php', '0067_suspended_address_hash.php'], true)) {
         copy((string) $arFile, $arFolder . basename((string) $arFile));
     }
 }

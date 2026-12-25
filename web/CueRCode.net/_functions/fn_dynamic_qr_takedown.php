@@ -269,6 +269,22 @@ function dynamicQrSuspensionWhy(string $source, array $facts): string
 }
 
 /**
+ * 📮 #225: a line of an email that shows where a code leads. Waiting emails are
+ *    stored, and an address must not be readable there (decision 0132), so the
+ *    line holds only the code's number; emailLinkLineText() fetches the address
+ *    when the email is made. PURE.
+ *
+ * @param array<string, mixed> $row    The code
+ * @param string               $before The words before the address
+ * @param string               $after  ...and after it
+ * @return array{text: string, linkID: int, after: string}
+ */
+function dynamicQrDestinationLine(array $row, string $before, string $after = ''): array
+{
+    return ['text' => $before, 'linkID' => (int) $row['redirectID'], 'after' => $after];
+}
+
+/**
  * ✉️ The two suspension notices: to the code's owner and to the abuse
  *    mailbox. The owner's never shows who reported it. PURE.
  *
@@ -280,7 +296,7 @@ function dynamicQrSuspensionWhy(string $source, array $facts): string
  * @param string               $mailbox The abuse mailbox setting
  * @param array<int, string>   $twins   The owner's other working codes to the same website (#186 Info 1)
  * @param bool                 $ownerTold #209 L4: whether the owner's notice was really queued
- * @return array{owner: array{subject: string, lines: array<int, string>}, abuse: array{subject: string, lines: array<int, string>}}
+ * @return array{owner: array{subject: string, lines: array<int, string>}, abuse: array{subject: string, lines: array<int, string|array{text: string, linkID: int, after: string}>}}
  */
 function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, string $by, string $promise, string $mailbox, array $twins = [], bool $ownerTold = true): array
 {
@@ -288,11 +304,16 @@ function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, s
     //    has no owner to write to at all.
     $word       = linkRowWord($row);
     $hasOwner   = isset($row['ownerUserID']);
+    $hasEnded   = isset($row['endedAt']);
     $ownerLines = [
         'Your ' . linkRowOwnerWord($row) . ' ' . $shortUrl . ' has been suspended. People who scan it now see a neutral page instead of your destination.',
         'Why: ' . $why,
     ];
-    if (linkRowIsAutomatic($row)) {
+    if ($hasEnded) {
+        // 🛑 #225: it had been stopped already; only new links are affected.
+        $ownerLines[0] = 'Your ' . linkRowOwnerWord($row) . ' ' . $shortUrl . ', which had already been stopped, has been suspended.';
+        $ownerLines[]  = 'It stays stopped. While it is suspended, a new code for the same website holds the web address itself instead of a short link.';
+    } elseif (linkRowIsAutomatic($row)) {
         $ownerLines[] = 'Only our team can make it work again.';
     } else {
         $ownerLines[] = 'While it is suspended you cannot change it or switch it back on yourself.';
@@ -304,8 +325,11 @@ function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, s
     $abuseLines = [
         ucfirst($word) . ' ' . $shortUrl . ' (' . linkRowOwnerWords($row) . ', code id ' . (string) $row['redirectUUID'] . ') was suspended ' . $by . '.',
         'Why: ' . $why,
-        'Destination (written so it is not a link - do not open it on an unprotected computer): ' . dynamicQrDefangUrl((string) $row['destinationURL']),
+        dynamicQrDestinationLine($row, 'Destination (written so it is not a link - do not open it on an unprotected computer): '),
     ];
+    if ($hasEnded) {
+        $abuseLines[] = 'It had already been ended for good. We keep its web address until the suspension is lifted, and that address gets no new short link.';
+    }
     // 🗣️ #209 L4: say the owner was told only when they really were.
     if (!$hasOwner) {
         $abuseLines[] = 'A visitor without an account made it, so there is nobody to email. Only an admin can lift a suspension, with a written reason.';
@@ -430,7 +454,7 @@ function dynamicQrAccountEmail(?int $userId): string
  *
  * @param string                                                   $to
  * @param string                                                   $subject
- * @param array<int, string>                                       $lines
+ * @param array<int, string|array{text: string, linkID: int, after: string}> $lines Text, or a dynamicQrDestinationLine()
  * @param array<int, array{title: string, lines: array<int, string>}> $sections
  * @param string                                                   $linkUrl   '' = none
  * @param string                                                   $linkLabel
@@ -704,14 +728,23 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
             adminRollbackQuietly(getDB());
             return $answer(true, 'already', 'That code is already suspended.');
         }
-        if (isset($row['endedAt'])) {
-            // 🛑 #27: a link that was ended for good leads nowhere already.
-            adminRollbackQuietly(getDB());
-            return $answer(true, 'already', 'That code has already been ended for good, so there was nothing to suspend.');
-        }
-
         // 🔗 Nothing on Go2My.Link (never made, or not asked yet): nothing to send.
         $nothingRemote = in_array((string) $row['syncState'], ['failed', 'unlinked'], true);
+        if (isset($row['endedAt'])) {
+            // 🛑 #27: a link that was ended for good can still be suspended
+            //    while Go2My.Link has not confirmed the end (the printed code
+            //    may still work: it is then sent at once), or while we have its
+            //    address (which then gets no new short link).
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+            $endedFacts = webLinkEndedSuspendFacts($redirectId);
+            if (!$endedFacts['possible']) {
+                adminRollbackQuietly(getDB());
+                return $answer(true, 'already', 'That code has already been ended for good and its web address has been removed, so there was nothing to suspend.');
+            }
+            if ($endedFacts['applied']) {
+                $nothingRemote = true;
+            }
+        }
         $appliedSql    = 'NULL';
         if ($nothingRemote) {
             $appliedSql = 'UTC_TIMESTAMP()';
@@ -784,6 +817,9 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
         logActivity('dynamic_code_suspended', 'Suspended dynamic code ' . (string) $row['redirectUUID'], 'redirect', $redirectId, ['uuid' => (string) $row['redirectUUID'], 'source' => $source, 'by' => $actorLabel]);
     }
 
+    // 🔐 #225: its address gets no new short link, from anybody (upgrade 0067).
+    dynamicQrNoteSuspendedAddress($redirectId);
+
     // ✉️ The owner and the abuse mailbox are told.
     $notify = true;
     if (isset($options['notify']) && $options['notify'] === false) {
@@ -828,6 +864,27 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
     }
 
     return $answer(true, 'suspended', 'The code was suspended.', $applied);
+}
+
+/**
+ * 🔐 #225: note the fingerprint of a suspended code's address. Best effort: the
+ *    every-minute job and the next new link fill in any that is missing.
+ *
+ * @param int $redirectId
+ * @return void
+ */
+function dynamicQrNoteSuspendedAddress(int $redirectId): void
+{
+    try {
+        if (recordColumnReady('tblQRRedirects', 'suspendedAddressHash') === true) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+            webLinkFingerprintSuspended($redirectId);
+        }
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'The address of a suspended code could not be noted yet', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+    }
 }
 
 // ==============================================================================
@@ -1034,8 +1091,9 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
     //    this lift closes; privacy notice section 7.2).
     $ownerGone    = (dynamicQrErasureStateOf($redirectId) === 'due');
     $automatic    = linkRowIsAutomatic($row);
-    // 🛑 #27: a web-link code that was ended while it was suspended stays ended;
-    //    its address was kept only for our team, so it is emptied now.
+    // 🛑 #27: a web-link code that has ended stays ended; its address was kept
+    //    only for our team, so it is emptied below, unless a report that this
+    //    lift does not cover is still open.
     $ended        = isset($row['endedAt']);
     $ownerHadItOn = (!$ownerGone && !$ended && (int) $row['isActive'] === 1 && ($row['disabledReason'] === null || in_array($row['disabledReason'], ['abuse', 'admin'], true)));
     $checkWaits   = false;
@@ -1123,14 +1181,22 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
     try {
         getDB()->begin_transaction();
         $clearDisabled = '';
-        if ($ownerGone) {
+        if ($ownerGone && !$ended) {
             // 🗑️ #190: off for the owner's deletion, destination removed.
             $clearDisabled = ', ' . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = 'owner', `destinationURL` = '', `previousDestinationURL` = NULL, "
                 . '`erasureSwitchedOffAt` = COALESCE(`erasureSwitchedOffAt`, UTC_TIMESTAMP())';
         } elseif ($ended) {
-            $clearDisabled = ", `destinationURL` = '', `previousDestinationURL` = NULL";
+            $clearDisabled = ', `previousDestinationURL` = NULL';
+            if ($remoteChanged) {
+                // 🛑 #225: Go2My.Link has just confirmed the neutral page.
+                $clearDisabled .= ', `endAppliedAt` = COALESCE(`endAppliedAt`, UTC_TIMESTAMP())';
+            }
         } elseif (in_array($row['disabledReason'], ['abuse', 'admin'], true)) {
             $clearDisabled = ', `disabledReason` = NULL';
+        }
+        if (recordColumnReady('tblQRRedirects', 'suspendedAddressHash') === true) {
+            // 🔐 #225: its address may have short links again.
+            $clearDisabled .= ', `suspendedAddressHash` = NULL';
         }
         // 🧮 #183 Medium 1: no report up to $reportsUpTo counts again,
         //    whatever its status (an earlier lift's number is never lowered).
@@ -1152,6 +1218,10 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
                 [$adminUserId, $redirectId, $reportsUpTo]
             );
             $reports->close();
+        }
+        if ($changed && $ended) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+            webLinkForgetSettledAddress($redirectId);
         }
 
         $audited = false;
@@ -1228,7 +1298,7 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
         return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted here. ' . $heldNote . $checkNote];
     }
     if ($ended) {
-        return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. The code had been ended for good meanwhile, so it stays ended (it points at the neutral page) and its address has been removed.'];
+        return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. The code had been ended for good meanwhile, so it stays ended (it points at the neutral page). Its web address is removed as soon as no report about it is open.'];
     }
     if ($ownerGone) {
         return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. Its owner has deleted their account and, by the choice they made then, it is due to be switched off, so it stays switched off (it points at the neutral page) and its destination has been removed.'];

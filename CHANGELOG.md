@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Short links of web-link codes: findings of the review (#225, decision 0135, 2026-12-25)
+
+- **Ending a reported link no longer removes the evidence.** Its web address stays, encrypted, until every report about it has been dealt with, also when the account is erased; then it is emptied. An admin can suspend a link that has already ended, while we have its address or while Go2My.Link has not confirmed the end.
+- **A stopped link stops sooner.** Go2My.Link is asked every 10 minutes until it confirms; the waits used to grow to many hours. Links a person has stopped go first, and one run now settles as many as fit in about 20 seconds and the allowed calls a minute, not at most 10.
+- **A suspended address gets no new short link**, whoever asks, also with something after "#". All suspended codes are compared, not the newest 500. **Database upgrade `0067_suspended_address_hash`** (only adds a column and an index); short links stay off until it is applied.
+- **More addresses stay direct:** zoomgov.com, joining Zoom in the browser, web.whatsapp.com and the other GS1 main numbers. A product number now needs the right length and check digit, so an address with a date in it can have a short link.
+- **Waiting report and suspension emails no longer hold the web address**, only the number of the code. The address is read when the email is sent.
+- **Wording:** Settings and the API documents say that Google checks the address before a short link is made, and that a code without one may hold an address that was not checked. The privacy page and the stop page say when an address is kept.
+- The test `link_address_real_mysql.php` makes the picture folder it needs, so it also passes in a fresh copy of the repository.
+
 ### Added - A list of your short links, and stopping any of them (#27, #225, decision 0134, 2026-12-25)
 
 - **"Short links" on the account page** lists every short link of your web-link codes: its address, where it leads, whether it works and which code holds it. Links whose code was deleted, or removed after its keeping time, are there too.

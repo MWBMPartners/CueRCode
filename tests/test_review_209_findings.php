@@ -92,9 +92,13 @@ $rvRow = ['syncState' => 'active', 'isActive' => 0, 'disabledReason' => 'owner',
           'destinationURL' => 'https://example.com/', 'previousDestinationURL' => null, 'destinationUpdatedAt' => null, 'createdAt' => '2026-11-30 10:00:00', 'updatedAt' => '2026-11-30 10:00:00'];
 $rvOff = dynamicQrMemberStateFacts($rvRow, 'We act within one working day.', 'abuse@cuercode.net');
 assertTrue($rvOff['state'] === 'switched_off' && !str_contains($rvOff['explanation'], 'whenever you like') && str_contains($rvOff['explanation'], 'checked for safety first'), 'L2: switching back on is described honestly');
+$rvRow['redirectID'] = 8;
+$rvPlain  = static function (array $lines): string {
+    return implode(' ', array_filter($lines, 'is_string'));
+};
 $rvNotice = dynamicQrSuspensionNotices($rvRow + ['ownerUserID' => 7], 'https://QRmy.Link/Ab3dE9x', 'Reports.', 'automatically', 'Promise.', 'abuse@cuercode.net', [], false);
-assertTrue(str_contains(implode(' ', $rvNotice['abuse']['lines']), 'owner was NOT emailed') && !str_contains(implode(' ', $rvNotice['abuse']['lines']), 'has been told'), 'L4: when the owner was not emailed, the abuse email says so');
-assertContains('owner has been emailed', implode(' ', dynamicQrSuspensionNotices($rvRow + ['ownerUserID' => 7], 'https://QRmy.Link/Ab3dE9x', 'Reports.', 'automatically', 'Promise.', 'abuse@cuercode.net')['abuse']['lines']), 'L4: ...and says it when they were');
+assertTrue(str_contains($rvPlain($rvNotice['abuse']['lines']), 'owner was NOT emailed') && !str_contains($rvPlain($rvNotice['abuse']['lines']), 'has been told'), 'L4: when the owner was not emailed, the abuse email says so');
+assertContains('owner has been emailed', $rvPlain(dynamicQrSuspensionNotices($rvRow + ['ownerUserID' => 7], 'https://QRmy.Link/Ab3dE9x', 'Reports.', 'automatically', 'Promise.', 'abuse@cuercode.net')['abuse']['lines']), 'L4: ...and says it when they were');
 $rvStopped = dynamicQrMemberStateFacts(array_merge($rvRow, ['isActive' => 1, 'disabledReason' => null, 'monitorDifference' => 'switched_off']), 'P.', 'abuse@cuercode.net');
 assertTrue($rvStopped['state'] === 'stopped_by_link_service' && $rvStopped['label'] === 'Not working just now', 'L6: a code switched off on Go2My.Link is "Not working just now", not "Working"');
 assertEquals('active', dynamicQrMemberStateFacts(array_merge($rvRow, ['isActive' => 1, 'disabledReason' => null, 'monitorDifference' => null]), 'P.', 'abuse@cuercode.net')['state'], 'L6: with no difference it is working');

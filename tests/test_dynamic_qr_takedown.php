@@ -84,16 +84,21 @@ assertContains('Google Web Risk lists its destination as harmful (malware)', dyn
 assertContains('3 different people reported it as harmful within 24 hours', dynamicQrSuspensionWhy('reports', ['reports' => 3, 'hours' => 24]), 'why (reports): how many people, in how long');
 assertContains('An administrator', dynamicQrSuspensionWhy('admin', []), 'why (admin)');
 
-$tdRow = ['shortCode' => 'Ab3dE9x', 'ownerUserID' => 11, 'redirectUUID' => 'a1b2c3d4-e5f6-4890-abcd-ef1234567890', 'destinationURL' => 'https://evil.example/login'];
+$tdRow = ['redirectID' => 5, 'shortCode' => 'Ab3dE9x', 'ownerUserID' => 11, 'redirectUUID' => 'a1b2c3d4-e5f6-4890-abcd-ef1234567890', 'destinationURL' => 'https://evil.example/login'];
 $tdNotices = dynamicQrSuspensionNotices($tdRow, 'https://QRmy.Link/Ab3dE9x', 'Because.', 'automatically by CueRCode (link-safety check)', 'We act on reports within one working day.', 'abuse@cuercode.net');
 $tdOwnerText = implode(' ', $tdNotices['owner']['lines']);
-$tdAbuseText = implode(' ', $tdNotices['abuse']['lines']);
+$tdPlain     = static function (array $lines): string {
+    // 📮 The one line that is not text names the code (#225).
+    return implode(' ', array_filter($lines, 'is_string'));
+};
+$tdAbuseText = $tdPlain($tdNotices['abuse']['lines']);
+$tdNamed     = array_values(array_filter($tdNotices['abuse']['lines'], 'is_array'));
 assertContains('https://QRmy.Link/Ab3dE9x has been suspended', $tdOwnerText, 'the owner is told which code');
 assertContains('cannot change it or switch it back on yourself', $tdOwnerText, 'the owner is told they cannot undo it');
 assertContains('email abuse@cuercode.net. We act on reports within one working day.', $tdOwnerText, 'the owner is told where to write, and the promise (decision 0034)');
 assertFalse(str_contains($tdOwnerText, 'evil.example'), 'the owner\'s email does not repeat the destination');
-assertContains('https[:]//evil[.]example/login', $tdAbuseText, 'the abuse mailbox gets the destination, defanged');
-assertFalse(str_contains($tdAbuseText, 'https://evil.example'), '...never as a clickable address');
+assertTrue(count($tdNamed) === 1 && $tdNamed[0]['linkID'] === 5 && str_starts_with($tdNamed[0]['text'], 'Destination'), 'the abuse mailbox gets the destination, by the number of the code');
+assertFalse(str_contains((string) json_encode($tdNotices), 'evil'), '...so a waiting email never holds the address itself (#225)');
 assertContains('account 11', $tdAbuseText, 'the abuse mailbox gets the account number');
 assertFalse(str_contains($tdNotices['abuse']['subject'] . $tdNotices['owner']['subject'], 'evil'), 'no subject carries the destination (subjects are kept in the activity log)');
 
@@ -109,9 +114,11 @@ $tdAllRefused = implode(' ', dynamicQrRecheckLines(['ok' => true, 'skipped' => '
 assertContains('every address checked was refused as not valid', $tdAllRefused, '#186 Info 3: when every address in the run was refused as not valid, the daily email warns that the service probably changed');
 $tdSomeRefused = implode(' ', dynamicQrRecheckLines(['ok' => true, 'skipped' => '', 'checked' => 5, 'safe' => 1, 'unsafe' => 0, 'unchecked' => 4, 'notCheckable' => 4, 'suspended' => 0, 'stoppedEarly' => false, 'left' => 0, 'reason' => '']));
 assertFalse(str_contains($tdSomeRefused, 'WARNING'), '...but not when some addresses were answered normally');
-$tdTwins = dynamicQrSuspensionNotices(['ownerUserID' => 4, 'redirectUUID' => 'u', 'destinationURL' => 'https://evil.example/a', 'shortCode' => 'Ab3dE9x'], 'https://QRmy.Link/Ab3dE9x', 'why', 'by an admin', 'We act on reports within one working day.', 'abuse@cuercode.net', ['Zz9Yy8x', 'Qq7Ww6e']);
-assertContains('2 other working code(s) to the same website, not suspended by this: Zz9Yy8x, Qq7Ww6e', implode(' ', $tdTwins['abuse']['lines']), '#186 Info 1: the abuse mailbox is told about the owner\'s other working codes to the same website');
+$tdTwins = dynamicQrSuspensionNotices(['redirectID' => 6, 'ownerUserID' => 4, 'redirectUUID' => 'u', 'destinationURL' => 'https://evil.example/a', 'shortCode' => 'Ab3dE9x'], 'https://QRmy.Link/Ab3dE9x', 'why', 'by an admin', 'We act on reports within one working day.', 'abuse@cuercode.net', ['Zz9Yy8x', 'Qq7Ww6e']);
+assertContains('2 other working code(s) to the same website, not suspended by this: Zz9Yy8x, Qq7Ww6e', $tdPlain($tdTwins['abuse']['lines']), '#186 Info 1: the abuse mailbox is told about the owner\'s other working codes to the same website');
 assertFalse(str_contains(implode(' ', $tdTwins['owner']['lines']), 'Zz9Yy8x'), '...the owner\'s notice does not list them');
+$tdEnded = dynamicQrSuspensionNotices($tdRow + ['endedAt' => '2026-12-25 10:00:00', 'linkKind' => 'automatic'], 'https://QRmy.Link/Ab3dE9x', 'Because.', 'by an admin', 'P.', 'abuse@cuercode.net');
+assertTrue(str_contains($tdEnded['owner']['lines'][0], 'had already been stopped') && !str_contains(implode(' ', $tdEnded['owner']['lines']), 'neutral page') && str_contains($tdPlain($tdEnded['abuse']['lines']), 'already been ended for good'), '#225: the words are right for a code that had already been stopped');
 
 // ==============================================================================
 // ✅ Section 3: the cron rule

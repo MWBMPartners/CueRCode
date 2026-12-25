@@ -95,8 +95,14 @@ const CUERCODE_WEB_LINK_ADDRESS_KEPT_NOTE = 'The picture was not kept. The web a
 /** @var int Minutes after which a link that was never handed over counts as never used. */
 const CUERCODE_WEB_LINK_UNUSED_AFTER_MINUTES = 10;
 
-/** @var int How many ended links the every-minute job settles in one run, and the minutes before one is tried again. */
-const CUERCODE_WEB_LINK_TIDY_BATCH = 10;
+/**
+ * @var int How long the every-minute job goes on settling ended links (seconds),
+ *      the most it looks at in one run, and the minutes before one is tried
+ *      again. How many it really settles follows from the time and from the
+ *      calls a minute the Global Admin allows (go2mylinkPaceTake()).
+ */
+const CUERCODE_WEB_LINK_TIDY_SECONDS = 20;
+const CUERCODE_WEB_LINK_TIDY_MOST = 300;
 const CUERCODE_WEB_LINK_TIDY_AGAIN_MINUTES = 10;
 
 /** @var string The characters of a stop code: none that look alike (no 0, O, 1, I, L or U), and how many it has. */
@@ -147,6 +153,9 @@ function webLinksProblem(#[\SensitiveParameter] array $go2Options = []): string
     }
     if (recordColumnReady('tblLinkCheckVisitorUsage', 'visitorHash') !== true) {
         return 'database upgrade 0066 is not applied';
+    }
+    if (recordColumnReady('tblQRRedirects', 'suspendedAddressHash') !== true) {
+        return 'database upgrade 0067 is not applied';
     }
     if (linkAddressMode() !== 'sealed') {
         return 'addresses cannot be stored encrypted';
@@ -290,15 +299,88 @@ function webLinkCarriesItsOwnData(#[\SensitiveParameter] string $address): bool
     }
     $host = strtolower(rtrim($host, '.'));
 
-    if (in_array($host, ['wa.me', 'www.wa.me', 'api.whatsapp.com', 'chat.whatsapp.com'], true)) {
+    if (in_array($host, ['wa.me', 'www.wa.me', 'api.whatsapp.com', 'chat.whatsapp.com', 'web.whatsapp.com'], true)) {
         return true;
     }
-    if (($host === 'zoom.us' || str_ends_with($host, '.zoom.us')) && preg_match('~^/(?:j|w|s|my)/~', $path) === 1) {
-        return true;
+    // 🎥 Zoom, and its separate service for governments (zoomgov.com). A
+    //    meeting is /j/, /w/, /s/, /my/, or /wc/ (joining in the browser).
+    foreach (['zoom.us', 'zoomgov.com'] as $zoom) {
+        if (($host === $zoom || str_ends_with($host, '.' . $zoom)) && preg_match('~^/(?:j|w|s|my|wc)/~', $path) === 1) {
+            return true;
+        }
     }
 
-    // 🛒 GS1: the product number (01, or the word gtin) followed by its digits.
-    return ($host === 'id.gs1.org' || preg_match('~/(?:01|gtin)/[0-9]{8,14}(?:/|$)~D', $path) === 1);
+    return ($host === 'id.gs1.org' || webLinkHasGs1Key($path));
+}
+
+/**
+ * 🛒 Does this path hold a GS1 main number, as the address in a product code
+ *    does: its two to four digit name, then the number? A company may use any
+ *    host, so only a number of the right length with a valid check digit
+ *    counts: "/01/20261224" in the address of a news page is a date. (One
+ *    random number in ten passes the check digit all the same; that page's
+ *    code is then simply made without a short link.)
+ *
+ * The main numbers without a check digit (401, 8004 and 8010, which may be any
+ * letters and digits, and 8013) cannot be told from an ordinary page, so they
+ * are recognised only on GS1's own host, id.gs1.org. PURE.
+ *
+ * @param string $path
+ * @return bool
+ */
+function webLinkHasGs1Key(string $path): bool
+{
+    // 📏 The lengths of the part that ends in the check digit, and what may follow it.
+    $keys = [
+        '01'   => [[8, 12, 13, 14], ''],              // 🛒 a product (GTIN)
+        'gtin' => [[8, 12, 13, 14], ''],              // 🛒 ...by its older name
+        '00'   => [[18], ''],                         // 📦 a parcel or pallet (SSCC)
+        '253'  => [[13], '[^/]{0,17}'],        // 📄 a document (GDTI)
+        '255'  => [[13], '[0-9]{0,12}'],              // 🎟️ a coupon (GCN)
+        '402'  => [[17], ''],                         // 🚚 a shipment (GSIN)
+        '414'  => [[13], ''],                         // 📍 a place (GLN)
+        '417'  => [[13], ''],                         // 🏢 a company (GLN)
+        '8003' => [[14], '[^/]{0,16}'],        // ♻️ a crate that comes back (GRAI)
+        '8006' => [[14], '[0-9]{4}'],                 // 🧩 a piece of a product (ITIP)
+        '8017' => [[18], ''],                         // 🧑 who gives a service (GSRN)
+        '8018' => [[18], ''],                         // 🧑 who receives it (GSRN)
+    ];
+    $parts = explode('/', $path);
+    foreach ($parts as $place => $name) {
+        $name = strtolower($name);
+        if (!isset($keys[$name], $parts[$place + 1])) {
+            continue;
+        }
+        $number = $parts[$place + 1];
+        foreach ($keys[$name][0] as $length) {
+            if (preg_match('~^([0-9]{' . $length . '})' . $keys[$name][1] . '$~D', $number, $found) === 1 && webLinkGs1CheckDigitIsRight($found[1])) {
+                return true;
+            }
+        }
+    }
+
+    return false;
+}
+
+/**
+ * 🔢 GS1's check digit: from the right, the digits before it count three times
+ *    and once in turn, and the whole must be a multiple of ten. PURE.
+ *
+ * @param string $digits
+ * @return bool
+ */
+function webLinkGs1CheckDigitIsRight(string $digits): bool
+{
+    $sum = 0;
+    foreach (array_reverse(str_split($digits)) as $place => $digit) {
+        $times = 1;
+        if ($place % 2 === 1) {
+            $times = 3;
+        }
+        $sum += $times * (int) $digit;
+    }
+
+    return ($sum % 10 === 0);
 }
 
 /**
@@ -652,11 +734,12 @@ function webLinkStart(string $typeName, #[\SensitiveParameter] string $payload, 
     $noLink = '';
     if (isset($options['noLink']) && is_string($options['noLink'])) {
         $noLink = $options['noLink'];
-    } elseif ($actor['userID'] === null && webLinkVisitorAddressSuspended($plan['address'])) {
-        $noLink = 'address_suspended';
     } elseif ($actor['userID'] !== null && dynamicQrOwnerHasSuspendedSameWebsite($actor['userID'], $plan['address']) !== false) {
         // 🚫 #183: not the website of a link of theirs that our team switched off.
         $noLink = 'website_suspended';
+    } elseif (webLinkAddressSuspended($plan['address'])) {
+        // 🚫 Nor, for anybody, the very address of a code we switched off.
+        $noLink = 'address_suspended';
     }
     if ($noLink !== '') {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_url_reputation.php';
@@ -790,28 +873,112 @@ function webLinkVisitorBudget(string $action, string $occasion, string $day, str
 }
 
 /**
- * 🚫 Has our team switched off a visitor's short link to exactly this address?
- *    A visitor has no account to look at, so only the same address counts, not
- *    its whole website: anybody can have a link to a well-known website
- *    reported. The newest 500 are compared (they are stored encrypted).
+ * 🔐 What a suspended address is recognised by: which key was used (8
+ *    characters), a colon, and a keyed fingerprint of the address. Two ways of
+ *    writing one address are the same: whatever follows a "#" never reaches the
+ *    website, and http or https, capitals in the host, "www." and an empty path
+ *    or question make no difference that would let a harmful page back in.
+ *
+ * @param string $address
+ * @return string 73 characters
+ * @throws \RuntimeException When the site has no encryption key
+ */
+function webLinkAddressFingerprint(#[\SensitiveParameter] string $address): string
+{
+    if (!defined('ENCRYPTION_KEY') || !is_string(ENCRYPTION_KEY) || ENCRYPTION_KEY === '') {
+        throw new \RuntimeException('ENCRYPTION_KEY is not set, so an address cannot be compared.');
+    }
+    $plain = explode('#', go2mylinkEncodeDestination($address), 2)[0];
+    if (preg_match('~^https?://([^/?]*)([^?]*)(?:\?(.*))?$~Dis', $plain, $parts) === 1) {
+        $host = preg_replace('/\.?(?::(?:80|443))?$/D', '', strtolower($parts[1]));
+        if (str_starts_with($host, 'www.')) {
+            $host = substr($host, 4);
+        }
+        $path = $parts[2];
+        if ($path === '') {
+            $path = '/';
+        }
+        $query = '';
+        if (isset($parts[3])) {
+            $query = $parts[3];
+        }
+        $plain = $host . $path . '?' . $query;
+    }
+    $key = hash_hmac('sha256', 'cuercode-suspended-address', ENCRYPTION_KEY);
+
+    return substr(hash_hmac('sha256', 'which-key', $key), 0, 8) . ':' . hash_hmac('sha256', $plain, $key);
+}
+
+/**
+ * 🚫 Is this the address of a code our team has switched off? Both kinds of
+ *    code count, whoever made them. Only the address itself, not its whole
+ *    website: anybody can have a link to a well-known website reported.
  *
  * @param string $address
  * @return bool True also when it cannot be told: the code is then direct
  */
-function webLinkVisitorAddressSuspended(#[\SensitiveParameter] string $address): bool
+function webLinkAddressSuspended(#[\SensitiveParameter] string $address): bool
 {
     try {
-        $stmt = dbQuery(
-            'SELECT `destinationURL` FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `ownerUserID` IS NULL AND ' . linkKindSql('automatic')
-            . ' ORDER BY `redirectID` DESC LIMIT 500'
-        );
-        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
+        $wanted = webLinkAddressFingerprint($address);
+        // 🔁 Codes suspended before upgrade 0067, or under an older key.
+        while (webLinkFingerprintSuspended() > 0) {
+            continue;
+        }
+        $stmt = dbQuery('SELECT 1 FROM `tblQRRedirects` /* any kind of link */ WHERE `suspendedAddressHash` = ? AND `suspendedAt` IS NOT NULL LIMIT 1', 's', [$wanted]);
+        $found = ($stmt->get_result()->num_rows > 0);
         $stmt->close();
     } catch (\Throwable $e) {
         return true;
     }
 
-    return in_array($address, array_column($rows, 'destinationURL'), true);
+    return $found;
+}
+
+/**
+ * 🔐 Give suspended codes that have none the fingerprint of their address, at
+ *    most 200 at a time: those from before upgrade 0067 and those made with
+ *    another key. One without an address gets the key's name with nothing after
+ *    it, so that it is looked at only once.
+ *
+ * @param int|null $linkID Only this code
+ * @return int How many got one
+ */
+function webLinkFingerprintSuspended(?int $linkID = null): int
+{
+    $keyName = substr(webLinkAddressFingerprint(''), 0, 9);
+    $only    = '';
+    $types   = 's';
+    $values  = [$keyName . '%'];
+    if ($linkID !== null) {
+        $only     = ' AND `redirectID` = ?';
+        $types   .= 'i';
+        $values[] = $linkID;
+    }
+    $stmt = dbQuery(
+        'SELECT `redirectID`, `destinationURL` FROM `tblQRRedirects` /* any kind of link */ '
+        . 'WHERE `suspendedAt` IS NOT NULL AND (`suspendedAddressHash` IS NULL OR `suspendedAddressHash` NOT LIKE ?)' . $only . ' ORDER BY `redirectID` DESC LIMIT 200',
+        $types,
+        $values
+    );
+    $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
+    $stmt->close();
+    $done = 0;
+    foreach ($rows as $row) {
+        if (isset($row['addressUnreadable'])) {
+            // 🔑 Its content key is missing here. Tried again when it is back.
+            continue;
+        }
+        $hash = $keyName;
+        if ((string) $row['destinationURL'] !== '') {
+            $hash = webLinkAddressFingerprint((string) $row['destinationURL']);
+        }
+        $stmt = dbQuery('UPDATE `tblQRRedirects` /* any kind of link */ SET `suspendedAddressHash` = ?, `updatedAt` = `updatedAt` WHERE `redirectID` = ? AND `suspendedAt` IS NOT NULL', 'si', [$hash, (int) $row['redirectID']]);
+        $done += (int) $stmt->affected_rows;
+        $stmt->close();
+    }
+
+    return $done;
 }
 
 /**
@@ -1119,8 +1286,9 @@ function webLinkDrop(#[\SensitiveParameter] array $link, bool $mayExist, string 
  *    address is emptied. The record stays (decision 0120). Unless there is
  *    nothing to stop, the every-minute job then tells Go2My.Link.
  *
- * A link our team has switched off is ended too, but keeps its address until
- * the team lifts the suspension: they need it to follow a report up.
+ * A link our team has switched off, or that somebody has reported, is ended too,
+ * but keeps its (encrypted) address until the team has dealt with it: ending a
+ * link must not remove the evidence (webLinkForgetSettledAddress()).
  *
  * @param int    $linkID
  * @param string $reason  unused, stop_code, code_deleted, owner_stopped or account_erased
@@ -1144,7 +1312,7 @@ function webLinkEnd(int $linkID, string $reason, bool $settled = false, string $
     $stmt = dbQuery(
         'UPDATE `tblQRRedirects` SET `endedAt` = UTC_TIMESTAMP(), `endedReason` = ?, `endAppliedAt` = ' . $applied . ', `syncState` = ' . $state . ', `lastSyncError` = ?, '
         . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner'), `stopCodeHash` = NULL, "
-        . "`previousDestinationURL` = NULL, `monitorRemoteURL` = NULL, `destinationURL` = IF(`suspendedAt` IS NULL, '', `destinationURL`), `updatedAt` = NOW() "
+        . "`previousDestinationURL` = NULL, `monitorRemoteURL` = NULL, `destinationURL` = IF(" . webLinkAddressNeededSql() . ", `destinationURL`, ''), `updatedAt` = NOW() "
         . 'WHERE `redirectID` = ? AND `endedAt` IS NULL AND ' . linkKindSql('automatic'),
         'ssi',
         [$reason, $lastError, $linkID]
@@ -1156,6 +1324,83 @@ function webLinkEnd(int $linkID, string $reason, bool $settled = false, string $
     }
 
     return $ended;
+}
+
+/**
+ * 🔎 The SQL for "our team still needs the address of this link": it is
+ *    suspended, or a report about it has not been dealt with yet.
+ *
+ * @return string
+ */
+function webLinkAddressNeededSql(): string
+{
+    return "(`tblQRRedirects`.`suspendedAt` IS NOT NULL OR EXISTS (SELECT 1 FROM `tblAbuseReports` AS `open` WHERE `open`.`redirectID` = `tblQRRedirects`.`redirectID` AND `open`.`status` IN ('new', 'reviewing')))";
+}
+
+/**
+ * 🧹 Empty the address of ended links that was kept only for our team, now that
+ *    no report about them is open and they are not suspended. Called when an
+ *    admin deals with a report or lifts a suspension; the every-minute job
+ *    looks as well, for any that were missed.
+ *
+ * @param int|null $linkID One link, or null for all (at most 200)
+ * @return int How many were emptied
+ */
+function webLinkForgetSettledAddress(?int $linkID = null): int
+{
+    if (!linkAddressReady()) {
+        return 0;
+    }
+    $only   = '';
+    $types  = '';
+    $values = [];
+    if ($linkID !== null) {
+        $only   = ' AND `redirectID` = ?';
+        $types  = 'i';
+        $values = [$linkID];
+    }
+    $stmt = dbQuery(
+        "SELECT `redirectID` FROM `tblQRRedirects` WHERE `endedAt` IS NOT NULL AND `destinationURL` <> '' AND " . linkKindSql('automatic') . ' AND NOT ' . webLinkAddressNeededSql() . $only . ' LIMIT 200',
+        $types,
+        $values
+    );
+    $found = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'redirectID');
+    $stmt->close();
+    $emptied = 0;
+    foreach ($found as $one) {
+        // 🔁 Asked again by the statement itself: a report may just have come in.
+        $stmt = dbQuery(
+            "UPDATE `tblQRRedirects` SET `destinationURL` = '', `updatedAt` = NOW() WHERE `redirectID` = ? AND `endedAt` IS NOT NULL AND " . linkKindSql('automatic') . ' AND NOT ' . webLinkAddressNeededSql(),
+            'i',
+            [(int) $one]
+        );
+        $emptied += (int) $stmt->affected_rows;
+        $stmt->close();
+        linkAddressForgetUnused((int) $one);
+    }
+
+    return $emptied;
+}
+
+/**
+ * 🔎 Is there still something to suspend about an ended link? Yes while we have
+ *    its address (then it gets no new short link either), and while
+ *    Go2My.Link has not confirmed the end, so its code may still work.
+ *
+ * @param int $linkID
+ * @return array{possible: bool, applied: bool} applied: it already leads to our "not in use" page
+ */
+function webLinkEndedSuspendFacts(int $linkID): array
+{
+    $stmt = dbQuery("SELECT `endAppliedAt`, `destinationURL` <> '' AS `hasAddress` FROM `tblQRRedirects` WHERE `redirectID` = ? AND `endedAt` IS NOT NULL AND " . linkKindSql('automatic'), 'i', [$linkID]);
+    $row  = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!is_array($row)) {
+        return ['possible' => false, 'applied' => false];
+    }
+    $applied = ($row['endAppliedAt'] !== null);
+
+    return ['possible' => ((int) $row['hasAddress'] === 1 || !$applied), 'applied' => $applied];
 }
 
 // ==============================================================================
@@ -1198,8 +1443,10 @@ function webLinkCountWorking(int $userID): ?int
  *    switches them off on Go2My.Link and has them erased there with their scan
  *    history, also those that had ended before.
  *
- * A link our team has switched off keeps its address: it is the record of the
- * abuse, as with a dynamic code. It is emptied when the team lifts it.
+ * A link our team has switched off, or whose report they have not dealt with
+ * yet, keeps its address: it is the record of the abuse, as with a dynamic code,
+ * and erasing an account must not be a way to remove it. It is emptied as soon
+ * as the team has dealt with it (webLinkForgetSettledAddress()).
  *
  * Called with an account inside the transaction that erases it, after
  * dynamicQrMarkOwnerErased() has noted the person's choice (decision 0050), or
@@ -1230,7 +1477,7 @@ function webLinkEndErased(?int $userID, ?int $linkID = null, bool $all = false):
         'UPDATE `tblQRRedirects` SET `ownerErasedAt` = COALESCE(`ownerErasedAt`, UTC_TIMESTAMP()), `erasureSwitchedOffAt` = COALESCE(`erasureSwitchedOffAt`, UTC_TIMESTAMP()), '
         . "`endedReason` = COALESCE(`endedReason`, 'account_erased'), `endedAt` = COALESCE(`endedAt`, UTC_TIMESTAMP()), "
         . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner'), `stopCodeHash` = NULL, "
-        . "`previousDestinationURL` = NULL, `monitorRemoteURL` = NULL, `destinationURL` = IF(`suspendedAt` IS NULL, '', `destinationURL`), `updatedAt` = NOW() "
+        . "`previousDestinationURL` = NULL, `monitorRemoteURL` = NULL, `destinationURL` = IF(" . webLinkAddressNeededSql() . ", `destinationURL`, ''), `updatedAt` = NOW() "
         . 'WHERE ' . $which . ' AND ' . linkKindSql('automatic') . $due,
         'i',
         [$value]
@@ -1788,20 +2035,28 @@ function webLinkTidy(#[\SensitiveParameter] array $options = []): array
             }
         }
 
+        // 🧹 What our team needed until now, and codes suspended before upgrade 0067.
+        webLinkForgetSettledAddress();
+        if (recordColumnReady('tblQRRedirects', 'suspendedAddressHash') === true) {
+            webLinkFingerprintSuspended();
+        }
+
         // 📌 Two things to do on Go2My.Link: lead away, and (for some) erase.
-        //    ⏳ One that does not succeed is tried again after 10 minutes, then
-        //    after ever longer waits (as long as it has waited so far, at most a
-        //    day), so that a few stuck ones never hold up the others.
-        $wait    = static function (string $since, string $tried): string {
-            return '(`' . $tried . '` IS NULL OR `' . $tried . '` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL LEAST(1440, GREATEST(?, TIMESTAMPDIFF(MINUTE, `' . $since . '`, `' . $tried . '`))) MINUTE))';
-        };
+        //    ⏳ Leading away is tried every 10 minutes until it succeeds: until
+        //    then a printed code its owner has stopped may still work. Erasing
+        //    can wait: it is tried after ever longer waits (as long as it has
+        //    waited so far, at most a day).
+        //    🥇 First the links a person has just stopped, then those of an
+        //    erased account, then those never used; each group's untried first.
         $toErase = "((`endedReason` IN ('unused', 'account_erased') OR `ownerErasedAt` IS NOT NULL) AND `remoteErasedAt` IS NULL)";
         $stmt    = dbQuery(
-            'SELECT ' . dynamicQrRowColumns() . ', `endAppliedAt` FROM `tblQRRedirects` WHERE ' . linkKindSql('automatic')
+            'SELECT ' . dynamicQrRowColumns() . ', `endAppliedAt`, `endTriedAt`, `remoteEraseTriedAt` FROM `tblQRRedirects` WHERE ' . linkKindSql('automatic')
             . " AND `endedAt` IS NOT NULL AND `syncState` <> 'failed' AND ("
-            . '(`endAppliedAt` IS NULL AND ' . $wait('endedAt', 'endTriedAt') . ') OR '
-            . '(`endAppliedAt` IS NOT NULL AND ' . $toErase . ' AND ' . $wait('endAppliedAt', 'remoteEraseTriedAt') . '))'
-            . $own['sql'] . ' ORDER BY `endAppliedAt` IS NOT NULL, COALESCE(`endTriedAt`, `endedAt`) LIMIT ' . CUERCODE_WEB_LINK_TIDY_BATCH,
+            . '(`endAppliedAt` IS NULL AND (`endTriedAt` IS NULL OR `endTriedAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? MINUTE))) OR '
+            . '(`endAppliedAt` IS NOT NULL AND ' . $toErase . ' AND (`remoteEraseTriedAt` IS NULL OR `remoteEraseTriedAt` < '
+            . 'DATE_SUB(UTC_TIMESTAMP(), INTERVAL LEAST(1440, GREATEST(?, TIMESTAMPDIFF(MINUTE, `endAppliedAt`, `remoteEraseTriedAt`))) MINUTE))))'
+            . $own['sql'] . " ORDER BY `endAppliedAt` IS NOT NULL, CASE `endedReason` WHEN 'unused' THEN 2 WHEN 'account_erased' THEN 1 ELSE 0 END, "
+            . 'IF(`endAppliedAt` IS NULL, `endTriedAt`, `remoteEraseTriedAt`) IS NOT NULL, IF(`endAppliedAt` IS NULL, COALESCE(`endTriedAt`, `endedAt`), COALESCE(`remoteEraseTriedAt`, `endAppliedAt`)), `redirectID` LIMIT ' . CUERCODE_WEB_LINK_TIDY_MOST,
             'ii' . $own['types'],
             array_merge([CUERCODE_WEB_LINK_TIDY_AGAIN_MINUTES, CUERCODE_WEB_LINK_TIDY_AGAIN_MINUTES], $own['params'])
         );
@@ -1822,22 +2077,49 @@ function webLinkTidy(#[\SensitiveParameter] array $options = []): array
         $summary['waiting'] = count($rows);
         return $summary;
     }
-    foreach ($rows as $row) {
-        $done = false;
-        webLinkQuietly('An ended short link could not be settled', static function () use ($row, $go2Options, &$done, &$summary): void {
+    $seconds = CUERCODE_WEB_LINK_TIDY_SECONDS;
+    if (isset($options['tidySeconds']) && is_int($options['tidySeconds'])) {
+        $seconds = $options['tidySeconds'];
+    }
+    $until = microtime(true) + $seconds;
+    foreach ($rows as $place => $row) {
+        // ⏱️ The rest wait for the next run: the time is up, or Go2My.Link has
+        //    just failed several times in a row.
+        if (($place > 0 && microtime(true) >= $until) || go2mylinkIsFailing($go2Options)) {
+            $summary['waiting'] += count($rows) - $place;
+            break;
+        }
+        $problem = 'crashed';
+        webLinkQuietly('An ended short link could not be settled', static function () use ($row, $go2Options, &$problem, &$summary): void {
             if ($row['endAppliedAt'] === null) {
-                $done = webLinkApplyEnd($row, $go2Options);
-                if ($done) {
+                $problem = webLinkApplyEnd($row, $go2Options);
+                if ($problem === '') {
                     $summary['applied']++;
                 }
                 return;
             }
-            $done = webLinkEraseRemote($row, $go2Options);
-            if ($done) {
+            $problem = webLinkEraseRemote($row, $go2Options);
+            if ($problem === '') {
                 $summary['erased']++;
             }
         });
-        if (!$done) {
+        if ($problem === 'paced') {
+            // 🕒 CueRCode's own calls for this minute are used up: nobody was
+            //    asked, so this was no try and it does not wait 10 minutes.
+            webLinkQuietly('The last try of an ended short link could not be put back', static function () use ($row): void {
+                $stmt = dbQuery(
+                    'UPDATE `tblQRRedirects` /* an automatic link */ SET `endTriedAt` = ?, `remoteEraseTriedAt` = ?, `updatedAt` = `updatedAt` WHERE `redirectID` = ?',
+                    'ssi',
+                    [$row['endTriedAt'], $row['remoteEraseTriedAt'], (int) $row['redirectID']]
+                );
+                $stmt->close();
+            });
+        }
+        if ($problem === 'paced' || $problem === 'rate_limited') {
+            $summary['waiting'] += count($rows) - $place;
+            break;
+        }
+        if ($problem !== '') {
             $summary['waiting']++;
         }
     }
@@ -1852,7 +2134,7 @@ function webLinkTidy(#[\SensitiveParameter] array $options = []): array
  * @param array                $go2Options
  * @return bool True when that is settled (or there is no such link)
  */
-function webLinkApplyEnd(array $row, #[\SensitiveParameter] array $go2Options): bool
+function webLinkApplyEnd(array $row, #[\SensitiveParameter] array $go2Options): string
 {
     $linkID = (int) $row['redirectID'];
     $stmt   = dbQuery('UPDATE `tblQRRedirects` /* an automatic link */ SET `endTriedAt` = UTC_TIMESTAMP(), `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'i', [$linkID]);
@@ -1875,7 +2157,7 @@ function webLinkApplyEnd(array $row, #[\SensitiveParameter] array $go2Options): 
     if ($error === '') {
         $page = dynamicQrUnavailablePageUrl((string) getConfig('site_url', ''), (string) $row['shortCode']);
         if ($page === '') {
-            return false;
+            return 'no_site_url';
         }
         $changed = go2mylinkUpdateDestination((string) $row['shortCode'], $page, $go2Options);
         if ($changed['ok'] !== true) {
@@ -1886,7 +2168,7 @@ function webLinkApplyEnd(array $row, #[\SensitiveParameter] array $go2Options): 
 
     if ($error !== '' && !$gone) {
         dynamicQrNoteSyncError($linkID, $error);
-        return false;
+        return $error;
     }
     $erased = '';
     if ($gone) {
@@ -1894,13 +2176,15 @@ function webLinkApplyEnd(array $row, #[\SensitiveParameter] array $go2Options): 
         $erased = ', `remoteErasedAt` = UTC_TIMESTAMP()';
     }
     $stmt = dbQuery(
-        'UPDATE `tblQRRedirects` /* an automatic link */ SET `endAppliedAt` = UTC_TIMESTAMP()' . $erased . ', `lastSyncError` = NULL, `updatedAt` = NOW() WHERE `redirectID` = ? AND `endAppliedAt` IS NULL',
+        'UPDATE `tblQRRedirects` /* an automatic link */ SET `endAppliedAt` = UTC_TIMESTAMP(), '
+        // 🚫 A suspension that was waiting to be sent asks for the same page.
+        . '`suspensionAppliedAt` = IF(`suspendedAt` IS NULL, `suspensionAppliedAt`, COALESCE(`suspensionAppliedAt`, UTC_TIMESTAMP()))' . $erased . ', `lastSyncError` = NULL, `updatedAt` = NOW() WHERE `redirectID` = ? AND `endAppliedAt` IS NULL',
         'i',
         [$linkID]
     );
     $stmt->close();
 
-    return true;
+    return '';
 }
 
 /**
@@ -1908,9 +2192,9 @@ function webLinkApplyEnd(array $row, #[\SensitiveParameter] array $go2Options): 
  *
  * @param array<string, mixed> $row
  * @param array                $go2Options
- * @return bool
+ * @return string '' when it is done, otherwise the reason word
  */
-function webLinkEraseRemote(array $row, #[\SensitiveParameter] array $go2Options): bool
+function webLinkEraseRemote(array $row, #[\SensitiveParameter] array $go2Options): string
 {
     $linkID = (int) $row['redirectID'];
     $stmt   = dbQuery('UPDATE `tblQRRedirects` /* an automatic link */ SET `remoteEraseTriedAt` = UTC_TIMESTAMP(), `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'i', [$linkID]);
@@ -1919,12 +2203,12 @@ function webLinkEraseRemote(array $row, #[\SensitiveParameter] array $go2Options
     $erased = go2mylinkEraseLink((string) $row['shortCode'], (string) $row['redirectUUID'], $go2Options);
     if ($erased['ok'] !== true) {
         dynamicQrNoteSyncError($linkID, (string) $erased['reason']);
-        return false;
+        return (string) $erased['reason'];
     }
     $stmt = dbQuery('UPDATE `tblQRRedirects` /* an automatic link */ SET `remoteErasedAt` = UTC_TIMESTAMP(), `lastSyncError` = NULL, `updatedAt` = NOW() WHERE `redirectID` = ?', 'i', [$linkID]);
     $stmt->close();
 
-    return true;
+    return '';
 }
 
 /**

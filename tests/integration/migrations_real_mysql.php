@@ -680,6 +680,8 @@ function itLaterUpgrades(): array
         ]],
         // 🔢 #27: visitors' daily count, and finding a link by its stop code.
         '0066_web_link_visitors' => ['steps' => 2, 'redirectPieces' => ['idx_redirect_stop_code'], 'tables' => ['tblLinkCheckVisitorUsage']],
+        // 🔐 #225: recognising the address of a suspended code.
+        '0067_suspended_address_hash' => ['steps' => 2, 'redirectPieces' => ['suspendedAddressHash', 'idx_redirect_suspended_address'], 'tables' => []],
     ];
 }
 

@@ -77,10 +77,15 @@ foreach ([
 foreach ([
     'https://wa.me/441234567890?text=Hi', 'https://api.whatsapp.com/send?phone=44123', 'https://us02web.zoom.us/j/123?pwd=abc', 'https://zoom.us/j/123', 'https://ZOOM.US./j/123',
     'https://id.gs1.org/01/09506000134352', 'https://example.com/01/09506000134352/10/ABC', 'https://example.com/gtin/9506000134352',
+    'https://acme.zoomgov.com/j/123?pwd=abc', 'https://zoom.us/wc/join/123?pwd=abc', 'https://zoom.us/wc/123/join', 'https://web.whatsapp.com/send?phone=44123',
+    'https://example.com/00/106141412345678908', 'https://example.com/x/414/9506000134352', 'https://example.com/8018/106141412345678908', 'https://example.com/8003/09506000134352ABC-1',
+    'https://example.com/253/9506000134352SER.1', 'https://example.com/01/96385074', 'https://id.gs1.org/8004/9506000134352ANYTHING',
 ] as $wlText) {
     assertEquals('not_a_web_address', webLinkPlan('url', $wlText, 7)['reason'], 'a WhatsApp, Zoom or product address typed as a web link stays direct: ' . $wlText);
 }
-foreach (['https://zoom.us/pricing', 'https://notzoom.us/j/123', 'https://example.com/01/menu', 'https://example.com/2026/01/123'] as $wlText) {
+foreach (['https://zoom.us/pricing', 'https://notzoom.us/j/123', 'https://example.com/01/menu', 'https://example.com/2026/01/123', 'https://zoomgov.com/pricing', 'https://notzoomgov.com/j/1', 'https://www.whatsapp.com/download',
+    'https://news.example/2026/01/20260115', 'https://news.example/01/20261224/story', 'https://example.com/01/09506000134353', 'https://example.com/01/950600013', 'https://example.com/00/2026', 'https://example.com/414/seats', 'https://example.com/8004/room',
+] as $wlText) {
     assertTrue(webLinkPlan('url', $wlText, 7)['link'], 'an ordinary page is not mistaken for one of those: ' . $wlText);
 }
 

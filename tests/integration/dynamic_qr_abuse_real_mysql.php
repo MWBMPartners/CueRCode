@@ -652,7 +652,7 @@ daCheck(count($daAudit) === 1 && $daAudit[0]['actorType'] === 'system' && $daAud
 $daOwnerMail = daEmails($daAmyEmail, $daBefore);
 $daAbuseMail = daEmails($daMailbox, $daBefore);
 daCheck(count($daOwnerMail) === 1 && str_contains((string) $daOwnerMail[0]['subject'], 'suspended') && str_contains((string) $daOwnerMail[0]['paramsJSON'], 'Google Web Risk'), '...the owner is emailed, with the reason');
-daCheck(count($daAbuseMail) === 1 && str_contains((string) $daAbuseMail[0]['paramsJSON'], 'example[.]com') && !str_contains((string) $daAbuseMail[0]['paramsJSON'], 'https://example.com/menu-2'), '...the abuse mailbox is emailed, with the destination written so it is not a link');
+daCheck(count($daAbuseMail) === 1 && !str_contains((string) $daAbuseMail[0]['paramsJSON'], 'menu-2') && str_contains($daShown = renderEmailTemplate('dynamic_qr_notice', json_decode((string) $daAbuseMail[0]['paramsJSON'], true))[1], 'https[:]//example[.]com/menu-2') && !str_contains($daShown, 'https://example.com/menu-2'), '...the abuse mailbox is emailed, with the destination written so it is not a link; the waiting email itself does not hold it (#225)');
 $daBlocked = dynamicQrChangeForOwner($daAmy, (string) $daRow['redirectUUID'], ['destination_url' => 'https://example.com/fine'], daOptions());
 daCheck(!$daBlocked['ok'] && $daBlocked['errorCode'] === 'REDIRECT_SUSPENDED', 'the owner cannot change it now (409 REDIRECT_SUSPENDED)');
 $daBlocked = dynamicQrChangeForOwner($daAmy, (string) $daRow['redirectUUID'], ['active' => false], daOptions());
@@ -764,7 +764,7 @@ daCheck(!str_contains((string) $daStored['reporterEmailEncrypted'], 'reporter@')
 daCheck(strlen((string) $daStored['reporterAddressHash']) === 64 && strlen((string) $daStored['reporterNetworkHash']) === 64 && !str_contains((string) $daStored['reporterAddressHash'] . $daStored['reporterNetworkHash'], '198.51'), '...the address is kept only as two 64-character fingerprints');
 daCheck(count(daEmails($daCarolEmail, $daBefore)) === 1 && str_contains((string) daEmails($daCarolEmail, $daBefore)[0]['subject'], 'reported') && !str_contains((string) daEmails($daCarolEmail, $daBefore)[0]['paramsJSON'], 'reporter@example.org') && !str_contains((string) daEmails($daCarolEmail, $daBefore)[0]['paramsJSON'], 'bank login'), 'the owner is told, without who reported it or what they wrote');
 $daAbuseG = daEmails('abuse@cuercode.net', $daBefore);
-daCheck(count($daAbuseG) === 1 && str_contains((string) $daAbuseG[0]['paramsJSON'], 'reporter@example.org') && str_contains((string) $daAbuseG[0]['paramsJSON'], 'bank login') && str_contains((string) $daAbuseG[0]['paramsJSON'], 'example[.]com/carol'), 'the abuse mailbox gets the report, the reporter\'s email and the destination (defanged)');
+daCheck(count($daAbuseG) === 1 && str_contains((string) $daAbuseG[0]['paramsJSON'], 'reporter@example.org') && str_contains((string) $daAbuseG[0]['paramsJSON'], 'bank login') && !str_contains((string) $daAbuseG[0]['paramsJSON'], 'carol') && str_contains(renderEmailTemplate('dynamic_qr_notice', json_decode((string) $daAbuseG[0]['paramsJSON'], true))[1], 'example[.]com/carol'), 'the abuse mailbox gets the report, the reporter\'s email and the destination (defanged), which the waiting email does not hold');
 
 $daG2 = $daReport('198.51.100.8', true);
 $daG3 = $daReport('203.0.113.5', true);

@@ -19,7 +19,9 @@
  *   - subject   string  REQUIRED - the subject line (never personal details
  *                       of a reporter: the activity log records subjects)
  *   - heading   string  REQUIRED - the first line of the email
- *   - lines     array   Paragraphs of plain text, in order
+ *   - lines     array   Paragraphs of plain text, in order; one may instead be
+ *                       a dynamicQrDestinationLine(), which holds a code's
+ *                       number and is filled in here (emailLinkLineText())
  *   - sections  array   Optional: [['title' => string, 'lines' => array], ...]
  *                       for the daily email; each line becomes a list item
  *   - linkUrl   string  Optional: one https address to a CueRCode page
@@ -68,6 +70,10 @@ if (isset($params['heading']) && is_string($params['heading']) && trim($params['
 $lines = [];
 if (isset($params['lines']) && is_array($params['lines'])) {
     foreach ($params['lines'] as $line) {
+        if (is_array($line)) {
+            // 📮 #225: a line that names a code; its address is read now.
+            $line = emailLinkLineText($line);
+        }
         if (is_string($line) && $line !== '') {
             $lines[] = $line;
         }

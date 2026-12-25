@@ -99,6 +99,11 @@ function wvEmails(): array
     static $wvSeen = 0;
     $wvMails = [];
     foreach (ldRows('SELECT * FROM `tblEmailQueue` WHERE `emailID` > ? ORDER BY `emailID`', 'i', [$wvSeen]) as $wvMail) {
+        // 📮 #225: no waiting report or suspension email holds a web address of a code.
+        if (preg_match('/trick\[?\.\]?example/', (string) $wvMail['paramsJSON']) === 1) {
+            ldCheck(false, 'a waiting email holds an address: ' . $wvMail['subject']);
+        }
+        $wvMail['paramsJSON'] .= html_entity_decode(strip_tags(renderEmailTemplate((string) $wvMail['templateKey'], json_decode((string) $wvMail['paramsJSON'], true))[1]));
         $wvSeen    = (int) $wvMail['emailID'];
         $wvMails[] = implode(' ', array_map('strval', $wvMail));
     }
@@ -211,6 +216,20 @@ ldCheck(str_starts_with(LinkServices::$links[strtolower((string) $wvRow['shortCo
 wvActAs(null, '203.0.113.21');
 $wvMade = wvMake('https://trick.example/login');
 ldCheck($wvMade['shortLink']['reason'] === 'address_suspended' && wvMake('https://trick.example/other')['shortLink']['used'] === true, 'a visitor gets no new link to that same address; the rest of the website is not blocked');
+$wvReasons = [];
+foreach (['https://trick.example/login#a', 'http://TRICK.example/login', 'https://www.trick.example:443/login?'] as $wvAddressAgain) {
+    $wvReasons[] = wvMake($wvAddressAgain)['shortLink']['reason'];
+}
+wvActAs($wvAda);
+$wvReasons[] = wvMake('https://trick.example/login#b')['shortLink']['reason'];
+$wvReasons[] = wvMake('https://trick.example/login')['shortLink']['reason'];
+ldCheck($wvReasons === array_fill(0, 5, 'address_suspended'), 'nor with "#a" or another spelling, nor from an account ' . json_encode($wvReasons));
+wvActAs(null, '203.0.113.21');
+$wvHash = (string) wvAgain($wvRow)['suspendedAddressHash'];
+ldRun('UPDATE `tblQRRedirects` SET `suspendedAddressHash` = NULL WHERE `redirectID` = ?', 'i', [(int) $wvRow['redirectID']]);
+ldCheck(strlen($wvHash) === 73 && wvMake('https://trick.example/login')['shortLink']['reason'] === 'address_suspended' && wvAgain($wvRow)['suspendedAddressHash'] === $wvHash, 'a code suspended before upgrade 0067 is recognised too, and gets its fingerprint');
+ldRun('UPDATE `tblQRRedirects` SET `suspendedAddressHash` = CONCAT(\'00000000:\', REPEAT(\'0\', 64)) WHERE `redirectID` = ?', 'i', [(int) $wvRow['redirectID']]);
+ldCheck(wvMake('https://trick.example/login')['shortLink']['reason'] === 'address_suspended', '...also one noted under an older key');
 $wvListed = abuseSuspendedList(10)[0];
 ldCheck($wvListed['ownerUserID'] === null && linkRowOwnerWords($wvListed) === 'no account' && linkRowWord($wvListed) === 'web-link code' && $wvListed['destinationURL'] === 'https://trick.example/login', 'the admin screen can show it');
 $wvOpen = abuseReportList(true, 10);
@@ -224,7 +243,7 @@ LinkServices::calm();
 wvEmails();
 $wvLifted = dynamicQrRestore((int) $wvRow['redirectID'], $wvAdmin, 'Looked at it: harmless.', $wvOptions);
 $wvText   = implode(PHP_EOL, wvEmails());
-ldCheck($wvLifted['ok'] === true && wvAgain($wvRow)['suspendedAt'] === null && LinkServices::$links[strtolower((string) $wvRow['shortCode'])]['destination'] === 'https://trick.example/login', 'an admin lifts it: it works again ' . $wvLifted['message']);
+ldCheck($wvLifted['ok'] === true && wvAgain($wvRow)['suspendedAt'] === null && wvAgain($wvRow)['suspendedAddressHash'] === null && LinkServices::$links[strtolower((string) $wvRow['shortCode'])]['destination'] === 'https://trick.example/login', 'an admin lifts it: it works again ' . $wvLifted['message']);
 ldCheck(str_contains($wvText, 'no account') && preg_match('/account \d/', $wvText) === 0, '...and that email names no account either');
 
 // 🛑 Ended by its maker while it is suspended: the address stays for our team.
@@ -233,7 +252,98 @@ ldCheck(webLinkStopByCode($wvBadStop) === 'stopped' && linkAddressIsReference((s
 $wvLifted = dynamicQrRestore((int) $wvRow['redirectID'], $wvAdmin, 'Nothing wrong.', $wvOptions);
 $wvNow    = wvAgain($wvRow);
 ldCheck($wvLifted['ok'] === true && $wvNow['destinationURL'] === '' && (int) $wvNow['isActive'] === 0 && str_starts_with(LinkServices::$links[strtolower((string) $wvRow['shortCode'])]['destination'], 'https://cuercode.net/unavailable/'), 'lifting the suspension does not bring an ended code back, and empties the address');
-ldCheck(dynamicQrSuspend((int) $wvRow['redirectID'], ['type' => 'admin', 'admin' => $wvAdmin], 'Again.', $wvOptions)['outcome'] === 'already', 'an ended code is not suspended again');
+ldCheck(dynamicQrSuspend((int) $wvRow['redirectID'], ['type' => 'admin', 'admin' => $wvAdmin], 'Again.', $wvOptions)['outcome'] === 'already', 'an ended code without an address is not suspended again');
+
+// 📣 Stopped by its maker while a report about it is open.
+$wvAdminActor = ['type' => 'admin', 'admin' => $wvAdmin];
+$wvHasAddress = static function (array $wvWhich): bool {
+    return linkAddressIsReference((string) wvAgain($wvWhich)['destinationURL']) && (int) ldValue('SELECT COUNT(*) FROM `tblLinkAddresses` WHERE `redirectID` = ? AND `addressText` IS NOT NULL', 'i', [(int) $wvWhich['redirectID']]) === 1;
+};
+$wvReportedLink = static function (string $wvAddress): array {
+    $wvMade = wvMake($wvAddress);
+    $wvRow  = wvNewest();
+    $wvSent = [wvReport((string) $wvRow['shortCode'])['reportID'], wvReport((string) $wvRow['shortCode'])['reportID']];
+    return ['row' => $wvRow, 'stop' => (string) $wvMade['shortLink']['stop_code'], 'reports' => $wvSent];
+};
+wvActAs(null, '203.0.113.30');
+$wvOne = $wvReportedLink('https://escape.example/one');
+LinkServices::$modes = ['down'];
+ldCheck(webLinkStopByCode($wvOne['stop']) === 'stopped' && $wvHasAddress($wvOne['row']), 'stopping a reported code keeps its encrypted address for our team');
+webLinkTidy($wvOptions);
+ldCheck($wvHasAddress($wvOne['row']) && wvAgain($wvOne['row'])['endAppliedAt'] === null && wvAgain($wvOne['row'])['endTriedAt'] !== null, '...also after the every-minute job, which cannot reach Go2My.Link');
+// ⏱️ Hours of failing never make it wait longer than ten minutes.
+ldRun('UPDATE `tblQRRedirects` SET `endedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 14 HOUR), `endTriedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE) WHERE `redirectID` = ?', 'i', [(int) $wvOne['row']['redirectID']]);
+LinkServices::calm();
+webLinkTidy($wvOptions);
+ldCheck(wvAgain($wvOne['row'])['endAppliedAt'] === null, 'five minutes after a failed try it is not asked again');
+$wvSuspended = dynamicQrSuspend((int) $wvOne['row']['redirectID'], $wvAdminActor, 'Phishing.', $wvOptions);
+ldCheck($wvSuspended['outcome'] === 'suspended' && $wvSuspended['applied'] === 'applied' && str_starts_with(LinkServices::$links[strtolower((string) $wvOne['row']['shortCode'])]['destination'], 'https://cuercode.net/unavailable/'), 'suspending it before Go2My.Link confirmed the end is sent at once');
+ldCheck($wvHasAddress($wvOne['row']) && wvMake('https://escape.example/one#x')['shortLink']['reason'] === 'address_suspended', '...keeps the address, and that gets no new link');
+$wvLifted = dynamicQrRestore((int) $wvOne['row']['redirectID'], $wvAdmin, 'Nothing wrong.', $wvOptions);
+ldCheck($wvLifted['ok'] === true && wvAgain($wvOne['row'])['destinationURL'] === '' && !$wvHasAddress($wvOne['row']), 'lifting it empties the address');
+
+$wvTwo = $wvReportedLink('https://escape.example/two');
+webLinkStopByCode($wvTwo['stop']);
+webLinkTidy($wvOptions);
+abuseReportSetStatus($wvAdmin, $wvTwo['reports'][0], 'reviewing');
+abuseReportSetStatus($wvAdmin, $wvTwo['reports'][1], 'dismissed');
+ldCheck($wvHasAddress($wvTwo['row']) && wvAgain($wvTwo['row'])['endAppliedAt'] !== null, 'the address stays while one report is being looked at');
+abuseReportSetStatus($wvAdmin, $wvTwo['reports'][0], 'dismissed');
+ldCheck(wvAgain($wvTwo['row'])['destinationURL'] === '' && !$wvHasAddress($wvTwo['row']), '...and is emptied when the last one is dealt with');
+
+$wvThree = $wvReportedLink('https://escape.example/three');
+webLinkStopByCode($wvThree['stop']);
+webLinkTidy($wvOptions);
+LinkServices::$requests = [];
+$wvSuspended = dynamicQrSuspend((int) $wvThree['row']['redirectID'], $wvAdminActor, 'Phishing.', $wvOptions);
+$wvNow       = wvAgain($wvThree['row']);
+ldCheck($wvSuspended['outcome'] === 'suspended' && $wvNow['suspensionAppliedAt'] !== null && LinkServices::$requests === [] && $wvHasAddress($wvThree['row']), 'an ended code that already leads nowhere can be suspended too; Go2My.Link need not be asked');
+ldCheck(wvMake('https://escape.example/three')['shortLink']['reason'] === 'address_suspended', '...so its address gets no new link');
+wvReport((string) $wvThree['row']['shortCode']);
+$wvSeen = (int) ldValue('SELECT MAX(`reportID`) FROM `tblAbuseReports`') - 1;
+dynamicQrRestore((int) $wvThree['row']['redirectID'], $wvAdmin, 'Wrong one.', array_merge($wvOptions, ['seenReportID' => $wvSeen]));
+ldCheck(wvAgain($wvThree['row'])['suspendedAt'] === null && $wvHasAddress($wvThree['row']), 'a report sent after the admin looked keeps the address when the suspension is lifted');
+ldRun("UPDATE `tblAbuseReports` SET `status` = 'dismissed'");
+webLinkTidy($wvOptions);
+ldCheck(!$wvHasAddress($wvThree['row']), 'one that was missed is emptied by the every-minute job');
+
+// 🥇 The order and the time of the every-minute job.
+wvActAs($wvAda);
+$wvQueue = [];
+for ($wvTurn = 1; $wvTurn <= 14; $wvTurn++) {
+    wvMake('https://queue.example/' . $wvTurn);
+    $wvQueue[] = wvNewest();
+}
+foreach ($wvQueue as $wvPlace => $wvRow) {
+    $wvWhy = 'unused';
+    if ($wvPlace === 12) {
+        $wvWhy = 'account_erased';
+    } elseif ($wvPlace === 13) {
+        $wvWhy = 'owner_stopped';
+    }
+    webLinkEnd((int) $wvRow['redirectID'], $wvWhy);
+}
+$wvApplied = static function () use ($wvQueue): array {
+    $wvPlaces = [];
+    foreach ($wvQueue as $wvPlace => $wvRow) {
+        if (wvAgain($wvRow)['endAppliedAt'] !== null) {
+            $wvPlaces[] = $wvPlace;
+        }
+    }
+    return $wvPlaces;
+};
+$wvDid = webLinkTidy(array_merge($wvOptions, ['tidySeconds' => 0]));
+ldCheck($wvApplied() === [13] && $wvDid['waiting'] === 13, 'a link a person stopped goes first; when the time is up the rest wait');
+webLinkTidy(array_merge($wvOptions, ['tidySeconds' => 0]));
+ldCheck($wvApplied() === [12, 13], '...then one of an erased account');
+$wvPaced = $wvOptions;
+$wvPaced['go2mylink']['pace'] = true;
+$wvPaced['go2mylink']['paceSettings'] = ['perMinute' => 3, 'priorityReserve' => 1, 'memberReserve' => 1];
+ldRun('DELETE FROM `tblGo2MyLinkCalls`');
+webLinkTidy($wvPaced);
+ldCheck(count($wvApplied()) === 3 && (int) ldValue('SELECT COUNT(*) FROM `tblQRRedirects` WHERE `endTriedAt` IS NOT NULL AND `endAppliedAt` IS NULL') === 0, 'it keeps to the calls a minute, and one that was not asked about has not been tried');
+webLinkTidy($wvOptions);
+ldCheck(count($wvApplied()) === 14, 'more than ten can be settled in one run');
 
 // ==============================================================================
 echo PHP_EOL . 'E. The daily safety re-check' . PHP_EOL;

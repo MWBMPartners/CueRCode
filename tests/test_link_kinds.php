@@ -101,6 +101,6 @@ foreach (glob($lkSite . '_functions' . DIRECTORY_SEPARATOR . 'fn_*.php') as $lkP
 }
 assertEquals([], $lkDirect, 'the check queue, review flags and harmful addresses are written through linkAddressStore()');
 requireFn('fn_migrations.php');
-foreach (['0065_web_links', '0066_web_link_visitors'] as $lkUpgrade) {
+foreach (['0065_web_links', '0066_web_link_visitors', '0067_suspended_address_hash'] as $lkUpgrade) {
     assertEquals([], migrationAddOnlyProblems(require $lkSite . '_includes/sql/migrations/' . $lkUpgrade . '.php'), $lkUpgrade . ' only adds');
 }

@@ -934,6 +934,7 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Erasing an account:** `dynamicQrMarkOwnerErased()` notes the choice on every kind of link; `webLinkEndErased()` ends the automatic ones that are due, inside the same transaction. Kept ones are ended later by `dynamicQrApplyErasureSwitchOffs()`.
 - **Deleting a code:** `webLinkStopForDeletedCode()` runs before the deletion and only ends a link that belongs to the person deleting.
 - **The list on the account page (decision 0134):** `webLinkMemberList()` reads addresses tolerantly, because a link whose address cannot be opened must still be stoppable. `webLinkMemberFacts()` has all its words, `webLinkStopForOwner()` ends one with the reason `owner_stopped`.
+- **Reported and suspended links (decision 0135):** never empty `destinationURL` of an ended link without `webLinkAddressNeededSql()`; `webLinkForgetSettledAddress()` empties it once nothing needs it. An email line that shows where a code leads is a `dynamicQrDestinationLine()`, never the address, because waiting emails are stored.
 - **Page wording:** use `webLinksSwitchOn()` for what happens to new codes, and `webLinkStopPageAvailable()` for what is still true of printed ones after it is switched off.
 
 ### Web-link codes without an account (web-link plan stage 4, 2026-12-25)
