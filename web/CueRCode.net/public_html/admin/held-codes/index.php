@@ -216,7 +216,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <dd class="col-sm-8 text-break"><code><?php echo adminEscape((string) $heldRow['redirectUUID']); ?></code> (search for it on the Go2My.Link dashboard)</dd>
                                         <dt class="col-sm-4">Owner</dt>
                                         <dd class="col-sm-8 text-break">
-                                            Account <?php echo (int) $heldRow['ownerUserID']; ?><?php if ($heldRow['ownerEmail'] !== null) { ?> (<?php echo adminEscape(adminMaskEmail((string) $heldRow['ownerEmail'])); ?>)<?php } ?>
+                                            <?php echo adminEscape(ucfirst(linkRowOwnerWords($heldRow))); ?><?php if ($heldRow['ownerEmail'] !== null) { ?> (<?php echo adminEscape(adminMaskEmail((string) $heldRow['ownerEmail'])); ?>)<?php } ?>
                                             <?php if ($heldRow['ownerStatus'] === 'deleted') { ?><br><span class="fw-semibold">The owner has deleted their account.</span><?php } ?>
                                         </dd>
                                         <dt class="col-sm-4">Destination (not a link)</dt>

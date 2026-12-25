@@ -179,11 +179,15 @@ if (!defined('CUERCODE_SETTING_LINK_ALLOWANCE_MEMBER')) {
 if (!defined('CUERCODE_LINK_ALLOWANCE_MEMBER_DEFAULT')) {
     define('CUERCODE_LINK_ALLOWANCE_MEMBER_DEFAULT', 25);
 }
-/** @var string tblSettings key - link-safety checks a signed-out visitor may use a day (decision 0057; stored, nothing uses it today). */
+/** @var string The name of one member's own number on /admin/limits/ (linkCheckMemberAllowance()). */
+if (!defined('CUERCODE_LIMIT_LINK_CHECKS_PER_DAY')) {
+    define('CUERCODE_LIMIT_LINK_CHECKS_PER_DAY', 'link_checks_per_day');
+}
+/** @var string tblSettings key - short links a visitor without an account may make a day (decision 0057; webLinkVisitorBudget()). */
 if (!defined('CUERCODE_SETTING_LINK_ALLOWANCE_VISITOR')) {
     define('CUERCODE_SETTING_LINK_ALLOWANCE_VISITOR', 'link_check_allowance_visitor_per_day');
 }
-/** @var int A signed-out visitor's daily allowance (decision 0057: "10/day un-signed-in users"; only members can make dynamic codes today). */
+/** @var int A signed-out visitor's daily allowance (decision 0057: "10/day un-signed-in users"; for their web-link codes). */
 if (!defined('CUERCODE_LINK_ALLOWANCE_VISITOR_DEFAULT')) {
     define('CUERCODE_LINK_ALLOWANCE_VISITOR_DEFAULT', 10);
 }
@@ -638,10 +642,7 @@ function linkCheckBudget(string $action, string $occasion, string $day = '', ?ar
         //    decision 0057 - a trusted member's (100 a day by default) or any
         //    other member's (25). Trust that cannot be read means "member".
         if ($countMember) {
-            $allowance = (int) $settings['allowanceMember'];
-            if (linkTrustIsTrusted($memberId)) {
-                $allowance = (int) $settings['allowanceTrusted'];
-            }
+            $allowance = linkCheckMemberAllowance($memberId, linkTrustIsTrusted($memberId), $settings);
             $ensureMember = dbQuery('INSERT INTO `tblLinkCheckMemberUsage` (`userID`, `usageDate`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `usageDate` = `usageDate`', 'is', [$memberId, $today]);
             $ensureMember->close();
             $countMemberStmt = dbQuery('UPDATE `tblLinkCheckMemberUsage` SET `checks` = `checks` + 1 WHERE `userID` = ? AND `usageDate` = ? AND `checks` < ?', 'isi', [$memberId, $today, $allowance]);
@@ -683,6 +684,36 @@ function linkCheckBudget(string $action, string $occasion, string $day = '', ?ar
     }
 
     return $today;
+}
+
+/**
+ * 👤 How many link checks this member may use in a day: the number for
+ *    trusted members or for everybody else (decision 0057), or their own when
+ *    that is higher. A Global Admin gives an account its own on /admin/limits/
+ *    ("Link checks a day"), for example an app that makes many codes; a plan may
+ *    name one too. Everybody's checks together still stay within the daily cap.
+ *
+ * @param int                  $memberId
+ * @param bool                 $trusted
+ * @param array<string, mixed> $settings linkCheckSettings()
+ * @return int
+ */
+function linkCheckMemberAllowance(int $memberId, bool $trusted, array $settings): int
+{
+    if ($trusted) {
+        $allowance = (int) $settings['allowanceTrusted'];
+    } else {
+        $allowance = (int) $settings['allowanceMember'];
+    }
+
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_features.php';
+    $own = limitFor(CUERCODE_LIMIT_LINK_CHECKS_PER_DAY, $memberId);
+    if ($own === -1) {
+        // ♾️ "No limit" of their own: only the daily cap is left.
+        return PHP_INT_MAX;
+    }
+
+    return max($allowance, $own);
 }
 
 /**
@@ -966,7 +997,7 @@ function linkTrustTakeLiveFirstPlace(int $userId, ?array $settings = null): arra
         $ensure->close();
 
         // 👤 2. One of their own daily checks, while any is left.
-        $own = dbQuery('UPDATE `tblLinkCheckMemberUsage` SET `checks` = `checks` + 1 WHERE `userID` = ? AND `usageDate` = ? AND `checks` < ?', 'isi', [$userId, $today, (int) $settings['allowanceTrusted']]);
+        $own = dbQuery('UPDATE `tblLinkCheckMemberUsage` SET `checks` = `checks` + 1 WHERE `userID` = ? AND `usageDate` = ? AND `checks` < ?', 'isi', [$userId, $today, linkCheckMemberAllowance($userId, true, $settings)]);
         $ownCounted = ($own->affected_rows === 1);
         $own->close();
         if ($ownCounted) {

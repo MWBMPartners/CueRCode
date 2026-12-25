@@ -678,6 +678,8 @@ function itLaterUpgrades(): array
             'tblUsers' => ['linksAlreadyShort'],
             'tblGo2MyLinkCalls' => ['failed'],
         ]],
+        // 🔢 #27: visitors' daily count, and finding a link by its stop code.
+        '0066_web_link_visitors' => ['steps' => 2, 'redirectPieces' => ['idx_redirect_stop_code'], 'tables' => ['tblLinkCheckVisitorUsage']],
     ];
 }
 

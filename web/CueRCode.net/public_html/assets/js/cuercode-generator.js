@@ -831,6 +831,7 @@
      * @param {?Object} shortLink From the API: {used, url, destination, sample}
      */
     function showShortLink(shortLink) {
+        showStopCode(shortLink);
         var $box = $('#qr-short-link');
         if (!shortLink || !shortLink.used) {
             $box.addClass('d-none').text('');
@@ -844,6 +845,22 @@
             text = 'Your code holds ' + shortLink.url + ', which leads to ' + shortLink.destination + '. ';
         }
         $box.text(text + CueRCodeConfig.shortLinkNote).removeClass('d-none');
+    }
+
+    /**
+     * 🎟️ Add the stop code of a visitor's new code to the list on the page
+     *    (#27). The list stays while the form changes: each is shown only once.
+     *
+     * @param {?Object} shortLink From the API; stop_code only for a visitor
+     */
+    function showStopCode(shortLink) {
+        if (!shortLink || !shortLink.stop_code) {
+            return;
+        }
+        var $line = $('<li></li>').text(shortLink.url + ' (leads to ' + shortLink.destination + '): ');
+        $('<strong class="font-monospace user-select-all"></strong>').text(shortLink.stop_code).appendTo($line);
+        $('#qr-stop-code-list').append($line);
+        $('#qr-stop-codes').removeClass('d-none');
     }
 
     /**

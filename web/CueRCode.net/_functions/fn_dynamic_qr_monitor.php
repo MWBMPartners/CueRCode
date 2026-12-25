@@ -283,8 +283,21 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         $total = (int) $counts['total'];
         $today = (int) $counts['today'];
 
+        // 🔗 #27: the short links of web-link codes are compared as well, but
+        //    only with what is left once every dynamic code has had its turn.
+        $linksToday = 0;
+        if (linkAddressReady()) {
+            $linksStmt = dbQuery(
+                'SELECT COUNT(*) AS `today` FROM `tblQRRedirects` WHERE `monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND ' . linkKindSql('automatic') . $ownCopy['sql'],
+                $ownCopy['types'],
+                $ownCopy['params']
+            );
+            $linksToday = (int) $linksStmt->get_result()->fetch_assoc()['today'];
+            $linksStmt->close();
+        }
+
         // 🔢 The day's number: what is left of it in the last 24 hours.
-        $room = $numbers['perDay'] - $today;
+        $room = $numbers['perDay'] - $today - $linksToday;
         if ($room < $cap) {
             $cap = $room;
         }
@@ -299,6 +312,17 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
                 array_merge([CUERCODE_MONITOR_COMPARE_AGAIN_HOURS], $ownCopy['params'], [$cap])
             );
             $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
+            $stmt->close();
+        }
+        if ($cap > count($rows) && linkAddressReady()) {
+            $stmt = dbQuery(
+                'SELECT ' . dynamicQrTakedownRowColumns() . " FROM `tblQRRedirects` WHERE `syncState` = 'active' AND `endedAt` IS NULL AND " . linkKindSql('automatic') . ' '
+                . 'AND (`monitorComparedAt` IS NULL OR `monitorComparedAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL ? HOUR))' . $ownCopy['sql'] . ' '
+                . 'ORDER BY `monitorComparedAt`, `redirectID` LIMIT ?',
+                'i' . $ownCopy['types'] . 'i',
+                array_merge([CUERCODE_MONITOR_COMPARE_AGAIN_HOURS], $ownCopy['params'], [$cap - count($rows)])
+            );
+            $rows = array_merge($rows, linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true));
             $stmt->close();
         }
     } catch (\Throwable $e) {
@@ -330,6 +354,7 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
     $siteUrl  = (string) humanCheckText(humanCheckSiteConfig('site_url', ''));
     $deadline = microtime(true) + $budget;
     $unansweredInARow = 0;
+    $dynamicCompared  = 0;
     foreach ($rows as $index => $row) {
         // ⏱️ #209: never longer than the run's time.
         if ($index > 0 && microtime(true) > $deadline) {
@@ -361,6 +386,9 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         }
         $unansweredInARow = 0;
         $summary['compared']++;
+        if (!linkRowIsAutomatic($row)) {
+            $dynamicCompared++;
+        }
 
         $difference = 'missing on Go2My.Link';
         $actual     = '';
@@ -388,7 +416,7 @@ function dynamicQrCompareWithGo2MyLink(#[\SensitiveParameter] array $options = [
         }
     }
 
-    $summary['notCompared'] = max(0, $total - $today - $summary['compared']);
+    $summary['notCompared'] = max(0, $total - $today - $dynamicCompared);
 
     // 📈 The busiest codes first.
     usort($summary['totals'], static function (array $left, array $right): int {
@@ -552,7 +580,7 @@ function dynamicQrMonitorReport(array $runs): array
         $lines[] = 'Could not be read (see the error log).';
     } else {
         foreach ($new as $row) {
-            $lines[] = dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . ', ' . (string) $row['syncState'] . '): ' . dynamicQrDefangUrl((string) $row['destinationURL']);
+            $lines[] = dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . ', ' . (string) $row['syncState'] . '): ' . dynamicQrDefangUrl((string) $row['destinationURL']);
         }
     }
     $sections[] = ['title' => 'New dynamic codes in the last 24 hours (' . count((array) $new) . ')', 'lines' => dynamicQrMonitorTrim($lines)];
@@ -567,10 +595,34 @@ function dynamicQrMonitorReport(array $runs): array
         $lines[] = 'Could not be read (see the error log).';
     } else {
         foreach ($changed as $row) {
-            $lines[] = dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . '): from ' . dynamicQrDefangUrl((string) $row['previousDestinationURL']) . ' to ' . dynamicQrDefangUrl((string) $row['destinationURL']);
+            $lines[] = dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . '): from ' . dynamicQrDefangUrl((string) $row['previousDestinationURL']) . ' to ' . dynamicQrDefangUrl((string) $row['destinationURL']);
         }
     }
     $sections[] = ['title' => 'Destinations changed in the last 24 hours (' . count((array) $changed) . ')', 'lines' => dynamicQrMonitorTrim($lines)];
+
+    // 🔗 #27: web-link codes are counted, not listed: there can be hundreds.
+    if (linkAddressReady()) {
+        $links = dynamicQrMonitorRows(
+            "SELECT COUNT(*) AS `made`, COALESCE(SUM(`ownerUserID` IS NULL), 0) AS `byVisitors`, "
+            . "(SELECT COUNT(*) FROM `tblQRRedirects` WHERE `syncState` = 'active' AND `endedAt` IS NULL AND " . linkKindSql('automatic') . ') AS `working`, '
+            . '(SELECT COUNT(*) FROM `tblQRRedirects` WHERE `endedAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND ' . linkKindSql('automatic') . ') AS `ended`, '
+            . '(SELECT COUNT(*) FROM `tblQRRedirects` WHERE `endedAt` <= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 DAY) AND `endAppliedAt` IS NULL AND ' . linkKindSql('automatic') . ') AS `stuck` '
+            . "FROM `tblQRRedirects` WHERE `createdAt` >= DATE_SUB(NOW(), INTERVAL 24 HOUR) AND `syncState` = 'active' AND " . linkKindSql('automatic')
+        );
+        if ($links === null) {
+            $ok = false;
+            $sections[] = ['title' => 'Short links of web-link codes', 'lines' => ['Could not be read (see the error log).']];
+        } elseif ((int) $links[0]['working'] + (int) $links[0]['made'] + (int) $links[0]['ended'] + (int) $links[0]['stuck'] > 0) {
+            $lines = [
+                (int) $links[0]['made'] . ' made in the last 24 hours, ' . (int) $links[0]['byVisitors'] . ' of them by visitors without an account; ' . (int) $links[0]['ended'] . ' ended.',
+                number_format((int) $links[0]['working']) . ' work now.',
+            ];
+            if ((int) $links[0]['stuck'] > 0) {
+                $lines[] = (int) $links[0]['stuck'] . ' ended more than a day ago but Go2My.Link has not confirmed it, so they may still lead to their address. They are tried again by themselves; look at the error log if this number does not go down.';
+            }
+            $sections[] = ['title' => 'Short links of web-link codes', 'lines' => $lines];
+        }
+    }
 
     // 📈 2. The busiest codes (Go2My.Link's totals). #209: the comparison
     //    now runs a few codes each minute, so the totals kept on the codes
@@ -608,7 +660,7 @@ function dynamicQrMonitorReport(array $runs): array
             $span = ' scans since ' . substr((string) $item['scanTotalSince'], 0, 10) . ' (Go2My.Link counts only that window)';
             $windowed++;
         }
-        $lines[] = dynamicQrPrintedAddress($item) . ' (account ' . (int) $item['ownerUserID'] . '): ' . number_format((int) $item['scanTotal']) . $span;
+        $lines[] = dynamicQrPrintedAddress($item) . ' (' . linkRowOwnerWords($item) . '): ' . number_format((int) $item['scanTotal']) . $span;
     }
     // 📊 #212 Info: totals over different spans are listed together, so say
     //    that the order is only a rough guide when they are mixed.
@@ -638,7 +690,7 @@ function dynamicQrMonitorReport(array $runs): array
             if ($hit['shortCode'] !== null) {
                 $where = 'code ' . (string) $hit['shortCode'];
             }
-            $account = 'account unknown';
+            $account = 'no account';
             if ($hit['userID'] !== null) {
                 $account = 'account ' . (int) $hit['userID'];
             }
@@ -703,7 +755,7 @@ function dynamicQrMonitorReport(array $runs): array
                 continue;
             }
             if ((string) $row['action'] === 'dynamic_code.restore') {
-                $lines[] = dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . '): suspension LIFTED by ' . (string) $row['actorLabel'] . ': ' . (string) $row['reason'];
+                $lines[] = dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . '): suspension LIFTED by ' . (string) $row['actorLabel'] . ': ' . (string) $row['reason'];
                 continue;
             }
             $suspendedCount++;
@@ -715,7 +767,7 @@ function dynamicQrMonitorReport(array $runs): array
             if ($row['suspendedAt'] === null) {
                 $still = ' (since lifted)';
             }
-            $lines[] = dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . '), ' . $by . $still . ': ' . (string) $row['reason'];
+            $lines[] = dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . '), ' . $by . $still . ': ' . (string) $row['reason'];
         }
         if ((int) $waiting[0]['c'] > 0) {
             $lines[] = (int) $waiting[0]['c'] . ' suspended code(s) are NOT yet confirmed on Go2My.Link (the every-minute job keeps sending them; check its cron line and Go2My.Link).';
@@ -739,10 +791,10 @@ function dynamicQrMonitorReport(array $runs): array
     } else {
         foreach ($outOfStep as $row) {
             if ($row['lastSyncError'] === CUERCODE_DYNAMIC_CHANGE_UNCONFIRMED) {
-                $lines[] = dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . '): OUT OF STEP - a change was sent to Go2My.Link but its answer was lost, so it may be live (the address is in the activity log, "dynamic_code_change_unconfirmed").';
+                $lines[] = dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . '): OUT OF STEP - a change was sent to Go2My.Link but its answer was lost, so it may be live (the address is in the activity log, "dynamic_code_change_unconfirmed").';
                 continue;
             }
-            $lines[] = dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . '): OUT OF STEP - Go2My.Link took a change that CueRCode could not save (the address it now uses is in the activity log, "dynamic_code_out_of_step").';
+            $lines[] = dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . '): OUT OF STEP - Go2My.Link took a change that CueRCode could not save (the address it now uses is in the activity log, "dynamic_code_out_of_step").';
         }
     }
 
@@ -758,8 +810,8 @@ function dynamicQrMonitorReport(array $runs): array
     } else {
         // 🔍 #209: every code compared in the last 24 hours, a few at a time.
         $found = dynamicQrMonitorRows(
-            'SELECT `shortCode`, `ownerUserID`, `monitorDifference`, `monitorRemoteURL`, `suspendedAt` FROM `tblQRRedirects` '
-            . "WHERE `syncState` = 'active' AND `monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND `monitorDifference` IS NOT NULL AND " . linkKindSql('editable') . ' ORDER BY `redirectID`'
+            'SELECT `shortCode`, `ownerUserID`, `monitorDifference`, `monitorRemoteURL`, `suspendedAt` FROM `tblQRRedirects` /* any kind of link */ '
+            . "WHERE `syncState` = 'active' AND `monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND `monitorDifference` IS NOT NULL ORDER BY `redirectID`"
         );
         $tally = dynamicQrMonitorRows(
             "SELECT COUNT(*) AS `total`, COALESCE(SUM(`monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR)), 0) AS `compared` FROM `tblQRRedirects` WHERE `syncState` = 'active' AND " . linkKindSql('editable')
@@ -775,7 +827,7 @@ function dynamicQrMonitorReport(array $runs): array
                 if ($item['monitorRemoteURL'] !== null && (string) $item['monitorRemoteURL'] !== '') {
                     $actual = ' (now: ' . dynamicQrDefangUrl((string) $item['monitorRemoteURL']) . ')';
                 }
-                $differenceLines[] = dynamicQrPrintedAddress($item) . ' (account ' . (int) $item['ownerUserID'] . '): ' . dynamicQrDifferenceWords((string) $item['monitorDifference']) . $actual;
+                $differenceLines[] = dynamicQrPrintedAddress($item) . ' (' . linkRowOwnerWords($item) . '): ' . dynamicQrDifferenceWords((string) $item['monitorDifference']) . $actual;
                 if ($item['suspendedAt'] !== null && (string) $item['monitorDifference'] === 'elsewhere') {
                     $resent++;
                 }
@@ -871,7 +923,7 @@ function dynamicQrMonitorHeldSection(): ?array
         if ($why === '') {
             $why = 'no reason recorded';
         }
-        $lines[] = 'Code ' . (string) $row['shortCode'] . ' (account ' . (int) $row['ownerUserID'] . ', QR id ' . (string) $row['redirectUUID'] . ', made ' . (string) $row['createdAt'] . ' UTC): ' . $why . '.';
+        $lines[] = 'Code ' . (string) $row['shortCode'] . ' (' . linkRowOwnerWords($row) . ', QR id ' . (string) $row['redirectUUID'] . ', made ' . (string) $row['createdAt'] . ' UTC): ' . $why . '.';
     }
     $lines = dynamicQrMonitorTrim($lines);
     $lines[] = 'Each counts against its member until it is settled, and none is printed. Check again, confirm or mark as not made on /admin/held-codes/.';
@@ -916,7 +968,7 @@ function dynamicQrMonitorErasureSection(): ?array
         } elseif ((string) $row['syncState'] === 'pending') {
             $why = 'Still being set up: the tidy step settles it first, then it is switched off.';
         }
-        $lines[] = dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . ', due ' . (string) $row['erasureSwitchOffDueAt'] . ' UTC): ' . $why;
+        $lines[] = dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . ', due ' . (string) $row['erasureSwitchOffDueAt'] . ' UTC): ' . $why;
     }
     if ($lines === []) {
         $lines[] = 'None: every code of a deleted account that is due has been switched off.';

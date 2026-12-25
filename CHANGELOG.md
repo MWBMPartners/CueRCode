@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Web-link short links, stage 4: visitors without an account, and looking after the links (#27, #225, 2026-12-25)
+
+**Still off by default.** Nothing below changes anything until "Web-link codes use a short link" is switched on, except the wording of a few admin emails and pages.
+
+- **A visitor without an account gets short links too**, at most 10 a day for each internet address (a Global Admin setting that was saved but unused until now). After that their codes hold the web address itself. The internet address is not stored for this: only a fingerprint that is different every day and is emptied after two days.
+- **A stop code.** A visitor's code comes with a stop code, shown once. Typing it on the new page `/stop-link/` stops the code for good. It works once, needs no JavaScript, and only its fingerprint is stored. In the API it is `short_link.stop_code`; in a bulk request it is in the ZIP's list, or in `X-Bulk-Stop-Codes` for a label sheet.
+- **An account can have its own number of links a day** (Admin > Limits > "Link checks a day"), for apps that make many codes. The daily cap for the whole site still applies.
+- **Reports, suspensions and the daily email understand web-link codes**, and codes without an account: no message says "account 0" and nobody is emailed when there is nobody to email. The daily email counts these links instead of listing them.
+- **A visitor gets no new link to an address our team has switched off.**
+- **The daily safety re-check looks at reported, new and busy codes first**, without ever leaving the others out. One that has become harmful is suspended.
+- **The comparison with Go2My.Link covers web-link codes** with whatever is left of its daily number once the dynamic codes are done.
+- **Database upgrade `0066_web_link_visitors`** (only adds a table and an index).
+
 ### Added - Web-link short links, stage 3: the link itself, for accounts (#27, #225, 2026-12-25)
 
 **Off by default** ("Web-link codes use a short link" in Admin > Settings > Dynamic QR codes). While it is off, codes are made exactly as before.

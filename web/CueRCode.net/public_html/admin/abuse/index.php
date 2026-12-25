@@ -309,9 +309,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <dt class="col-sm-4">Matches</dt>
                                         <dd class="col-sm-8 text-break">
                                             <?php if ($abuseRow['matchedCode'] === null) { ?>
-                                                No dynamic code here has that code.
+                                                No code here has that short code.
                                             <?php } else { ?>
-                                                Account <?php echo (int) $abuseRow['ownerUserID']; ?>; destination (not a link):
+                                                <?php echo adminEscape(ucfirst(linkRowWord($abuseRow)) . ', ' . linkRowOwnerWords($abuseRow)); ?>; destination (not a link):
                                                 <code><?php echo adminEscape((string) $abuseRow['destinationURL']); ?></code>
                                                 <?php if ($abuseRow['suspendedAt'] !== null) { ?><br><span class="fw-semibold">Suspended.</span><?php } ?>
                                             <?php } ?>
@@ -415,7 +415,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <p class="fw-semibold mb-1 text-break"><code><?php echo adminEscape(dynamicQrPrintedAddress($abuseRow)); ?></code></p>
                                     <dl class="row small mb-2">
                                         <dt class="col-sm-4">Owner</dt>
-                                        <dd class="col-sm-8 text-break">Account <?php echo (int) $abuseRow['ownerUserID']; ?><?php if ($abuseRow['ownerEmail'] !== null) { ?> (<?php echo adminEscape(adminMaskEmail((string) $abuseRow['ownerEmail'])); ?>)<?php } ?></dd>
+                                        <dd class="col-sm-8 text-break"><?php if (!isset($abuseRow['ownerUserID'])) { ?>No account: a visitor made this web-link code<?php } else { ?>Account <?php echo (int) $abuseRow['ownerUserID']; } ?><?php if ($abuseRow['ownerEmail'] !== null) { ?> (<?php echo adminEscape(adminMaskEmail((string) $abuseRow['ownerEmail'])); ?>)<?php } ?></dd>
                                         <dt class="col-sm-4">Destination (not a link)</dt>
                                         <dd class="col-sm-8 text-break"><code><?php echo adminEscape((string) $abuseRow['destinationURL']); ?></code></dd>
                                         <dt class="col-sm-4">Suspended</dt>

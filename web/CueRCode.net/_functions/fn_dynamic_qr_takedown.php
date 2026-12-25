@@ -150,6 +150,11 @@ if (!defined('CUERCODE_TAKEDOWN_RECHECK_STOP_AFTER')) {
     define('CUERCODE_TAKEDOWN_RECHECK_STOP_AFTER', 3);
 }
 
+/** @var int Scans from which a code counts as busy, and is checked again sooner (dynamicQrRecheckOrderSql()). */
+if (!defined('CUERCODE_TAKEDOWN_RECHECK_BUSY_SCANS')) {
+    define('CUERCODE_TAKEDOWN_RECHECK_BUSY_SCANS', 100);
+}
+
 /** @var int Longest suspension note kept (tblQRRedirects.suspensionNote is VARCHAR(1000)). */
 if (!defined('CUERCODE_TAKEDOWN_NOTE_MAX')) {
     define('CUERCODE_TAKEDOWN_NOTE_MAX', 1000);
@@ -245,7 +250,7 @@ function dynamicQrSuspensionWhy(string $source, array $facts): string
         if (isset($facts['threatTypes']) && is_array($facts['threatTypes'])) {
             $threats = $facts['threatTypes'];
         }
-        return $provider . ' lists its destination as harmful (' . dynamicQrThreatWords($threats) . '). This check runs every day on every dynamic code.';
+        return $provider . ' lists its destination as harmful (' . dynamicQrThreatWords($threats) . '). Codes are checked again and again for as long as they work.';
     }
 
     if ($source === 'reports') {
@@ -279,22 +284,32 @@ function dynamicQrSuspensionWhy(string $source, array $facts): string
  */
 function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, string $by, string $promise, string $mailbox, array $twins = [], bool $ownerTold = true): array
 {
+    // 🔗 #27: a web-link code is not one its owner can change; and a visitor's
+    //    has no owner to write to at all.
+    $word       = linkRowWord($row);
+    $hasOwner   = isset($row['ownerUserID']);
     $ownerLines = [
-        'Your dynamic QR code ' . $shortUrl . ' has been suspended. People who scan it now see a neutral page instead of your destination.',
+        'Your ' . linkRowOwnerWord($row) . ' ' . $shortUrl . ' has been suspended. People who scan it now see a neutral page instead of your destination.',
         'Why: ' . $why,
-        'While it is suspended you cannot change it or switch it back on yourself.',
     ];
+    if (linkRowIsAutomatic($row)) {
+        $ownerLines[] = 'Only our team can make it work again.';
+    } else {
+        $ownerLines[] = 'While it is suspended you cannot change it or switch it back on yourself.';
+    }
     if ($mailbox !== '') {
         $ownerLines[] = 'If you think this is a mistake, email ' . $mailbox . '. ' . $promise;
     }
 
     $abuseLines = [
-        'Dynamic code ' . $shortUrl . ' (account ' . (int) $row['ownerUserID'] . ', code id ' . (string) $row['redirectUUID'] . ') was suspended ' . $by . '.',
+        ucfirst($word) . ' ' . $shortUrl . ' (' . linkRowOwnerWords($row) . ', code id ' . (string) $row['redirectUUID'] . ') was suspended ' . $by . '.',
         'Why: ' . $why,
         'Destination (written so it is not a link - do not open it on an unprotected computer): ' . dynamicQrDefangUrl((string) $row['destinationURL']),
     ];
     // 🗣️ #209 L4: say the owner was told only when they really were.
-    if ($ownerTold) {
+    if (!$hasOwner) {
+        $abuseLines[] = 'A visitor without an account made it, so there is nobody to email. Only an admin can lift a suspension, with a written reason.';
+    } elseif ($ownerTold) {
         $abuseLines[] = 'The owner has been emailed. Only an admin can lift a suspension, with a written reason.';
     } else {
         $abuseLines[] = 'The owner was NOT emailed (their account has been deleted, or no email to them could be queued). Only an admin can lift a suspension, with a written reason.';
@@ -312,8 +327,8 @@ function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, s
     }
 
     return [
-        'owner' => ['subject' => 'Your CueRCode dynamic QR code has been suspended', 'lines' => $ownerLines],
-        'abuse' => ['subject' => 'CueRCode: dynamic code ' . (string) $row['shortCode'] . ' suspended', 'lines' => $abuseLines],
+        'owner' => ['subject' => 'Your CueRCode ' . linkRowOwnerWord($row) . ' has been suspended', 'lines' => $ownerLines],
+        'abuse' => ['subject' => 'CueRCode: ' . $word . ' ' . (string) $row['shortCode'] . ' suspended', 'lines' => $abuseLines],
     ];
 }
 
@@ -683,11 +698,16 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
         $row = dynamicQrLoadTakedownRow($redirectId, true);
         if ($row === null) {
             adminRollbackQuietly(getDB());
-            return $answer(false, 'not_found', 'That dynamic code was not found.');
+            return $answer(false, 'not_found', 'That code was not found.');
         }
         if ($row['suspendedAt'] !== null) {
             adminRollbackQuietly(getDB());
-            return $answer(true, 'already', 'That dynamic code is already suspended.');
+            return $answer(true, 'already', 'That code is already suspended.');
+        }
+        if (isset($row['endedAt'])) {
+            // 🛑 #27: a link that was ended for good leads nowhere already.
+            adminRollbackQuietly(getDB());
+            return $answer(true, 'already', 'That code has already been ended for good, so there was nothing to suspend.');
         }
 
         // 🔗 Nothing on Go2My.Link (never made, or not asked yet): nothing to send.
@@ -788,8 +808,8 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
             $twins = [];
         }
         $notices = dynamicQrSuspensionNotices($row, dynamicQrPrintedAddress($row), dynamicQrSuspensionWhy($source, $facts), $by, dynamicQrTakedownPromise(), $mailbox, $twins);
-        $ownerTold = dynamicQrQueueNotice(dynamicQrAccountEmail($noticeOwnerId), $notices['owner']['subject'], $notices['owner']['lines']);
-        if (!$ownerTold) {
+        $ownerTold = ($noticeOwnerId !== null) && dynamicQrQueueNotice(dynamicQrAccountEmail($noticeOwnerId), $notices['owner']['subject'], $notices['owner']['lines']);
+        if (!$ownerTold && $noticeOwnerId !== null) {
             // 🗣️ #209 L4: the abuse mailbox is told the owner was NOT emailed.
             $notices = dynamicQrSuspensionNotices($row, dynamicQrPrintedAddress($row), dynamicQrSuspensionWhy($source, $facts), $by, dynamicQrTakedownPromise(), $mailbox, $twins, false);
         }
@@ -807,7 +827,7 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
         $applied = $step['outcome'];
     }
 
-    return $answer(true, 'suspended', 'The dynamic code was suspended.', $applied);
+    return $answer(true, 'suspended', 'The code was suspended.', $applied);
 }
 
 // ==============================================================================
@@ -877,7 +897,7 @@ function dynamicQrRestore(int $redirectId, array $admin, string $reason, #[\Sens
 
     $row = dynamicQrLoadTakedownRow($redirectId);
     if ($row === null) {
-        return $answer(false, 'refused', 'That dynamic code was not found.');
+        return $answer(false, 'refused', 'That code was not found.');
     }
     // 🏷️ #210 P5: lifting a suspension points the code back at its
     //    destination on Go2My.Link, which only the copy that made it can
@@ -887,7 +907,7 @@ function dynamicQrRestore(int $redirectId, array $admin, string $reason, #[\Sens
         return $answer(false, 'refused', $foreign);
     }
     if (!dynamicQrRowIsSuspended($row)) {
-        return $answer(false, 'not_suspended', 'That dynamic code is not suspended, so nothing was changed.');
+        return $answer(false, 'not_suspended', 'That code is not suspended, so nothing was changed.');
     }
 
     // 👀 #183 Medium 2: the newest report the lift covers, taken BEFORE
@@ -925,12 +945,19 @@ function dynamicQrRestore(int $redirectId, array $admin, string $reason, #[\Sens
         if ($fresh !== null) {
             $printed = dynamicQrPrintedAddress($fresh);
             $promise = dynamicQrTakedownPromise();
-            dynamicQrQueueNotice(dynamicQrAccountEmail($ownerId), 'Your CueRCode dynamic QR code is working again', [
-                'The suspension of your dynamic QR code ' . $printed . ' has been lifted after a person looked at it. ' . $promise,
-                'It sends people to its destination again (if you had switched it off yourself, it stays switched off). You can change it as usual.',
-            ]);
-            dynamicQrQueueNotice(dynamicQrAbuseMailbox(), 'CueRCode: suspension of dynamic code ' . (string) $fresh['shortCode'] . ' lifted', [
-                'The suspension of dynamic code ' . $printed . ' (account ' . (int) $fresh['ownerUserID'] . ') was lifted by ' . (string) $admin['email'] . '.',
+            $word    = linkRowWord($fresh);
+            if ($ownerId !== null && !isset($fresh['endedAt'])) {
+                $again = 'It sends people to its destination again (if you had switched it off yourself, it stays switched off). You can change it as usual.';
+                if (linkRowIsAutomatic($fresh)) {
+                    $again = 'It sends people to its web address again.';
+                }
+                dynamicQrQueueNotice(dynamicQrAccountEmail($ownerId), 'Your CueRCode ' . linkRowOwnerWord($fresh) . ' is working again', [
+                    'The suspension of your ' . linkRowOwnerWord($fresh) . ' ' . $printed . ' has been lifted after a person looked at it. ' . $promise,
+                    $again,
+                ]);
+            }
+            dynamicQrQueueNotice(dynamicQrAbuseMailbox(), 'CueRCode: suspension of ' . $word . ' ' . (string) $fresh['shortCode'] . ' lifted', [
+                'The suspension of ' . $word . ' ' . $printed . ' (' . linkRowOwnerWords($fresh) . ') was lifted by ' . (string) $admin['email'] . '.',
                 'Their reason: ' . $reason,
             ]);
         }
@@ -994,7 +1021,7 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
 {
     $row = dynamicQrLoadTakedownRow($redirectId);
     if ($row === null || !dynamicQrRowIsSuspended($row)) {
-        return ['ok' => false, 'outcome' => 'not_suspended', 'message' => 'That dynamic code is not suspended (any more), so nothing was changed.'];
+        return ['ok' => false, 'outcome' => 'not_suspended', 'message' => 'That code is not suspended (any more), so nothing was changed.'];
     }
 
     // 🎯 1. Where Go2My.Link must point again. A code switched off by an admin
@@ -1006,7 +1033,11 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
     //    is removed now (it was kept only as part of the abuse record, which
     //    this lift closes; privacy notice section 7.2).
     $ownerGone    = (dynamicQrErasureStateOf($redirectId) === 'due');
-    $ownerHadItOn = (!$ownerGone && (int) $row['isActive'] === 1 && ($row['disabledReason'] === null || in_array($row['disabledReason'], ['abuse', 'admin'], true)));
+    $automatic    = linkRowIsAutomatic($row);
+    // 🛑 #27: a web-link code that was ended while it was suspended stays ended;
+    //    its address was kept only for our team, so it is emptied now.
+    $ended        = isset($row['endedAt']);
+    $ownerHadItOn = (!$ownerGone && !$ended && (int) $row['isActive'] === 1 && ($row['disabledReason'] === null || in_array($row['disabledReason'], ['abuse', 'admin'], true)));
     $checkWaits   = false;
     // ✅ #196 L1: true only when THIS lift's own check said "safe" just now.
     $checkedSafe  = false;
@@ -1021,7 +1052,7 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
         // 🎯 #186 Info 5: today's destination rules first - for example a
         //    code made before decision 0049 that points at another company's
         //    short link. A destination no longer allowed never goes live again.
-        $stillAllowed = validateRedirectDestination($target, ['allow_http' => dynamicQrAllowHttp(), 'extra_short_link_hosts' => dynamicQrRefusedDestinationHosts()]);
+        $stillAllowed = validateRedirectDestination($target, ['allow_http' => ($automatic || dynamicQrAllowHttp()), 'extra_short_link_hosts' => dynamicQrRefusedDestinationHosts()]);
         if ($stillAllowed['valid'] !== true) {
             return ['ok' => false, 'outcome' => 'refused', 'message' => 'Its destination is no longer allowed (' . (string) $stillAllowed['error'] . ') The code stays suspended; nothing was changed.'];
         }
@@ -1034,6 +1065,10 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
         $safetyOptions['redirectID'] = $redirectId;
         $safetyOptions['userID']     = $adminUserId;
         $safety = dynamicQrCheckDestinationSafety($target, 'restore', $safetyOptions);
+        if ($automatic && $safety['deferred'] === true) {
+            // 🔗 #27: only dynamic codes have a queue to wait in.
+            return ['ok' => false, 'outcome' => 'failed', 'message' => 'Its address could not be checked for safety just now, so the code stays suspended. Please try again later.'];
+        }
         if ($safety['deferred'] === true) {
             // ⏳ #185: it cannot be checked just now (the cap, or an outage).
             //    A lift is a person's own review, so it goes ahead, and the
@@ -1088,6 +1123,8 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
             // 🗑️ #190: off for the owner's deletion, destination removed.
             $clearDisabled = ', ' . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = 'owner', `destinationURL` = '', `previousDestinationURL` = NULL, "
                 . '`erasureSwitchedOffAt` = COALESCE(`erasureSwitchedOffAt`, UTC_TIMESTAMP())';
+        } elseif ($ended) {
+            $clearDisabled = ", `destinationURL` = '', `previousDestinationURL` = NULL";
         } elseif (in_array($row['disabledReason'], ['abuse', 'admin'], true)) {
             $clearDisabled = ', `disabledReason` = NULL';
         }
@@ -1185,6 +1222,9 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
 
     if ($heldNote !== '') {
         return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted here. ' . $heldNote . $checkNote];
+    }
+    if ($ended) {
+        return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. The code had been ended for good meanwhile, so it stays ended (it points at the neutral page) and its address has been removed.'];
     }
     if ($ownerGone) {
         return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. Its owner has deleted their account and, by the choice they made then, it is due to be switched off, so it stays switched off (it points at the neutral page) and its destination has been removed.'];
@@ -1798,8 +1838,32 @@ function dynamicQrMinuteLockBusyMessage(?callable $due = null): string
 // ==============================================================================
 
 /**
- * 🔁 Check every code in use again (active, switched on, not suspended), the
- *    oldest check first, at most 200 a run; a destination now listed as
+ * 🔢 The order codes are checked again in. Every short link of a web-link code
+ *    is in this list too (#27), so there can be far more of them than the day's
+ *    re-checks. A code never checked comes first. For the others the time since
+ *    their last check counts more when harm is more likely or would reach more
+ *    people: 30 times for a code with an open report, 7 times for one made in
+ *    the last week or scanned often. So those are checked about daily, and every
+ *    other code still gets its turn, however many there are.
+ *
+ * @return string For ORDER BY
+ */
+function dynamicQrRecheckOrderSql(): string
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_member.php';
+    $busy = '';
+    if (dynamicQrUpgrade0010Ready()) {
+        $busy = ' OR `scanTotal` >= ' . CUERCODE_TAKEDOWN_RECHECK_BUSY_SCANS;
+    }
+
+    return '`safetyCheckedAt` IS NOT NULL, TIMESTAMPDIFF(MINUTE, `safetyCheckedAt`, UTC_TIMESTAMP()) * CASE '
+        . "WHEN EXISTS (SELECT 1 FROM `tblAbuseReports` AS `open` WHERE `open`.`redirectID` = `tblQRRedirects`.`redirectID` AND `open`.`status` IN ('new', 'reviewing')) THEN 30 "
+        . 'WHEN `createdAt` >= DATE_SUB(NOW(), INTERVAL 7 DAY)' . $busy . ' THEN 7 ELSE 1 END DESC, `redirectID`';
+}
+
+/**
+ * 🔁 Check every code in use again (active, switched on, not suspended), in the
+ *    order of dynamicQrRecheckOrderSql(), at most 200 a run; a destination now listed as
  *    unsafe is suspended automatically. Stops early after three unanswered
  *    checks in a row that show the provider is down (an outage reason,
  *    urlReputationReasonIsOutage(); a refusal of one address never counts,
@@ -1840,7 +1904,7 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
 
     try {
         $stmt = dbQuery(
-            'SELECT `redirectID`, `redirectUUID`, `ownerUserID`, `destinationURL`, `lastSyncError` FROM `tblQRRedirects` /* any kind of link */ WHERE ' . $due . ' ORDER BY `safetyCheckedAt`, `redirectID` LIMIT ?',
+            'SELECT `redirectID`, `redirectUUID`, `ownerUserID`, `destinationURL`, `lastSyncError` FROM `tblQRRedirects` /* any kind of link */ WHERE ' . $due . ' ORDER BY ' . dynamicQrRecheckOrderSql() . ' LIMIT ?',
             'i' . $copySql['types'] . 'i',
             array_merge([$afterHours], $copySql['params'], [$batch])
         );

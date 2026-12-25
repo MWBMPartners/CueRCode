@@ -29,6 +29,7 @@
  *   4. webLinkMakeLive()  - Go2My.Link makes the link.
  *   5. (the code is saved)
  *   6. webLinkHandOver()  - the link becomes "active": it is now in use.
+ *   7. (a visitor without an account is given a stop code, webLinkGiveStopCode())
  *   A link that never gets that far is "never used": it is ended, its address is
  *   emptied and the every-minute job (webLinkTidy()) switches it off on
  *   Go2My.Link, also when an answer was lost and we cannot know if it was made.
@@ -58,6 +59,7 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_address.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
 
 /** @var string The Global Admin's switch. Off until switched on. */
 const CUERCODE_SETTING_WEB_LINKS = 'web_links_enabled';
@@ -97,6 +99,17 @@ const CUERCODE_WEB_LINK_UNUSED_AFTER_MINUTES = 10;
 const CUERCODE_WEB_LINK_TIDY_BATCH = 10;
 const CUERCODE_WEB_LINK_TIDY_AGAIN_MINUTES = 10;
 
+/** @var string The characters of a stop code: none that look alike (no 0, O, 1, I, L or U), and how many it has. */
+const CUERCODE_WEB_LINK_STOP_ALPHABET = '23456789ABCDEFGHJKMNPQRSTVWXYZ';
+const CUERCODE_WEB_LINK_STOP_LENGTH = 20;
+
+/** @var string The name stop-code tries are counted under, and how many one visitor may make in an hour. */
+const CUERCODE_WEB_LINK_STOP_ENDPOINT = 'web_link_stop';
+const CUERCODE_WEB_LINK_STOP_TRIES_PER_HOUR = 20;
+
+/** @var string Shown with a stop code, on the website and in a bulk request's list. */
+const CUERCODE_WEB_LINK_STOP_NOTE = 'Keep it: it is shown only once. Anybody who has it can stop the code working for good.';
+
 // ==============================================================================
 // ⚙️ Is it on?
 // ==============================================================================
@@ -128,6 +141,9 @@ function webLinksProblem(#[\SensitiveParameter] array $go2Options = []): string
 {
     if (!linkAddressReady()) {
         return 'database upgrade 0065 is not applied';
+    }
+    if (recordColumnReady('tblLinkCheckVisitorUsage', 'visitorHash') !== true) {
+        return 'database upgrade 0066 is not applied';
     }
     if (linkAddressMode() !== 'sealed') {
         return 'addresses cannot be stored encrypted';
@@ -179,7 +195,7 @@ function webLinkTestOptions(#[\SensitiveParameter] ?array $set = null): array
  *
  * @param string   $typeName
  * @param string   $payload     What the code would hold without a link
- * @param int|null $ownerUserID The account making it (null: nobody signed in)
+ * @param int|null $ownerUserID The account making it (null: a visitor without one)
  * @return array{link: bool, address: string, reason: string} address: ready to
  *         store and send. reason: '' with a link, else a word of webLinkReasonNote()
  */
@@ -231,13 +247,14 @@ function webLinkPlan(string $typeName, #[\SensitiveParameter] string $payload, ?
         return $direct('other_short_link');
     }
 
-    if ($ownerUserID === null) {
+    // 🔑 A key that belongs to no account: nobody could ever stop its links.
+    if ($ownerUserID === null && requestActor()['apiKeyID'] !== null) {
         return $direct('account_needed');
     }
 
     // 🔁 An account whose addresses are already short (Go2My.Link's own): it
     //    must never be called back in the middle of its own request.
-    if (webLinkAccountSendsShortAddresses($ownerUserID)) {
+    if ($ownerUserID !== null && webLinkAccountSendsShortAddresses($ownerUserID)) {
         return $direct('account_setting');
     }
 
@@ -452,7 +469,8 @@ function webLinkReasonNote(string $reason): string
         'allowance_used'        => 'today\'s number of short links has been used up',
         'website_suspended'     => 'one of your links to the same website has been switched off by our team',
         'too_many_at_once'      => 'this bulk request has more web links than can be made at once',
-        'account_needed'        => 'short links need an account just now',
+        'address_suspended'     => 'our team has switched off a short link to this address',
+        'account_needed'        => 'this API key belongs to no account',
     ];
     if (!isset($why[$reason])) {
         return '';
@@ -469,6 +487,7 @@ function webLinkReasonNote(string $reason): string
  * @param string $destination Where the link leads, only ever for the person
  *                            whose code it is
  * @return array{used: bool, url: string|null, destination: string|null, reason: string|null}
+ *         For a visitor's new code, webLinkGiveStopCode() is added as "stop_code"
  */
 function webLinkAnswer(string $url, string $reason, #[\SensitiveParameter] string $destination = ''): array
 {
@@ -630,7 +649,9 @@ function webLinkStart(string $typeName, #[\SensitiveParameter] string $payload, 
     $noLink = '';
     if (isset($options['noLink']) && is_string($options['noLink'])) {
         $noLink = $options['noLink'];
-    } elseif (dynamicQrOwnerHasSuspendedSameWebsite($actor['userID'], $plan['address']) !== false) {
+    } elseif ($actor['userID'] === null && webLinkVisitorAddressSuspended($plan['address'])) {
+        $noLink = 'address_suspended';
+    } elseif ($actor['userID'] !== null && dynamicQrOwnerHasSuspendedSameWebsite($actor['userID'], $plan['address']) !== false) {
         // 🚫 #183: not the website of a link of theirs that our team switched off.
         $noLink = 'website_suspended';
     }
@@ -643,7 +664,15 @@ function webLinkStart(string $typeName, #[\SensitiveParameter] string $payload, 
     }
 
     // 🛡️ Google. A listed address gets no code at all, never a direct one.
-    $safety = dynamicQrCheckDestinationSafety($plan['address'], 'create', dynamicQrSafetyOptions($options, $actor['userID'], null));
+    $safetyOptions = dynamicQrSafetyOptions($options, $actor['userID'], null);
+    if ($actor['userID'] === null) {
+        // 🔢 A visitor's links are counted for their internet address.
+        $visitor                 = webLinkVisitorAddress();
+        $safetyOptions['budget'] = static function (string $action, string $occasion, string $day) use ($visitor): string {
+            return webLinkVisitorBudget($action, $occasion, $day, $visitor);
+        };
+    }
+    $safety = dynamicQrCheckDestinationSafety($plan['address'], 'create', $safetyOptions);
     if ($safety['verdict'] === 'unsafe') {
         return webLinkRefused();
     }
@@ -667,6 +696,119 @@ function webLinkStart(string $typeName, #[\SensitiveParameter] string $payload, 
     dynamicQrNoteSafety((int) $row['redirectID'], $safety['verdict'], $plan['address']);
 
     return webLinkStarted($row, $plan['address'], $go2Options, false);
+}
+
+/**
+ * 🌐 The internet address of the visitor asking.
+ *
+ * @return string
+ */
+function webLinkVisitorAddress(): string
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_client_ip.php';
+
+    return getClientIP();
+}
+
+/**
+ * 🔐 What a visitor is counted under: a keyed fingerprint of their internet
+ *    address and the day, so that yesterday's cannot be linked to today's. A
+ *    home's whole IPv6 network counts as one (clientAddressCountingKey()).
+ *
+ * @param string $ip
+ * @param string $day Y-m-d (UTC)
+ * @return string 64 hex characters
+ * @throws \RuntimeException When the site has no encryption key
+ */
+function webLinkVisitorHash(string $ip, string $day): string
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_client_ip.php';
+    if (!defined('ENCRYPTION_KEY') || !is_string(ENCRYPTION_KEY) || ENCRYPTION_KEY === '') {
+        throw new \RuntimeException('ENCRYPTION_KEY is not set, so a visitor cannot be counted.');
+    }
+
+    return hash_hmac('sha256', $day . '|' . clientAddressCountingKey($ip), hash_hmac('sha256', 'cuercode-link-visitor', ENCRYPTION_KEY));
+}
+
+/**
+ * 🔢 As linkCheckBudget(), but first counted against the visitor's own number
+ *    for the day (10 by default, a Global Admin setting; decision 0057). One
+ *    statement counts and compares, so requests at the same moment can never
+ *    go past it.
+ *
+ * @param string $action   reserve | release
+ * @param string $occasion
+ * @param string $day      release: the day reserve gave
+ * @param string $ip
+ * @return string As linkCheckBudget()
+ */
+function webLinkVisitorBudget(string $action, string $occasion, string $day, string $ip): string
+{
+    $giveBack = static function (string $onDay) use ($ip): void {
+        $stmt = dbQuery('UPDATE `tblLinkCheckVisitorUsage` SET `checks` = `checks` - 1 WHERE `usageDate` = ? AND `visitorHash` = ? AND `checks` > 0', 'ss', [$onDay, webLinkVisitorHash($ip, $onDay)]);
+        $stmt->close();
+    };
+
+    try {
+        if ($action === 'release') {
+            $released = linkCheckBudget('release', $occasion, $day);
+            if ($released !== '') {
+                $giveBack($day);
+            }
+            return $released;
+        }
+
+        $today = linkCheckTodayUtc();
+        if ($today === '') {
+            return '';
+        }
+        $hash = webLinkVisitorHash($ip, $today);
+        $stmt = dbQuery('INSERT INTO `tblLinkCheckVisitorUsage` (`usageDate`, `visitorHash`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `usageDate` = `usageDate`', 'ss', [$today, $hash]);
+        $stmt->close();
+        $stmt = dbQuery('UPDATE `tblLinkCheckVisitorUsage` SET `checks` = `checks` + 1 WHERE `usageDate` = ? AND `visitorHash` = ? AND `checks` < ?', 'ssi', [$today, $hash, (int) linkCheckSettings()['allowanceVisitor']]);
+        $counted = ((int) $stmt->affected_rows === 1);
+        $stmt->close();
+        if (!$counted) {
+            return CUERCODE_LINK_CHECK_MEMBER_ALLOWANCE_USED;
+        }
+
+        $reserved = linkCheckBudget('reserve', $occasion);
+        if ($reserved === '') {
+            $giveBack($today);
+        }
+
+        return $reserved;
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A visitor\'s short links today could not be counted, so none is made', get_class($e));
+        }
+        return '';
+    }
+}
+
+/**
+ * 🚫 Has our team switched off a visitor's short link to exactly this address?
+ *    A visitor has no account to look at, so only the same address counts, not
+ *    its whole website: anybody can have a link to a well-known website
+ *    reported. The newest 500 are compared (they are stored encrypted).
+ *
+ * @param string $address
+ * @return bool True also when it cannot be told: the code is then direct
+ */
+function webLinkVisitorAddressSuspended(#[\SensitiveParameter] string $address): bool
+{
+    try {
+        $stmt = dbQuery(
+            'SELECT `destinationURL` FROM `tblQRRedirects` WHERE `suspendedAt` IS NOT NULL AND `ownerUserID` IS NULL AND ' . linkKindSql('automatic')
+            . ' ORDER BY `redirectID` DESC LIMIT 500'
+        );
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return true;
+    }
+
+    return in_array($address, array_column($rows, 'destinationURL'), true);
 }
 
 /**
@@ -1013,6 +1155,142 @@ function webLinkEnd(int $linkID, string $reason, bool $settled = false, string $
     return $ended;
 }
 
+// ==============================================================================
+// 🛑 The stop code: how a visitor without an account ends their link
+// ==============================================================================
+
+/**
+ * 🎟️ Give a visitor's new link its stop code. It is returned once, to be shown
+ *    with the download; only its fingerprint is stored. A link that belongs to
+ *    an account gets none: the account can end it.
+ *
+ * @param int $linkID
+ * @return string '' when the link belongs to an account, or it could not be saved
+ */
+function webLinkGiveStopCode(int $linkID): string
+{
+    $code = '';
+    $last = strlen(CUERCODE_WEB_LINK_STOP_ALPHABET) - 1;
+    for ($place = 0; $place < CUERCODE_WEB_LINK_STOP_LENGTH; $place++) {
+        $code .= CUERCODE_WEB_LINK_STOP_ALPHABET[random_int(0, $last)];
+    }
+
+    $given = false;
+    webLinkQuietly('A stop code could not be saved', static function () use ($linkID, $code, &$given): void {
+        $stmt = dbQuery(
+            'UPDATE `tblQRRedirects` SET `stopCodeHash` = ?, `updatedAt` = `updatedAt` WHERE `redirectID` = ? AND `ownerUserID` IS NULL AND `endedAt` IS NULL AND ' . linkKindSql('automatic'),
+            'si',
+            [webLinkStopCodeHash($code), $linkID]
+        );
+        $given = ((int) $stmt->affected_rows === 1);
+        $stmt->close();
+    });
+    if (!$given) {
+        return '';
+    }
+
+    return implode('-', str_split($code, 4));
+}
+
+/**
+ * 🔐 The fingerprint a stop code is stored as, however it was typed (small
+ *    letters, spaces, with or without dashes). It has about 98 random bits, so
+ *    it cannot be guessed and needs no slow hash. PURE.
+ *
+ * @param string $typed
+ * @return string '' when it does not have the shape of a stop code
+ */
+function webLinkStopCodeHash(#[\SensitiveParameter] string $typed): string
+{
+    $code = strtoupper((string) preg_replace('/[\s\-]+/', '', $typed));
+    if (strlen($code) !== CUERCODE_WEB_LINK_STOP_LENGTH || strspn($code, CUERCODE_WEB_LINK_STOP_ALPHABET) !== CUERCODE_WEB_LINK_STOP_LENGTH) {
+        return '';
+    }
+
+    return hash('sha256', 'cuercode-stop-code|' . $code);
+}
+
+/**
+ * 🛑 End the link a stop code belongs to. It works once: ending the link
+ *    empties the fingerprint. The every-minute job then tells Go2My.Link.
+ *
+ * @param string $typed
+ * @return string stopped, unknown (never existed, or used already) or failed
+ */
+function webLinkStopByCode(#[\SensitiveParameter] string $typed): string
+{
+    $hash = webLinkStopCodeHash($typed);
+    if ($hash === '' || !linkAddressReady()) {
+        return 'unknown';
+    }
+    $own = siteCopyRowOwnSql();
+
+    try {
+        $stmt = dbQuery(
+            'SELECT `redirectID`, `redirectUUID` FROM `tblQRRedirects` WHERE `stopCodeHash` = ? AND `endedAt` IS NULL AND ' . linkKindSql('automatic') . $own['sql'] . ' LIMIT 1',
+            's' . $own['types'],
+            array_merge([$hash], $own['params'])
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!is_array($row) || !webLinkEnd((int) $row['redirectID'], 'stop_code')) {
+            return 'unknown';
+        }
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A link could not be ended with its stop code', get_class($e));
+        }
+        return 'failed';
+    }
+    if (function_exists('logActivity')) {
+        logActivity('web_link_stopped', 'A short link was ended with its stop code', 'redirect', (int) $row['redirectID'], ['uuid' => (string) $row['redirectUUID']]);
+    }
+
+    return 'stopped';
+}
+
+/**
+ * 👁️ Is there any use for the page where a stop code is typed? While short
+ *    links are on, and for as long as any was ever made.
+ *
+ * @return bool True also when it cannot be read: a code may need stopping
+ */
+function webLinkStopPageAvailable(): bool
+{
+    if (!linkAddressReady()) {
+        return false;
+    }
+    if (webLinksSwitchOn()) {
+        return true;
+    }
+    try {
+        $stmt  = dbQuery('SELECT EXISTS(SELECT 1 FROM `tblQRRedirects` WHERE ' . linkKindSql('automatic') . ') AS `any`');
+        $row   = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return true;
+    }
+
+    return (is_array($row) && (int) $row['any'] === 1);
+}
+
+/**
+ * 🧹 Empty the fingerprints of visitors counted more than a day ago. Their
+ *    rows stay (decision 0120).
+ *
+ * @return void
+ */
+function webLinkForgetVisitors(): void
+{
+    if (recordColumnReady('tblLinkCheckVisitorUsage', 'visitorHash') !== true) {
+        return;
+    }
+    webLinkQuietly('Old visitor fingerprints could not be emptied', static function (): void {
+        $stmt = dbQuery('UPDATE `tblLinkCheckVisitorUsage` SET `visitorHash` = NULL, `emptiedAt` = UTC_TIMESTAMP() WHERE `emptiedAt` IS NULL AND `usageDate` < DATE_SUB(UTC_DATE(), INTERVAL 1 DAY) LIMIT 5000');
+        $stmt->close();
+    });
+}
+
 /**
  * 🤫 Do something that must not break the request, and log it when it fails.
  *
@@ -1053,6 +1331,7 @@ function webLinkTidy(#[\SensitiveParameter] array $options = []): array
     if (!linkAddressReady()) {
         return $summary;
     }
+    webLinkForgetVisitors();
     $options = array_merge(webLinkTestOptions(), $options);
     $minutes = CUERCODE_WEB_LINK_UNUSED_AFTER_MINUTES;
     if (isset($options['unusedAfterMinutes']) && is_int($options['unusedAfterMinutes'])) {

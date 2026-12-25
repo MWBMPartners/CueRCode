@@ -175,6 +175,48 @@ function linkRowIsAutomatic(array $row): bool
     return isset($row['linkKind']) && $row['linkKind'] === 'automatic';
 }
 
+/**
+ * 🗣️ What this code is called in emails and on admin screens. PURE.
+ *
+ * @param array<string, mixed> $row
+ * @return string
+ */
+function linkRowWord(array $row): string
+{
+    if (linkRowIsAutomatic($row)) {
+        return 'web-link code';
+    }
+
+    return 'dynamic code';
+}
+
+/**
+ * 🗣️ The same for an email to the person who made it. PURE.
+ *
+ * @param array<string, mixed> $row
+ * @return string
+ */
+function linkRowOwnerWord(array $row): string
+{
+    return str_replace(' code', ' QR code', linkRowWord($row));
+}
+
+/**
+ * 👤 Whose code this is, for our own team. A visitor's web-link code has no
+ *    account, and must never be shown as "account 0". PURE.
+ *
+ * @param array<string, mixed> $row
+ * @return string
+ */
+function linkRowOwnerWords(array $row): string
+{
+    if (isset($row['ownerUserID'])) {
+        return 'account ' . (int) $row['ownerUserID'];
+    }
+
+    return 'no account';
+}
+
 // ==============================================================================
 // ✍️ Writing an address
 // ==============================================================================

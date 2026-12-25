@@ -9,7 +9,9 @@
 
 **Stage 2 (the Go2My.Link connection) built:** stable error names, `go2mylinkEraseLink()`, and `go2mylinkIsFailing()` (upgrade `0065` gained `tblGo2MyLinkCalls.failed`). **To check against a real Go2My.Link:** where exactly the names stand in an error answer, and the shape of an erasure's answer; its code was not available here, so `go2mylinkStableReason()` looks in the usual places, and an answer without `history_erased: true` never counts as erased.
 
-**Stage 3 (the link itself, for accounts) built, switched OFF:** `_functions/fn_web_links.php` (read its header first: the order of the steps and what each failure leaves behind), called by `generateQRCode()` when its `$webLinks` is true, by the preview, bulk and the label sheet. `web_links_enabled` is a per-copy switch with the same conditions as dynamic codes plus encryption. Visitors get direct codes (`account_needed`) until stage 4. Real-database test: `web_links`; the section 3 table: `tests/test_web_links.php`.
+**Stage 3 (the link itself, for accounts) built, switched OFF:** `_functions/fn_web_links.php` (read its header first: the order of the steps and what each failure leaves behind), called by `generateQRCode()` when its `$webLinks` is true, by the preview, bulk and the label sheet. `web_links_enabled` is a per-copy switch with the same conditions as dynamic codes plus encryption. Real-database test: `web_links`; the section 3 table: `tests/test_web_links.php`.
+
+**Stage 4 (visitors, stop code, looking after the links) built:** upgrade `0066_web_link_visitors`; `/stop-link/`; an account's own number is `link_checks_per_day` on `/admin/limits/`. **A link can now have no account** (`ownerUserID` NULL): use `linkRowOwnerWords()` in messages. Real-database test: `web_link_visitors`.
 
 **Erasing an account now empties its error log lines too (#237, `a65f8b6`)**: the `tblErrorLog` gap described under "Also asked to look into" below is fixed. `logError()` had never recorded which account a request belonged to; it does now. Lines from before the fix name no account and go with the log's normal keeping time. Issue update owed.
 

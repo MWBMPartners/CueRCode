@@ -928,6 +928,15 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Never proved ours:** the job leaves a link alone when Go2My.Link's look-up does not show our QR id (its #276). It then tries again after ever longer waits.
 - **Testing:** `webLinkTestOptions()` puts pretend services in place, on the command line only.
 
+### Web-link codes without an account (web-link plan stage 4, 2026-12-25)
+
+- **`ownerUserID` is NULL for a visitor's link.** Never cast it to a number in a message: use `linkRowOwnerWords()` ("account 12" or "no account") and `linkRowWord()` / `linkRowOwnerWord()` ("dynamic code" or "web-link code").
+- **Counting visitors:** `webLinkVisitorBudget()` wraps `linkCheckBudget()`. The fingerprint includes the day, so two days cannot be linked to each other.
+- **The stop code** is made after the link is in use (`webLinkGiveStopCode()`), never stored readable, and never given for a link that belongs to an account. Saving a visitor's code to an account keeps its stop code working.
+- **An account's own number** is the limit `link_checks_per_day`. It counts link checks, so for a member it covers new and changed dynamic codes as well.
+- **Re-check order** (`dynamicQrRecheckOrderSql()`): the time since the last check, times 30 for a code with an open report, times 7 for one that is a week old at most or has 100 scans. Weights rather than fixed groups, so a flood of new links cannot keep the older ones waiting for ever.
+- **A link ended while it is suspended** keeps its address until an admin lifts the suspension (evidence); lifting it does not bring it back.
+
 ### Go2My.Link: error names, erasing, and the pause (web-link plan stage 2, 2026-12-24)
 
 - `go2mylinkEraseLink()` looks the link up first; without a matching QR id nothing is erased. Its `429` is about its own daily number, so it never makes the other calls wait (`ownAllowance`).

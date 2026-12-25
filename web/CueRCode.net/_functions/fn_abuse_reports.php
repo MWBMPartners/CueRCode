@@ -559,7 +559,9 @@ function abuseReportPageAvailable(bool $forget = false): bool
     }
 
     $switch = getConfig('dynamic_qr_enabled', false);
-    if ($switch === true || $switch === 1 || $switch === '1') {
+    // 🔗 #27: short links for web-link codes can be reported as well.
+    $webLinks = getConfig('web_links_enabled', false);
+    if (in_array($switch, [true, 1, '1'], true) || in_array($webLinks, [true, 1, '1'], true)) {
         $known = true;
         return $known;
     }
@@ -802,7 +804,7 @@ function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context)
     // 🔎 Which code (if any). A short code is unique without regard to capitals.
     $row = null;
     try {
-        $stmt = dbQuery('SELECT `redirectID`, `redirectUUID`, `shortCode`, `ownerUserID`, `suspendedAt`, `destinationURL` FROM `tblQRRedirects` /* any kind of link */ WHERE `shortCode` = ? LIMIT 1', 's', [$report['code']]);
+        $stmt = dbQuery('SELECT `redirectID`, `redirectUUID`, `shortCode`, `ownerUserID`, `suspendedAt`, `destinationURL`, ' . linkKindColumnSql() . ' FROM `tblQRRedirects` /* any kind of link */ WHERE `shortCode` = ? LIMIT 1', 's', [$report['code']]);
         $found = $stmt->get_result()->fetch_assoc();
         $stmt->close();
         if (is_array($found)) {
@@ -993,9 +995,9 @@ function abuseReportNotify(array $report, ?array $row, array $result, bool $coun
     if ($mailbox !== '' && $mayEmail) {
         $lines = ['A report about the code "' . $report['code'] . '": ' . $categoryText . '.'];
         if ($row !== null) {
-            $lines[] = 'It matches dynamic code ' . dynamicQrPrintedAddress($row) . ' (account ' . (int) $row['ownerUserID'] . '). Destination (written so it is not a link): ' . dynamicQrDefangUrl((string) $row['destinationURL']) . '.';
+            $lines[] = 'It matches the ' . linkRowWord($row) . ' ' . dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . '). Destination (written so it is not a link): ' . dynamicQrDefangUrl((string) $row['destinationURL']) . '.';
         } else {
-            $lines[] = 'No dynamic code here has that code (it may be mistyped, or not one of ours).';
+            $lines[] = 'No code here has that short code (it may be mistyped, or not one of ours).';
         }
         if ($counted) {
             $lines[] = 'The reporter passed the human check, so the report counts towards automatic suspension.';
@@ -1015,18 +1017,23 @@ function abuseReportNotify(array $report, ?array $row, array $result, bool $coun
             $lines[] = 'They gave no email address.';
         }
         $lines[] = 'Deal with it on the admin screen; its personal details are removed 12 months (an admin setting) after it is dealt with (decision 0046).';
-        dynamicQrQueueNotice($mailbox, 'CueRCode: a report about a dynamic code (#' . (int) $result['reportID'] . ')', $lines, [], dynamicQrSitePage('/admin/abuse/'), 'Open the abuse screen');
+        dynamicQrQueueNotice($mailbox, 'CueRCode: a report about a QR code (#' . (int) $result['reportID'] . ')', $lines, [], dynamicQrSitePage('/admin/abuse/'), 'Open the abuse screen');
     }
 
     // 👤 The owner, for the first report in the window only.
-    if ($row !== null && $reportsInWindow === 1 && $row['suspendedAt'] === null && !$result['suspended']) {
+    //    A visitor's web-link code (#27) has nobody to write to.
+    if ($row !== null && isset($row['ownerUserID']) && !isset($row['endedAt']) && $reportsInWindow === 1 && $row['suspendedAt'] === null && !$result['suspended']) {
+        $whatToDo = 'If your code leads somewhere it should not, change its destination now. If you think the report is a mistake, there is nothing you need to do.';
+        if (linkRowIsAutomatic($row)) {
+            $whatToDo = 'If you think the report is a mistake, there is nothing you need to do.';
+        }
         $ownerLines = [
-            'Someone reported your dynamic QR code ' . dynamicQrPrintedAddress($row) . ' as: ' . $categoryText . '.',
+            'Someone reported your ' . linkRowOwnerWord($row) . ' ' . dynamicQrPrintedAddress($row) . ' as: ' . $categoryText . '.',
             'We look at every report. ' . dynamicQrTakedownPromise(),
             'If ' . (int) $settings['autoSuspendReports'] . ' different people report it within ' . (int) $settings['windowHours'] . ' hours, it is suspended automatically until we have looked.',
-            'If your code leads somewhere it should not, change its destination now. If you think the report is a mistake, there is nothing you need to do.',
+            $whatToDo,
         ];
-        dynamicQrQueueNotice(dynamicQrAccountEmail((int) $row['ownerUserID']), 'Your CueRCode dynamic QR code was reported', $ownerLines);
+        dynamicQrQueueNotice(dynamicQrAccountEmail((int) $row['ownerUserID']), 'Your CueRCode ' . linkRowOwnerWord($row) . ' was reported', $ownerLines);
     }
 }
 
@@ -1069,7 +1076,7 @@ function abuseReportList(bool $open, int $limit, int $offset = 0): ?array
         $stmt = dbQuery(
             'SELECT `a`.`reportID`, `a`.`redirectID`, `a`.`shortCode`, `a`.`category`, `a`.`details`, `a`.`reporterEmailEncrypted`, `a`.`countedForSuspension`, '
             . '`a`.`status`, `a`.`handledAt`, `a`.`personalDetailsRemovedAt`, `a`.`createdAt`, `h`.`email` AS `handledByEmail`, '
-            . '`r`.`redirectUUID`, `r`.`shortCode` AS `matchedCode`, `r`.`ownerUserID`, `r`.`destinationURL`, `r`.`suspendedAt`, ' . $openForCodeSql . ' '
+            . '`r`.`redirectUUID`, `r`.`shortCode` AS `matchedCode`, `r`.`ownerUserID`, `r`.`destinationURL`, `r`.`suspendedAt`, ' . linkKindColumnSql('r') . ', ' . $openForCodeSql . ' '
             . 'FROM `tblAbuseReports` AS `a` LEFT JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `a`.`redirectID` '
             . 'LEFT JOIN `tblUsers` AS `h` ON `h`.`userID` = `a`.`handledByUserID` ' . $groupSql
             . 'WHERE ' . $statusSql . ' ORDER BY ' . $orderSql . ' LIMIT ? OFFSET ?',
@@ -1281,7 +1288,7 @@ function abuseSuspendedList(int $limit): ?array
         $stmt = dbQuery(
             'SELECT `r`.`redirectID`, `r`.`redirectUUID`, `r`.`shortCode`, `r`.`ownerUserID`, `r`.`destinationURL`, `r`.`isActive`, `r`.`disabledReason`, `r`.`syncState`, `r`.`lastSyncError`, '
             . '`r`.`suspendedAt`, `r`.`suspensionNote`, `r`.`suspensionAppliedAt`, `r`.`suspendedByUserID`, `s`.`email` AS `suspendedByEmail`, `o`.`email` AS `ownerEmail`, '
-            . '(SELECT COALESCE(MAX(`x`.`reportID`), 0) FROM `tblAbuseReports` AS `x` WHERE `x`.`redirectID` = `r`.`redirectID`) AS `lastReportID` '
+            . linkKindColumnSql('r') . ', (SELECT COALESCE(MAX(`x`.`reportID`), 0) FROM `tblAbuseReports` AS `x` WHERE `x`.`redirectID` = `r`.`redirectID`) AS `lastReportID` '
             . 'FROM `tblQRRedirects` /* any kind of link */ AS `r` LEFT JOIN `tblUsers` AS `s` ON `s`.`userID` = `r`.`suspendedByUserID` '
             . 'LEFT JOIN `tblUsers` AS `o` ON `o`.`userID` = `r`.`ownerUserID` '
             . 'WHERE `r`.`suspendedAt` IS NOT NULL ORDER BY `r`.`suspendedAt` DESC, `r`.`redirectID` DESC LIMIT ?',

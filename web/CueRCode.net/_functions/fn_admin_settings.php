@@ -1118,10 +1118,10 @@ function adminSettingsRegistry(): array
     ]);
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_LINK_ALLOWANCE_VISITOR, 'section' => 'dynamic', 'subgroup' => 'Limits on one member (decisions 0057, 0059)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',
-        'label' => 'Link-safety checks a signed-out visitor may use a day (not used yet)',
-        'help' => 'Whole number, 1 to 100000. The default is ' . CUERCODE_LINK_ALLOWANCE_VISITOR_DEFAULT . ' (decision 0057). Saved for later: nothing uses it today, because only signed-in members with a confirmed email can make or change dynamic codes, so a signed-out visitor never causes a link-safety check.',
+        'label' => 'Short links a visitor without an account may make a day',
+        'help' => 'Whole number, 1 to 100000. The default is ' . CUERCODE_LINK_ALLOWANCE_VISITOR_DEFAULT . ' (decision 0057). Only matters while web-link codes use a short link. Counted for each internet address, per day in UTC. Past it their web-link codes hold the address itself. The address is not stored: only a fingerprint of it, for that day.',
         'min' => 1, 'max' => 100000, 'rowOptional' => true, 'default' => CUERCODE_LINK_ALLOWANCE_VISITOR_DEFAULT,
-        'description' => 'Link-safety checks a signed-out visitor may use a day; not used yet (decision 0057)',
+        'description' => 'Short links a visitor without an account may make a day (decision 0057)',
     ]);
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_CHANGES_PER_DAY, 'section' => 'dynamic', 'subgroup' => 'Limits on one member (decisions 0057, 0059)', 'kind' => 'int', 'group' => 'link_safety', 'type' => 'integer',

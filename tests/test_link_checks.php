@@ -166,7 +166,7 @@ assertContains('$count->affected_rows === 1', $lcBudget, '...and the check is ma
 assertContains("return '';", $lcBudget, '...and anything it cannot read means "no check" (the destination waits)');
 assertTrue(strpos($lcBudget, "SET `checks` = `checks` + 1 WHERE `userID` = ? AND `usageDate` = ? AND `checks` < ?") !== false && strpos($lcBudget, '`checks` < ?') < strpos($lcBudget, "' + 1 WHERE `usageDate` = ? AND ' . \$column . ' < ?'"), '#193 M2: a member\'s own allowance is counted first, by one guarded statement, before the shared cap');
 assertContains("if (\$occasion === 'queued') {", $lcBudget, '#193 M2: only a waiting check may use the room kept for the queue');
-assertTrue(str_contains($lcBudget, "\$allowance = (int) \$settings['allowanceMember'];") && str_contains($lcBudget, "if (linkTrustIsTrusted(\$memberId)) {\n                \$allowance = (int) \$settings['allowanceTrusted'];"), 'decision 0057: a trusted member\'s own allowance is the trusted one; everyone else\'s (trust unreadable too) the member one');
+assertTrue(str_contains($lcBudget, "linkCheckMemberAllowance(\$memberId, linkTrustIsTrusted(\$memberId), \$settings)") && str_contains($lcBody($lcFn('fn_link_checks.php'), 'linkCheckMemberAllowance'), "if (\$trusted) {\n        \$allowance = (int) \$settings['allowanceTrusted'];"), 'decision 0057: a trusted member\'s own allowance is the trusted one; everyone else\'s (trust unreadable too) the member one');
 
 // 🛡️ The hook: waiting is never a let-through.
 $lcHook = $lcBody($lcFn('fn_redirects.php'), 'dynamicQrCheckDestinationSafety');

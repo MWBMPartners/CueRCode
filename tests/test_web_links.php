@@ -120,6 +120,16 @@ assertEquals(['state' => 'off'], webLinkStart('url', 'https://example.com/'), '.
 assertEquals(['print' => 'https://example.com/', 'answer' => null, 'note' => ''], webLinkPreview('url', 'https://example.com/'), '...in the preview too');
 assertEquals([], webLinkBulkOptions([['type' => 'url', 'input' => ['url' => 'https://example.com/']]]), '...and in bulk requests');
 
+// 🎟️ A stop code, however it is typed.
+$wlStop = webLinkStopCodeHash('7KQM-2XWT-9BHD-RCFV-4NPS');
+assertEquals(64, strlen($wlStop), 'a stop code is stored as a fingerprint');
+assertEquals($wlStop, webLinkStopCodeHash(" 7kqm 2xwt9bhd-rcfv\t4nps "), 'small letters, spaces and missing dashes make no difference');
+foreach (['', '7KQM-2XWT-9BHD-RCFV-4NP', '7KQM-2XWT-9BHD-RCFV-4NPS2', '0KQM-2XWT-9BHD-RCFV-4NPS', '7KQM-2XWT-9BHD-RCFV-4NP%'] as $wlTyped) {
+    assertEquals('', webLinkStopCodeHash($wlTyped), 'not a stop code: "' . $wlTyped . '"');
+}
+assertTrue(webLinkPlan('url', 'https://example.com/x', null)['link'], 'a visitor without an account gets a short link too');
+assertEquals('no account', linkRowOwnerWords(['ownerUserID' => null]), 'a code without an account is never called "account 0"');
+
 // 🚪 The test services can only be put in place from the command line.
 $wlSource = (string) file_get_contents(CUERCODE_SITE_ROOT . '_functions' . DIRECTORY_SEPARATOR . 'fn_web_links.php');
 assertContains("if (PHP_SAPI !== 'cli') {\n        return [];", $wlSource, 'a web request can never be given pretend services');

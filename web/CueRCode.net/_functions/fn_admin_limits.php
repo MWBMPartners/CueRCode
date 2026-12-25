@@ -137,6 +137,7 @@ function adminLimitsNames(): array
         'saved_codes'            => ['name' => 'Saved codes', 'help' => 'How many codes they may keep in their account.'],
         'bulk_batch_size'        => ['name' => 'Codes in one bulk request', 'help' => 'How many codes they may ask for in one go.'],
         'dynamic_codes'          => ['name' => 'Dynamic codes', 'help' => 'Codes they can change after printing. Every code counts except one that was never made; switched-off codes count.'],
+        'link_checks_per_day'    => ['name' => 'Link checks a day', 'help' => 'New web-link codes with a short link, and new or changed dynamic codes, each use one. Everybody already has the number in Settings (its own for trusted members), so only a higher one makes a difference. Meant for apps that make many codes. All accounts together stay within the daily cap in Settings.'],
         'analytics_days'         => ['name' => 'Days of scan history', 'help' => 'Not used yet: scan history is not built.'],
     ];
 }
@@ -212,7 +213,8 @@ function adminLimitsKeysFrom(array $limitsJsonList): array
 }
 
 /**
- * 📋 Every limit any plan has (tblSubscriptionPlans.limitsJSON). The list
+ * 📋 Every limit any plan has (tblSubscriptionPlans.limitsJSON), and "Link
+ *    checks a day", which can be set for one person only. The list
  *    comes from the plans themselves, so a new limit added to a plan
  *    appears with no code change.
  *
@@ -231,7 +233,12 @@ function adminLimitsKnownKeys(): ?array
         return null;
     }
 
-    return adminLimitsKeysFrom(array_column($rows, 'limitsJSON'));
+    // 👤 "Link checks a day" can be set for one person although no plan names it:
+    //    its usual numbers are in Settings (linkCheckMemberAllowance()).
+    $limitsJson   = array_column($rows, 'limitsJSON');
+    $limitsJson[] = '{"link_checks_per_day": 0}';
+
+    return adminLimitsKeysFrom($limitsJson);
 }
 
 /**
@@ -471,6 +478,16 @@ function adminLimitsFindPerson(int $userID, string $limitKey = 'dynamic_codes'):
     // 🧹 Read fresh: an earlier read in this request may be cached.
     featuresCacheStore('clear', 'limit_override:' . $userID . ':' . $limitKey);
 
+    $applies = limitFor($limitKey, $userID);
+    if ($limitKey === 'link_checks_per_day') {
+        // 👤 The number in Settings counts too, so show what is really used.
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+        $applies = linkCheckMemberAllowance($userID, linkTrustIsTrusted($userID), linkCheckSettings());
+        if ($applies === PHP_INT_MAX) {
+            $applies = -1;
+        }
+    }
+
     $held = null;
     if ($limitKey === 'dynamic_codes' && function_exists('dynamicQrCountHeldCodes')) {
         $held = dynamicQrCountHeldCodes($userID);
@@ -497,7 +514,7 @@ function adminLimitsFindPerson(int $userID, string $limitKey = 'dynamic_codes'):
         'own'        => $own,
         // 🗂️ The kept record of a number that was removed (reason, when, by whom).
         'removed'    => $removed,
-        'applies'    => limitFor($limitKey, $userID),
+        'applies'    => $applies,
         'held'       => $held,
     ];
 }

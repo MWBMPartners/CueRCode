@@ -415,6 +415,13 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             $result['notes'][] = CUERCODE_WEB_LINK_ADDRESS_KEPT_NOTE;
         }
     }
+    // 🎟️ A visitor without an account gets a stop code, shown this once.
+    if ($webLinkID !== null && $link['row']['ownerUserID'] === null) {
+        $stopCode = webLinkGiveStopCode($webLinkID);
+        if ($stopCode !== '') {
+            $result['shortLink']['stop_code'] = $stopCode;
+        }
+    }
 
     // ==================================================================
     // 📌 Step 11: Log activity

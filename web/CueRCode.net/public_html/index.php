@@ -1464,6 +1464,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <p id="qr-preview-note" class="small text-body-secondary mt-2 mb-0 d-none"></p>
                                 <?php /* 🔗 #27: the short link the code holds, and where it leads */ ?>
                                 <p id="qr-short-link" class="small text-body-secondary mt-2 mb-0 text-break d-none"></p>
+                                <?php /* 🎟️ #27: the stop codes of a visitor's codes; they stay on the page
+                                     while the form changes, because each is shown only once */ ?>
+                                <div id="qr-stop-codes" class="alert alert-warning small text-start text-break mt-3 mb-0 d-none" role="status">
+                                    <p class="mb-2">With a stop code you can stop your QR code working, on the page
+                                        <a href="/stop-link/" class="alert-link" target="_blank" rel="noopener">Stop a QR code<span class="visually-hidden"> (opens in a new tab)</span></a>.
+                                        <?php echo htmlspecialchars(CUERCODE_WEB_LINK_STOP_NOTE, ENT_QUOTES, 'UTF-8'); ?></p>
+                                    <ul id="qr-stop-code-list" class="mb-0 ps-3"></ul>
+                                </div>
 
                                 <?php /* Error Message */ ?>
                                 <div id="qr-preview-error" class="d-none">
@@ -1522,6 +1530,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     Your code holds <?php echo htmlspecialchars((string) $generatedResult['shortLink']['url'], ENT_QUOTES, 'UTF-8'); ?>, which leads to
                                     <?php echo htmlspecialchars((string) $generatedResult['shortLink']['destination'], ENT_QUOTES, 'UTF-8'); ?>. <?php echo htmlspecialchars(CUERCODE_WEB_LINK_NOTE, ENT_QUOTES, 'UTF-8'); ?>
                                 </p>
+                                <?php } ?>
+                                <?php if (isset($generatedResult['shortLink']['stop_code'])) { ?>
+                                <?php /* 🎟️ #27: shown this once to a visitor without an account */ ?>
+                                <div class="alert alert-warning small text-start text-break mt-3 mb-0">
+                                    <p class="mb-2">Your stop code: <strong class="font-monospace user-select-all"><?php echo htmlspecialchars((string) $generatedResult['shortLink']['stop_code'], ENT_QUOTES, 'UTF-8'); ?></strong></p>
+                                    <p class="mb-0">With it you can stop this QR code working, on the page <a href="/stop-link/" class="alert-link">Stop a QR code</a>.
+                                        <?php echo htmlspecialchars(CUERCODE_WEB_LINK_STOP_NOTE, ENT_QUOTES, 'UTF-8'); ?></p>
+                                </div>
                                 <?php } ?>
                                 <?php if (isset($generatedResult['notes']) && is_array($generatedResult['notes'])) { ?>
                                 <?php foreach ($generatedResult['notes'] as $generatedNote) { ?>

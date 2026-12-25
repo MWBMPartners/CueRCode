@@ -1252,6 +1252,9 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
         if (isset($result['shortLink']) && $result['shortLink']['used'] === true) {
             $shortLinks++;
             $manifestLines[] = '      short link: ' . $result['shortLink']['url'] . ' (leads to ' . $result['shortLink']['destination'] . ')';
+            if (isset($result['shortLink']['stop_code'])) {
+                $manifestLines[] = '      stop code: ' . $result['shortLink']['stop_code'] . ' (' . CUERCODE_WEB_LINK_STOP_NOTE . ')';
+            }
         }
 
         // ♿ FG-033/#57: when this item went through the accessible preset,
@@ -1593,10 +1596,18 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
 
     // 🔗 The sheet is made, so its short links are in use from now on. If one
     //    cannot be (the account was just erased), the sheet is not handed over.
+    $stopCodes = [];
     foreach ($liveLinks as $liveLink) {
         if (!webLinkHandOver($liveLink)) {
             errorResponse('The label sheet could not be finished. Please try again.', 503, 'SERVICE_UNAVAILABLE');
             return; // @codeCoverageIgnore - errorResponse exits
+        }
+        // 🎟️ A sheet has no room for a visitor's stop codes: they are in a header.
+        if ($liveLink['row']['ownerUserID'] === null) {
+            $stopCode = webLinkGiveStopCode((int) $liveLink['row']['redirectID']);
+            if ($stopCode !== '') {
+                $stopCodes[] = (string) $liveLink['row']['shortCode'] . '=' . $stopCode;
+            }
         }
     }
 
@@ -1640,6 +1651,9 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
         header('X-Bulk-Failed: ' . $failureCount);
         if (webLinksSwitchOn()) {
             header('X-Bulk-Short-Links: ' . count($liveLinks));
+        }
+        if ($stopCodes !== []) {
+            header('X-Bulk-Stop-Codes: ' . implode(',', $stopCodes));
         }
         // 🗣️ #208 M2: which items were left off the sheet (1 = the first).
         if ($failedItems !== []) {
