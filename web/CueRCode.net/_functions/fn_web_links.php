@@ -1,0 +1,1333 @@
+<?php
+/**
+ * ==============================================================================
+ * 🔗 CueRCode - Short links for ordinary web-link codes ("automatic links")
+ * ==============================================================================
+ *
+ * Path: _functions/fn_web_links.php
+ *
+ * WHAT IT DOES (plain English):
+ *   While a Global Admin has "web_links_enabled" on (it is OFF by default), a
+ *   QR code for an ordinary web address does not hold the address itself. It
+ *   holds a short address on Go2My.Link, which sends people on. This is the ONE
+ *   shared step for the website's form (with and without JavaScript), the
+ *   preview, POST /generate and small bulk requests. With the switch off,
+ *   nothing here runs and codes are made as they always were.
+ *
+ *   Plan:      .claude/plans/web-link-short-links-plan.md
+ *   Decisions: 0127 (every web-link code), 0128 (when no link can be made: a
+ *              direct code that says so), 0129 (a link works until somebody
+ *              ends it), 0130 ("store": false still makes the link), 0131
+ *              (anything that is not an ordinary web address is never
+ *              shortened), 0132 (our copy of the address is encrypted).
+ *
+ * THE ORDER, for one code (nothing is held open in the database meanwhile):
+ *   1. webLinkPlan()      - should this code have a link? Asks nobody.
+ *   2. webLinkStart()     - Google checks the address; our record of the link is
+ *                           saved with a short code WE choose ("pending").
+ *   3. (the picture is drawn, so a failed picture leaves no stray link)
+ *   4. webLinkMakeLive()  - Go2My.Link makes the link.
+ *   5. (the code is saved)
+ *   6. webLinkHandOver()  - the link becomes "active": it is now in use.
+ *   A link that never gets that far is "never used": it is ended, its address is
+ *   emptied and the every-minute job (webLinkTidy()) switches it off on
+ *   Go2My.Link, also when an answer was lost and we cannot know if it was made.
+ *
+ * A LINK'S RECORD is a row in tblQRRedirects with linkKind 'automatic'. The
+ * code points at it (tblQRCodes.webLinkID), never the other way round, so the
+ * code itself is still deleted after its keeping time while the link goes on.
+ *
+ * @package     CueRCode
+ * @subpackage  WebLinks
+ * @copyright   2025–2026 MWBM Partners Ltd
+ * @version     1.0.0
+ * @since       2026-12-25 (#27, #225)
+ * @see         _functions/fn_qr_generate.php - generateQRCode()
+ * @see         _functions/fn_api_retry.php   - one label, one link
+ */
+
+// 🚫 Included by other files only, never requested directly.
+if (isset($_SERVER['SCRIPT_FILENAME']) && realpath((string) $_SERVER['SCRIPT_FILENAME']) === __FILE__) {
+    if (!headers_sent()) {
+        header('HTTP/1.1 403 Forbidden');
+    }
+    exit('Access denied.');
+}
+
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_address.php';
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_checks.php';
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_request_actor.php';
+
+/** @var string The Global Admin's switch. Off until switched on. */
+const CUERCODE_SETTING_WEB_LINKS = 'web_links_enabled';
+
+/** @var string The Global Admin setting: the most web links one bulk request makes, and its default. */
+const CUERCODE_SETTING_WEB_LINK_BULK_MAX = 'web_link_bulk_max_items';
+const CUERCODE_WEB_LINK_BULK_MAX_DEFAULT = 20;
+const CUERCODE_WEB_LINK_BULK_MAX_CEILING = 100;
+
+/**
+ * @var array<int, string> The code types that hold a web address. Decision 0131:
+ *      a type is added here only when it holds an ordinary web address, so any
+ *      new type is direct until somebody decides otherwise. A type here is still
+ *      direct when what it holds does not start with http:// or https://.
+ */
+const CUERCODE_WEB_LINK_TYPES = [
+    'url', 'pdf', 'video', 'mp3', 'image', 'appstore', 'facebook', 'facebook_messenger', 'youtube', 'linkedin', 'instagram',
+    'rating', 'paypal', 'deeplink', 'text',
+];
+
+/** @var string What the preview's sample address says (a page of ours: public_html/p/). */
+const CUERCODE_WEB_LINK_SAMPLE_PATH = '/p/';
+
+/** @var string Shown with every code that holds a short link. */
+const CUERCODE_WEB_LINK_NOTE = 'Scans pass through Go2My.Link, which counts them.';
+
+/** @var string Shown beside the form and in the API guide. */
+const CUERCODE_WEB_LINK_SECRET_WARNING = 'Do not use a web address with a secret in it, such as a password reset link or a private download link: anybody who scans the code can open it, and it is passed to Google (to check it is safe) and Go2My.Link.';
+
+/** @var string Decision 0130: said when the caller asked for nothing to be kept. */
+const CUERCODE_WEB_LINK_ADDRESS_KEPT_NOTE = 'The picture was not kept. The web address is kept, encrypted, because the short link needs it for as long as the link works.';
+
+/** @var int Minutes after which a link that was never handed over counts as never used. */
+const CUERCODE_WEB_LINK_UNUSED_AFTER_MINUTES = 10;
+
+/** @var int How many ended links the every-minute job settles in one run, and the minutes before one is tried again. */
+const CUERCODE_WEB_LINK_TIDY_BATCH = 10;
+const CUERCODE_WEB_LINK_TIDY_AGAIN_MINUTES = 10;
+
+// ==============================================================================
+// ⚙️ Is it on?
+// ==============================================================================
+
+/**
+ * ⚙️ Is the switch on? With it off, nothing in this file changes any code.
+ *
+ * @return bool
+ */
+function webLinksSwitchOn(): bool
+{
+    if (!function_exists('getConfig')) {
+        return false;
+    }
+    $value = getConfig(CUERCODE_SETTING_WEB_LINKS, false);
+
+    return ($value === true || $value === 1 || $value === '1');
+}
+
+/**
+ * 🧱 Can this copy make automatic links safely? Upgrade 0065 is applied, our
+ *    copy of the address would be stored encrypted (decision 0132), Go2My.Link
+ *    is set up and this copy's own jobs run.
+ *
+ * @param array $go2Options As for go2mylinkCreateLink()
+ * @return string '' when it can; otherwise why not (for the log, never shown)
+ */
+function webLinksProblem(#[\SensitiveParameter] array $go2Options = []): string
+{
+    if (!linkAddressReady()) {
+        return 'database upgrade 0065 is not applied';
+    }
+    if (linkAddressMode() !== 'sealed') {
+        return 'addresses cannot be stored encrypted';
+    }
+    if (siteCopyRowTag('tblQRRedirects')['refusal'] !== '') {
+        return 'this copy cannot record a link';
+    }
+    if (siteCopyJobsRunningRefusal() !== '') {
+        return 'this copy\'s timed jobs do not run';
+    }
+    $problem = (string) go2mylinkSettingsFromOptions($go2Options)['problem'];
+    if ($problem !== '') {
+        return 'Go2My.Link is not set up (' . $problem . ')';
+    }
+
+    return '';
+}
+
+/**
+ * 🧪 The tests' pretend Go2My.Link and Google. Command line only, so a web
+ *    request can never be given other services than the real ones.
+ *
+ * @param array<string, mixed>|null $set
+ * @return array<string, mixed>
+ */
+function webLinkTestOptions(#[\SensitiveParameter] ?array $set = null): array
+{
+    static $options = [];
+
+    if (PHP_SAPI !== 'cli') {
+        return [];
+    }
+    if ($set !== null) {
+        $options = $set;
+    }
+
+    return $options;
+}
+
+// ==============================================================================
+// 1️⃣ Should this code have a link? (asks nobody)
+// ==============================================================================
+
+/**
+ * 🧭 Should a code with these contents hold a short link?
+ *
+ * Decided from the contents alone, so the preview can ask it as well. An
+ * address that stays direct is never sent to Go2My.Link or Google.
+ *
+ * @param string   $typeName
+ * @param string   $payload     What the code would hold without a link
+ * @param int|null $ownerUserID The account making it (null: nobody signed in)
+ * @return array{link: bool, address: string, reason: string} address: ready to
+ *         store and send. reason: '' with a link, else a word of webLinkReasonNote()
+ */
+function webLinkPlan(string $typeName, #[\SensitiveParameter] string $payload, ?int $ownerUserID = null): array
+{
+    $direct = static function (string $reason): array {
+        return ['link' => false, 'address' => '', 'reason' => $reason];
+    };
+
+    // 🚫 Decision 0131: only an ordinary web address. A text code counts when
+    //    it holds the address and nothing else (phones treat it as a link).
+    $typeName = strtolower(trim($typeName));
+    $typed    = trim($payload);
+    if (!in_array($typeName, CUERCODE_WEB_LINK_TYPES, true) || preg_match('~^https?://\S+$~iD', $typed) !== 1) {
+        return $direct('not_a_web_address');
+    }
+    if (webLinkCarriesItsOwnData($typed)) {
+        return $direct('not_a_web_address');
+    }
+
+    // 📏 Go2My.Link holds at most 2,048 characters.
+    if (strlen($typed) > CUERCODE_REDIRECT_DESTINATION_MAX_LEN) {
+        return $direct('address_too_long');
+    }
+    $parts = parse_url($typed);
+    if (is_array($parts) && (isset($parts['user']) || isset($parts['pass']))) {
+        return $direct('address_has_sign_in');
+    }
+
+    // 🌍 A public address, checked as a dynamic code's is, but http:// is
+    //    accepted because ordinary codes always accepted it.
+    $prepared = dynamicQrPrepareDestination($typed);
+    if (strlen($prepared) > CUERCODE_REDIRECT_DESTINATION_MAX_LEN) {
+        return $direct('address_too_long');
+    }
+    $checked = validateRedirectDestination($prepared, ['allow_http' => true, 'self_hosts' => [], 'short_link_hosts' => []]);
+    if (!$checked['valid']) {
+        return $direct('address_not_public');
+    }
+
+    // 🔗 Already one of ours or Go2My.Link's; then other companies' short links
+    //    (decision 0049): our address must never vouch for a hidden page.
+    $ours = validateRedirectDestination($prepared, ['allow_http' => true, 'self_hosts' => CUERCODE_REDIRECT_SELF_HOSTS, 'extra_short_link_hosts' => dynamicQrPrintedShortHosts()]);
+    if (!$ours['valid']) {
+        return $direct('already_short');
+    }
+    $others = validateRedirectDestination($prepared, ['allow_http' => true, 'self_hosts' => [], 'short_link_hosts' => [], 'extra_short_link_hosts' => dynamicQrRefusedDestinationHosts()]);
+    if (!$others['valid']) {
+        return $direct('other_short_link');
+    }
+
+    if ($ownerUserID === null) {
+        return $direct('account_needed');
+    }
+
+    // 🔁 An account whose addresses are already short (Go2My.Link's own): it
+    //    must never be called back in the middle of its own request.
+    if (webLinkAccountSendsShortAddresses($ownerUserID)) {
+        return $direct('account_setting');
+    }
+
+    $address = go2mylinkEncodeDestination($checked['normalized']);
+    if (strlen($address) > CUERCODE_REDIRECT_DESTINATION_MAX_LEN) {
+        return $direct('address_too_long');
+    }
+
+    return ['link' => true, 'address' => $address, 'reason' => ''];
+}
+
+/**
+ * 🏷️ Is this a WhatsApp, Zoom or product (GS1 Digital Link) address, whatever
+ *    type of code it was typed into? Decision 0131: those carry a phone number
+ *    and message, a meeting passcode or a product number in the address itself,
+ *    which the app or till reads, so they stay direct. PURE.
+ *
+ * @param string $address
+ * @return bool
+ */
+function webLinkCarriesItsOwnData(#[\SensitiveParameter] string $address): bool
+{
+    $host = parse_url($address, PHP_URL_HOST);
+    $path = parse_url($address, PHP_URL_PATH);
+    if (!is_string($host)) {
+        return false;
+    }
+    if (!is_string($path)) {
+        $path = '';
+    }
+    $host = strtolower(rtrim($host, '.'));
+
+    if (in_array($host, ['wa.me', 'www.wa.me', 'api.whatsapp.com', 'chat.whatsapp.com'], true)) {
+        return true;
+    }
+    if (($host === 'zoom.us' || str_ends_with($host, '.zoom.us')) && preg_match('~^/(?:j|w|s|my)/~', $path) === 1) {
+        return true;
+    }
+
+    // 🛒 GS1: the product number (01, or the word gtin) followed by its digits.
+    return ($host === 'id.gs1.org' || preg_match('~/(?:01|gtin)/[0-9]{8,14}(?:/|$)~D', $path) === 1);
+}
+
+/**
+ * 📦 The webLinkStart() options for every item of one bulk request. Links are
+ *    made one at a time, so a request with more of them than the Global Admin's
+ *    number gets none at all (rather than some items with and some without).
+ *
+ * @param array<int, mixed> $items From parseBulkInput()
+ * @return array<string, mixed>
+ */
+function webLinkBulkOptions(#[\SensitiveParameter] array $items): array
+{
+    if (!webLinksSwitchOn()) {
+        return [];
+    }
+    $most   = webLinkBulkMax();
+    $userID = requestActor()['userID'];
+    $links  = 0;
+    foreach ($items as $item) {
+        if (!is_array($item) || !isset($item['type'], $item['input']) || !is_string($item['type']) || !is_array($item['input'])) {
+            continue;
+        }
+        if (!in_array(strtolower(trim($item['type'])), CUERCODE_WEB_LINK_TYPES, true)) {
+            continue;
+        }
+        try {
+            $payload = buildQRPayload($item['type'], $item['input']);
+        } catch (\Throwable $e) {
+            // 📌 The item itself fails later, with its reason.
+            continue;
+        }
+        if (webLinkPlan($item['type'], $payload, $userID)['link']) {
+            $links++;
+        }
+        if ($links > $most) {
+            return ['noLink' => 'too_many_at_once'];
+        }
+    }
+
+    return [];
+}
+
+/**
+ * 📦 The most web links one bulk request makes (Global Admin setting).
+ *
+ * @return int
+ */
+function webLinkBulkMax(): int
+{
+    $value = CUERCODE_WEB_LINK_BULK_MAX_DEFAULT;
+    if (function_exists('getConfig')) {
+        $value = getConfig(CUERCODE_SETTING_WEB_LINK_BULK_MAX, CUERCODE_WEB_LINK_BULK_MAX_DEFAULT);
+    }
+    if (!is_numeric($value) || (int) $value < 0) {
+        return CUERCODE_WEB_LINK_BULK_MAX_DEFAULT;
+    }
+
+    return min((int) $value, CUERCODE_WEB_LINK_BULK_MAX_CEILING);
+}
+
+/**
+ * 🔁 Has a Global Admin ticked "addresses are already short" for this account?
+ *    A question that cannot be answered counts as no.
+ *
+ * @param int $userID
+ * @return bool
+ */
+function webLinkAccountSendsShortAddresses(int $userID): bool
+{
+    if (!linkAddressReady()) {
+        return false;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT `linksAlreadyShort` FROM `tblUsers` WHERE `userID` = ?', 'i', [$userID]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return false;
+    }
+
+    return (is_array($row) && (int) $row['linksAlreadyShort'] === 1);
+}
+
+/**
+ * 🔁 Set or remove that tick for one account, with a reason, in the admin change
+ *    log. As adminLinkTrustChange().
+ *
+ * @param array  $admin  requireGlobalAdminPage()'s row
+ * @param int    $userID
+ * @param bool   $on
+ * @param string $reason
+ * @return array{ok: bool, message: string}
+ */
+function adminLinksAlreadyShortChange(array $admin, int $userID, bool $on, string $reason): array
+{
+    // 👥 Never on a test site, where every account is a real member's.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_values.php';
+    $memberRefusal = siteCopyMemberActionRefusal(null, $userID);
+    if ($memberRefusal !== '') {
+        return ['ok' => false, 'message' => $memberRefusal];
+    }
+    $reason = trim($reason);
+    if ($reason === '' || mb_strlen($reason, 'UTF-8') > 500 || preg_match('/[\p{Cc}\p{Cf}\x{2028}\x{2029}]/u', $reason) !== 0) {
+        return ['ok' => false, 'message' => 'Write a reason on one line (up to 500 characters). It is kept in the admin change log.'];
+    }
+    if (!linkAddressReady() || !adminTableExists('tblAdminAuditLog')) {
+        return ['ok' => false, 'message' => 'Database upgrades are waiting, so this cannot be saved yet.'];
+    }
+    $adminUserId = 0;
+    if (isset($admin['userID']) && is_int($admin['userID'])) {
+        $adminUserId = $admin['userID'];
+    }
+    if (adminAccessDecision(['userID' => $adminUserId], adminLoadAccessRow($adminUserId)) !== 'admin') {
+        return ['ok' => false, 'message' => 'Only a Global Admin can change this, so nothing was saved.'];
+    }
+
+    try {
+        getDB()->begin_transaction();
+        $stmt = dbQuery("SELECT `linksAlreadyShort` FROM `tblUsers` WHERE `userID` = ? AND `status` <> 'deleted' FOR UPDATE", 'i', [$userID]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!is_array($row)) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => false, 'message' => 'That member was not found, so nothing was saved.'];
+        }
+        if (((int) $row['linksAlreadyShort'] === 1) === $on) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => true, 'message' => 'Nothing was different, so nothing was saved.'];
+        }
+        $stmt = dbQuery('UPDATE `tblUsers` SET `linksAlreadyShort` = ? WHERE `userID` = ?', 'ii', [(int) $on, $userID]);
+        $stmt->close();
+        $change = ['linksAlreadyShort' => ['old' => (string) $row['linksAlreadyShort'], 'new' => (string) (int) $on]];
+        if (!adminAuditWrite(adminAuditEntryForAdmin($admin, 'web_links.account', 'user', (string) $userID, 'success', $change, $reason))) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => false, 'message' => 'This could not be recorded in the admin change log, so nothing was saved.'];
+        }
+        getDB()->commit();
+    } catch (\Throwable $e) {
+        adminRollbackQuietly(getDB());
+        if (function_exists('logError')) {
+            logError('error', 'An account\'s short-link choice could not be changed', get_class($e));
+        }
+        return ['ok' => false, 'message' => 'Not saved. Nothing was changed. Please try again.'];
+    }
+
+    if ($on) {
+        return ['ok' => true, 'message' => 'Saved: this account\'s web-link codes hold its addresses themselves.'];
+    }
+
+    return ['ok' => true, 'message' => 'Saved: this account\'s web-link codes get short links again.'];
+}
+
+/**
+ * 🗣️ Why a code holds the address itself, in plain words. PURE.
+ *
+ * @param string $reason
+ * @return string '' when there is nothing worth saying (not a web address)
+ */
+function webLinkReasonNote(string $reason): string
+{
+    $why = [
+        'address_too_long'      => 'the address is too long for a short link',
+        'address_has_sign_in'   => 'the address has a user name or password in it',
+        'address_not_public'    => 'the address only works inside a private network, or is not written in a way the link service accepts',
+        'already_short'         => 'the address is already a short link',
+        'other_short_link'      => 'the address is another company\'s short link, which hides where it leads',
+        'account_setting'       => 'this account\'s addresses are already short',
+        'service_unavailable'   => 'no short link could be made just now',
+        'check_unavailable'     => 'the address could not be checked for safety just now',
+        'allowance_used'        => 'today\'s number of short links has been used up',
+        'website_suspended'     => 'one of your links to the same website has been switched off by our team',
+        'too_many_at_once'      => 'this bulk request has more web links than can be made at once',
+        'account_needed'        => 'short links need an account just now',
+    ];
+    if (!isset($why[$reason])) {
+        return '';
+    }
+
+    return 'This code holds the web address itself, not a short link, because ' . $why[$reason] . '. It works, but its scans are not counted and we cannot switch it off.';
+}
+
+/**
+ * 🧾 The "short_link" part of an answer. PURE.
+ *
+ * @param string $url         '' without a link
+ * @param string $reason      Why there is none ('' = not known any more)
+ * @param string $destination Where the link leads, only ever for the person
+ *                            whose code it is
+ * @return array{used: bool, url: string|null, destination: string|null, reason: string|null}
+ */
+function webLinkAnswer(string $url, string $reason, #[\SensitiveParameter] string $destination = ''): array
+{
+    $answer = ['used' => ($url !== ''), 'url' => null, 'destination' => null, 'reason' => null];
+    if ($url !== '') {
+        $answer['url'] = $url;
+    } elseif ($reason !== '') {
+        $answer['reason'] = $reason;
+    }
+    if ($destination !== '') {
+        $answer['destination'] = $destination;
+    }
+
+    return $answer;
+}
+
+// ==============================================================================
+// 👁️ The preview
+// ==============================================================================
+
+/**
+ * 👁️ What the preview draws for a code that will hold a short link: a sample
+ *    address of the same length, so the picture has the same number of squares.
+ *    It leads to our own page "this was only a preview". No link is made, and
+ *    nobody is given a direct code by way of the preview.
+ *
+ * @return string
+ */
+function webLinkSampleAddress(): string
+{
+    $base = 'https://cuercode.net';
+    if (function_exists('getConfig')) {
+        $configured = trim((string) getConfig('site_url', $base));
+        if ($configured !== '') {
+            $base = $configured;
+        }
+    }
+    $sample = rtrim($base, '/') . CUERCODE_WEB_LINK_SAMPLE_PATH;
+    $wanted = strlen(dynamicQrConfiguredShortLinkBase()) + 1 + CUERCODE_GO2MYLINK_CODE_LENGTH;
+    $short  = $wanted - strlen($sample);
+    if ($short > 0) {
+        // 📏 Made up to length with a query our page ignores.
+        $sample .= '?' . str_repeat('p', $short - 1);
+    }
+
+    return $sample;
+}
+
+/**
+ * 👁️ What the preview draws, and what it says about the short link.
+ *
+ * @param string $typeName
+ * @param string $payload
+ * @return array{print: string, answer: array<string, mixed>|null, note: string}
+ *         answer null while the switch is off. "sample": true means the real
+ *         code will hold a short link, unless none can be made at that moment
+ */
+function webLinkPreview(string $typeName, #[\SensitiveParameter] string $payload): array
+{
+    if (!webLinksSwitchOn()) {
+        return ['print' => $payload, 'answer' => null, 'note' => ''];
+    }
+    $plan = webLinkPlan($typeName, $payload, requestActor()['userID']);
+    if (!$plan['link']) {
+        return ['print' => $payload, 'answer' => array_merge(webLinkAnswer('', $plan['reason']), ['sample' => false]), 'note' => webLinkReasonNote($plan['reason'])];
+    }
+
+    return [
+        'print'  => webLinkSampleAddress(),
+        'answer' => ['used' => true, 'url' => null, 'destination' => $plan['address'], 'reason' => null, 'sample' => true],
+        'note'   => '',
+    ];
+}
+
+// ==============================================================================
+// 2️⃣ Start: the safety check and our record of the link
+// ==============================================================================
+
+/**
+ * 🖼️ Steps 1 to 4 for one code: decide, check, draw, make the link. When the
+ *    short code turns out to be taken, or no link can be made after all, the
+ *    picture is drawn again with the right text.
+ *
+ * @param string               $typeName
+ * @param string               $payload
+ * @param array<string, mixed> $options As for webLinkStart()
+ * @param callable             $draw    fn (string $text): array with 'ok'
+ * @return array{link: array<string, mixed>, drawn: array<string, mixed>} link
+ *         'state': off, direct, refused (nothing was drawn) or live. When
+ *         drawn['ok'] is false there is no link either
+ */
+function webLinkDrawn(string $typeName, #[\SensitiveParameter] string $payload, #[\SensitiveParameter] array $options, callable $draw): array
+{
+    $link = webLinkStart($typeName, $payload, $options);
+    if ($link['state'] === 'refused') {
+        return ['link' => $link, 'drawn' => ['ok' => false]];
+    }
+    while ($link['state'] === 'started') {
+        $drawn = $draw($link['print']);
+        if ($drawn['ok'] !== true) {
+            // ♻️ Only an earlier try can have reached Go2My.Link so far.
+            webLinkDrop($link, $link['again'] === true, 'not_drawn');
+            return ['link' => $link, 'drawn' => $drawn];
+        }
+        $link = webLinkMakeLive($link);
+        if ($link['state'] === 'live') {
+            return ['link' => $link, 'drawn' => $drawn];
+        }
+    }
+
+    return ['link' => $link, 'drawn' => $draw($payload)];
+}
+
+/**
+ * 🚦 Steps 1 and 2 for one code.
+ *
+ * @param string               $typeName
+ * @param string               $payload
+ * @param array<string, mixed> $options 'noLink' (a reason word): make a direct
+ *                             code for that reason, but still refuse an address
+ *                             already known to be harmful
+ * @return array<string, mixed> 'state':
+ *         'off'     - the switch is off: go on as always;
+ *         'direct'  - draw the address itself ('answer' and 'note' say why);
+ *         'refused' - harmful: no code at all ('message', 'httpCode', 'errorCode');
+ *         'started' - draw 'print', then call webLinkMakeLive().
+ */
+function webLinkStart(string $typeName, #[\SensitiveParameter] string $payload, #[\SensitiveParameter] array $options = []): array
+{
+    if (!webLinksSwitchOn()) {
+        return ['state' => 'off'];
+    }
+    $options = array_merge(webLinkTestOptions(), $options);
+    $actor   = requestActor();
+    $plan    = webLinkPlan($typeName, $payload, $actor['userID']);
+    if (!$plan['link']) {
+        return webLinkDirect($plan['reason']);
+    }
+
+    $go2Options = dynamicQrGo2Options($options);
+    $problem    = webLinksProblem($go2Options);
+    if ($problem !== '') {
+        if (function_exists('logError')) {
+            logError('warning', 'Web-link codes are made without short links', $problem);
+        }
+        return webLinkDirect('service_unavailable');
+    }
+
+    // ♻️ The same request again after it was cut short, or one whose code was
+    //    not kept: the link it already has is used again.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_retry.php';
+    $earlier = webLinkOfRetry($plan['address']);
+    if ($earlier !== null) {
+        return webLinkStarted($earlier, $plan['address'], $go2Options, true);
+    }
+
+    // 🚫 No link is wanted, so Google is not asked; an address it has already
+    //    told us is harmful still gets no code.
+    $noLink = '';
+    if (isset($options['noLink']) && is_string($options['noLink'])) {
+        $noLink = $options['noLink'];
+    } elseif (dynamicQrOwnerHasSuspendedSameWebsite($actor['userID'], $plan['address']) !== false) {
+        // 🚫 #183: not the website of a link of theirs that our team switched off.
+        $noLink = 'website_suspended';
+    }
+    if ($noLink !== '') {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_url_reputation.php';
+        if (urlReputationCachedHit($plan['address']) !== null) {
+            return webLinkRefused();
+        }
+        return webLinkDirect($noLink);
+    }
+
+    // 🛡️ Google. A listed address gets no code at all, never a direct one.
+    $safety = dynamicQrCheckDestinationSafety($plan['address'], 'create', dynamicQrSafetyOptions($options, $actor['userID'], null));
+    if ($safety['verdict'] === 'unsafe') {
+        return webLinkRefused();
+    }
+    if ($safety['allowed'] !== true) {
+        if ($safety['reason'] === 'cap_reached' || $safety['reason'] === 'member_allowance') {
+            return webLinkDirect('allowance_used');
+        }
+        return webLinkDirect('check_unavailable');
+    }
+
+    // ⏸️ Go2My.Link has just failed several times in a row: do not make this
+    //    person wait for it as well.
+    if (go2mylinkIsFailing($go2Options)) {
+        return webLinkDirect('service_unavailable');
+    }
+
+    $row = webLinkReserve($plan['address'], $actor['userID']);
+    if ($row === null) {
+        return webLinkDirect('service_unavailable');
+    }
+    dynamicQrNoteSafety((int) $row['redirectID'], $safety['verdict'], $plan['address']);
+
+    return webLinkStarted($row, $plan['address'], $go2Options, false);
+}
+
+/**
+ * 🛑 A harmful address gets no code at all. PURE.
+ *
+ * @return array<string, mixed>
+ */
+function webLinkRefused(): array
+{
+    return [
+        'state'     => 'refused',
+        'httpCode'  => 422,
+        'errorCode' => 'DESTINATION_UNSAFE',
+        'message'   => 'This web address is listed as harmful (for example phishing or malware), so no QR code was made.',
+    ];
+}
+
+/**
+ * 🧾 A code that holds its address itself, and why. PURE.
+ *
+ * @param string $reason
+ * @return array<string, mixed>
+ */
+function webLinkDirect(string $reason): array
+{
+    return ['state' => 'direct', 'answer' => webLinkAnswer('', $reason), 'note' => webLinkReasonNote($reason)];
+}
+
+/**
+ * 🧾 The answer for a started link.
+ *
+ * @param array<string, mixed> $row
+ * @param string               $address
+ * @param array                $go2Options
+ * @param bool                 $again   True: its first try may have reached Go2My.Link
+ * @return array<string, mixed>
+ */
+function webLinkStarted(array $row, #[\SensitiveParameter] string $address, #[\SensitiveParameter] array $go2Options, bool $again): array
+{
+    return [
+        'state'      => 'started',
+        'row'        => $row,
+        'address'    => $address,
+        'print'      => dynamicQrShortLinkBaseOf($row) . '/' . (string) $row['shortCode'],
+        'again'      => $again,
+        'tries'      => 0,
+        'go2Options' => $go2Options,
+    ];
+}
+
+/**
+ * 💾 Save our record of a new link: "pending", with a short code we choose, the
+ *    address encrypted. The account is checked by the same statement, so an
+ *    erasure either sees the record or has finished first.
+ *
+ * @param string   $address
+ * @param int|null $ownerUserID
+ * @return array<string, mixed>|null The row; null when it could not be saved
+ */
+function webLinkReserve(#[\SensitiveParameter] string $address, ?int $ownerUserID): ?array
+{
+    $copyTag = siteCopyRowTag('tblQRRedirects');
+    if ($copyTag['refusal'] !== '' || $copyTag['column'] === '') {
+        return null;
+    }
+
+    for ($attempt = 0; $attempt < 3; $attempt++) {
+        $stored = '';
+        $open   = false;
+        try {
+            $stored = linkAddressStore($address, 'link', null, $ownerUserID);
+            if (!linkAddressIsReference($stored)) {
+                // 🔐 Never a readable address, even if encryption was switched
+                //    off a moment ago.
+                return null;
+            }
+
+            getDB()->begin_transaction();
+            $open   = true;
+            $marks  = $copyTag['mark'] . "?, ?, ?, 'pending', ?, ?, 1, 'automatic'";
+            $source = 'VALUES (' . $marks . ')';
+            $types  = $copyTag['types'] . 'sssis';
+            $values = array_merge($copyTag['params'], [dynamicQrConfiguredShortLinkBase(), dynamicQrNewUuid(), go2mylinkGenerateShortCode(), $ownerUserID, $stored]);
+            if ($ownerUserID !== null) {
+                $source   = 'SELECT ' . $marks . " FROM `tblUsers` WHERE `userID` = ? AND `status` = 'active' LOCK IN SHARE MODE";
+                $types   .= 'i';
+                $values[] = $ownerUserID;
+            }
+            $stmt = dbQuery(
+                'INSERT INTO `tblQRRedirects` /* an automatic link */ (' . $copyTag['column']
+                . '`shortLinkBase`, `redirectUUID`, `shortCode`, `syncState`, `ownerUserID`, `destinationURL`, `isActive`, `linkKind`) ' . $source,
+                $types,
+                $values
+            );
+            $made  = (int) $stmt->affected_rows;
+            $newID = (int) $stmt->insert_id;
+            $stmt->close();
+            if ($made !== 1) {
+                // 🗑️ The account has gone meanwhile.
+                getDB()->rollback();
+                linkAddressEmptyStored($stored);
+                return null;
+            }
+            // 🔁 One label, one link: noted in the same transaction.
+            apiRetryAttachLink($newID);
+            getDB()->commit();
+            $open = false;
+            linkAddressBelongsTo($stored, $newID);
+
+            return fetchRedirectRowById($newID);
+        } catch (\Throwable $e) {
+            if ($open) {
+                try {
+                    getDB()->rollback();
+                } catch (\Throwable $rollbackError) {
+                    // 📌 The connection has gone; the server undoes it.
+                    unset($rollbackError);
+                }
+            }
+            webLinkQuietly('A stored address could not be emptied', static function () use ($stored): void {
+                linkAddressEmptyStored($stored);
+            });
+            if (dynamicQrIsDuplicateKey($e)) {
+                continue;
+            }
+            if (function_exists('logError')) {
+                logError('error', 'The record of a short link could not be saved', get_class($e));
+            }
+            return null;
+        }
+    }
+
+    return null;
+}
+
+/**
+ * ♻️ The link an earlier try of this same request already has, if it can still
+ *    be used: not ended, not taken down, and for the same address.
+ *
+ * @param string $address
+ * @return array<string, mixed>|null
+ */
+function webLinkOfRetry(#[\SensitiveParameter] string $address): ?array
+{
+    $linkID = apiRetryEarlierLink();
+    if ($linkID === null) {
+        return null;
+    }
+    $row = fetchRedirectRowById($linkID);
+    if ($row === null || !linkRowIsAutomatic($row) || $row['endedAt'] !== null || $row['suspendedAt'] !== null || $row['destinationURL'] !== $address) {
+        return null;
+    }
+    if (!in_array((string) $row['syncState'], ['pending', 'active'], true)) {
+        return null;
+    }
+
+    return $row;
+}
+
+// ==============================================================================
+// 3️⃣ Make it live, hand it over, or drop it
+// ==============================================================================
+
+/**
+ * 🌐 Step 4: ask Go2My.Link to make the link. The picture is drawn already.
+ *
+ * One call only: a person is waiting. When the answer is lost we cannot know
+ * whether the link was made, so the code becomes direct and the every-minute
+ * job finds out and switches the link off.
+ *
+ * @param array<string, mixed> $link From webLinkStart(), state 'started'
+ * @return array<string, mixed> 'state':
+ *         'live'    - made, and the picture is right;
+ *         'started' - the short code was taken: draw 'print' again, call again;
+ *         'direct'  - no link: draw the address itself ('answer', 'note')
+ */
+function webLinkMakeLive(#[\SensitiveParameter] array $link): array
+{
+    $row = $link['row'];
+    $ask = [
+        'redirectID'     => (int) $row['redirectID'],
+        'redirectUUID'   => (string) $row['redirectUUID'],
+        'destinationUrl' => (string) $link['address'],
+        'shortCode'      => (string) $row['shortCode'],
+    ];
+    if ($link['again'] === true) {
+        // ♻️ The first try may have made it, so look before asking again.
+        if ((string) $row['syncState'] === 'active') {
+            $link['state'] = 'live';
+            return $link;
+        }
+        $result = go2mylinkLookupLink($ask['shortCode'], $link['go2Options']);
+        if ($result['ok'] === true) {
+            $result = go2mylinkSettleFoundLink($result, $ask, $link['go2Options']);
+        } elseif ($result['reason'] === 'not_found') {
+            $result = go2mylinkCreateLink($ask, $link['go2Options']);
+        }
+    } else {
+        $result = go2mylinkCreateLink($ask, $link['go2Options']);
+    }
+
+    if ($result['ok'] === true && (string) $result['data']['shortCode'] === (string) $row['shortCode']) {
+        $link['state'] = 'live';
+        return $link;
+    }
+
+    // 🎲 The code is taken: choose another, and draw the picture again. (Not
+    //    for a repeat: the code may be taken by its own first try.)
+    if ($link['again'] !== true && $result['ok'] !== true && $result['reason'] === 'code_taken' && $result['outcomeUnknown'] !== true && $link['tries'] + 1 < CUERCODE_DYNAMIC_MAX_CODE_ATTEMPTS) {
+        $newCode = dynamicQrReplaceShortCode((int) $row['redirectID']);
+        if ($newCode !== '') {
+            $link['row']['shortCode'] = $newCode;
+            $link['print']            = dynamicQrShortLinkBaseOf($row) . '/' . $newCode;
+            $link['tries']++;
+            return $link;
+        }
+    }
+
+    // 🧹 No link for this code. Unless Go2My.Link plainly said no, a link may
+    //    exist there: the job settles that.
+    $remoteCode = '';
+    if ($result['ok'] === true) {
+        // ⚙️ It chose a code of its own, so the picture is wrong.
+        $remoteCode = (string) $result['data']['shortCode'];
+        if (function_exists('logError')) {
+            logError('error', 'Go2My.Link did not keep the short code CueRCode chose, so the code holds its address itself', 'redirectID: ' . (int) $row['redirectID']);
+        }
+    }
+    $mayExist = ($link['again'] === true || $result['ok'] === true || $result['outcomeUnknown'] === true || $result['remoteExists'] === true);
+    webLinkDrop($link, $mayExist, (string) $result['reason'], $remoteCode);
+    if ($result['reason'] === 'own_domain') {
+        return webLinkDirect('already_short');
+    }
+
+    return webLinkDirect('service_unavailable');
+}
+
+/**
+ * ✅ Step 6: the code is made and about to be handed over, so the link is in
+ *    use from now on (until somebody ends it, decision 0129).
+ *
+ * @param array<string, mixed> $link From webLinkMakeLive(), state 'live'
+ * @return bool False when the link was ended meanwhile (its account was
+ *              erased): the code must not be handed over
+ */
+function webLinkHandOver(#[\SensitiveParameter] array $link): bool
+{
+    $linkID = (int) $link['row']['redirectID'];
+    try {
+        // 🗑️ Only while its account, if it has one, is still active.
+        $stmt = dbQuery(
+            "UPDATE `tblQRRedirects` /* an automatic link */ SET `syncState` = 'active', `lastSyncError` = NULL, `updatedAt` = NOW() "
+            . "WHERE `redirectID` = ? AND `syncState` = 'pending' AND `endedAt` IS NULL "
+            . "AND (`ownerUserID` IS NULL OR EXISTS (SELECT 1 FROM `tblUsers` AS `u` WHERE `u`.`userID` = `tblQRRedirects`.`ownerUserID` AND `u`.`status` = 'active'))",
+            'i',
+            [$linkID]
+        );
+        $changed = ((int) $stmt->affected_rows === 1);
+        $stmt->close();
+        if (!$changed) {
+            // ♻️ A repeated request: it was in use already.
+            $row     = fetchRedirectRowById($linkID);
+            $changed = ($row !== null && $row['syncState'] === 'active' && $row['endedAt'] === null);
+        }
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A short link could not be marked as in use', 'redirectID: ' . $linkID . ' | ' . get_class($e));
+        }
+        return false;
+    }
+    if ($changed && function_exists('logActivity')) {
+        logActivity('web_link_created', 'A short link was made for a web-link code', 'redirect', $linkID, ['uuid' => (string) $link['row']['redirectUUID']]);
+    }
+
+    return $changed;
+}
+
+/**
+ * 🧹 This link will not be used: end its record and empty its address.
+ *
+ * @param array<string, mixed> $link
+ * @param bool   $mayExist   True: Go2My.Link may have it, so the job asks and
+ *                           switches it off there
+ * @param string $reason     Why (a word of go2mylinkReasonFacts()), kept for tracing
+ * @param string $remoteCode The code Go2My.Link chose itself, if it did
+ * @return void
+ */
+function webLinkDrop(#[\SensitiveParameter] array $link, bool $mayExist, string $reason = '', string $remoteCode = ''): void
+{
+    $linkID = (int) $link['row']['redirectID'];
+    if (isset($link['again']) && $link['again'] === true && (string) $link['row']['syncState'] === 'active') {
+        // ♻️ An earlier answer already gave this link to somebody.
+        return;
+    }
+    webLinkQuietly('A link that was not used could not be ended', static function () use ($linkID, $mayExist, $reason, $remoteCode): void {
+        if ($remoteCode !== '') {
+            dynamicQrSaveCreateState($linkID, 'pending', 'code_not_kept', $remoteCode);
+        }
+        webLinkEnd($linkID, 'unused', !$mayExist, $reason);
+    });
+}
+
+/**
+ * 🛑 End a link: it is flagged with when and why, stops being used here, and its
+ *    address is emptied. The record stays (decision 0120). Unless there is
+ *    nothing to stop, the every-minute job then tells Go2My.Link.
+ *
+ * A link our team has switched off is ended too, but keeps its address until
+ * the account is erased: the team needs it to follow a report up.
+ *
+ * @param int    $linkID
+ * @param string $reason  unused, stop_code, code_deleted or account_erased
+ * @param bool   $settled True: Go2My.Link never had it
+ * @param string $error   Kept in lastSyncError
+ * @return bool False when it is not an automatic link or had ended already
+ */
+function webLinkEnd(int $linkID, string $reason, bool $settled = false, string $error = ''): bool
+{
+    $applied = 'NULL';
+    $state   = '`syncState`';
+    if ($settled) {
+        $applied = 'UTC_TIMESTAMP()';
+        $state   = "'failed'";
+    }
+    $lastError = null;
+    if ($error !== '') {
+        $lastError = substr($error, 0, 64);
+    }
+
+    $stmt = dbQuery(
+        'UPDATE `tblQRRedirects` SET `endedAt` = UTC_TIMESTAMP(), `endedReason` = ?, `endAppliedAt` = ' . $applied . ', `syncState` = ' . $state . ', `lastSyncError` = ?, '
+        . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner'), `stopCodeHash` = NULL, "
+        . "`previousDestinationURL` = NULL, `destinationURL` = IF(`suspendedAt` IS NULL, '', `destinationURL`), `updatedAt` = NOW() "
+        . 'WHERE `redirectID` = ? AND `endedAt` IS NULL AND ' . linkKindSql('automatic'),
+        'ssi',
+        [$reason, $lastError, $linkID]
+    );
+    $ended = ((int) $stmt->affected_rows === 1);
+    $stmt->close();
+    if ($ended) {
+        linkAddressForgetUnused($linkID);
+    }
+
+    return $ended;
+}
+
+/**
+ * 🤫 Do something that must not break the request, and log it when it fails.
+ *
+ * @param string   $what
+ * @param callable $do
+ * @return bool True when it worked
+ */
+function webLinkQuietly(string $what, callable $do): bool
+{
+    try {
+        $do();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', $what, get_class($e));
+        }
+        return false;
+    }
+
+    return true;
+}
+
+// ==============================================================================
+// 🕐 Every minute: links never used, and links that have ended
+// ==============================================================================
+
+/**
+ * 🕐 Part of the every-minute job. First, links that were started but never
+ *    handed over count as never used. Then Go2My.Link is told about ended links:
+ *    they lead to our "not in use" page, and one that was never used, or whose
+ *    account was erased, is also erased there with its scan history.
+ *
+ * @param array<string, mixed> $options 'go2mylink' (tests), 'unusedAfterMinutes'
+ * @return array{ended: int, applied: int, erased: int, waiting: int}
+ */
+function webLinkTidy(#[\SensitiveParameter] array $options = []): array
+{
+    $summary = ['ended' => 0, 'applied' => 0, 'erased' => 0, 'waiting' => 0];
+    if (!linkAddressReady()) {
+        return $summary;
+    }
+    $options = array_merge(webLinkTestOptions(), $options);
+    $minutes = CUERCODE_WEB_LINK_UNUSED_AFTER_MINUTES;
+    if (isset($options['unusedAfterMinutes']) && is_int($options['unusedAfterMinutes'])) {
+        $minutes = $options['unusedAfterMinutes'];
+    }
+    $own = siteCopyRowOwnSql();
+
+    try {
+        $stmt = dbQuery(
+            "SELECT `redirectID` FROM `tblQRRedirects` WHERE `syncState` = 'pending' AND `endedAt` IS NULL AND " . linkKindSql('automatic')
+            . ' AND `updatedAt` <= DATE_SUB(NOW(), INTERVAL ? MINUTE)' . $own['sql'] . ' ORDER BY `redirectID` LIMIT 200',
+            'i' . $own['types'],
+            array_merge([$minutes], $own['params'])
+        );
+        $unused = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'redirectID');
+        $stmt->close();
+        foreach ($unused as $linkID) {
+            if (webLinkEnd((int) $linkID, 'unused')) {
+                $summary['ended']++;
+            }
+        }
+
+        // 📌 Two things to do on Go2My.Link: lead away, and (for some) erase.
+        //    ⏳ One that does not succeed is tried again after 10 minutes, then
+        //    after ever longer waits (as long as it has waited so far, at most a
+        //    day), so that a few stuck ones never hold up the others.
+        $wait    = static function (string $since, string $tried): string {
+            return '(`' . $tried . '` IS NULL OR `' . $tried . '` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL LEAST(1440, GREATEST(?, TIMESTAMPDIFF(MINUTE, `' . $since . '`, `' . $tried . '`))) MINUTE))';
+        };
+        $toErase = "(`endedReason` IN ('unused', 'account_erased') AND `remoteErasedAt` IS NULL)";
+        $stmt    = dbQuery(
+            'SELECT ' . dynamicQrRowColumns() . ', `endAppliedAt` FROM `tblQRRedirects` WHERE ' . linkKindSql('automatic')
+            . " AND `endedAt` IS NOT NULL AND `syncState` <> 'failed' AND ("
+            . '(`endAppliedAt` IS NULL AND ' . $wait('endedAt', 'endTriedAt') . ') OR '
+            . '(`endAppliedAt` IS NOT NULL AND ' . $toErase . ' AND ' . $wait('endAppliedAt', 'remoteEraseTriedAt') . '))'
+            . $own['sql'] . ' ORDER BY `endAppliedAt` IS NOT NULL, COALESCE(`endTriedAt`, `endedAt`) LIMIT ' . CUERCODE_WEB_LINK_TIDY_BATCH,
+            'ii' . $own['types'],
+            array_merge([CUERCODE_WEB_LINK_TIDY_AGAIN_MINUTES, CUERCODE_WEB_LINK_TIDY_AGAIN_MINUTES], $own['params'])
+        );
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Ended short links could not be read', get_class($e));
+        }
+        return $summary;
+    }
+    if ($rows === []) {
+        return $summary;
+    }
+
+    $go2Options = dynamicQrGo2Options($options);
+    if (go2mylinkSettingsFromOptions($go2Options)['problem'] !== '') {
+        $summary['waiting'] = count($rows);
+        return $summary;
+    }
+    foreach ($rows as $row) {
+        $done = false;
+        webLinkQuietly('An ended short link could not be settled', static function () use ($row, $go2Options, &$done, &$summary): void {
+            if ($row['endAppliedAt'] === null) {
+                $done = webLinkApplyEnd($row, $go2Options);
+                if ($done) {
+                    $summary['applied']++;
+                }
+                return;
+            }
+            $done = webLinkEraseRemote($row, $go2Options);
+            if ($done) {
+                $summary['erased']++;
+            }
+        });
+        if (!$done) {
+            $summary['waiting']++;
+        }
+    }
+
+    return $summary;
+}
+
+/**
+ * 🌐 Point an ended link at our "not in use" page on Go2My.Link.
+ *
+ * @param array<string, mixed> $row
+ * @param array                $go2Options
+ * @return bool True when that is settled (or there is no such link)
+ */
+function webLinkApplyEnd(array $row, #[\SensitiveParameter] array $go2Options): bool
+{
+    $linkID = (int) $row['redirectID'];
+    $stmt   = dbQuery('UPDATE `tblQRRedirects` /* an automatic link */ SET `endTriedAt` = UTC_TIMESTAMP(), `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'i', [$linkID]);
+    $stmt->close();
+
+    $error = '';
+    $gone  = false;
+    if ((string) $row['syncState'] !== 'active') {
+        // 🔎 Never confirmed: only a link that carries our QR id is touched.
+        $found = go2mylinkLookupLink((string) $row['shortCode'], $go2Options);
+        if ($found['ok'] !== true) {
+            $error = (string) $found['reason'];
+            $gone  = ($error === 'not_found');
+        } elseif (strcasecmp((string) $found['data']['qrUuid'], (string) $row['redirectUUID']) !== 0) {
+            $error = 'link_not_proven';
+            // 🙅 It carries somebody else's id, so ours was never made.
+            $gone  = ((string) $found['data']['qrUuid'] !== '');
+        }
+    }
+    if ($error === '') {
+        $page = dynamicQrUnavailablePageUrl((string) getConfig('site_url', ''), (string) $row['shortCode']);
+        if ($page === '') {
+            return false;
+        }
+        $changed = go2mylinkUpdateDestination((string) $row['shortCode'], $page, $go2Options);
+        if ($changed['ok'] !== true) {
+            $error = (string) $changed['reason'];
+            $gone  = ($error === 'not_found');
+        }
+    }
+
+    if ($error !== '' && !$gone) {
+        dynamicQrNoteSyncError($linkID, $error);
+        return false;
+    }
+    $erased = '';
+    if ($gone) {
+        // 🧹 Go2My.Link has nothing of ours, so nothing is left to erase.
+        $erased = ', `remoteErasedAt` = UTC_TIMESTAMP()';
+    }
+    $stmt = dbQuery(
+        'UPDATE `tblQRRedirects` /* an automatic link */ SET `endAppliedAt` = UTC_TIMESTAMP()' . $erased . ', `lastSyncError` = NULL, `updatedAt` = NOW() WHERE `redirectID` = ? AND `endAppliedAt` IS NULL',
+        'i',
+        [$linkID]
+    );
+    $stmt->close();
+
+    return true;
+}
+
+/**
+ * 🧹 Have Go2My.Link erase an ended link with its scan history.
+ *
+ * @param array<string, mixed> $row
+ * @param array                $go2Options
+ * @return bool
+ */
+function webLinkEraseRemote(array $row, #[\SensitiveParameter] array $go2Options): bool
+{
+    $linkID = (int) $row['redirectID'];
+    $stmt   = dbQuery('UPDATE `tblQRRedirects` /* an automatic link */ SET `remoteEraseTriedAt` = UTC_TIMESTAMP(), `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'i', [$linkID]);
+    $stmt->close();
+
+    $erased = go2mylinkEraseLink((string) $row['shortCode'], (string) $row['redirectUUID'], $go2Options);
+    if ($erased['ok'] !== true) {
+        dynamicQrNoteSyncError($linkID, (string) $erased['reason']);
+        return false;
+    }
+    $stmt = dbQuery('UPDATE `tblQRRedirects` /* an automatic link */ SET `remoteErasedAt` = UTC_TIMESTAMP(), `lastSyncError` = NULL, `updatedAt` = NOW() WHERE `redirectID` = ?', 'i', [$linkID]);
+    $stmt->close();
+
+    return true;
+}
+
+/**
+ * 🧾 What the every-minute job prints ('' = nothing happened).
+ *
+ * @param array{ended: int, applied: int, erased: int, waiting: int} $summary
+ * @return string
+ */
+function webLinkTidyLine(array $summary): string
+{
+    if (array_sum($summary) === 0) {
+        return '';
+    }
+
+    return 'Web links: ' . $summary['ended'] . ' never used, ' . $summary['applied'] . ' switched off on Go2My.Link, '
+        . $summary['erased'] . ' erased there, ' . $summary['waiting'] . ' waiting for another try.';
+}
+
+// ==============================================================================
+// 🔎 The link of a stored code
+// ==============================================================================
+
+/**
+ * 🔗 Note on a stored code which link it holds, and bring the link into use.
+ *    Called by saveQRCodeRecord() inside the transaction that makes the code,
+ *    so there is never a stored code whose link counts as unused; throws when
+ *    it cannot.
+ *
+ * @param int $qrID
+ * @param int $linkID
+ * @return void
+ */
+function webLinkAttachToCode(int $qrID, int $linkID): void
+{
+    $stmt    = dbQuery('UPDATE `tblQRCodes` SET `webLinkID` = ? WHERE `qrID` = ?', 'ii', [$linkID, $qrID]);
+    $changed = (int) $stmt->affected_rows;
+    $stmt->close();
+    $row = fetchRedirectRowById($linkID);
+    if ($changed !== 1 || $row === null || !webLinkHandOver(['row' => $row])) {
+        throw new \RuntimeException('The code could not be given its short link.');
+    }
+}
+
+/**
+ * 🔎 The automatic link a stored code holds, or null (none, or not readable).
+ *
+ * @param int $qrID
+ * @return array<string, mixed>|null From fetchRedirectRowById()
+ */
+function webLinkOfCode(int $qrID): ?array
+{
+    if (!linkAddressReady()) {
+        return null;
+    }
+    try {
+        $stmt = dbQuery('SELECT `webLinkID` FROM `tblQRCodes` WHERE `qrID` = ?', 'i', [$qrID]);
+        $row  = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+    if (!is_array($row) || $row['webLinkID'] === null) {
+        return null;
+    }
+
+    return fetchRedirectRowById((int) $row['webLinkID']);
+}
+
+/**
+ * 🧾 "short_link" for an answer about a stored code to the person whose code it
+ *    is. Null for a code without a link: nothing records why it has none.
+ *
+ * @param int $qrID
+ * @return array<string, mixed>|null
+ */
+function webLinkAnswerForCode(int $qrID): ?array
+{
+    $row = webLinkOfCode($qrID);
+    if ($row === null) {
+        return null;
+    }
+
+    $answer          = webLinkAnswer(dynamicQrShortLinkBaseOf($row) . '/' . (string) $row['shortCode'], '', (string) $row['destinationURL']);
+    $answer['works'] = ($row['endedAt'] === null && $row['suspendedAt'] === null && (int) $row['isActive'] === 1);
+
+    return $answer;
+}
+
+/**
+ * 💾 A code made without an account was saved to one: its short link then
+ *    belongs to that account as well. Called inside the transaction that saves
+ *    the code; throws when it cannot.
+ *
+ * @param int $qrID
+ * @param int $userID
+ * @return void
+ */
+function webLinkClaimForSaver(int $qrID, int $userID): void
+{
+    if (!linkAddressReady()) {
+        return;
+    }
+    $stmt = dbQuery(
+        'UPDATE `tblQRRedirects` AS `r` INNER JOIN `tblQRCodes` AS `q` ON `q`.`webLinkID` = `r`.`redirectID` SET `r`.`ownerUserID` = ?, `r`.`updatedAt` = NOW() '
+        . 'WHERE `q`.`qrID` = ? AND `q`.`userID` = ? AND `r`.`ownerUserID` IS NULL AND `r`.`endedAt` IS NULL AND ' . linkKindSql('automatic', 'r'),
+        'iii',
+        [$userID, $qrID, $userID]
+    );
+    $claimed = (int) $stmt->affected_rows;
+    $stmt->close();
+    if ($claimed === 1) {
+        $stmt = dbQuery(
+            'UPDATE `tblLinkAddresses` AS `a` INNER JOIN `tblQRCodes` AS `q` ON `q`.`webLinkID` = `a`.`redirectID` SET `a`.`userID` = ? WHERE `q`.`qrID` = ? AND `a`.`userID` IS NULL',
+            'ii',
+            [$userID, $qrID]
+        );
+        $stmt->close();
+    }
+}

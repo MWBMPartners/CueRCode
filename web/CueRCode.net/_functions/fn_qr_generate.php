@@ -116,6 +116,10 @@ use chillerlan\QRCode\QRCode;
  *                              (#232), already checked: codeKeepForNew()
  * @param string|null $externalRef The app's own reference for it, already
  *                              checked: appReferenceOrRefuse()
+ * @param bool   $webLinks      True: a web-link code may hold a short link, while
+ *                              a Global Admin has that switched on. The answer's
+ *                              'shortLink' then says whether it does
+ * @param array  $webLinkOptions See webLinkStart() (fn_web_links.php)
  *
  * @example
  *   $result = generateQRCode('url', ['url' => 'https://example.com'], [
@@ -132,7 +136,7 @@ use chillerlan\QRCode\QRCode;
  *       echo 'Error: ' . $result['error'];
  *   }
  */
-function generateQRCode(string $typeName, array $inputData, array $customization = [], bool $store = true, ?int $keepDays = null, #[\SensitiveParameter] ?string $externalRef = null): array
+function generateQRCode(string $typeName, array $inputData, array $customization = [], bool $store = true, ?int $keepDays = null, #[\SensitiveParameter] ?string $externalRef = null, bool $webLinks = false, #[\SensitiveParameter] array $webLinkOptions = []): array
 {
     // 📌 Initialise the result array with default (error) values
     $result = [
@@ -150,6 +154,8 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         // 🗣️ #195 M3: plain-words notes about what the picture could not
         //    hold (for example a print layout leaves the logo out).
         'notes'    => [],
+        // 🔗 'short_link' for the answer; null while the switch is off.
+        'shortLink' => null,
     ];
 
     // ==================================================================
@@ -211,6 +217,258 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         return $result;
     }
 
+    // ==================================================================
+    // 🔗 Steps 3 to 6: draw it. While web-link codes get a short link, the
+    //    picture holds that short address instead of the web address, and the
+    //    link is made once the picture exists (fn_web_links.php).
+    // ==================================================================
+    $drawWith = static function (string $text) use ($typeName, $inputData, $customization, $store, $result): array {
+        return qrDrawCode($typeName, $inputData, $text, $customization, $store, $result);
+    };
+    $link = ['state' => 'off'];
+    if ($webLinks) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+        $linked = webLinkDrawn($typeName, $payload, $webLinkOptions, $drawWith);
+        $link   = $linked['link'];
+        $drawn  = $linked['drawn'];
+    } else {
+        $drawn = $drawWith($payload);
+    }
+    if ($link['state'] === 'refused') {
+        // 🛑 A harmful address: no code at all.
+        $result['error']        = $link['message'];
+        $result['visitorError'] = $link['message'];
+        $result['errorCode']    = $link['errorCode'];
+        $result['httpCode']     = $link['httpCode'];
+        return $result;
+    }
+    if ($drawn['ok'] !== true) {
+        return $drawn['result'];
+    }
+    $result        = $drawn['result'];
+    $qrOutput      = $drawn['output'];
+    $customization = $drawn['customization'];
+    $format        = $drawn['format'];
+    $mimeType      = $drawn['mimeType'];
+    $fileExtension = $drawn['fileExtension'];
+    $frameStyle    = $drawn['frameStyle'];
+    $webLinkID     = null;
+    if ($link['state'] === 'live') {
+        // 🔗 What is stored as this code's contents is what the picture holds.
+        $payload               = $link['print'];
+        $result['payload']     = $payload;
+        $webLinkID             = (int) $link['row']['redirectID'];
+        $result['shortLink']   = webLinkAnswer($link['print'], '', $link['address']);
+    } elseif ($link['state'] === 'direct') {
+        $result['shortLink'] = $link['answer'];
+        if ($link['note'] !== '') {
+            $result['notes'][] = $link['note'];
+        }
+    }
+
+    // ==================================================================
+    // 🔐 Step 6c (#225): how what is kept must be written. Asked before the
+    //    id is made, so a code that cannot be stored safely gets none.
+    // ==================================================================
+    $write = null;
+    if ($store) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
+        $write = contentStorePrepareWrite();
+        if ($write['mode'] === 'none') {
+            // 🔗 A dynamic code's picture has to be kept, so it is refused.
+            if (strtolower(trim($typeName)) === 'dynamic_url') {
+                $result['error']        = 'The picture cannot be stored safely just now, so it was not made. Please try again later.';
+                $result['visitorError'] = $result['error'];
+                return $result;
+            }
+            $store            = false;
+            $result['stored'] = false;
+            $result['notes'][] = CUERCODE_CONTENT_NOT_KEPT_NOTE;
+        }
+    }
+
+    // ==================================================================
+    // 📌 Step 7: Generate UUID v4
+    // @see https://datatracker.ietf.org/doc/html/rfc4122
+    // ==================================================================
+    // 🗄️ An unkept code gets no id: there would be nothing to find with it.
+    $uuid = '';
+    if ($store) {
+        $uuid = generateUUIDv4();
+    }
+    $result['uuid'] = $uuid;
+
+    // ==================================================================
+    // 📌 Step 8: Format the output data
+    // For raster formats and PDF, encode as base64 data URI.
+    // For SVG, return the raw content.
+    // 🐛 #195 M3: a real PDF is binary, which cannot travel in a JSON
+    //    answer as it is (the "PDF" used to be SVG text), so it is a
+    //    data address like the raster formats.
+    // ==================================================================
+    if ($format === 'svg') {
+        // 📌 SVG: return raw content
+        $result['data'] = $qrOutput;
+    } else {
+        // 📌 Raster formats and PDF: encode as base64 data URI for HTML embedding
+        // @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Basics_of_HTTP/Data_URIs
+        // @see https://www.php.net/manual/en/function.base64-encode.php
+        $result['data'] = 'data:' . $mimeType . ';base64,' . base64_encode($qrOutput);
+    }
+
+    // ==================================================================
+    // 📌 Step 9: Save record to tblQRCodes
+    // @see https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
+    // ==================================================================
+    $accountGone = false;
+    $qrCodeId    = null;
+    if ($store) {
+        $qrCodeId = saveQRCodeRecord($uuid, $typeName, $payload, $customization, $format, $accountGone, $write, $keepDays, $externalRef, $webLinkID);
+        // 🔐 #225: encrypting failed part-way, so nothing was kept: say so
+        //    rather than give an id that leads nowhere.
+        if ($qrCodeId === null && !$accountGone && $write['mode'] === 'sealed') {
+            $store             = false;
+            $uuid              = '';
+            $result['uuid']    = '';
+            $result['stored']  = false;
+            $result['notes'][] = CUERCODE_CONTENT_NOT_KEPT_NOTE;
+        }
+    }
+
+    // ==================================================================
+    // 📌 Step 10: Optionally save file to _uploads/qrcodes/
+    // @see fn_qr_generate.php - saveQRToFile()
+    // ==================================================================
+    if (isset($customization['save_file'])) {
+        $saveFile = (bool) $customization['save_file'];
+    } else {
+        $saveFile = true;
+    }
+    // 🔗 A dynamic code's picture always has to be kept.
+    $isDynamic = (strtolower(trim($typeName)) === 'dynamic_url');
+    if ($isDynamic) {
+        $saveFile = true;
+    }
+    $fileWanted = $saveFile;
+
+    // 🗑️ No record, no picture: nothing would know the file is there, so
+    //    nothing could ever remove it (store = false, an erased account, or
+    //    a failed write).
+    if ($qrCodeId === null) {
+        $saveFile = false;
+    }
+
+    if ($saveFile) {
+        try {
+            $filePath = qrStorePicture($qrOutput, $uuid, $fileExtension, $write);
+            $result['filePath'] = $filePath;
+
+            // 📌 Update the database record with the file path
+            if ($filePath !== null && !updateQRCodeFilePath($qrCodeId, $filePath)) {
+                $result['filePath'] = null;
+            }
+        } catch (\Throwable $e) {
+            // ⚠️ File save failed - log but don't fail the generation
+            if (function_exists('logError')) {
+                logError('warning', 'QR code file save failed', logErrorKind($e));
+            }
+        }
+    }
+
+    // 🛡️ A picture that was not written is never reported as kept: the record
+    //    just made is removed and the answer says so. A dynamic code's picture
+    //    is then a failure.
+    if ($store && $fileWanted && $result['filePath'] === null && function_exists('dbQuery')) {
+        if ($qrCodeId !== null) {
+            qrDiscardUnkeptCode($qrCodeId);
+        }
+        if ($isDynamic) {
+            $result['uuid']         = '';
+            $result['data']         = '';
+            $result['error']        = 'The picture could not be stored, so it was not made. Please try again later.';
+            $result['visitorError'] = $result['error'];
+            return $result;
+        }
+        $store            = false;
+        $qrCodeId         = null;
+        $uuid             = '';
+        $result['uuid']   = '';
+        $result['stored'] = false;
+        $result['notes'][] = CUERCODE_CONTENT_NOT_KEPT_NOTE;
+    }
+
+    // 🔗 The link is in use from now on. (A stored code did this in the same
+    //    step that stored it.) An account erased meanwhile has no link, so its
+    //    code would lead nowhere: it is not handed over.
+    if ($webLinkID !== null && $qrCodeId === null) {
+        $inUse = (!$accountGone && webLinkHandOver($link));
+        if (!$inUse) {
+            webLinkDrop($link, true, 'not_handed_over');
+            $result['uuid']         = '';
+            $result['data']         = '';
+            $result['shortLink']    = null;
+            $result['error']        = 'The short link could not be finished, so no QR code was made. Please try again.';
+            $result['visitorError'] = $result['error'];
+            return $result;
+        }
+        if (!$store) {
+            $result['notes'][] = CUERCODE_WEB_LINK_ADDRESS_KEPT_NOTE;
+        }
+    }
+
+    // ==================================================================
+    // 📌 Step 11: Log activity
+    // @see fn_activity_log.php - logActivity()
+    // ==================================================================
+    if (function_exists('logActivity')) {
+        $logDetails = [
+            'uuid'          => $uuid,
+            'typeName'      => $typeName,
+            'format'        => $format,
+            'payloadLength' => strlen($payload),
+            'hasLogo'       => !empty($customization['logo']),
+            'hasFrame'      => ($frameStyle !== 'none'),
+        ];
+        // 🗄️ An unkept code: the entry says so, names no id and does not
+        //    record how long its contents were.
+        if (!$store) {
+            unset($logDetails['uuid'], $logDetails['payloadLength']);
+            $logDetails['stored'] = false;
+        }
+        logActivity(
+            'qr_generated',
+            'Generated ' . strtoupper($format) . ' QR code for type: ' . $typeName,
+            'qr_code',
+            $qrCodeId,
+            $logDetails
+        );
+    }
+
+    // ✅ Generation successful
+    $result['success'] = true;
+
+    return $result;
+}
+
+// ==============================================================================
+// ✏️ qrDrawCode() - Steps 3 to 6 of generateQRCode(): the picture itself
+// ==============================================================================
+
+/**
+ * ✏️ Draw one code. Nothing is stored and nobody is asked anything, so it can
+ *    be done again when the text has to change (a short code was taken).
+ *
+ * @param string               $typeName
+ * @param array                $inputData     Only for a print layout's caption
+ * @param string               $payload       The text the picture holds
+ * @param array                $customization
+ * @param bool                 $store         False: less is logged about a failure
+ * @param array<string, mixed> $result        generateQRCode()'s answer so far
+ * @return array{ok: bool, result: array<string, mixed>, output?: string, customization?: array, format?: string,
+ *         mimeType?: string, fileExtension?: string, frameStyle?: string} ok false: the reason is in result
+ */
+function qrDrawCode(string $typeName, array $inputData, #[\SensitiveParameter] string $payload, array $customization, bool $store, array $result): array
+{
     // ==================================================================
     // 📌 Step 3: Build QR options
     // @see fn_qr_options.php - buildQROptions()
@@ -316,7 +574,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
         if (function_exists('logError')) {
             logError('error', 'QR options build failed', logErrorKind($e));
         }
-        return $result;
+        return ['ok' => false, 'result' => $result];
     }
 
     // ==================================================================
@@ -347,7 +605,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             }
             logError('error', 'QR code render failed', logErrorKind($e), $renderLog);
         }
-        return $result;
+        return ['ok' => false, 'result' => $result];
     }
 
     // ==================================================================
@@ -561,173 +819,20 @@ function generateQRCode(string $typeName, array $inputData, array $customization
             if (function_exists('logError')) {
                 logError('error', 'QR picture could not be put on a PDF page', logErrorKind($e));
             }
-            return $result;
+            return ['ok' => false, 'result' => $result];
         }
     }
 
-    // ==================================================================
-    // 🔐 Step 6c (#225): how what is kept must be written. Asked before the
-    //    id is made, so a code that cannot be stored safely gets none.
-    // ==================================================================
-    $write = null;
-    if ($store) {
-        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
-        $write = contentStorePrepareWrite();
-        if ($write['mode'] === 'none') {
-            // 🔗 A dynamic code's picture has to be kept, so it is refused.
-            if (strtolower(trim($typeName)) === 'dynamic_url') {
-                $result['error']        = 'The picture cannot be stored safely just now, so it was not made. Please try again later.';
-                $result['visitorError'] = $result['error'];
-                return $result;
-            }
-            $store            = false;
-            $result['stored'] = false;
-            $result['notes'][] = CUERCODE_CONTENT_NOT_KEPT_NOTE;
-        }
-    }
-
-    // ==================================================================
-    // 📌 Step 7: Generate UUID v4
-    // @see https://datatracker.ietf.org/doc/html/rfc4122
-    // ==================================================================
-    // 🗄️ An unkept code gets no id: there would be nothing to find with it.
-    $uuid = '';
-    if ($store) {
-        $uuid = generateUUIDv4();
-    }
-    $result['uuid'] = $uuid;
-
-    // ==================================================================
-    // 📌 Step 8: Format the output data
-    // For raster formats and PDF, encode as base64 data URI.
-    // For SVG, return the raw content.
-    // 🐛 #195 M3: a real PDF is binary, which cannot travel in a JSON
-    //    answer as it is (the "PDF" used to be SVG text), so it is a
-    //    data address like the raster formats.
-    // ==================================================================
-    if ($format === 'svg') {
-        // 📌 SVG: return raw content
-        $result['data'] = $qrOutput;
-    } else {
-        // 📌 Raster formats and PDF: encode as base64 data URI for HTML embedding
-        // @see https://developer.mozilla.org/en-US/docs/Web/HTTP/Basics_of_HTTP/Data_URIs
-        // @see https://www.php.net/manual/en/function.base64-encode.php
-        $result['data'] = 'data:' . $mimeType . ';base64,' . base64_encode($qrOutput);
-    }
-
-    // ==================================================================
-    // 📌 Step 9: Save record to tblQRCodes
-    // @see https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
-    // ==================================================================
-    $accountGone = false;
-    $qrCodeId    = null;
-    if ($store) {
-        $qrCodeId = saveQRCodeRecord($uuid, $typeName, $payload, $customization, $format, $accountGone, $write, $keepDays, $externalRef);
-        // 🔐 #225: encrypting failed part-way, so nothing was kept: say so
-        //    rather than give an id that leads nowhere.
-        if ($qrCodeId === null && !$accountGone && $write['mode'] === 'sealed') {
-            $store             = false;
-            $uuid              = '';
-            $result['uuid']    = '';
-            $result['stored']  = false;
-            $result['notes'][] = CUERCODE_CONTENT_NOT_KEPT_NOTE;
-        }
-    }
-
-    // ==================================================================
-    // 📌 Step 10: Optionally save file to _uploads/qrcodes/
-    // @see fn_qr_generate.php - saveQRToFile()
-    // ==================================================================
-    if (isset($customization['save_file'])) {
-        $saveFile = (bool) $customization['save_file'];
-    } else {
-        $saveFile = true;
-    }
-    // 🔗 A dynamic code's picture always has to be kept.
-    $isDynamic = (strtolower(trim($typeName)) === 'dynamic_url');
-    if ($isDynamic) {
-        $saveFile = true;
-    }
-    $fileWanted = $saveFile;
-
-    // 🗑️ No record, no picture: nothing would know the file is there, so
-    //    nothing could ever remove it (store = false, an erased account, or
-    //    a failed write).
-    if ($qrCodeId === null) {
-        $saveFile = false;
-    }
-
-    if ($saveFile) {
-        try {
-            $filePath = qrStorePicture($qrOutput, $uuid, $fileExtension, $write);
-            $result['filePath'] = $filePath;
-
-            // 📌 Update the database record with the file path
-            if ($filePath !== null && !updateQRCodeFilePath($qrCodeId, $filePath)) {
-                $result['filePath'] = null;
-            }
-        } catch (\Throwable $e) {
-            // ⚠️ File save failed - log but don't fail the generation
-            if (function_exists('logError')) {
-                logError('warning', 'QR code file save failed', logErrorKind($e));
-            }
-        }
-    }
-
-    // 🛡️ A picture that was not written is never reported as kept: the record
-    //    just made is removed and the answer says so. A dynamic code's picture
-    //    is then a failure.
-    if ($store && $fileWanted && $result['filePath'] === null && function_exists('dbQuery')) {
-        if ($qrCodeId !== null) {
-            qrDiscardUnkeptCode($qrCodeId);
-        }
-        if ($isDynamic) {
-            $result['uuid']         = '';
-            $result['data']         = '';
-            $result['error']        = 'The picture could not be stored, so it was not made. Please try again later.';
-            $result['visitorError'] = $result['error'];
-            return $result;
-        }
-        $store            = false;
-        $qrCodeId         = null;
-        $uuid             = '';
-        $result['uuid']   = '';
-        $result['stored'] = false;
-        $result['notes'][] = CUERCODE_CONTENT_NOT_KEPT_NOTE;
-    }
-
-    // ==================================================================
-    // 📌 Step 11: Log activity
-    // @see fn_activity_log.php - logActivity()
-    // ==================================================================
-    if (function_exists('logActivity')) {
-        $logDetails = [
-            'uuid'          => $uuid,
-            'typeName'      => $typeName,
-            'format'        => $format,
-            'payloadLength' => strlen($payload),
-            'hasLogo'       => !empty($customization['logo']),
-            'hasFrame'      => ($frameStyle !== 'none'),
-        ];
-        // 🗄️ An unkept code: the entry says so, names no id and does not
-        //    record how long its contents were.
-        if (!$store) {
-            unset($logDetails['uuid'], $logDetails['payloadLength']);
-            $logDetails['stored'] = false;
-        }
-        logActivity(
-            'qr_generated',
-            'Generated ' . strtoupper($format) . ' QR code for type: ' . $typeName,
-            'qr_code',
-            $qrCodeId,
-            $logDetails
-        );
-    }
-
-    // ✅ Generation successful
-    $result['success'] = true;
-
-    return $result;
+    return [
+        'ok'            => true,
+        'result'        => $result,
+        'output'        => $qrOutput,
+        'customization' => $customization,
+        'format'        => $format,
+        'mimeType'      => $mimeType,
+        'fileExtension' => $fileExtension,
+        'frameStyle'    => $frameStyle,
+    ];
 }
 
 // ==============================================================================
@@ -761,7 +866,7 @@ function generateQRCode(string $typeName, array $inputData, array $customization
  *       echo '<img src="' . $preview['data'] . '" alt="Preview">';
  *   }
  */
-function generatePreview(string $typeName, array $inputData, array $customization = []): array
+function generatePreview(string $typeName, array $inputData, array $customization = [], bool $webLinks = false): array
 {
     // 📌 Initialise the result array
     $result = [
@@ -774,6 +879,8 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
         'error'    => null,
         // 🗣️ #212 L4: what the preview could not hold, in plain words.
         'notes'    => [],
+        // 🔗 As in generateQRCode().
+        'shortLink' => null,
     ];
 
     // ==================================================================
@@ -802,6 +909,18 @@ function generatePreview(string $typeName, array $inputData, array $customizatio
         }
 
         $payload = buildQRPayload($typeName, $inputData);
+
+        // 🔗 A code that will hold a short link is drawn with a sample address
+        //    of the same length. No link is made for a preview.
+        if ($webLinks) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+            $previewLink = webLinkPreview($typeName, $payload);
+            $payload     = $previewLink['print'];
+            $result['shortLink'] = $previewLink['answer'];
+            if ($previewLink['note'] !== '') {
+                $result['notes'][] = $previewLink['note'];
+            }
+        }
         $result['payload'] = $payload;
     } catch (\Throwable $e) {
         $result['error'] = 'Preview payload build failed: ' . $e->getMessage();
@@ -1417,6 +1536,8 @@ function qrOptionsForStorage(array $customization): array
  *                              kept (#232), already checked: codeKeepForNew()
  * @param string|null $externalRef The app's own reference for it, already
  *                              checked: appReferenceOrRefuse(). Null: none
+ * @param int|null $webLinkID   The automatic short link the picture holds. The
+ *                              link comes into use together with the record
  *
  * @return int|null The inserted record ID, or null on failure
  *
@@ -1432,7 +1553,8 @@ function saveQRCodeRecord(
     bool   &$accountGone = false,
     #[\SensitiveParameter] ?array $write = null,
     ?int   $keepDays = null,
-    #[\SensitiveParameter] ?string $externalRef = null
+    #[\SensitiveParameter] ?string $externalRef = null,
+    ?int   $webLinkID = null
 ): ?int {
     $accountGone = false;
 
@@ -1568,7 +1690,7 @@ function saveQRCodeRecord(
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_retry.php';
         $labelled = apiRetryIsActive();
 
-        if ($sealed || $labelled) {
+        if ($sealed || $labelled || $webLinkID !== null) {
             getDB()->begin_transaction();
             $inTransaction = true;
         }
@@ -1600,6 +1722,9 @@ function saveQRCodeRecord(
         }
         if ($labelled && $insertId > 0) {
             apiRetryAttachCode((int) $insertId);
+        }
+        if ($webLinkID !== null && $insertId > 0) {
+            webLinkAttachToCode((int) $insertId, $webLinkID);
         }
         if ($inTransaction) {
             if ($insertId > 0) {

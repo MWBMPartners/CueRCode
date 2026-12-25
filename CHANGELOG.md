@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Web-link short links, stage 3: the link itself, for accounts (#27, #225, 2026-12-25)
+
+**Off by default** ("Web-link codes use a short link" in Admin > Settings > Dynamic QR codes). While it is off, codes are made exactly as before.
+
+- **While it is on, a new code for an ordinary web address holds a short QRmy.Link address** that leads to it: on the website (with and without JavaScript), through the API and in small bulk requests. The page and the answer say which short address the code holds and where it leads. For now only for people with an account; visitors get the direct code, as before.
+- **Anything that is not an ordinary web address is never shortened** (decision 0131), also a WhatsApp, Zoom or product (GS1) address typed into the web-link box. Addresses with a password in them, private-network addresses and links that are short already stay as they are too.
+- **Every address is checked with Google first.** One that is listed as harmful gets no code at all.
+- **When no short link can be made, the code holds the web address itself and says why** (decision 0128).
+- **The preview never makes a link.** It draws a sample of the same size that leads to a new page, `/p/`, saying it was only a preview.
+- **API:** `short_link` in the answers of `/generate`, `/preview` and `GET /qrcodes/{uuid}`, and `X-Bulk-Short-Links` on bulk requests. No new permission and nothing new to send. One `Idempotency-Key` never makes two links, also with `"store": false`.
+- **Downloading the same code twice on the website gives the same file**, not a second link.
+- **The every-minute job switches off links that were never used**, for example when Go2My.Link's answer was lost, and has them erased there.
+- **Global Admin:** the switch needs a passing connection test, the Google key, the human check and code encryption (decision 0132); dynamic codes now need encryption too before they can be switched on. A bulk limit (20), and per account on Admin > Trusted members: "Its addresses are already short links".
+
 ### Added - Web-link short links, stage 2: the Go2My.Link connection (#27, #225, 2026-12-24)
 
 - **CueRCode recognises Go2My.Link's stable error names** `own_domain` and `link_limit_reached`, whatever the wording. Giving a dynamic code an address that is itself a Go2My.Link short link now says so.

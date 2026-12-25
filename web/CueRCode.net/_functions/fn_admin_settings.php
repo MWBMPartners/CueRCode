@@ -91,6 +91,7 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_code_retention.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php'; // ⌛ #237: the number of days for unconfirmed accounts
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_key_expiry.php'; // ⏳ #236: when an API key ends
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_key_reminders.php'; // 📧 #236: who is told before it does
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php'; // 🔗 #27: short links for web-link codes
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_retry.php'; // 🔁 #236: how long an app may repeat a request safely
 // 🚦 The API limits (apiLimitSettings()).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_auth.php';
@@ -1022,6 +1023,22 @@ function adminSettingsRegistry(): array
         'help' => 'Off by default. While on, signed-in members with a confirmed email can make dynamic codes (up to their plan\'s limit, or their own raised number) and change, switch off and switch on their own. It can only be switched on within ' . CUERCODE_ADMIN_DYNAMIC_SWITCH_TEST_MINUTES . ' minutes of a passing "Test connection", with no change to the Go2My.Link settings or the website address since, with the Google Web Risk key saved (decision 0029) and with the human check on (decision 0048: if it is switched off later, reports are still kept and emailed but never suspend a code automatically). Switching it off stops members making new codes and changing, switching off or switching on their codes, at once. It does not stop codes already printed: they keep working (Go2My.Link answers the scans), their owners can still download the pictures of working codes, and the scheduled jobs carry on settling codes whose first answer was lost, sending takedowns and running the daily checks.',
         'confirmText' => 'I understand that members can then make dynamic codes that print a short address on the address above.',
         'description' => 'Master switch for dynamic QR codes (WP4c, #166): 0 = no code can be made or changed; can only be switched on after a passing Go2My.Link connection test',
+    ]);
+    // 🔗 #27 (decisions 0127 to 0132): short links for ordinary web-link codes.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_WEB_LINKS, 'section' => 'dynamic', 'subgroup' => 'Short links for web-link codes', 'kind' => 'bool', 'group' => 'redirects', 'type' => 'boolean',
+        'label' => 'Web-link codes use a short link',
+        'help' => 'Off by default; while off, web-link codes hold the web address itself, as before. While on, a new code for an ordinary web address holds a short Go2My.Link address instead, made at that moment, so its scans can be counted and it can be switched off if it turns out to be harmful. Every address is checked with Google first, and one listed as harmful gets no code. Product, WhatsApp and Zoom codes, and anything else that is not an ordinary web address, stay as they are (decision 0131). When no short link can be made, the code holds the address itself and says so (decision 0128). It can be switched on under the same conditions as dynamic codes, and only while Code encryption is on, because our copy of each address is kept for as long as its link works (decisions 0129 and 0132). Switching it off stops new links at once; codes already printed keep working. Codes made before are never changed.',
+        'confirmText' => 'I understand that the web address of each new web-link code is then sent to Google and Go2My.Link, and that the printed codes depend on the short-link address above for as long as they are in use.',
+        'default' => '0', 'rowOptional' => true,
+        'description' => 'Short links for ordinary web-link codes (#27): 0 = codes hold the address itself; can only be switched on after a passing Go2My.Link connection test and with encryption on',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_WEB_LINK_BULK_MAX, 'section' => 'dynamic', 'subgroup' => 'Short links for web-link codes', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Most short links in one bulk request',
+        'help' => 'Whole number, 0 to ' . CUERCODE_WEB_LINK_BULK_MAX_CEILING . '. The default is ' . CUERCODE_WEB_LINK_BULK_MAX_DEFAULT . '. Links are made one at a time, and each can take a few seconds. A bulk request with more web links than this gets codes that hold the addresses themselves, and its list says so. 0 = bulk codes never get a short link.',
+        'min' => 0, 'max' => CUERCODE_WEB_LINK_BULK_MAX_CEILING, 'rowOptional' => true, 'default' => CUERCODE_WEB_LINK_BULK_MAX_DEFAULT,
+        'description' => 'Most short links made for one bulk request (#27); more than this and its codes hold the addresses themselves',
     ]);
     // 🔗 Decision 0049 (#183 Low 2): other companies' short links are refused.
     $fields[] = adminSettingsField([
@@ -2385,10 +2402,12 @@ function adminSettingsProcessSection(string $sectionId, #[\SensitiveParameter] a
 
     // 🔗 WP4c (#166): dynamic codes are switched on in a save of their own,
     //    after the connection settings have been saved AND tested.
-    if ($sectionId === 'dynamic' && !isset($outcome['errors']['dynamic_qr_enabled'])) {
-        $switchProblem = adminSettingsDynamicSwitchSameSaveProblem($outcome['changes']);
-        if ($switchProblem !== '') {
-            $outcome['errors']['dynamic_qr_enabled'] = $switchProblem;
+    foreach (['dynamic_qr_enabled', CUERCODE_SETTING_WEB_LINKS] as $switchKey) {
+        if ($sectionId === 'dynamic' && !isset($outcome['errors'][$switchKey])) {
+            $switchProblem = adminSettingsDynamicSwitchSameSaveProblem($outcome['changes'], $switchKey);
+            if ($switchProblem !== '') {
+                $outcome['errors'][$switchKey] = $switchProblem;
+            }
         }
     }
 
@@ -2589,33 +2608,43 @@ function adminSettingsHumanCheckSwitchProblem(#[\SensitiveParameter] array $sett
 function adminSettingsLinkSafetyKeyRemovalProblem(#[\SensitiveParameter] array $changes, array $current): string
 {
     $removing    = false;
-    $switchedOff = false;
+    $switchedOff = [];
     foreach ($changes as $change) {
         if ($change['key'] === 'link_safety_webrisk_api_key' && $change['action'] === 'clear') {
             $removing = true;
         }
-        if ($change['key'] === 'dynamic_qr_enabled' && $change['action'] === 'update' && $change['value'] === '0') {
-            $switchedOff = true;
+        if ($change['action'] === 'update' && $change['value'] === '0') {
+            $switchedOff[] = $change['key'];
         }
     }
 
-    $onNow = (isset($current['dynamic_qr_enabled']['value']) && adminSettingsCanonicalCurrent(['kind' => 'bool'], (string) $current['dynamic_qr_enabled']['value']) === '1');
-    if (!$removing || $switchedOff || !$onNow) {
+    // 🔗 Both kinds of link need the check: dynamic codes and web-link codes.
+    $stillOn = [];
+    foreach (['dynamic_qr_enabled', CUERCODE_SETTING_WEB_LINKS] as $switchKey) {
+        if (isset($current[$switchKey]['value']) && adminSettingsCanonicalCurrent(['kind' => 'bool'], (string) $current[$switchKey]['value']) === '1' && !in_array($switchKey, $switchedOff, true)) {
+            $stillOn[] = $switchKey;
+        }
+    }
+    if (!$removing || $stillOn === []) {
         return '';
+    }
+    if (!in_array('dynamic_qr_enabled', $stillOn, true)) {
+        return 'Short links for web-link codes are switched on, and they may not be made without the link-safety check (decision 0029). Switch them off in the same save (or first), then remove the key. To change the key, type the new one instead.';
     }
 
     return 'Dynamic codes are switched on, and they may not run without the link-safety check (decision 0029). Switch dynamic codes off in the same save (or first), then remove the key. To change the key, type the new one instead.';
 }
 
 /**
- * 🔎 Is dynamic_qr_enabled on in the database right now (read fresh, never
+ * 🔎 Is dynamic_qr_enabled (or the other switch asked for) on in the database right now (read fresh, never
  *    from the request cache, so a change earlier in the same transaction is
  *    seen)? A value that cannot be read counts as on: the safe answer for
  *    the one caller, which then refuses to remove the link-safety key.
  *
+ * @param string $switchKey dynamic_qr_enabled or web_links_enabled
  * @return bool
  */
-function adminSettingsDynamicSwitchedOnNow(): bool
+function adminSettingsDynamicSwitchedOnNow(string $switchKey = 'dynamic_qr_enabled'): bool
 {
     if (!function_exists('dbQuery')) {
         return true;
@@ -2624,13 +2653,13 @@ function adminSettingsDynamicSwitchedOnNow(): bool
     // 🧪 #210 P3: THIS copy's switch (a test copy's own value, never live's).
     $read = null;
     if (function_exists('configReadRows')) {
-        $read = configReadRows(['dynamic_qr_enabled']);
+        $read = configReadRows([$switchKey]);
     }
     if ($read === null) {
         return true;
     }
 
-    $row = $read['rows']['dynamic_qr_enabled']['effective'];
+    $row = $read['rows'][$switchKey]['effective'];
     if (!is_array($row)) {
         return false;
     }
@@ -2643,15 +2672,16 @@ function adminSettingsDynamicSwitchedOnNow(): bool
  *    a setting the connection test vouches for? Then it is refused: the
  *    test passed for the OLD settings. PURE.
  *
- * @param array<int, array<string, mixed>> $changes From adminSettingsProcessSection()
+ * @param array<int, array<string, mixed>> $changes   From adminSettingsProcessSection()
+ * @param string                           $switchKey dynamic_qr_enabled or web_links_enabled
  * @return string '' when fine, otherwise the message for the switch
  */
-function adminSettingsDynamicSwitchSameSaveProblem(#[\SensitiveParameter] array $changes): string
+function adminSettingsDynamicSwitchSameSaveProblem(#[\SensitiveParameter] array $changes, string $switchKey = 'dynamic_qr_enabled'): string
 {
     $switchingOn = false;
     $watchedChanged = false;
     foreach ($changes as $change) {
-        if ($change['key'] === 'dynamic_qr_enabled' && $change['action'] === 'update' && $change['value'] === '1') {
+        if ($change['key'] === $switchKey && $change['action'] === 'update' && $change['value'] === '1') {
             $switchingOn = true;
         }
         if (in_array($change['key'], CUERCODE_ADMIN_DYNAMIC_SWITCH_WATCHED_KEYS, true)) {
@@ -2659,6 +2689,9 @@ function adminSettingsDynamicSwitchSameSaveProblem(#[\SensitiveParameter] array 
         }
     }
 
+    if ($switchingOn && $watchedChanged && $switchKey === CUERCODE_SETTING_WEB_LINKS) {
+        return 'Save the Go2My.Link settings first, press "Test connection", and switch short links on in a separate save once it has passed.';
+    }
     if ($switchingOn && $watchedChanged) {
         return 'Save the Go2My.Link settings first, press "Test connection", and switch dynamic codes on in a separate save once it has passed.';
     }
@@ -2832,7 +2865,28 @@ function adminSettingsDynamicSwitchOnProblem(): string
         return $humanCheckProblem;
     }
 
+    // 🔐 Decision 0132: no link of either kind goes live while our copy of its
+    //    destination would be stored readable.
+    if (linkAddressMode() !== 'sealed') {
+        return 'Dynamic codes need Code encryption (decision 0132: our copy of each destination address is stored encrypted). Switch it on under "QR code generator" on this page first (see Code encryption in the admin menu), then switch dynamic codes on.';
+    }
+
     return '';
+}
+
+/**
+ * 🔗 May short links for web-link codes be switched on now? The conditions are
+ *    those of dynamic codes: the same service, the same safety check.
+ *
+ * @return string '' when allowed, otherwise the reason
+ */
+function adminSettingsWebLinksSwitchOnProblem(): string
+{
+    return str_replace(
+        ['Dynamic codes need', 'switch dynamic codes on', 'dynamic codes stay off'],
+        ['Short links for web-link codes need', 'switch them on', 'short links stay off'],
+        adminSettingsDynamicSwitchOnProblem()
+    );
 }
 
 // ==============================================================================
@@ -3444,6 +3498,13 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
             return $refuse($switchProblem);
         }
     }
+    // 🔗 #27: so are short links for web-link codes.
+    if ($key === CUERCODE_SETTING_WEB_LINKS && $value === '1') {
+        $webLinksProblem = adminSettingsWebLinksSwitchOnProblem();
+        if ($webLinksProblem !== '') {
+            return $refuse($webLinksProblem);
+        }
+    }
 
     // 🔐 #225: encryption is turned on only from a copy that can do it.
     if ($contentSwitchProblem !== '' && $value === '1') {
@@ -3456,6 +3517,9 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
     //      so a section save that switches them off first is seen.
     if ($key === 'link_safety_webrisk_api_key' && $value === '' && adminSettingsDynamicSwitchedOnNow()) {
         return $refuse(adminSettingsLinkSafetyKeyRemovalProblem([['key' => $key, 'action' => 'clear', 'value' => '']], ['dynamic_qr_enabled' => ['value' => '1']]));
+    }
+    if ($key === 'link_safety_webrisk_api_key' && $value === '' && adminSettingsDynamicSwitchedOnNow(CUERCODE_SETTING_WEB_LINKS)) {
+        return $refuse(adminSettingsLinkSafetyKeyRemovalProblem([['key' => $key, 'action' => 'clear', 'value' => '']], [CUERCODE_SETTING_WEB_LINKS => ['value' => '1']]));
     }
 
     // 🧾 8. The audit entry (what changed, with secrets reduced to a marker).

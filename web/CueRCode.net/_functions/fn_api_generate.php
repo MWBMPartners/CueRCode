@@ -491,7 +491,11 @@ function handleGenerate(array $requestData, array $auth = []): void
         );
         return; // @codeCoverageIgnore - errorResponse exits
     }
-    $repeat = apiRetryBegin('generate', $requestData, $store);
+    // 🔗 With "store": false there is nothing to repeat, except a short link:
+    //    one label must never make two.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    $mayLink = (webLinksSwitchOn() && in_array(strtolower($typeName), CUERCODE_WEB_LINK_TYPES, true));
+    $repeat  = apiRetryBegin('generate', $requestData, $store || $mayLink);
 
     // ==================================================================
     // 📌 Step 2: Build customization array
@@ -578,7 +582,7 @@ function handleGenerate(array $requestData, array $auth = []): void
         return;
     }
 
-    $result = generateQRCode($typeName, $inputData, $customization, $store, $keepDays, $externalRef);
+    $result = generateQRCode($typeName, $inputData, $customization, $store, $keepDays, $externalRef, true);
 
     // ==================================================================
     // 📌 Step 6: Handle result
@@ -588,6 +592,11 @@ function handleGenerate(array $requestData, array $auth = []): void
             $generationError = $result['error'];
         } else {
             $generationError = 'Unknown error.';
+        }
+        // 🛑 A web address listed as harmful has its own code and wording.
+        if (isset($result['errorCode'], $result['httpCode'])) {
+            errorResponse($generationError, (int) $result['httpCode'], (string) $result['errorCode']);
+            return; // @codeCoverageIgnore - errorResponse exits
         }
         errorResponse(
             'QR code generation failed: ' . $generationError,
@@ -603,7 +612,9 @@ function handleGenerate(array $requestData, array $auth = []): void
         $store = false;
     }
     // 🔁 #236: the label, if there is one, now stands for this code.
-    apiRetryFinish($store);
+    $usesLink    = (isset($result['shortLink']) && $result['shortLink']['used'] === true);
+    $linkedAgain = ($usesLink && apiRetryUsedEarlierLink());
+    apiRetryFinish($store, $usesLink);
     if ($store === false && $externalRef !== null) {
         appReferenceSendNotKept();
         return; // @codeCoverageIgnore - errorResponse exits
@@ -635,6 +646,14 @@ function handleGenerate(array $requestData, array $auth = []): void
     }
     if ($externalRef !== null) {
         $responseData['external_ref'] = $externalRef;
+    }
+    // 🔗 Does the code hold a short link, and if not, why? Left out while that
+    //    is switched off.
+    if (isset($result['shortLink'])) {
+        $responseData['short_link'] = $result['shortLink'];
+    }
+    if ($linkedAgain) {
+        $responseData['repeated'] = true;
     }
     // 🗣️ #195 M3: what the picture could not hold, in plain words.
     if (isset($result['notes']) && is_array($result['notes']) && $result['notes'] !== []) {
@@ -1013,7 +1032,7 @@ function handlePreview(array $requestData): void
         return;
     }
 
-    $result = generatePreview($typeName, $inputData, $customization);
+    $result = generatePreview($typeName, $inputData, $customization, true);
 
     // ==================================================================
     // 📌 Step 6: Handle result
@@ -1039,6 +1058,12 @@ function handlePreview(array $requestData): void
         'image'     => $result['data'],
         'mime_type' => $result['mimeType'],
     ];
+    // 🔗 Will the real code hold a short link? No link is made for a preview:
+    //    with "sample": true the picture holds a sample address of the same
+    //    length. Left out while short links are switched off.
+    if (isset($result['shortLink'])) {
+        $responseData['short_link'] = $result['shortLink'];
+    }
     // 🗣️ #212 L4: what the preview could not hold (for example an SVG logo
     //    this server cannot draw into a picture), in plain words.
     if (isset($result['notes']) && is_array($result['notes']) && $result['notes'] !== []) {

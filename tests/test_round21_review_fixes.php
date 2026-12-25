@@ -276,7 +276,7 @@ assertTrue(isset($r21Busiest[2]) && str_contains($r21Busiest[2], 'only a rough g
 $r21Lock = strpos($r21Minute, 'dynamicQrJobLock(CUERCODE_DYNAMIC_MINUTE_LOCK_PREFIX, true)');
 assertTrue($r21Lock !== false && $r21Lock > $r21At('dynamicQrApplyPendingSuspensions()') && $r21Lock < $r21At('dynamicQrTidyPendingRows()'), 'Info: the every-minute job takes its dynamic-code lock after the takedowns and before the other steps');
 // 🤝 #210 P5: Step 14 (the hold-up alert) is also the live copy's alone.
-assertEquals(4, substr_count($r21Minute, "if (\$parsedArguments['check'] !== true && \$dynamicStepsRun) {"), 'Info: Steps 10 to 13 run only while this run holds that lock');
+assertEquals(5, substr_count($r21Minute, "if (\$parsedArguments['check'] !== true && \$dynamicStepsRun) {"), 'Info: Steps 10 to 13 (and 10b, #27) run only while this run holds that lock');
 assertEquals(1, substr_count($r21Minute, "if (\$parsedArguments['check'] !== true && \$dynamicStepsRun && \$siteCopyRunsShared) {"), 'Info: ...and Step 14 too (on live only, #210 P5)');
 $r21Held = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_held.php');
 $r21Confirm = substr($r21Held, (int) strpos($r21Held, 'function dynamicQrHeldConfirm('), 7000);

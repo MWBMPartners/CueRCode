@@ -1030,6 +1030,10 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
 
     $successCount = 0;
     $failureCount = 0;
+    // 🔗 How many of the codes hold a short link (fn_web_links.php).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    $webLinkOptions = webLinkBulkOptions($items);
+    $shortLinks     = 0;
 
     foreach ($items as $index => $item) {
         $oneBased = (int) $index + 1;
@@ -1155,7 +1159,7 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
             // 🗄️ Never recorded (retention plan, stage 1): the caller is
             //    not told an item's id, so a record would only hold contents
             //    nobody asked us to keep.
-            $result = generateQRCode($type, $input, $customization, false);
+            $result = generateQRCode($type, $input, $customization, false, null, null, true, $webLinkOptions);
         } catch (\Throwable $e) {
             $failureCount++;
             $manifestLines[] = sprintf(
@@ -1244,6 +1248,11 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
                 $manifestLines[] = '      note: ' . (string) $itemNote;
             }
         }
+        // 🔗 The short address the picture holds, and where it leads.
+        if (isset($result['shortLink']) && $result['shortLink']['used'] === true) {
+            $shortLinks++;
+            $manifestLines[] = '      short link: ' . $result['shortLink']['url'] . ' (leads to ' . $result['shortLink']['destination'] . ')';
+        }
 
         // ♿ FG-033/#57: when this item went through the accessible preset,
         //    append an ADDITIONAL indented detail line reporting the contrast
@@ -1326,6 +1335,9 @@ function handleBulkGenerate(array $auth, ?array $requestData = null): void
         // 📌 Surface batch counts in headers for non-UI consumers.
         header('X-Bulk-Succeeded: ' . $successCount);
         header('X-Bulk-Failed: ' . $failureCount);
+        if (webLinksSwitchOn()) {
+            header('X-Bulk-Short-Links: ' . $shortLinks);
+        }
         if (function_exists('emitCorsHeaders')) {
             emitCorsHeaders();
         }
@@ -1411,6 +1423,10 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
 {
     $sheetItems       = [];
     $failureCount     = 0;
+    // 🔗 The short links this sheet's codes hold (fn_web_links.php).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    $webLinkOptions   = webLinkBulkOptions($items);
+    $liveLinks        = [];
     // 🗣️ #208 M2: which items failed and why (a label sheet has no manifest).
     $failedItems      = [];
     $failureReasons   = [];
@@ -1525,7 +1541,19 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
         try {
             $payload   = buildQRPayload($type, $input);
             $qrOptions = buildQROptions($customization);
-            $matrix    = buildQrMatrixForAccessiblePdf($qrOptions, $payload);
+            $linked    = webLinkDrawn($type, $payload, $webLinkOptions, static function (string $text) use ($qrOptions): array {
+                return ['ok' => true, 'matrix' => buildQrMatrixForAccessiblePdf($qrOptions, $text)];
+            });
+            if ($linked['link']['state'] === 'refused') {
+                $failureCount++;
+                $failedItems[]    = (int) $index + 1;
+                $failureReasons[] = 'Item ' . ((int) $index + 1) . ': ' . $linked['link']['message'];
+                continue;
+            }
+            if ($linked['link']['state'] === 'live') {
+                $liveLinks[] = $linked['link'];
+            }
+            $matrix = $linked['drawn']['matrix'];
         } catch (\Throwable $e) {
             $failureCount++;
             $failedItems[]    = (int) $index + 1;
@@ -1562,6 +1590,15 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
     }
 
     $pdfBytes = renderAveryLabelSheetPdf($sheetItems, $averyLayout);
+
+    // 🔗 The sheet is made, so its short links are in use from now on. If one
+    //    cannot be (the account was just erased), the sheet is not handed over.
+    foreach ($liveLinks as $liveLink) {
+        if (!webLinkHandOver($liveLink)) {
+            errorResponse('The label sheet could not be finished. Please try again.', 503, 'SERVICE_UNAVAILABLE');
+            return; // @codeCoverageIgnore - errorResponse exits
+        }
+    }
 
     // 📌 Log the activity (best-effort), mirroring the ZIP path's logging.
     if (function_exists('logActivity')) {
@@ -1601,6 +1638,9 @@ function handleBulkAverySheet(array $items, string $averyLayout, array $auth): v
         // 📌 Surface batch counts in headers for non-UI consumers.
         header('X-Bulk-Succeeded: ' . count($sheetItems));
         header('X-Bulk-Failed: ' . $failureCount);
+        if (webLinksSwitchOn()) {
+            header('X-Bulk-Short-Links: ' . count($liveLinks));
+        }
         // 🗣️ #208 M2: which items were left off the sheet (1 = the first).
         if ($failedItems !== []) {
             header('X-Bulk-Failed-Items: ' . implode(',', $failedItems));

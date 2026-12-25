@@ -98,9 +98,10 @@ foreach (CUERCODE_API_RETRY_END_REASONS as $arReason) {
 // ==============================================================================
 $arGenerate = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_generate.php');
 foreach (['generate', 'barcode'] as $arEndpoint) {
-    assertEquals(1, substr_count($arGenerate, "apiRetryBegin('" . $arEndpoint . "', \$requestData, \$store)"), $arEndpoint . ' looks the label up once');
+    assertEquals(1, substr_count($arGenerate, "apiRetryBegin('" . $arEndpoint . "', \$requestData, \$store"), $arEndpoint . ' looks the label up once');
 }
-assertEquals(2, substr_count($arGenerate, 'apiRetryFinish($store);'), 'both say when they are done');
+assertEquals(1, substr_count($arGenerate, 'apiRetryFinish($store);'), 'barcode says when it is done');
+assertEquals(1, substr_count($arGenerate, 'apiRetryFinish($store, $usesLink);'), 'so does generate, and whether the code holds a short link (#27)');
 $arSave = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_qr_generate.php');
 assertTrue(strpos($arSave, 'getDB()->begin_transaction();') < strpos($arSave, 'apiRetryAttachCode(') && strpos($arSave, 'apiRetryAttachCode(') < strpos($arSave, 'getDB()->commit();'), 'the code and its label are saved in one transaction');
 foreach (['index.php', '.htaccess'] as $arFile) {

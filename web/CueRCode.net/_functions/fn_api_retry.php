@@ -238,9 +238,9 @@ function apiRetryLabelHours(): int
 /**
  * 📌 The label this request is working under, remembered for the request.
  *
- * @param array{labelID: int, lock: string, done: bool}|null $set
+ * @param array{labelID: int, lock: string, done: bool, earlierLinkID?: int|null, linkID?: int}|null $set
  * @param bool $forget True: from now on, none
- * @return array{labelID: int, lock: string, done: bool}|null labelID 0: only the
+ * @return array{labelID: int, lock: string, done: bool, earlierLinkID?: int|null, linkID?: int}|null labelID 0: only the
  *         lock is held; done: the label is settled, whatever happens next
  */
 function apiRetryCurrent(?array $set = null, bool $forget = false): ?array
@@ -267,6 +267,58 @@ function apiRetryIsActive(): bool
     $current = apiRetryCurrent();
 
     return $current !== null && $current['labelID'] > 0 && $current['done'] === false;
+}
+
+/**
+ * 🔗 The automatic short link an earlier try with this label already has, for
+ *    fn_web_links.php to use again. Null when there is none.
+ *
+ * @return int|null
+ */
+function apiRetryEarlierLink(): ?int
+{
+    $current = apiRetryCurrent();
+    if ($current === null || !isset($current['earlierLinkID']) || !apiRetryIsActive()) {
+        return null;
+    }
+
+    return $current['earlierLinkID'];
+}
+
+/**
+ * 🔁 Is this request using the short link an earlier try made?
+ *
+ * @return bool
+ */
+function apiRetryUsedEarlierLink(): bool
+{
+    $current = apiRetryCurrent();
+
+    return apiRetryEarlierLink() !== null && isset($current['linkID']) && $current['linkID'] === $current['earlierLinkID'];
+}
+
+/**
+ * 🔗 Note a short link in its label's row. Called inside the transaction that
+ *    saves the link's record; throws when it cannot, so the record is undone.
+ *
+ * @param int $linkID
+ * @return void
+ */
+function apiRetryAttachLink(int $linkID): void
+{
+    $current = apiRetryCurrent();
+    if ($current === null || !apiRetryIsActive()) {
+        return;
+    }
+
+    $stmt    = dbQuery('UPDATE `tblAPIRetryLabels` SET `redirectID` = ? WHERE `retryLabelID` = ? AND `activeLabel` IS NOT NULL', 'ii', [$linkID, $current['labelID']]);
+    $changed = (int) $stmt->affected_rows;
+    $stmt->close();
+    if ($changed !== 1) {
+        throw new \RuntimeException('The repeat label no longer counts, so its link was not kept.');
+    }
+    $current['linkID'] = $linkID;
+    apiRetryCurrent($current);
 }
 
 // ==============================================================================
@@ -422,8 +474,15 @@ function apiRetryClaim(string $endpoint, #[\SensitiveParameter] array $request, 
 
     // 🔎 From here on nobody else is working with this label.
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_app_reference.php';
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_link_address.php';
+    // 🔗 The short link the label made (upgrade 0065).
+    $linkColumn = 'NULL AS `linkID`, ';
+    if (linkAddressReady()) {
+        $linkColumn = '`l`.`redirectID` AS `linkID`, ';
+    }
+    $earlierLink = null;
     $stmt = dbQuery(
-        'SELECT `l`.`retryLabelID`, `l`.`requestHash`, `l`.`qrID`, `l`.`completedAt`, (`l`.`expiresAt` <= NOW()) AS `isOver`, '
+        'SELECT `l`.`retryLabelID`, `l`.`requestHash`, `l`.`qrID`, `l`.`completedAt`, (`l`.`expiresAt` <= NOW()) AS `isOver`, ' . $linkColumn
         . appReferenceSelectSql('q') . '`q`.`qrID` AS `codeID`, `q`.`qrUUID`, `q`.`qrOutputFormat`, `q`.`qrFilePath`, `q`.`userID` AS `codeOwner`, `q`.`deletedAt` '
         . 'FROM `tblAPIRetryLabels` AS `l` LEFT JOIN `tblQRCodes` AS `q` ON `q`.`qrID` = `l`.`qrID` WHERE `l`.`activeLabel` = ? LIMIT 1',
         's',
@@ -452,6 +511,11 @@ function apiRetryClaim(string $endpoint, #[\SensitiveParameter] array $request, 
             //    this label in this request.
             apiRetryLetGo();
             return ['state' => $settled];
+        }
+
+        // 🔗 A link it already made is used again, so one label never makes two.
+        if (($settled === 'interrupted' || $settled === 'not_kept') && $row['linkID'] !== null) {
+            $earlierLink = (int) $row['linkID'];
         }
 
         // ♻️ The label is free again: its time is up, or an earlier try stopped
@@ -505,7 +569,12 @@ function apiRetryClaim(string $endpoint, #[\SensitiveParameter] array $request, 
         }
         throw $e;
     }
-    apiRetryCurrent(['labelID' => $labelID, 'lock' => $lock, 'done' => false]);
+    apiRetryCurrent(['labelID' => $labelID, 'lock' => $lock, 'done' => false, 'earlierLinkID' => $earlierLink]);
+    if ($earlierLink !== null) {
+        // 🔁 Straight away, so that a try cut short again still leaves the link
+        //    where the next one finds it.
+        apiRetryAttachLink($earlierLink);
+    }
 
     return ['state' => 'new'];
 }
@@ -517,7 +586,8 @@ function apiRetryClaim(string $endpoint, #[\SensitiveParameter] array $request, 
  * @param string               $requestHash This request's fingerprint
  * @param int|null             $callerID    The account asking
  * @return string repeat | different | gone, or (the label is free) expired |
- *         interrupted
+ *         interrupted | not_kept (a link was made, but no code was kept: the
+ *         picture is drawn again for the same link)
  */
 function apiRetryJudge(array $row, string $requestHash, ?int $callerID): string
 {
@@ -536,6 +606,9 @@ function apiRetryJudge(array $row, string $requestHash, ?int $callerID): string
         if (!$hasCode || (string) $row['qrFilePath'] === '') {
             return 'interrupted';
         }
+    }
+    if (!$hasCode && !isset($row['qrID']) && isset($row['linkID'])) {
+        return 'not_kept';
     }
     if (!$hasCode) {
         return 'gone';
@@ -575,10 +648,13 @@ function apiRetryAttachCode(int $qrID): void
  * ✅ The code was made and is about to be handed over.
  *
  * @param bool $kept False: it was made but not kept, so there is nothing to give
- *                   back later and the label is free again
+ *                   back later and the label is free again. When it has a short
+ *                   link the label goes on counting, so that a repeat is given
+ *                   the same link in a new picture
+ * @param bool $usesLink True: the picture holds a short link
  * @return void
  */
-function apiRetryFinish(bool $kept): void
+function apiRetryFinish(bool $kept, bool $usesLink = false): void
 {
     if (!apiRetryIsActive()) {
         return;
@@ -589,6 +665,10 @@ function apiRetryFinish(bool $kept): void
 
     try {
         if ($kept) {
+            apiRetryMarkCompleted($current['labelID']);
+        } elseif (isset($current['linkID']) && $usesLink) {
+            $stmt = dbQuery('UPDATE `tblAPIRetryLabels` SET `qrID` = NULL WHERE `retryLabelID` = ?', 'i', [$current['labelID']]);
+            $stmt->close();
             apiRetryMarkCompleted($current['labelID']);
         } else {
             apiRetryEnd($current['labelID'], 'not_kept');
@@ -662,7 +742,15 @@ function apiRetryLetGo(): void
     }
 
     try {
-        if ($current['labelID'] > 0 && $current['done'] === false) {
+        // 🔗 A try cut short after its link was saved keeps its label, so that
+        //    the next try finds that link. (A refusal ends the link itself.)
+        $cutShort = false;
+        if (isset($current['linkID'])) {
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_api_redirects.php';
+            $linkRow  = fetchRedirectRowById($current['linkID']);
+            $cutShort = ($linkRow !== null && $linkRow['endedAt'] === null);
+        }
+        if ($current['labelID'] > 0 && $current['done'] === false && !$cutShort) {
             apiRetryEnd($current['labelID'], 'failed', true);
         }
         $stmt = dbQuery('SELECT RELEASE_LOCK(?) AS `releaseResult`', 's', [$current['lock']]);
@@ -747,6 +835,16 @@ function apiRetryAnswer(array $code, bool $withReference = false): array
     // 🔖 The reference as it is NOW: it may have been changed since.
     if ($withReference || $code['externalRef'] !== null) {
         $answer['external_ref'] = $code['externalRef'];
+    }
+
+    // 🔗 And its short link, if it has one.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    $shortLink = webLinkAnswerForCode((int) $code['codeID']);
+    if ($shortLink === null && webLinksSwitchOn()) {
+        $shortLink = webLinkAnswer('', '');
+    }
+    if ($shortLink !== null) {
+        $answer['short_link'] = $shortLink;
     }
 
     return apiWithKeepUntil($answer, $uuid);

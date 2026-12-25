@@ -105,6 +105,8 @@ function dqDefineDatabase(string $dqDbName): void
         $dqKey = bin2hex(random_bytes(16));
     }
     define('ENCRYPTION_KEY', $dqKey);
+    // 🔐 Used only while section K has encryption on (decision 0132).
+    define('CUERCODE_CONTENT_KEYS', ['first' => bin2hex(random_bytes(32))]);
 }
 
 // ==============================================================================
@@ -1101,7 +1103,13 @@ clearConfigCache();
 dqCheck(humanCheckActive() !== null, '...the human check is set up (Turnstile keys saved; nothing is sent to Cloudflare here)');
 $dqSave = adminSaveSetting(['key' => 'dynamic_qr_enabled'], '1', $dqAdmin);
 clearConfigCache();
-dqCheck($dqSave['ok'] === true && dynamicQrMasterSwitchOn() === true, 'a passing test just now, the key saved and the human check on: switched on');
+dqCheck($dqSave['ok'] === false && str_contains($dqSave['message'], '0132') && dynamicQrMasterSwitchOn() === false, 'decision 0132: destinations would be stored readable (encryption off): refused');
+$dqSave = adminSaveSetting(['key' => CUERCODE_SETTING_CONTENT_ENCRYPT], '1', $dqAdmin);
+dqCheck($dqSave['ok'] === true, 'encryption is switched on ' . $dqSave['message']);
+clearConfigCache();
+$dqSave = adminSaveSetting(['key' => 'dynamic_qr_enabled'], '1', $dqAdmin);
+clearConfigCache();
+dqCheck($dqSave['ok'] === true && dynamicQrMasterSwitchOn() === true, 'a passing test just now, the key saved, the human check and encryption on: switched on');
 dqCheck(count(dqRows("SELECT `auditID` FROM `tblAdminAuditLog` WHERE `action` = 'setting.update' AND `entityKey` = 'dynamic_qr_enabled'")) === 1, '...and it is in the admin change log');
 $dqSave = adminSaveSetting(['key' => 'dynamic_qr_enabled'], '0', $dqAdmin);
 clearConfigCache();
@@ -1145,6 +1153,7 @@ clearConfigCache();
 dqCheck($dqKeyClear['ok'] === false && $dqKeyClear['outcome'] === 'refused' && str_contains($dqKeyClear['message'], '0029') && urlReputationHasUsableProvider(urlReputationReadSettings()) === true, '#183: removing the Web Risk key while dynamic codes are on is refused, even through the save itself');
 adminSaveSetting(['key' => 'dynamic_qr_enabled'], '0', $dqAdmin);
 $dqKeyClear = adminSaveSetting(['key' => 'link_safety_webrisk_api_key'], '', $dqAdmin);
+dqSetting(CUERCODE_SETTING_CONTENT_ENCRYPT, '0');
 dqSetting('dynamic_qr_enabled', '1');
 dqSetting('turnstile_site_key', '');
 dqSetting('turnstile_secret_key', '');

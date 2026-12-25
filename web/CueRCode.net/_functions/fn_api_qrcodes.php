@@ -1366,6 +1366,9 @@ function saveQrCodeForUser(int $currentUserId, string $uuid, array $wanted): arr
                         array_merge($keepValues, [$currentUserId, $effectiveLabel, $effectiveIsPublic, (int) $row['qrID'], $currentUserId])
                     );
                     $updateStmt->close();
+                    // 🔗 A code made without an account brings its short link along.
+                    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+                    webLinkClaimForSaver((int) $row['qrID'], $currentUserId);
                 } else {
                     $outcome = ['type' => 'conflict'];
                 }
@@ -1736,6 +1739,14 @@ function handleGetQRCode(string $uuid, array $auth): void
     //    a public code, not even that there can be one.
     if (!$isTheirs) {
         unset($responseData['external_ref']);
+    }
+    // 🔗 Its short link and where that leads, for the person whose code it is.
+    if ($isTheirs) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+        $shortLink = webLinkAnswerForCode((int) $row['qrID']);
+        if ($shortLink !== null) {
+            $responseData['short_link'] = $shortLink;
+        }
     }
 
     successResponse($responseData, 'QR code retrieved successfully.');

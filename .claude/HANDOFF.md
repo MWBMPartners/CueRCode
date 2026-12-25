@@ -3,11 +3,13 @@
 > **Read this first when resuming from a cold start.** Current state only, overwritten as the work moves (owner's rule, 2026-11-04/17). History is in `.claude/plans/history/HANDOFF_archive_2026-11-25.md`; what shipped is in `CHANGELOG.md`; decisions are in `docs/decisions/` (one file each, README index); what is and is not done is in the GitHub issues. Cite issue numbers and commit hashes, not line numbers.
 > Companion docs: `PROJECT_ROADMAP.md` (master plan), `.claude/plans/first-launch-plan.md` (the live plan to first launch, once written), `.claude/plans/new-install-readiness-queue.md` (install queue), `.claude/plans/7n-admin-commerce-plan.md` (admin and commerce plan), `docs/INSTALL.md` (fresh-install runbook), `LAUNCH_DECISIONS.md`.
 
-## 0. ⚡ LATEST — 2026-12-24
+## 0. ⚡ LATEST — 2026-12-25
 
 **Web-link short links: stage 1 (groundwork) built** (`.claude/plans/web-link-short-links-plan.md`; decisions 0127-0133; #27, #225, #232). Upgrade `0065_web_links` (only adds; **update the code on every copy before applying it**). `_functions/fn_link_address.php`: kinds of link (`linkKindSql()`) and encrypted addresses (`linkAddressStore()` / `linkAddressOpenRows()`; other tables hold a reference, `tblLinkAddresses` the encrypted text). `tests/test_link_kinds.php` fails on a query that names no kind. Real-database test: `link_address`.
 
 **Stage 2 (the Go2My.Link connection) built:** stable error names, `go2mylinkEraseLink()`, and `go2mylinkIsFailing()` (upgrade `0065` gained `tblGo2MyLinkCalls.failed`). **To check against a real Go2My.Link:** where exactly the names stand in an error answer, and the shape of an erasure's answer; its code was not available here, so `go2mylinkStableReason()` looks in the usual places, and an answer without `history_erased: true` never counts as erased.
+
+**Stage 3 (the link itself, for accounts) built, switched OFF:** `_functions/fn_web_links.php` (read its header first: the order of the steps and what each failure leaves behind), called by `generateQRCode()` when its `$webLinks` is true, by the preview, bulk and the label sheet. `web_links_enabled` is a per-copy switch with the same conditions as dynamic codes plus encryption. Visitors get direct codes (`account_needed`) until stage 4. Real-database test: `web_links`; the section 3 table: `tests/test_web_links.php`.
 
 **Erasing an account now empties its error log lines too (#237, `a65f8b6`)**: the `tblErrorLog` gap described under "Also asked to look into" below is fixed. `logError()` had never recorded which account a request belonged to; it does now. Lines from before the fix name no account and go with the log's normal keeping time. Issue update owed.
 

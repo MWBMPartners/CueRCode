@@ -121,7 +121,7 @@ function siteCopySettingOwnKeys(): array
         // 💳 Payment mode (always practice money on a test copy)
         'paypal_mode',
         // 🔌 Switches
-        'email_enabled', 'dynamic_qr_enabled',
+        'email_enabled', 'dynamic_qr_enabled', 'web_links_enabled',
         // 📧 #210 P6 (decision 0075): the testers this test site may email
         'test_site_email_testers',
         // 🧱 Plan §A: what the server trusts, who may call the API, debug output
@@ -224,6 +224,7 @@ function siteCopySettingStricterKeys(): array
         'dynamic_code_changes_per_day'          => 'lower',
         'dynamic_code_pictures_per_hour'        => 'lower',
         'dynamic_scan_totals_per_hour'          => 'lower',
+        'web_link_bulk_max_items'               => 'lower',
         'dynamic_code_undos_per_day'            => 'lower',
         'dynamic_code_undo_window_hours'        => 'higher',
         'dynamic_code_undos_before_cooling_off' => 'lower',

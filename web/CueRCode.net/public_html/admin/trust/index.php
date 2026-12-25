@@ -53,6 +53,7 @@ $adminUser = requireGlobalAdminPage('/admin/trust/');
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_admin_limits.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_link_checks.php';
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
 
 $trustMessages = [];
 
@@ -66,7 +67,7 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
     }
 
     // 🛡️ CSRF and same site always; a fresh password for a change.
-    $trustCheck = adminCheckPost($adminUser, ($trustAction === 'grant' || $trustAction === 'remove' || $trustAction === 'end_cooling_off' || $trustAction === 'flag_reviewed'));
+    $trustCheck = adminCheckPost($adminUser, ($trustAction === 'grant' || $trustAction === 'remove' || $trustAction === 'end_cooling_off' || $trustAction === 'flag_reviewed' || $trustAction === 'already_short' || $trustAction === 'not_already_short'));
 
     if (!$trustCheck['ok']) {
         if ($trustCheck['reason'] !== 'reauth') {
@@ -84,7 +85,7 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
         } else {
             adminRedirect('/admin/trust/?person=' . $trustFound . '#person');
         }
-    } elseif ($trustAction === 'grant' || $trustAction === 'remove') {
+    } elseif (in_array($trustAction, ['grant', 'remove', 'already_short', 'not_already_short'], true)) {
         $trustPersonPosted = 0;
         if (isset($_POST['person']) && is_string($_POST['person']) && preg_match('/^[1-9][0-9]{0,9}$/D', $_POST['person']) === 1) {
             $trustPersonPosted = (int) $_POST['person'];
@@ -96,7 +97,12 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
         if ($trustPersonPosted === 0) {
             $trustMessages[] = ['type' => 'danger', 'text' => 'That member was not recognised, so nothing was saved.'];
         } else {
-            $trustSaved = adminLinkTrustChange($adminUser, $trustPersonPosted, $trustAction, $trustReason);
+            if ($trustAction === 'grant' || $trustAction === 'remove') {
+                $trustSaved = adminLinkTrustChange($adminUser, $trustPersonPosted, $trustAction, $trustReason);
+            } else {
+                // 🔁 #27: an account whose addresses are short links already.
+                $trustSaved = adminLinksAlreadyShortChange($adminUser, $trustPersonPosted, ($trustAction === 'already_short'), $trustReason);
+            }
             if ($trustSaved['ok']) {
                 adminReauthTouch($adminUser);
                 adminFlashAdd('success', $trustSaved['message']);
@@ -170,6 +176,7 @@ if ($trustPersonId > 0) {
         $trustMessages[] = ['type' => 'warning', 'text' => 'That member was not found.'];
     }
 }
+$trustAlreadyShort = ($trustPerson !== null && webLinkAccountSendsShortAddresses($trustPersonId));
 
 $trustReady      = linkCheckUpgrade0013Ready();
 $trustList       = adminLinkTrustList();
@@ -317,6 +324,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <?php $trustPersonFlags = linkReviewFlagsOpenFor((int) $trustPerson['user']['userID']); ?>
                                 <dt class="col-sm-5">Flagged for a review</dt>
                                 <dd class="col-sm-7"><?php if ($trustPersonFlags === []) { ?>No<?php } else { ?><span class="fw-semibold"><?php echo count($trustPersonFlags); ?> open flag(s)</span> - see <a href="#flagged">Members flagged for a review</a> (decision 0056)<?php } ?></dd>
+                                <dt class="col-sm-5">Web-link codes</dt>
+                                <dd class="col-sm-7"><?php if ($trustAlreadyShort) { ?>Hold this account's addresses themselves (they are already short links)<?php } else { ?>Get a short link while that is switched on in Settings<?php } ?></dd>
                             </dl>
 
                             <?php if (!$trustReady) { ?>
@@ -337,6 +346,15 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <?php if ($trustNow === 'trusted' || $trustNow === 'paused') { ?>
                                     <button type="submit" class="btn btn-outline-danger" name="trust_action" value="remove">
                                         <i class="fa-solid fa-user-slash me-1" aria-hidden="true"></i> Remove their trust
+                                    </button>
+                                    <?php } ?>
+                                    <?php if ($trustAlreadyShort) { ?>
+                                    <button type="submit" class="btn btn-outline-primary" name="trust_action" value="not_already_short">
+                                        <i class="fa-solid fa-link me-1" aria-hidden="true"></i> Make short links for this account again
+                                    </button>
+                                    <?php } else { ?>
+                                    <button type="submit" class="btn btn-outline-primary" name="trust_action" value="already_short">
+                                        <i class="fa-solid fa-link-slash me-1" aria-hidden="true"></i> Its addresses are already short links
                                     </button>
                                     <?php } ?>
                                 </div>

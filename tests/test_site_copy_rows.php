@@ -173,7 +173,7 @@ foreach ($srFiles as $srPath) {
         }
     }
 }
-assertEquals(8, $srInserts, 'all eight INSERTs into the tagged tables were checked (one email queue, two codes, one report, one activity, one error, two admin change log)');
+assertEquals(9, $srInserts, 'all nine INSERTs into the tagged tables were checked (one email queue, three codes, one report, one activity, one error, two admin change log)');
 
 $srRedirects = (string) file_get_contents($srFunctions . 'fn_api_redirects.php');
 $srMember    = (string) file_get_contents($srFunctions . 'fn_dynamic_qr_member.php');

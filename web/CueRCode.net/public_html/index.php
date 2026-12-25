@@ -385,7 +385,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && !empty($_POST)) {
                 require_once CUERCODE_FUNCTIONS_DIR . 'fn_request_actor.php';
                 requestActorApiAuth(['authenticated' => true, 'method' => 'csrf']);
                 // 🎯 Generate the QR code
-                $generatedResult = generateQRCode($postType, $inputData, $noScriptPrepared['customization']);
+                $generatedResult = generateQRCode($postType, $inputData, $noScriptPrepared['customization'], true, null, null, true);
                 if (is_array($noScriptPrepared['accessibleMeta']) && isset($noScriptPrepared['accessibleMeta']['contrast_ratio'])) {
                     $noScriptAccessibleMeta = $noScriptPrepared['accessibleMeta'];
                 }
@@ -432,6 +432,9 @@ if ($generatorUser !== null) {
 // Said beside the Save button. Nothing is said when it cannot be read.
 // ==============================================================================
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_code_retention.php';
+// 🔗 #27: whether web-link codes may hold a short link (off by default).
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
+$generatorWebLinks = webLinksSwitchOn();
 $generatorKeepHint = '';
 $generatorKeepDays = null;
 if ($generatorUser !== null) {
@@ -582,6 +585,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     </div>
                                 </div>
                             </form>
+                            <?php if ($generatorWebLinks) { ?>
+                            <?php /* 🔗 #27: said before an address is typed, as it leaves this site */ ?>
+                            <p class="small text-body-secondary mb-0" id="qr-secret-warning"><?php echo htmlspecialchars(CUERCODE_WEB_LINK_SECRET_WARNING, ENT_QUOTES, 'UTF-8'); ?></p>
+                            <?php } ?>
                         </div>
                     </div>
 
@@ -1455,6 +1462,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
 
                                 <?php /* 🗣️ #212 L4: what the preview could not hold, in plain words */ ?>
                                 <p id="qr-preview-note" class="small text-body-secondary mt-2 mb-0 d-none"></p>
+                                <?php /* 🔗 #27: the short link the code holds, and where it leads */ ?>
+                                <p id="qr-short-link" class="small text-body-secondary mt-2 mb-0 text-break d-none"></p>
 
                                 <?php /* Error Message */ ?>
                                 <div id="qr-preview-error" class="d-none">
@@ -1506,6 +1515,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     Print it at least <?php echo htmlspecialchars((string) $noScriptAccessibleMeta['recommended_print_size_mm'], ENT_QUOTES, 'UTF-8'); ?> mm wide for that scan distance.
                                 </p>
                                 <?php } ?>
+                                <?php } ?>
+                                <?php if (isset($generatedResult['shortLink']) && $generatedResult['shortLink']['used'] === true) { ?>
+                                <?php /* 🔗 #27: the short link the code holds, and where it leads */ ?>
+                                <p class="small text-body-secondary mt-2 mb-0 text-break">
+                                    Your code holds <?php echo htmlspecialchars((string) $generatedResult['shortLink']['url'], ENT_QUOTES, 'UTF-8'); ?>, which leads to
+                                    <?php echo htmlspecialchars((string) $generatedResult['shortLink']['destination'], ENT_QUOTES, 'UTF-8'); ?>. <?php echo htmlspecialchars(CUERCODE_WEB_LINK_NOTE, ENT_QUOTES, 'UTF-8'); ?>
+                                </p>
                                 <?php } ?>
                                 <?php if (isset($generatedResult['notes']) && is_array($generatedResult['notes'])) { ?>
                                 <?php foreach ($generatedResult['notes'] as $generatedNote) { ?>
@@ -1734,6 +1750,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                authenticated account session - drives the "Save to my account"
                button's behaviour (save directly vs. prompt to sign in). */ ?>
             isLoggedIn: <?php echo json_encode(function_exists('currentUser') && currentUser() !== null); ?>,
+            <?php /* 🔗 #27: said under a code that holds a short link */ ?>
+            shortLinkNote: <?php echo json_encode(CUERCODE_WEB_LINK_NOTE, JSON_HEX_TAG | JSON_HEX_AMP); ?>,
             <?php /* 🗓️ #232: the zone the "kept until" date is shown in, as on every page */ ?>
             timeZone: <?php echo json_encode(date_default_timezone_get()); ?>
         };

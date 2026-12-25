@@ -78,6 +78,11 @@
      */
     var lastDownloaded = null;
 
+    /** 🔗 #27: the last file made with a short link, so that downloading the same
+        code again does not make a second link.
+        @type {?{made: string, image: string, filename: string, mimeType: string}} */
+    var lastLinked = null;
+
     /**
      * 📌 Allowed file extensions for logo uploads
      * @type {Array<string>}
@@ -685,6 +690,7 @@
                        src>. See handleGenerate()'s identical `data.image`
                        shape in fn_api_generate.php. */
                     showPreviewImage(response.data.image, response.data.notes);
+                    showShortLink(response.data.short_link);
                     previewReady = true;
 
                     /* 📌 Enable the download + save-to-account buttons */
@@ -764,6 +770,7 @@
     function showPreviewPlaceholder() {
         $('#qr-preview-placeholder').removeClass('d-none');
         $('#qr-preview-note').addClass('d-none').text('');
+        showShortLink(null);
         $('#qr-preview-loading').addClass('d-none');
         $('#qr-preview-image').addClass('d-none');
         $('#qr-preview-error').addClass('d-none');
@@ -782,6 +789,7 @@
     function showPreviewLoading() {
         $('#qr-preview-placeholder').addClass('d-none');
         $('#qr-preview-note').addClass('d-none').text('');
+        showShortLink(null);
         $('#qr-preview-loading').removeClass('d-none');
         $('#qr-preview-image').addClass('d-none');
         $('#qr-preview-error').addClass('d-none');
@@ -816,6 +824,29 @@
     }
 
     /**
+     * 🔗 Say what the code holds when it holds a short link (#27): the short
+     *    address, where it leads, and that scans are counted. Nothing is shown
+     *    for a code without one (its note says why, when there is a reason).
+     *
+     * @param {?Object} shortLink From the API: {used, url, destination, sample}
+     */
+    function showShortLink(shortLink) {
+        var $box = $('#qr-short-link');
+        if (!shortLink || !shortLink.used) {
+            $box.addClass('d-none').text('');
+            return;
+        }
+        var text = '';
+        if (shortLink.sample) {
+            text = 'This preview is only a sample and does not lead to your page. The code you download holds a short link that leads to '
+                + shortLink.destination + '. ';
+        } else {
+            text = 'Your code holds ' + shortLink.url + ', which leads to ' + shortLink.destination + '. ';
+        }
+        $box.text(text + CueRCodeConfig.shortLinkNote).removeClass('d-none');
+    }
+
+    /**
      * 👁️ Show an error message in the preview panel
      *
      * Hides the placeholder, loading spinner, and image, then displays
@@ -826,6 +857,7 @@
     function showPreviewError(message) {
         $('#qr-preview-placeholder').addClass('d-none');
         $('#qr-preview-note').addClass('d-none').text('');
+        showShortLink(null);
         $('#qr-preview-loading').addClass('d-none');
         $('#qr-preview-image').addClass('d-none');
         $('#qr-preview-error').removeClass('d-none').attr('role', 'alert');
@@ -1460,6 +1492,15 @@
 
         var format = $('#opt-format').val();
 
+        /* 🔗 The same code again: give the same file, so that one code never
+           gets two short links. */
+        if (lastLinked !== null && lastLinked.made === JSON.stringify(payload)) {
+            downloadFile(lastLinked.image, lastLinked.filename, lastLinked.mimeType);
+            $btn.prop('disabled', false).html(originalHtml);
+            CueRCode.notify('QR code downloaded successfully!', 'success');
+            return;
+        }
+
         /* 📌 Make the generate AJAX call */
         CueRCode.ajax({
             url: CueRCodeConfig.apiBase + '/generate',
@@ -1481,6 +1522,12 @@
                     downloadFile(response.data.image, filename, mimeType);
 
                     CueRCode.notify('QR code downloaded successfully!', 'success');
+
+                    showShortLink(response.data.short_link);
+                    lastLinked = null;
+                    if (response.data.short_link && response.data.short_link.used) {
+                        lastLinked = { made: JSON.stringify(payload), image: response.data.image, filename: filename, mimeType: mimeType };
+                    }
 
                     if (CueRCodeConfig.isLoggedIn && response.data.uuid) {
                         lastDownloaded = { uuid: response.data.uuid, made: JSON.stringify(payload) };
@@ -1684,13 +1731,24 @@
                 }
 
                 lastDownloaded = null;
+                /* 🔗 Download gives this same code from now on. */
+                lastLinked = null;
+                if (generateResponse.data.short_link && generateResponse.data.short_link.used) {
+                    showShortLink(generateResponse.data.short_link);
+                    lastLinked = {
+                        made:     JSON.stringify(payload),
+                        image:    generateResponse.data.image,
+                        filename: 'cuercode-' + selectedType + '-' + Date.now() + getFileExtension($('#opt-format').val()),
+                        mimeType: getMimeType($('#opt-format').val())
+                    };
+                }
                 saveMadeCode(generateResponse.data.uuid);
             },
             error: function (xhr, status) {
                 if (status === 'abort') {
                     return;
                 }
-                CueRCode.notify('Failed to prepare the QR code for saving. Please try again.', 'danger');
+                CueRCode.notify(getApiErrorText(xhr.responseJSON, 'Failed to prepare the QR code for saving. Please try again.'), 'danger');
             },
             complete: function () {
                 $btn.prop('disabled', false).attr('aria-disabled', 'false').html(originalHtml);

@@ -919,6 +919,15 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Keys:** the same content keys as codes; `contentStoreKeyNamesInUse()` counts addresses, and `contentResealRun()` moves them to a new key. A test site moves only its own links; the live site does the check queue, flags, harmful addresses and log lines.
 - **Not encrypted, on purpose:** the unkeyed fingerprints of harmful and earlier addresses (needed to recognise them), and the addresses written "defanged" in emails already queued.
 
+### Short links for web-link codes (web-link plan stage 3, 2026-12-25)
+
+- **One shared step:** `webLinkDrawn()` in `_functions/fn_web_links.php`. Its header lists the order: decide, check, save our record, draw, make the link, save the code, hand over. Only handing over makes a link `active`; anything that stops earlier leaves it `pending`, and `webLinkTidy()` (every minute) ends it. So a crash at any point never leaves a printed code without its link, only sometimes a link without a code.
+- **A new code type is direct** unless it is added to `CUERCODE_WEB_LINK_TYPES` (decision 0131).
+- **Our copy of the address** is only ever stored encrypted: `webLinkReserve()` refuses otherwise. The code's stored contents are the short address, so redrawing it stays right.
+- **Labels:** the label's row notes the link in the same transaction as the link's record (`apiRetryAttachLink()`), and the code later (`apiRetryAttachCode()`). A repeat first looks for the link on Go2My.Link before asking for it.
+- **Never proved ours:** the job leaves a link alone when Go2My.Link's look-up does not show our QR id (its #276). It then tries again after ever longer waits.
+- **Testing:** `webLinkTestOptions()` puts pretend services in place, on the command line only.
+
 ### Go2My.Link: error names, erasing, and the pause (web-link plan stage 2, 2026-12-24)
 
 - `go2mylinkEraseLink()` looks the link up first; without a matching QR id nothing is erased. Its `429` is about its own daily number, so it never makes the other calls wait (`ownAllowance`).

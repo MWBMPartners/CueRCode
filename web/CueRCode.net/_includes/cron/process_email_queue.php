@@ -423,6 +423,32 @@ if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
 }
 
 // ==============================================================================
+// 🔗 Step 10b (#27): short links of web-link codes that were never used or ended
+// ==============================================================================
+// A link that was started but never handed over is ended, and Go2My.Link is told
+// to switch ended links off (webLinkTidy(), fn_web_links.php; a few a minute).
+// Also while the switch is off, so links made before are still settled. Not on
+// --check; only on a copy whose jobs run, as Step 10.
+// ==============================================================================
+if ($parsedArguments['check'] !== true && $dynamicStepsRun) {
+    try {
+        require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
+        $webLinkLine = webLinkTidyLine(webLinkTidy());
+        if ($webLinkLine !== '' && $parsedArguments['quiet'] !== true) {
+            fwrite(STDOUT, $webLinkLine . PHP_EOL);
+        }
+    } catch (\Throwable $exception) {
+        fwrite(STDERR, 'CueRCode web links: the tidy step stopped (' . get_class($exception) . ') - see the error log.' . PHP_EOL);
+        if (function_exists('logError')) {
+            logError('error', 'Web-link tidy step crashed', get_class($exception));
+        }
+        if ($exitCode === CUERCODE_EMAIL_RUNNER_EXIT_OK) {
+            $exitCode = CUERCODE_EMAIL_RUNNER_EXIT_DATABASE;
+        }
+    }
+}
+
+// ==============================================================================
 // 🗑️ Step 11 (decision 0050, #184): codes of deleted accounts, when due
 // ==============================================================================
 // A member deleting their account chose what happens to their dynamic codes:

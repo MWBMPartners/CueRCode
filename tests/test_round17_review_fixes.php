@@ -186,7 +186,7 @@ if (is_array($r17Rate)) {
 // 📄 The generator page asks before it draws anything, and says so plainly.
 $r17Index = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'index.php');
 $r17RateAt = strpos($r17Index, '$noScriptRate = generatorFormRateCheck(getClientIP());');
-$r17DrawAt = strpos($r17Index, '$generatedResult = generateQRCode($postType, $inputData, $noScriptPrepared[\'customization\']);');
+$r17DrawAt = strpos($r17Index, '$generatedResult = generateQRCode($postType, $inputData, $noScriptPrepared[\'customization\'], true, null, null, true);');
 assertTrue($r17RateAt !== false && $r17DrawAt !== false && $r17RateAt < $r17DrawAt, 'M3: the no-JavaScript form checks the limit before any code is drawn');
 assertContains("if (!\$noScriptRate['allowed']) {\n            http_response_code(429);", $r17Index, 'M3: over the limit the answer is status 429');
 assertContains('Please wait a little and try again.', $r17Index, 'M3: ...with a plain message');

@@ -251,7 +251,8 @@ echo 'A. Set-up, without upgrade 0061' . PHP_EOL;
 $arFolder = $arUploads . 'upgrades' . DIRECTORY_SEPARATOR;
 mkdir($arFolder, 0700);
 foreach ((array) glob(migrationDefaultDirectory() . DIRECTORY_SEPARATOR . '*.php') as $arFile) {
-    if (basename((string) $arFile) !== '0061_api_retry_labels.php') {
+    // 🔗 0065 adds a column to that same table, so it cannot go first either.
+    if (!in_array(basename((string) $arFile), ['0061_api_retry_labels.php', '0065_web_links.php'], true)) {
         copy((string) $arFile, $arFolder . basename((string) $arFile));
     }
 }

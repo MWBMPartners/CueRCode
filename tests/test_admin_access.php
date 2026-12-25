@@ -268,6 +268,7 @@ assertEquals(
         'setting.test_graph.started', 'setting.test_email.started',
         'setting.test_go2mylink', 'setting.test_go2mylink.started',
         'dynamic_code.suspend', 'dynamic_code.restore', 'abuse.report_update', 'abuse.report_bulk_dismiss',
+        'web_links.account',
         'link_trust.update', 'link_trust.pause', 'link_trust.flag', 'link_trust.flag_review', 'dynamic_code.cooling_off_end',
         'dynamic_code.held_check', 'dynamic_code.held_confirm', 'dynamic_code.held_not_made',
         'plan.create', 'plan.update', 'plan.update_reduction', 'plan.new_version', 'plan.retire', 'plan.restore', 'plan.delete', 'plan.use_live',
