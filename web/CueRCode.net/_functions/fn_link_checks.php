@@ -2323,7 +2323,9 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
     if (isset($providers[$safety['provider']])) {
         $providerName = $providers[$safety['provider']]['name'];
     }
-    $suspend = static function () use ($redirectId, $providerName, $safety, $options, $destination): void {
+    // 🚫 $listed: the harmful address the code uses now (decision 0137: blocked,
+    //    also when a report names another one).
+    $suspend = static function (string $listed) use ($redirectId, $providerName, $safety, $options, $destination): void {
         // 🛡️ #209 L3: the code's kept verdict says "unsafe" (it went live
         //    as "unchecked"), only while it still has this destination.
         dynamicQrNoteSafety($redirectId, 'unsafe', $destination);
@@ -2331,7 +2333,7 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
             $redirectId,
             ['type' => 'system', 'label' => 'link-safety check'],
             'Suspended automatically: a destination that went live before its link-safety check is listed by ' . $providerName . ' (' . implode(', ', $safety['threatTypes']) . ').',
-            array_merge($options, ['source' => 'link_safety', 'facts' => ['providerName' => $providerName, 'threatTypes' => $safety['threatTypes']]])
+            array_merge($options, ['source' => 'link_safety', 'listedAddress' => $listed, 'facts' => ['providerName' => $providerName, 'threatTypes' => $safety['threatTypes']]])
         );
     };
 
@@ -2343,7 +2345,7 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
     $ownerId = dynamicQrOwnerOf($row);
     if ($ownerId === null) {
         if (linkCheckCloseEntry($queueId, 'unsafe', 'listed')) {
-            $suspend();
+            $suspend($destination);
         }
         return 'unsafe';
     }
@@ -2356,6 +2358,7 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
     $outcome      = 'suspend';
     $current      = '';
     $currentState = '';
+    $listed       = $destination;
     try {
         $fresh = fetchRedirectRowById($redirectId);
         if ($fresh !== null) {
@@ -2366,6 +2369,10 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
             //    #203 L1: in the looser "same harmful page" form, so "//page"
             //    and the long spelling of an IPv6 address are too.
             $replaced = ($current !== '' && !dynamicQrSameHarmfulPage($current, $destination) && !dynamicQrRowIsSuspended($fresh));
+            if ($replaced) {
+                // 📌 Suspended after all only when the newer one is listed too.
+                $listed = $current;
+            }
             if ($replaced && urlReputationCachedHit($current) === null) {
                 // 🛡️ #196 M3: the newer address is never just assumed safe.
                 //    One that has not passed its own check is checked NOW.
@@ -2393,7 +2400,7 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
         return 'waiting';
     }
     if ($outcome === 'suspend') {
-        $suspend();
+        $suspend($listed);
         return 'unsafe';
     }
 

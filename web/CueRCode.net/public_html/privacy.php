@@ -534,10 +534,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <?php if ($privacyReportedAddress) { ?>
                         <p id="abuse-reports-address">
                             With the report we also keep, encrypted, the web address the code led to at that moment, because
-                            the owner of a code can change where it leads. It is removed as soon as our team has dealt with
-                            the report, and it is kept until then also when the owner erases their account.<?php if ($privacyBlockedAddresses) { ?>
-                            If we suspend the code, we keep a fingerprint of that address, from which the address cannot
-                            be read back, until the suspension is lifted, so that the address gets no new code.<?php } ?>
+                            the owner of a code can change where it leads. If we do not suspend the code, this address is
+                            removed as soon as our team has dealt with the report. If we suspend the code, by hand or
+                            automatically, we keep the address until the suspension is lifted, so that our team can look
+                            at it again if the owner asks us to reconsider; a suspension has no fixed end. Both are
+                            also true when the owner erases their account.<?php if ($privacyBlockedAddresses) { ?>
+                            While the code is suspended we also keep a fingerprint of the address, from which the address
+                            cannot be read back, so that the address gets no new code.<?php } ?>
 
                         </p>
                         <?php } ?>
@@ -658,7 +661,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <li id="retention-sessions">The internet address and browser name stored with each time you sign in, and the internet address stored with a request to reset your password, are removed <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days after that sign-in or reset link has ended, by a scheduled clean-up. If you sign in with a link sent by email, the internet address and browser name stored with that request are removed within two days. The record itself, with its dates, is kept;</li>
                             <li id="retention-logs">Our error log, which can include your internet address, the name of your browser and the address of the page you were on (never your email address, and never the code from a one-time link), loses these details, the full message and the account number after <?php echo (int) $privacyEmailPeriods['errorLogRetentionDays']; ?>&nbsp;days (when a fault happened, its short title and the place in our program are kept); the internet address and browser name stored with other entries in our activity log are removed after <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days (the entry itself, saying what happened and when, is kept), by a scheduled clean-up. Our record of changes made by administrators keeps the administrator's internet address;</li>
                             <li id="retention-usage-marks">To limit how often one connection can use our forms and our API, we note each such request with its internet address (for an IPv6 address, only its network part), and, for some forms used without JavaScript, a fingerprint of the email address typed. The internet address is removed within two days, and for those forms the address and the fingerprint within three days, by a scheduled clean-up. A bare mark is kept: what kind of request it was, when, and which API key was used if any;</li>
-                            <li id="retention-abuse-reports">The reporter&rsquo;s email address, description and address fingerprints in a report about a QR code (<a href="#abuse-reports">section 5.3</a>) are removed <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has been dealt with (for a report about a code that does not exist on our service, <?php echo (int) $privacyEmailPeriods['unknownCodeReportRetentionDays']; ?>&nbsp;days after it arrived), by a scheduled clean-up;</li>
+                            <li id="retention-abuse-reports">The reporter&rsquo;s email address, description and address fingerprints in a report about a QR code (<a href="#abuse-reports">section 5.3</a>) are removed <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has been dealt with (for a report about a code that does not exist on our service, <?php echo (int) $privacyEmailPeriods['unknownCodeReportRetentionDays']; ?>&nbsp;days after it arrived), by a scheduled clean-up<?php if ($privacyReportedAddress) { ?>. The web address the code led to when it was reported (encrypted) is removed as soon as the report has been dealt with or, if we have suspended the code, when the suspension is lifted, even if that is later<?php } ?>;</li>
                             <li id="retention-link-safety">The record of a QR code&rsquo;s web address that Google Web Risk listed as harmful (<a href="#link-safety">section 5.2</a>) loses the address and the account after <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days, by a scheduled clean-up. A bare record that something harmful was found, for which code and when, is kept;</li>
                             <li id="retention-email">Your email address and name, the subject and any error message are removed from our records of the emails we send you, and the whole text (your email address, the subject and what happened), the internet address and the browser name from the matching entries in our activity log, after <?php echo (int) $privacyEmailPeriods['retentionDays']; ?>&nbsp;days for emails that were sent or deliberately not sent, and after <?php echo (int) $privacyEmailPeriods['givenUpRetentionDays']; ?>&nbsp;days for emails that could not be delivered, by a scheduled clean-up. A bare record is kept: which kind of email it was, whether it was sent, when, and in the activity log the number of the account that was signed in, if any;</li>
                             <li>Records we must keep for legal, tax or accounting reasons are retained for the period required by law.</li>
@@ -743,7 +746,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php if ($privacyReportedAddress) { ?>
                             <li id="erase-reported-address">
                                 When somebody has reported one of your codes, the web address it led to then stays with the
-                                report, encrypted, until our team has dealt with the report
+                                report, encrypted, until our team has dealt with the report or, if we have suspended the
+                                code, until the suspension is lifted
                                 (<a href="#abuse-reports">section 5.3</a>).
                             </li>
                             <?php } ?>

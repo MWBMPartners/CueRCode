@@ -674,7 +674,8 @@ function linkAddressForgetForUser(int $userID): int
     }
 
     // 📣 #225 M3: the address as it was reported stays while its report is open
-    //    (decision 0135); it is emptied when the report is dealt with.
+    //    (decision 0135) or the code is suspended (decision 0137). It is emptied
+    //    when that is over (abuseReportForgetSettledAddresses()).
     $stmt = dbQuery(
         'UPDATE `tblLinkAddresses` AS `a` LEFT JOIN `tblQRRedirects` /* any kind of link */ AS `r` '
         . "ON `r`.`redirectID` = `a`.`redirectID` AND `r`.`destinationURL` = CONCAT('" . CUERCODE_LINK_ADDRESS_PREFIX . "', `a`.`addressRef`) "

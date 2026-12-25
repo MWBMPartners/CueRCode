@@ -22,7 +22,10 @@
  *     - SUSPEND a code by its short code, with a written reason;
  *     - LIFT a suspension, with a written reason (dynamicQrRestore(): the
  *       destination is checked again first, and Go2My.Link is changed first;
- *       only the reports this page showed are dismissed, #183 Medium 2).
+ *       only the reports this page showed are dismissed, #183 Medium 2);
+ *     - for an APPEAL, see every address that was reported for a suspended
+ *       code. They are kept, encrypted, until the suspension is lifted
+ *       (decision 0137).
  *   Every change needs a fresh password confirmation and is written to the
  *   admin change log. The owner of a code can never lift a suspension.
  *   A destination is only ever shown as text here, never as a link.
@@ -37,7 +40,7 @@
  * @since       2026-11-28 (WP4f, #169)
  * @see         _functions/fn_abuse_reports.php
  * @see         _functions/fn_dynamic_qr_takedown.php - dynamicQrSuspend(), dynamicQrRestore()
- * @see         docs/decisions/0034, 0046
+ * @see         docs/decisions/0034, 0046, 0135, 0137
  */
 
 // ==============================================================================
@@ -402,7 +405,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <div class="mb-3">
                                     <label class="form-label" for="abuse-suspend-reason">Reason (required)</label>
                                     <input class="form-control" type="text" id="abuse-suspend-reason" name="reason" maxlength="500" required aria-describedby="abuse-suspend-reason-help">
-                                    <div class="form-text" id="abuse-suspend-reason-help">One line, up to 500 characters. Kept in the admin change log; the owner and the abuse mailbox are emailed. Its open reports are marked as dealt with.</div>
+                                    <div class="form-text" id="abuse-suspend-reason-help">One line, up to 500 characters. Kept in the admin change log; the owner and the abuse mailbox are emailed. Its open reports are marked as dealt with; the addresses that were reported are kept until the suspension is lifted.</div>
                                 </div>
                                 <div class="form-check mb-3">
                                     <input class="form-check-input" type="checkbox" id="abuse-block-current" name="block_current" value="1" aria-describedby="abuse-block-current-help">
@@ -441,6 +444,26 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <dd class="col-sm-8 text-break"><?php if (!isset($abuseRow['ownerUserID'])) { ?>No account: a visitor made this web-link code<?php } else { ?>Account <?php echo (int) $abuseRow['ownerUserID']; } ?><?php if ($abuseRow['ownerEmail'] !== null) { ?> (<?php echo adminEscape(adminMaskEmail((string) $abuseRow['ownerEmail'])); ?>)<?php } ?></dd>
                                         <dt class="col-sm-4">Destination (not a link)</dt>
                                         <dd class="col-sm-8 text-break"><code><?php echo adminEscape((string) $abuseRow['destinationURL']); ?></code></dd>
+                                        <?php $abuseKept = $abuseRow['reportedAddresses']; ?>
+                                        <dt class="col-sm-4">Reported addresses (not links)</dt>
+                                        <dd class="col-sm-8 text-break">
+                                            <?php if ($abuseKept === null) { ?>
+                                                Could not be read just now.
+                                            <?php } elseif ($abuseKept['list'] === []) { ?>
+                                                None is kept with a report about this code.
+                                            <?php } else { ?>
+                                                <ul class="list-unstyled mb-1">
+                                                    <?php foreach ($abuseKept['list'] as $abuseOne) { ?>
+                                                    <li class="mb-1">
+                                                        <?php if ($abuseOne['unreadable']) { ?>An address that cannot be opened here<?php } else { ?><code><?php echo adminEscape($abuseOne['address']); ?></code><?php } ?>:
+                                                        <?php echo (int) $abuseOne['reports']; ?> report(s), the first on <?php echo adminEscape(adminFormatUtcForDisplay($abuseOne['firstAt'], $abuseTimezone)); ?>
+                                                    </li>
+                                                    <?php } ?>
+                                                </ul>
+                                                <?php if ($abuseKept['notLookedAt'] > 0) { ?><?php echo (int) $abuseKept['notLookedAt']; ?> later report(s) are not included here.<?php } ?>
+                                                Kept, encrypted, until this suspension is lifted, so that you can look again if the owner appeals. Do not open them on an unprotected computer.
+                                            <?php } ?>
+                                        </dd>
                                         <dt class="col-sm-4">Suspended</dt>
                                         <dd class="col-sm-8">
                                             <?php echo adminEscape(adminFormatUtcForDisplay((string) $abuseRow['suspendedAt'], $abuseTimezone)); ?> (<?php echo adminEscape($abuseTimezoneTx); ?>),
@@ -475,7 +498,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <button type="submit" class="btn btn-outline-primary btn-sm">
                                             <i class="fa-solid fa-rotate-left me-1" aria-hidden="true"></i> Lift this suspension
                                         </button>
-                                        <p class="form-text mb-0">The destination is checked with the link-safety service again first. The code's open reports shown on this page are dismissed, and no report up to now counts towards an automatic suspension again. Reports that arrive after this page was shown stay open.</p>
+                                        <p class="form-text mb-0">The destination is checked with the link-safety service again first. The code's open reports shown on this page are dismissed, and no report up to now counts towards an automatic suspension again. Reports that arrive after this page was shown stay open.<?php if ($abuseKept !== null && $abuseKept['list'] !== []) { ?> The reported addresses shown above are then removed, except those of reports that stay open.<?php } ?></p>
                                     </form>
                                     <?php } ?>
                                 </li>

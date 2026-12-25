@@ -925,6 +925,29 @@ function webLinkAddressFingerprint(#[\SensitiveParameter] string $address): stri
 }
 
 /**
+ * 🔎 Are these two ways of writing one web address (webLinkAddressFingerprint())?
+ *    Without an encryption key only the very same text counts.
+ *
+ * @param string $one
+ * @param string $other
+ * @return bool False when either is empty
+ */
+function webLinkIsSameAddress(#[\SensitiveParameter] string $one, #[\SensitiveParameter] string $other): bool
+{
+    if ($one === '' || $other === '') {
+        return false;
+    }
+    if ($one === $other) {
+        return true;
+    }
+    try {
+        return hash_equals(webLinkAddressFingerprint($one), webLinkAddressFingerprint($other));
+    } catch (\Throwable $e) {
+        return false;
+    }
+}
+
+/**
  * 🚫 Is this the address of a code our team has switched off? Both kinds of
  *    code count, whoever made them. Only the address itself, not its whole
  *    website: anybody can have a link to a well-known website reported.
@@ -983,17 +1006,19 @@ function webLinkAddressSuspendedState(#[\SensitiveParameter] string $address): ?
  *    REPORTED is blocked: the address kept with every open report. The address
  *    it leads to NOW is blocked too when
  *      - it is one of the reported ones, or
- *      - an admin says that it is harmful as well ($alsoCurrent), or
+ *      - an admin says that it is harmful as well, or the link-safety check has
+ *        just listed it ($alsoCurrent, decision 0137), or
  *      - no report tells us an address (there is none open, or none has one
  *        that can be read).
- *    Call it in the transaction that suspends the code, BEFORE the addresses of
- *    its reports are emptied. A database problem throws, so that the suspension
+ *    Call it in the transaction that suspends the code, BEFORE its open reports
+ *    are marked as dealt with. A database problem throws, so that the suspension
  *    is not saved without it. Before the upgrade nothing is noted, and the
  *    current address is blocked, as before.
  *
- *    ⚠️ A reported address is known only by its fingerprint once its report has
- *    been dealt with. After a change of ENCRYPTION_KEY, or of the way addresses
- *    are compared, it is not recognised any more (the current one still is).
+ *    ⚠️ Only the fingerprint of the CURRENT address is made again after a change
+ *    of ENCRYPTION_KEY, or of the way addresses are compared. A reported one is
+ *    then not recognised any more, although its address is still kept with the
+ *    report while the suspension stands (decision 0137).
  *
  * @param int    $linkID
  * @param string $current     Where the code leads now ('' = not known)

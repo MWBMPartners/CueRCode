@@ -692,6 +692,9 @@ function dynamicQrTakedownDueSql(): array
  *                                      'applyNow' (default true), 'notify' (default true),
  *                                      'blockCurrent' (an admin says the address it leads to now is harmful
  *                                      as well as the reported ones; ignored for the system, #225),
+ *                                      'listedAddress' (the link-safety check only: the address it has just
+ *                                      found listed as harmful; blocked as well when the code leads there now,
+ *                                      decision 0137),
  *                                      'go2mylink' (tests)
  * @return array{ok: bool, outcome: string, message: string, applied: string}
  *         outcome: suspended | already | not_found | refused | failed; applied: the Go2My.Link step's outcome
@@ -805,13 +808,22 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
         }
 
         // 🚫 #225: no new code for the addresses that were reported (upgrade
-        //    0071), noted before the reports' own copies are emptied below.
+        //    0071), noted while the reports about it are still open.
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
         $alsoCurrent = ($actorType === 'admin' && isset($options['blockCurrent']) && $options['blockCurrent'] === true);
+        if ($actorType === 'system' && $source === 'link_safety' && isset($options['listedAddress']) && is_string($options['listedAddress'])) {
+            // 🛡️ Decision 0137: Google has just listed the address it leads to
+            //    now, so that one is harmful, whatever was reported. Compared
+            //    with the row locked above: its owner may have changed it since
+            //    the check, and the new one was not what was listed.
+            $alsoCurrent = webLinkIsSameAddress($options['listedAddress'], (string) $row['destinationURL']);
+        }
         $blocked     = webLinkNoteBlockedAddresses($redirectId, (string) $row['destinationURL'], $alsoCurrent);
 
         // 📣 An admin's suspension deals with the open reports about the code
-        //    (decision 0046: their handled date starts the 12 months).
+        //    (decision 0046: their handled date starts the 12 months). The
+        //    address kept with each stays until the suspension is lifted, for
+        //    when the owner appeals (decision 0137).
         if ($actorType === 'admin' && adminTableExists('tblAbuseReports')) {
             $reports = dbQuery(
                 "UPDATE `tblAbuseReports` SET `status` = 'actioned', `handledByUserID` = ?, `handledAt` = UTC_TIMESTAMP() "
@@ -820,8 +832,6 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
                 [$adminUserId, $redirectId]
             );
             $reports->close();
-            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
-            abuseReportForgetSettledAddresses($redirectId);
         }
 
         // ⏳ #185: a change of the owner's still waiting for its link-safety
@@ -1295,6 +1305,8 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
                 [$adminUserId, $redirectId, $reportsUpTo]
             );
             $reports->close();
+            // 🧹 Decision 0137: kept for this suspension, so emptied with it. A
+            //    report that is still open keeps its own.
             require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
             abuseReportForgetSettledAddresses($redirectId);
         }
@@ -2118,7 +2130,8 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
             $safetyOptions['userID'] = (int) $row['ownerUserID'];
         }
 
-        $safety = dynamicQrCheckDestinationSafety((string) $row['destinationURL'], 'recheck', $safetyOptions);
+        $safety  = dynamicQrCheckDestinationSafety((string) $row['destinationURL'], 'recheck', $safetyOptions);
+        $checked = (string) $row['destinationURL'];
         // 🧭 Round-nine review, Low 1: for a code marked out of step, the
         //    address Go2My.Link may really be using is checked too; an unsafe
         //    answer about either suspends the code.
@@ -2127,7 +2140,8 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
             if ($liveTarget !== '' && $liveTarget !== (string) $row['destinationURL']) {
                 $liveSafety = dynamicQrCheckDestinationSafety($liveTarget, 'recheck', $safetyOptions);
                 if ($liveSafety['verdict'] === 'unsafe' || $liveSafety['reason'] === 'cap_reached' || $safety['verdict'] === 'safe') {
-                    $safety = $liveSafety;
+                    $safety  = $liveSafety;
+                    $checked = $liveTarget;
                 }
             }
         }
@@ -2156,7 +2170,7 @@ function dynamicQrRecheckSafety(#[\SensitiveParameter] array $options = []): arr
                 $redirectId,
                 ['type' => 'system', 'label' => 'link-safety check'],
                 'Suspended automatically by the daily link-safety re-check: ' . $providerName . ' lists the destination (' . implode(', ', $safety['threatTypes']) . ').',
-                array_merge($options, ['source' => 'link_safety', 'facts' => ['providerName' => $providerName, 'threatTypes' => $safety['threatTypes']]])
+                array_merge($options, ['source' => 'link_safety', 'listedAddress' => $checked, 'facts' => ['providerName' => $providerName, 'threatTypes' => $safety['threatTypes']]])
             );
             if ($suspended['outcome'] === 'suspended') {
                 $summary['suspended']++;

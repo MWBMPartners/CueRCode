@@ -188,6 +188,11 @@ if (!defined('CUERCODE_ABUSE_STATUSES')) {
     define('CUERCODE_ABUSE_STATUSES', ['new', 'reviewing', 'actioned', 'dismissed']);
 }
 
+/** @var int How many reports of one suspended code the admin screen opens the kept address of, the first ones first (decision 0137). */
+if (!defined('CUERCODE_ABUSE_ADDRESSES_PER_CODE')) {
+    define('CUERCODE_ABUSE_ADDRESSES_PER_CODE', 500);
+}
+
 // ==============================================================================
 // 🧠 PURE: the form, the fingerprints, the rule
 // ==============================================================================
@@ -1062,9 +1067,13 @@ function abuseReportNotify(array $report, ?array $row, array $result, bool $coun
 
 /**
  * 🧹 #225 M3: empty the reported address of every report that has been dealt
- *    with. Called in the same transaction as the change of a report's status;
- *    the daily job calls it again for any that were missed. The records stay.
- *    Nothing before upgrade 0068. Throws on a database problem.
+ *    with, unless the code is suspended: while a suspension stands, the address
+ *    is kept, so that an admin can look at it again when the owner appeals
+ *    (decision 0137). Called in the same transaction as the change of a
+ *    report's status, and in the one that lifts a suspension, AFTER the code is
+ *    marked as not suspended; the daily job calls it again for any that were
+ *    missed. The records stay. Nothing before upgrade 0068. Throws on a
+ *    database problem.
  *
  * @param int|null $redirectID Only reports about this code
  * @return int How many were emptied
@@ -1085,7 +1094,9 @@ function abuseReportForgetSettledAddresses(?int $redirectID = null): int
 
     $emptied = 0;
     do {
-        $stmt = dbQuery("SELECT `reportID`, `reportedAddress` FROM `tblAbuseReports` WHERE `reportedAddress` IS NOT NULL AND `status` IN ('actioned', 'dismissed')" . $only . ' ORDER BY `reportID` LIMIT 200', $types, $values);
+        $stmt = dbQuery("SELECT `reportID`, `reportedAddress` FROM `tblAbuseReports` WHERE `reportedAddress` IS NOT NULL AND `status` IN ('actioned', 'dismissed') "
+            . 'AND NOT EXISTS (SELECT 1 FROM `tblQRRedirects` /* any kind of link */ AS `r` WHERE `r`.`redirectID` = `tblAbuseReports`.`redirectID` AND `r`.`suspendedAt` IS NOT NULL)'
+            . $only . ' ORDER BY `reportID` LIMIT 200', $types, $values);
         $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $stmt->close();
         if ($rows === []) {
@@ -1312,8 +1323,20 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
         return ['ok' => false, 'message' => 'Only a Global Admin can change a report, so nothing was changed.'];
     }
 
+    // 🔎 Read before the transaction: what is read inside it must be as new as
+    //    the lock below.
+    $about = siteCopyRedirectOfReport($reportId);
+
     try {
         getDB()->begin_transaction();
+        if ($about !== null) {
+            // 🔒 Decision 0137: whether the address is kept depends on the code
+            //    being suspended, so nobody may suspend it or lift that now. The
+            //    code first, then the report: the order those two use as well.
+            $codeStmt = dbQuery('SELECT `redirectID` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? FOR UPDATE', 'i', [$about]);
+            $codeStmt->get_result()->free();
+            $codeStmt->close();
+        }
         $oldStmt = dbQuery('SELECT `status` FROM `tblAbuseReports` WHERE `reportID` = ? FOR UPDATE', 'i', [$reportId]);
         $old = $oldStmt->get_result()->fetch_assoc();
         $oldStmt->close();
@@ -1333,7 +1356,8 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
         }
         $update->close();
         if ($status === 'actioned' || $status === 'dismissed') {
-            abuseReportForgetSettledAddresses(siteCopyRedirectOfReport($reportId));
+            // 🧹 Emptied at once, unless the code is suspended (decision 0137).
+            abuseReportForgetSettledAddresses($about);
         }
 
         if (!adminAuditWrite(adminAuditEntryForAdmin($admin, 'abuse.report_update', 'abuse_report', (string) $reportId, 'success', ['status' => ['old' => (string) $old['status'], 'new' => $status]]))) {
@@ -1353,7 +1377,6 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
     //    was the last one open, it is emptied now (or by the every-minute job).
     try {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
-        $about = siteCopyRedirectOfReport($reportId);
         if ($about !== null) {
             webLinkForgetSettledAddress($about);
         }
@@ -1371,7 +1394,8 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
  *    who owns it, when and by whom it was suspended, why, whether
  *    Go2My.Link has confirmed the takedown yet, and the newest report about
  *    it (lastReportID: the lift form sends it, so a lift dismisses only the
- *    reports the admin could see, #183 Medium 2).
+ *    reports the admin could see, #183 Medium 2), and the addresses kept with
+ *    its reports (reportedAddresses, abuseReportedAddressesOf()).
  *
  * @param int $limit
  * @return array<int, array<string, mixed>>|null Null when it cannot be read
@@ -1395,7 +1419,85 @@ function abuseSuspendedList(int $limit): ?array
         return null;
     }
 
+    // ⚖️ Decision 0137: what was reported, for when the owner appeals.
+    $reported = abuseReportedAddressesOf(array_map('intval', array_column($rows, 'redirectID')));
+    foreach ($rows as $index => $row) {
+        $rows[$index]['reportedAddresses'] = null;
+        if ($reported !== null) {
+            $rows[$index]['reportedAddresses'] = ['list' => [], 'notLookedAt' => 0];
+            if (isset($reported[(int) $row['redirectID']])) {
+                $rows[$index]['reportedAddresses'] = $reported[(int) $row['redirectID']];
+            }
+        }
+    }
+
     return $rows;
+}
+
+/**
+ * ⚖️ The web addresses kept with the reports about these codes, opened for the
+ *    admin screen (decision 0137): each different address once, the one
+ *    reported first at the top, with how many reports named it. Reports dealt
+ *    with count too: their address is kept while the code is suspended.
+ *
+ * @param array<int, int> $redirectIds
+ * @return array<int, array{list: array<int, array{address: string, unreadable: bool, reports: int, firstAt: string}>, notLookedAt: int}>|null
+ *         By the code's number, only codes with any; address is '' when it cannot be opened here;
+ *         notLookedAt: later reports beyond the first CUERCODE_ABUSE_ADDRESSES_PER_CODE. Null when it cannot be read
+ */
+function abuseReportedAddressesOf(array $redirectIds): ?array
+{
+    if ($redirectIds === []) {
+        return [];
+    }
+
+    $found = [];
+    try {
+        $ready = recordColumnReady('tblAbuseReports', 'reportedAddress');
+        if ($ready === null) {
+            return null;
+        }
+        if (!$ready) {
+            return [];
+        }
+        $stmt = dbQuery(
+            'SELECT `k`.`redirectID`, `k`.`reportedAddress`, `k`.`createdAt`, `k`.`total` FROM ('
+            . 'SELECT `redirectID`, `reportID`, `reportedAddress`, `createdAt`, COUNT(*) OVER (PARTITION BY `redirectID`) AS `total`, '
+            . 'ROW_NUMBER() OVER (PARTITION BY `redirectID` ORDER BY `reportID`) AS `place` FROM `tblAbuseReports` '
+            . 'WHERE `reportedAddress` IS NOT NULL AND `redirectID` IN (' . implode(', ', array_fill(0, count($redirectIds), '?')) . ')'
+            . ') AS `k` WHERE `k`.`place` <= ? ORDER BY `k`.`reportID`',
+            str_repeat('i', count($redirectIds) + 1),
+            array_merge(array_values($redirectIds), [CUERCODE_ABUSE_ADDRESSES_PER_CODE])
+        );
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['reportedAddress'], true);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    foreach ($rows as $row) {
+        $code       = (int) $row['redirectID'];
+        $address    = (string) $row['reportedAddress'];
+        $unreadable = isset($row['addressUnreadable']);
+        if ($address === '' && !$unreadable) {
+            // 🧹 Emptied: nothing is kept any more.
+            continue;
+        }
+        if (!isset($found[$code])) {
+            $found[$code] = ['list' => [], 'notLookedAt' => max(0, (int) $row['total'] - CUERCODE_ABUSE_ADDRESSES_PER_CODE)];
+        }
+        // 🔁 Many reports of one address are one line; so are all that cannot be opened.
+        $same = 'address:' . $address;
+        if (!isset($found[$code]['list'][$same])) {
+            $found[$code]['list'][$same] = ['address' => $address, 'unreadable' => $unreadable, 'reports' => 0, 'firstAt' => (string) $row['createdAt']];
+        }
+        $found[$code]['list'][$same]['reports']++;
+    }
+    foreach ($found as $code => $facts) {
+        $found[$code]['list'] = array_values($facts['list']);
+    }
+
+    return $found;
 }
 
 /**

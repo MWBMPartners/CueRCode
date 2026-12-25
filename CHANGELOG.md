@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - The reported address is kept while a code is suspended (#225, decision 0137, 2026-12-25)
+
+- **While a code is suspended, the encrypted copy of each address that was reported is kept**, so that our team can look at it again when the owner appeals. Before, it was emptied as soon as the reports were dealt with. It goes when the suspension is lifted, or at once when the reports are dealt with and the code was not suspended. Erasing the owner's account does not remove it.
+- **The abuse screen** (`/admin/abuse/`) shows these addresses with each suspended code: each one once, with the number of reports and the date of the first.
+- **When the Google link check finds the address a code leads to now**, that address is blocked as well, also when an open report names a different one.
+- The privacy page (sections 5.3, 7 and 7.2) says all this. No database upgrade is needed.
+
 ### Fixed - The reported address is blocked, not a harmless one put there since; and fuller clean-ups (#225, #237, decisions 0135 and 0136, 2026-12-25)
 
 - **Suspending a code blocks the web address that was reported**, also when its owner has changed it since. The address the code leads to now is blocked too only when it was reported as well, when the admin ticks the new box "The address this code leads to now is harmful too", or when no open report has an address. An automatic suspension blocks only the reported ones, if there are any. Lifting the suspension unblocks them all. **Database upgrade `0071_blocked_addresses`** (adds one table); until it is applied, only the current address is blocked, as before.

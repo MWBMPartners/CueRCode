@@ -1,0 +1,21 @@
+# 0137 — The reported address is kept while a suspension stands
+
+- **Date:** 2026-12-25
+- **Issue:** #225
+- **Question:** When our team suspends a reported code, the encrypted copy of the reported address was emptied once the reports were dealt with. If the owner appeals, the harmful address could not be looked at. How long should it be kept?
+- **Answer (owner):** Until lifted (the recommended option).
+- **Rules in:**
+  - **While a code is suspended, the encrypted copy of the address kept with each report about it stays**, also when the report has been dealt with or dismissed. It does not matter whether an admin suspended the code or the reports or the link-safety check did.
+  - **Lifting the suspension empties them**, in the same transaction. A report that is still open then (one the admin had not seen) keeps its own until it is dealt with.
+  - **Reports settled with no suspension:** the address is emptied at once, as before.
+  - **Erasing the owner's account changes nothing about this**, as decision 0135 already says for open reports.
+  - **A Global Admin sees them on `/admin/abuse/`**, with the suspended code: each address once, how many reports named it and when the first came. As text, never as a link.
+  - **When Google lists the address a code leads to now, that address is blocked too**, also when an open report names a different one. It is compared when the suspension is saved: an address the owner has put there since the check was not listed, and is not blocked for it. (Asked for with the owner's answer, after the note in the handoff of `f26a7c9`.)
+- **Choices made while building it (can be overruled):** the 12 months after which a reporter's details go (decision 0046) do not touch the address; the screen opens the first 500 reports of a code and says how many it left out.
+- **For the legal review (#38):**
+  - A suspension has no fixed end, so the address may be kept without a time limit, also after the owner's account is erased. Is a longest time, or a regular review, needed?
+  - "Download my data" does not list the addresses kept with reports about a person's codes. Should it, now that they may be kept for long?
+  - The new wording on the privacy page (sections 5.3, 7 and 7.2).
+- **Known limits:** addresses emptied before this was built cannot be brought back. After a change of `ENCRYPTION_KEY`, or of the way addresses are compared, a reported address is still not recognised for blocking; it is kept now, so making its fingerprint again has become possible, but that is not built.
+- **Where implemented:** `abuseReportForgetSettledAddresses()`, `abuseReportSetStatus()`, `abuseReportedAddressesOf()` and `abuseSuspendedList()` in `_functions/fn_abuse_reports.php`; `dynamicQrSuspend()` (`listedAddress`), `dynamicQrRestoreLocked()` and `dynamicQrRecheckSafety()` in `_functions/fn_dynamic_qr_takedown.php`; `linkCheckLiveEntryFoundHarmful()` in `_functions/fn_link_checks.php`; `webLinkIsSameAddress()` in `_functions/fn_web_links.php`; `public_html/admin/abuse/index.php`; `public_html/privacy.php`; `tests/integration/link_review_fixes_real_mysql.php` (part C3). No database upgrade.
+- **Supersedes:** in decision 0135, "It is emptied when that report is dealt with" (only when no suspension stands), and "An automatic suspension ... blocks only the reported ones when there are any" (not when the link-safety check listed the current one).

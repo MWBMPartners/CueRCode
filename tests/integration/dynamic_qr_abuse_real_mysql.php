@@ -1100,6 +1100,9 @@ daCheck(daCode($daCodeG)['suspendedAt'] !== null && (int) daCode($daCodeG)['susp
 $daKinds = array_column(daRows('SELECT DISTINCT `addressKind` FROM `tblSuspendedAddresses` WHERE `redirectID` = ? AND `liftedAt` IS NULL ORDER BY `addressKind`', 'i', [$daCodeG]), 'addressKind');
 sort($daKinds);
 daCheck($daKinds === ['current', 'reported'], '#225: with the box ticked, the reported address and the one it leads to now are both blocked: ' . json_encode($daKinds));
+// ⚖️ Decision 0137: its report is dealt with, and the address is still shown for an appeal.
+$daPage = $daRender($daAdminReq);
+daCheck(preg_match('~Reported addresses \(not links\)</dt>.{0,900}<code>https://swapped\.example/</code>:\s+1 report\(s\), the first on~s', $daPage['html']) === 1 && str_contains($daPage['html'], 'until this suspension is lifted') && !str_contains($daPage['html'], 'href="https://swapped.example'), '#225: the suspended code shows the reported address, as text and not as a link');
 $daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => ['csrf_token' => $daCsrf, 'abuse_action' => 'restore', 'redirect' => (string) $daCodeG, 'seen_report' => '0', 'reason' => '']]));
 daCheck(daCode($daCodeG)['suspendedAt'] !== null && str_contains($daPage['html'], 'Write why the suspension is lifted'), 'lifting with no reason through the screen: refused, still suspended');
 $daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => ['csrf_token' => $daCsrf, 'abuse_action' => 'restore', 'redirect' => (string) $daCodeG, 'reason' => 'Checked: a page from before the field existed']]));

@@ -79,6 +79,7 @@
 - [ ] **Legal-counsel review** of `privacy.php` / `terms.php` (multi-jurisdiction templates) (#38).
 - [ ] Data-processing / GDPR sign-off (export + erasure already BUILT).
 - [x] **Confirm how long email records are kept** (#122) — **answered 2026-09-25: 30 days for sent/skipped and 90 for given up, as DEFAULTS that a Global Admin can change** (the admin settings editor, #31, must expose them); one-time links on given-up emails **kept 24 h** for re-sending — confirmed.
+- [ ] Legal review (#38), decision 0137: may the address of a reported code be kept for as long as the code is suspended, without a time limit, also after its owner's account is erased; and should "Download my data" list it?
 - [ ] Put the confirmed email-record periods into `privacy.php` §7 with the legal review (#38).
 
 ## E. Live-server verification (E10 soft-launch gate) — owner-run
