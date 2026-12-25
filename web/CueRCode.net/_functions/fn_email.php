@@ -411,16 +411,67 @@ function renderEmailTemplate(string $key, array $params): array
 }
 
 /**
- * 📮 #225: the text of an email line that shows where a code leads. The stored
- *    line holds only the code's number (dynamicQrDestinationLine()); its web
- *    address is read here, when the email is made, and written so that it is not
+ * 📮 #225: where an email may read the web address it shows, for each kind of
+ *    record dynamicQrAddressLine() can point at.
+ */
+const CUERCODE_EMAIL_ADDRESS_SOURCES = [
+    'code'        => 'SELECT `destinationURL` AS `address` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ?',
+    'code_before' => 'SELECT `previousDestinationURL` AS `address` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ?',
+    'code_found'  => 'SELECT `monitorRemoteURL` AS `address` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ?',
+    'check'       => 'SELECT `destinationURL` AS `address` FROM `tblLinkCheckQueue` WHERE `queueID` = ?',
+    'hit'         => 'SELECT `destinationURL` AS `address` FROM `tblLinkSafetyHits` WHERE `hitID` = ?',
+];
+
+/**
+ * 📮 #225: one web address for an email being made, written so that it is not
  *    a link. A database problem is thrown, so that the email is tried again.
  *
- * @param array<string, mixed> $line 'text', 'linkID' and 'after'
+ * @param string $source One of CUERCODE_EMAIL_ADDRESS_SOURCES
+ * @param int    $id     The number of that record
+ * @return string Words saying so when there is no address any more
+ */
+function emailAddressText(string $source, int $id): string
+{
+    if (!isset(CUERCODE_EMAIL_ADDRESS_SOURCES[$source])) {
+        return 'not kept any more';
+    }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
+
+    $stmt = dbQuery(CUERCODE_EMAIL_ADDRESS_SOURCES[$source], 'i', [$id]);
+    $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['address'], true);
+    $stmt->close();
+    if ($rows !== [] && isset($rows[0]['addressUnreadable'])) {
+        return 'it cannot be opened at the moment';
+    }
+    if ($rows !== [] && (string) $rows[0]['address'] !== '') {
+        return dynamicQrDefangUrl((string) $rows[0]['address']);
+    }
+
+    return 'not kept any more';
+}
+
+/**
+ * 📮 #225: the text of an email line that shows where a code leads. The stored
+ *    line holds only the number of a record (dynamicQrDestinationLine() or
+ *    dynamicQrAddressLine()); the web address is read here, when the email is
+ *    made. A database problem is thrown, so that the email is tried again.
+ *
+ * @param array<string, mixed> $line 'text', 'linkID' and 'after'; or 'parts'
  * @return string '' when it is not such a line
  */
 function emailLinkLineText(array $line): string
 {
+    if (isset($line['parts']) && is_array($line['parts'])) {
+        $text = '';
+        foreach ($line['parts'] as $part) {
+            if (is_string($part)) {
+                $text .= $part;
+            } elseif (is_array($part) && isset($part['address'], $part['id']) && is_string($part['address']) && is_int($part['id'])) {
+                $text .= emailAddressText($part['address'], $part['id']);
+            }
+        }
+        return $text;
+    }
     if (!isset($line['text'], $line['linkID']) || !is_string($line['text']) || !is_int($line['linkID'])) {
         return '';
     }
@@ -428,19 +479,8 @@ function emailLinkLineText(array $line): string
     if (isset($line['after']) && is_string($line['after'])) {
         $after = $line['after'];
     }
-    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_dynamic_qr_takedown.php';
 
-    $address = 'not kept any more';
-    $stmt    = dbQuery('SELECT `destinationURL` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ?', 'i', [$line['linkID']]);
-    $rows    = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
-    $stmt->close();
-    if ($rows !== [] && isset($rows[0]['addressUnreadable'])) {
-        $address = 'it cannot be opened at the moment';
-    } elseif ($rows !== [] && (string) $rows[0]['destinationURL'] !== '') {
-        $address = dynamicQrDefangUrl((string) $rows[0]['destinationURL']);
-    }
-
-    return $line['text'] . $address . $after;
+    return $line['text'] . emailAddressText('code', $line['linkID']) . $after;
 }
 
 // ==============================================================================

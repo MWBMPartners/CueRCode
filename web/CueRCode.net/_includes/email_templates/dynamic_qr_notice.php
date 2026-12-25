@@ -20,17 +20,18 @@
  *                       of a reporter: the activity log records subjects)
  *   - heading   string  REQUIRED - the first line of the email
  *   - lines     array   Paragraphs of plain text, in order; one may instead be
- *                       a dynamicQrDestinationLine(), which holds a code's
- *                       number and is filled in here (emailLinkLineText())
+ *                       a dynamicQrDestinationLine() or dynamicQrAddressLine(),
+ *                       which holds a record's number; its web address is
+ *                       filled in here (emailLinkLineText())
  *   - sections  array   Optional: [['title' => string, 'lines' => array], ...]
  *                       for the daily email; each line becomes a list item
+ *                       (text, or a line with an address as above)
  *   - linkUrl   string  Optional: one https address to a CueRCode page
  *   - linkLabel string  Optional: the words on that link
  *
  * Every value passes through emailEscape() before it is placed into HTML -
- * this file trusts NOTHING from $params. Addresses that may be harmful are
- * written "defanged" by the caller (dynamicQrDefangUrl()), so a mail program
- * does not turn them into links.
+ * this file trusts NOTHING from $params. Web addresses are written "defanged"
+ * (dynamicQrDefangUrl()), so a mail program does not turn them into links.
  *
  * @package     CueRCode
  * @subpackage  Email
@@ -89,6 +90,9 @@ if (isset($params['sections']) && is_array($params['sections'])) {
         $sectionLines = [];
         if (isset($section['lines']) && is_array($section['lines'])) {
             foreach ($section['lines'] as $sectionLine) {
+                if (is_array($sectionLine)) {
+                    $sectionLine = emailLinkLineText($sectionLine);
+                }
                 if (is_string($sectionLine) && $sectionLine !== '') {
                     $sectionLines[] = $sectionLine;
                 }

@@ -1152,13 +1152,14 @@ daCheck($daCompare['totals'] !== [] && (string) $daCompare['totals'][0]['row']['
 $daRecheckL = dynamicQrRecheckSafety(daOptions());
 $daReport = dynamicQrMonitorReport(['recheck' => $daRecheckL, 'compare' => $daCompare, 'copy' => '']);
 $daReportText = json_encode($daReport);
+$daReportMail = renderEmailTemplate('dynamic_qr_notice', $daReport)[1];
 $daTitles = array_column($daReport['sections'], 'title');
 daCheck($daReport['ok'] === true && count($daReport['sections']) === 8, 'the report has its eight sections (the eighth, codes of deleted accounts still to switch off, #190 Low 3): ' . implode(' | ', $daTitles));
 daCheck(str_contains($daReportText, 'Codes of deleted accounts still to switch off (0)') && str_contains($daReportText, 'None: every code of a deleted account that is due has been switched off.'), '...with none overdue here, it says so in plain words');
-daCheck(str_contains($daReportText, 'carol-l1') && str_contains($daReportText, 'Destinations changed') && str_contains($daReportText, '900 scans in all'), '...new codes, changed destinations, the busiest codes');
-daCheck(str_contains($daReportText, 'evil[.]example') && str_contains($daReportText, 'Go2My.Link sends scans somewhere else') && str_contains($daReportText, 'takedown is being sent again'), '...the differences with Go2My.Link (defanged) and the re-sent takedown');
+daCheck(!str_contains($daReportText, 'carol-l1') && str_contains($daReportMail, 'carol-l1') && str_contains($daReportText, 'Destinations changed') && str_contains($daReportText, '900 scans in all'), '...new codes, changed destinations, the busiest codes');
+daCheck(!str_contains($daReportText, 'evil') && !str_contains($daReportText, 'example[.]com') && str_contains($daReportMail, 'evil[.]example') && preg_match('/: from https\[:\]\S+ to https\[:\]/', $daReportMail) === 1 && str_contains($daReportText, 'Go2My.Link sends scans somewhere else') && str_contains($daReportText, 'takedown is being sent again'), '...the differences with Go2My.Link and the re-sent takedown; the stored lines hold no address, the email made from them does (defanged, #225)');
 daCheck(str_contains($daReportText, 'report(s) about') && str_contains($daReportText, 'passed the human check') && str_contains($daReportText, 'Suspensions in the last 24 hours'), '...the reports (counted and not) and the suspensions');
-daCheck(!str_contains($daReportText, 'https:\/\/evil') && !str_contains($daReportText, 'https://evil'), 'no harmful address is written as a link');
+daCheck(!str_contains($daReportMail, 'https:\/\/evil') && !str_contains($daReportMail, 'https://evil'), 'no harmful address is written as a link');
 daCheck(!str_contains($daReportText, $daCarolEmail) && !str_contains($daReportText, 'da-amy@'), 'owners are named by account number only, never by email address');
 daCheck(str_contains($daReportText, 'WARNING: no link-safety provider has a key saved'), 'the site settings hold no Web Risk key, so the report warns that destinations are not being checked');
 

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Waiting emails hold no web address (#225, decision 0132, 2026-12-25)
+
+- **The emails about safety checks, held codes and the daily report** now hold only the number of the record that keeps the address, as report emails already did. The address is read when the email is sent; one that has been emptied by then is shown as "not kept any more". Emails already waiting are sent as they are.
+
 ### Fixed - Short links of web-link codes: findings of the review (#225, decision 0135, 2026-12-25)
 
 - **Ending a reported link no longer removes the evidence.** Its web address stays, encrypted, until every report about it has been dealt with, also when the account is erased; then it is emptied. An admin can suspend a link that has already ended, while we have its address or while Go2My.Link has not confirmed the end.

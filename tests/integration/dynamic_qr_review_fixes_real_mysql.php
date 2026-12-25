@@ -835,7 +835,7 @@ fxCheck($fxRun4['compared'] === 3 && $fxRun4['paced'] === true && $fxStill['reas
 // 📊 D8. The daily email reports the last 24 hours, from what each code kept.
 $fxReport = dynamicQrMonitorReport(['recheck' => dynamicQrRecheckSafety(fxOptions(['commandLine' => true, 'siteCopy' => 'unknown'])), 'compare' => $fxRun3, 'copy' => '']);
 $fxText = json_encode($fxReport);
-fxCheck(str_contains($fxText, 'in the last 24 hours (a few each minute') && str_contains($fxText, $fxDanCode) && str_contains($fxText, 'elsewhere[.]example'), 'D8: the email lists the difference found by an earlier run and how many were compared in 24 hours');
+fxCheck(str_contains($fxText, 'in the last 24 hours (a few each minute') && str_contains($fxText, $fxDanCode) && !str_contains($fxText, 'elsewhere[.]example') && str_contains(renderEmailTemplate('dynamic_qr_notice', $fxReport)[1], 'elsewhere[.]example'), 'D8: the email lists the difference found by an earlier run and how many were compared in 24 hours');
 fxExec('UPDATE `tblQRRedirects` SET `monitorComparedAt` = NULL');
 $fxTimed = dynamicQrCompareWithGo2MyLink(fxOptions(['timeBudget' => 1, 'go2mylink' => ['transport' => static function (array $fxRequest, int $fxTimeout): array {
     usleep(600000);

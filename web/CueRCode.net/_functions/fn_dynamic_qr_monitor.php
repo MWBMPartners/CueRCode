@@ -522,8 +522,8 @@ function dynamicQrMonitorRows(string $sql, string $types = '', array $params = [
  * ✂️ At most CUERCODE_MONITOR_SECTION_LINES lines, and a last line counting
  *    the rest. PURE.
  *
- * @param array<int, string> $lines
- * @return array<int, string>
+ * @param array<int, string|array<string, mixed>> $lines
+ * @return array<int, string|array<string, mixed>>
  */
 function dynamicQrMonitorTrim(array $lines): array
 {
@@ -557,12 +557,14 @@ function dynamicQrMonitorSubject(string $siteCopy, int $now): string
 }
 
 /**
- * 📊 Everything the daily email says, as sections of plain lines.
+ * 📊 Everything the daily email says, as sections of lines. #225: a line that
+ *    shows a web address holds only a record's number (dynamicQrAddressLine());
+ *    emailLinkLineText() turns it into words when the email is made.
  *
  * @param array<string, mixed> $runs 'recheck' (dynamicQrRecheckAllDue()), 'compare'
  *                                   (dynamicQrCompareWithGo2MyLink()), 'copy' ('' or 'copy_unknown'),
  *                                   'siteCopy' (tests; otherwise read from the cron line)
- * @return array{ok: bool, subject: string, lines: array<int, string>, sections: array<int, array{title: string, lines: array<int, string>}>}
+ * @return array{ok: bool, subject: string, lines: array<int, string>, sections: array<int, array{title: string, lines: array<int, string|array<string, mixed>>}>}
  */
 function dynamicQrMonitorReport(array $runs): array
 {
@@ -571,7 +573,7 @@ function dynamicQrMonitorReport(array $runs): array
 
     // 🆕 1. New codes and changed destinations.
     $new = dynamicQrMonitorRows(
-        'SELECT `shortCode`, `ownerUserID`, `destinationURL`, `syncState` FROM `tblQRRedirects` '
+        'SELECT `redirectID`, `shortCode`, `ownerUserID`, `syncState` FROM `tblQRRedirects` '
         . "WHERE `createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND `syncState` <> 'failed' AND " . linkKindSql('editable') . ' ORDER BY `redirectID`'
     );
     $lines = [];
@@ -580,13 +582,13 @@ function dynamicQrMonitorReport(array $runs): array
         $lines[] = 'Could not be read (see the error log).';
     } else {
         foreach ($new as $row) {
-            $lines[] = dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . ', ' . (string) $row['syncState'] . '): ' . dynamicQrDefangUrl((string) $row['destinationURL']);
+            $lines[] = dynamicQrDestinationLine($row, dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . ', ' . (string) $row['syncState'] . '): ');
         }
     }
     $sections[] = ['title' => 'New dynamic codes in the last 24 hours (' . count((array) $new) . ')', 'lines' => dynamicQrMonitorTrim($lines)];
 
     $changed = dynamicQrMonitorRows(
-        'SELECT `shortCode`, `ownerUserID`, `destinationURL`, `previousDestinationURL` FROM `tblQRRedirects` '
+        'SELECT `redirectID`, `shortCode`, `ownerUserID` FROM `tblQRRedirects` '
         . 'WHERE `destinationUpdatedAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND ' . linkKindSql('editable') . ' ORDER BY `destinationUpdatedAt`'
     );
     $lines = [];
@@ -595,7 +597,7 @@ function dynamicQrMonitorReport(array $runs): array
         $lines[] = 'Could not be read (see the error log).';
     } else {
         foreach ($changed as $row) {
-            $lines[] = dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . '): from ' . dynamicQrDefangUrl((string) $row['previousDestinationURL']) . ' to ' . dynamicQrDefangUrl((string) $row['destinationURL']);
+            $lines[] = dynamicQrAddressLine(dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . '): from ', ['code_before', (int) $row['redirectID']], ' to ', ['code', (int) $row['redirectID']]);
         }
     }
     $sections[] = ['title' => 'Destinations changed in the last 24 hours (' . count((array) $changed) . ')', 'lines' => dynamicQrMonitorTrim($lines)];
@@ -671,7 +673,7 @@ function dynamicQrMonitorReport(array $runs): array
 
     // 🛡️ 3. Link safety.
     $hits = dynamicQrMonitorRows(
-        'SELECT `h`.`destinationURL`, `h`.`threatTypes`, `h`.`occasion`, `h`.`userID`, `r`.`shortCode` FROM `tblLinkSafetyHits` AS `h` '
+        'SELECT `h`.`hitID`, `h`.`threatTypes`, `h`.`occasion`, `h`.`userID`, `r`.`shortCode` FROM `tblLinkSafetyHits` AS `h` '
         . 'LEFT JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `h`.`redirectID` WHERE `h`.`createdAt` >= DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) ORDER BY `h`.`hitID`'
     );
     $unchecked = dynamicQrMonitorRows(
@@ -694,7 +696,7 @@ function dynamicQrMonitorReport(array $runs): array
             if ($hit['userID'] !== null) {
                 $account = 'account ' . (int) $hit['userID'];
             }
-            $lines[] = (string) $hit['occasion'] . ', ' . $where . ' (' . $account . '): ' . dynamicQrDefangUrl((string) $hit['destinationURL']) . ' listed for ' . dynamicQrThreatWords(explode(',', (string) $hit['threatTypes']));
+            $lines[] = dynamicQrAddressLine((string) $hit['occasion'] . ', ' . $where . ' (' . $account . '): ', ['hit', (int) $hit['hitID']], ' listed for ' . dynamicQrThreatWords(explode(',', (string) $hit['threatTypes'])));
         }
         $lines[] = (int) $unchecked[0]['c'] . ' code(s) in use could not be checked yet (they are checked again daily).';
     }
@@ -810,7 +812,7 @@ function dynamicQrMonitorReport(array $runs): array
     } else {
         // 🔍 #209: every code compared in the last 24 hours, a few at a time.
         $found = dynamicQrMonitorRows(
-            'SELECT `shortCode`, `ownerUserID`, `monitorDifference`, `monitorRemoteURL`, `suspendedAt` FROM `tblQRRedirects` /* any kind of link */ '
+            'SELECT `redirectID`, `shortCode`, `ownerUserID`, `monitorDifference`, `monitorRemoteURL`, `suspendedAt` FROM `tblQRRedirects` /* any kind of link */ '
             . "WHERE `syncState` = 'active' AND `monitorComparedAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 24 HOUR) AND `monitorDifference` IS NOT NULL ORDER BY `redirectID`"
         );
         $tally = dynamicQrMonitorRows(
@@ -823,11 +825,11 @@ function dynamicQrMonitorReport(array $runs): array
             $resent = 0;
             $differenceLines = [];
             foreach ($found as $item) {
-                $actual = '';
+                $difference = dynamicQrPrintedAddress($item) . ' (' . linkRowOwnerWords($item) . '): ' . dynamicQrDifferenceWords((string) $item['monitorDifference']);
                 if ($item['monitorRemoteURL'] !== null && (string) $item['monitorRemoteURL'] !== '') {
-                    $actual = ' (now: ' . dynamicQrDefangUrl((string) $item['monitorRemoteURL']) . ')';
+                    $difference = dynamicQrAddressLine($difference . ' (now: ', ['code_found', (int) $item['redirectID']], ')');
                 }
-                $differenceLines[] = dynamicQrPrintedAddress($item) . ' (' . linkRowOwnerWords($item) . '): ' . dynamicQrDifferenceWords((string) $item['monitorDifference']) . $actual;
+                $differenceLines[] = $difference;
                 if ($item['suspendedAt'] !== null && (string) $item['monitorDifference'] === 'elsewhere') {
                     $resent++;
                 }

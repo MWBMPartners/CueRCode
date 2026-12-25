@@ -576,7 +576,7 @@ function dynamicQrHeldConfirm(int $redirectId, array $admin, string $reason, #[\
         }
         if ($fresh !== null && dynamicQrRowIsPrintable($fresh)) {
             dynamicQrQueueNotice(dynamicQrAccountEmail(dynamicQrOwnerOf($fresh)), 'Your CueRCode dynamic QR code is working now', [
-                'Our team has checked your dynamic QR code for ' . dynamicQrDefangUrl((string) $fresh['destinationURL']) . ', and it is working now.',
+                dynamicQrDestinationLine($fresh, 'Our team has checked your dynamic QR code for ', ', and it is working now.'),
                 'You can make and download its picture on My dynamic codes.',
             ], [], dynamicQrSitePage('/account/dynamic-codes/'), 'Open My dynamic codes');
         } elseif ($suspended || $offAfter) {
@@ -758,7 +758,7 @@ function dynamicQrHeldMarkNotMade(int $redirectId, array $admin, string $reason,
         //    about the suspension already; a deleted account gets nothing).
         if ($fresh !== null && !$suspended) {
             dynamicQrQueueNotice(dynamicQrAccountEmail(dynamicQrOwnerOf($fresh)), 'Your CueRCode dynamic QR code could not be finished', [
-                'We could not finish making your dynamic QR code for ' . dynamicQrDefangUrl((string) $fresh['destinationURL']) . '. It was never given an address you could print, so nothing you have printed is affected.',
+                dynamicQrDestinationLine($fresh, 'We could not finish making your dynamic QR code for ', '. It was never given an address you could print, so nothing you have printed is affected.'),
                 'It no longer counts towards your limit, and you can make a new one on My dynamic codes.',
             ], [], dynamicQrSitePage('/account/dynamic-codes/'), 'Open My dynamic codes');
         }

@@ -285,6 +285,27 @@ function dynamicQrDestinationLine(array $row, string $before, string $after = ''
 }
 
 /**
+ * 📮 #225: the same for a line with several addresses, or one that is kept with
+ *    another record. Each address is given as ['source', number]; the sources
+ *    are CUERCODE_EMAIL_ADDRESS_SOURCES. PURE.
+ *
+ * @param string|array{0: string, 1: int} ...$parts Words and addresses, in order
+ * @return array{parts: array<int, string|array{address: string, id: int}>}
+ */
+function dynamicQrAddressLine(string|array ...$parts): array
+{
+    $line = [];
+    foreach ($parts as $part) {
+        if (is_array($part)) {
+            $part = ['address' => (string) $part[0], 'id' => (int) $part[1]];
+        }
+        $line[] = $part;
+    }
+
+    return ['parts' => $line];
+}
+
+/**
  * ✉️ The two suspension notices: to the code's owner and to the abuse
  *    mailbox. The owner's never shows who reported it. PURE.
  *
@@ -454,8 +475,8 @@ function dynamicQrAccountEmail(?int $userId): string
  *
  * @param string                                                   $to
  * @param string                                                   $subject
- * @param array<int, string|array{text: string, linkID: int, after: string}> $lines Text, or a dynamicQrDestinationLine()
- * @param array<int, array{title: string, lines: array<int, string>}> $sections
+ * @param array<int, string|array<string, mixed>>                      $lines Text, a dynamicQrDestinationLine() or a dynamicQrAddressLine()
+ * @param array<int, array{title: string, lines: array<int, string|array<string, mixed>>}> $sections
  * @param string                                                   $linkUrl   '' = none
  * @param string                                                   $linkLabel
  * @return bool True when it was queued

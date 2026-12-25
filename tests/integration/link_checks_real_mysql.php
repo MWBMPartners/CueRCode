@@ -1425,7 +1425,10 @@ lcExec("UPDATE `tblUsers` SET `status` = 'suspended' WHERE `userID` = ?", 'i', [
 $lcBefore = lcLastEmailId();
 lcSetUsage(0, 0);
 linkCheckProcessQueue(lcOptions());
-$lcWesMail = implode(' ', array_column(lcEmails('lc-wes@lc.cuercode.invalid', $lcBefore), 'paramsJSON'));
+$lcWesMail = '';
+foreach (lcEmails('lc-wes@lc.cuercode.invalid', $lcBefore) as $lcMail) {
+    $lcWesMail .= renderEmailTemplate('dynamic_qr_notice', json_decode((string) $lcMail['paramsJSON'], true))[1];
+}
 lcCheck(lcQueue($lcW2)[0]['status'] === 'cancelled' && lcRemote(lcCode($lcW2)) === 'https://example.com/w-live' && lcCode($lcW3)['syncState'] === 'failed', 'the member\'s account is suspended: the waiting change is dropped (the code is as it was) and the waiting new code is not made (it stops counting)');
 lcCheck(str_contains($lcWesMail, 'w-waiting') && str_contains($lcWesMail, 'w-new') && str_contains($lcWesMail, 'your account cannot change dynamic codes'), '...and the member is told about each, in plain words');
 lcExec("UPDATE `tblUsers` SET `status` = 'active' WHERE `userID` = ?", 'i', [$lcWes]);
@@ -1501,7 +1504,7 @@ $lcFlags = lcRows('SELECT `userID`, `redirectID`, `destinationURL`, `reviewedAt`
 $lcFlagAudit = lcRows("SELECT `actorType` FROM `tblAdminAuditLog` WHERE `action` = 'link_trust.flag' AND `entityKey` = ?", 's', [(string) $lcYan]);
 lcCheck(count($lcFlags) === 1 && (int) $lcFlags[0]['redirectID'] === $lcY1 && $lcFlags[0]['destinationURL'] === 'https://y-bad.example/one' && $lcFlags[0]['reviewedAt'] === null && count($lcFlagAudit) === 1 && $lcFlagAudit[0]['actorType'] === 'system', '...the member\'s account is FLAGGED for a manual review (in the admin change log, by the system)');
 $lcYanMail = lcEmails($lcYanEmail, $lcBefore);
-lcCheck(count($lcYanMail) === 1 && str_contains((string) $lcYanMail[0]['paramsJSON'], 'keeps working') && str_contains((string) $lcYanMail[0]['paramsJSON'], 'our team will look at your account') && !str_contains((string) $lcYanMail[0]['paramsJSON'], 'https://y-bad.example'), '...the member is warned by email in plain words (the harmful address shown made safe to read, not as a link)');
+lcCheck(count($lcYanMail) === 1 && str_contains((string) $lcYanMail[0]['paramsJSON'], 'keeps working') && str_contains((string) $lcYanMail[0]['paramsJSON'], 'our team will look at your account') && !str_contains((string) $lcYanMail[0]['paramsJSON'], 'y-bad') && str_contains(renderEmailTemplate('dynamic_qr_notice', json_decode((string) $lcYanMail[0]['paramsJSON'], true))[1], 'https[:]//y-bad[.]example/one'), '...the member is warned by email in plain words (the harmful address shown made safe to read, not as a link)');
 $lcAdminMail = implode(' ', array_column(array_merge(lcEmails('abuse@cuercode.net', $lcBefore), lcEmails('lc-admin@lc.cuercode.invalid', $lcBefore)), 'paramsJSON'));
 lcCheck(str_contains($lcAdminMail, 'NOT suspended') && str_contains($lcAdminMail, 'manual review') && count(lcEmails('abuse@cuercode.net', $lcBefore)) >= 1 && count(lcEmails('lc-admin@lc.cuercode.invalid', $lcBefore)) >= 1, '...the abuse mailbox AND the Global Admin are emailed, suggesting a manual review');
 lcCheck(linkTrustIsTrusted($lcYan) && linkTrustFailureCount($lcYan, 30, linkTrustRow('user', $lcYan)['failuresCountAfter']) === 1, '...one failed link (below the three): trust is NOT paused - the count still only decides the automatic pause');
@@ -2047,6 +2050,27 @@ lcSetUsage(0, 0);
 linkCheckProcessQueue(lcOptions(['batch' => 1]));
 $lcZ7bQueue = lcQueue($lcZ7b);
 lcCheck($lcZ7bQueue[0]['status'] === 'safe' && $lcZ7bQueue[1]['status'] === 'waiting' && lcCode($lcZ7b)['safetyVerdict'] === 'unchecked', 'the queue job finds the EARLIER address safe after the member changed the code: the code\'s verdict stays "unchecked" (its address now was not checked)');
+
+// ==============================================================================
+// #225: waiting emails hold no address; the email made from them does
+// ==============================================================================
+echo PHP_EOL . 'Emails: an address is read when the email is made' . PHP_EOL;
+$lcReadable = [];
+$lcShown    = 0;
+foreach (lcRows("SELECT `subject`, `paramsJSON` FROM `tblEmailQueue` WHERE `templateKey` = 'dynamic_qr_notice' AND `paramsJSON` IS NOT NULL") as $lcMail) {
+    if (str_contains((string) $lcMail['paramsJSON'], 'https[:]')) {
+        $lcReadable[] = (string) $lcMail['subject'];
+    }
+    if (str_contains(renderEmailTemplate('dynamic_qr_notice', json_decode((string) $lcMail['paramsJSON'], true))[1], 'https[:]//')) {
+        $lcShown++;
+    }
+}
+lcCheck($lcReadable === [], '#225: no waiting email holds a web address: ' . implode(' | ', array_unique($lcReadable)));
+lcCheck($lcShown > 5, '#225: ...and ' . $lcShown . ' of them show one once they are made');
+$lcExact = (int) createDynamicRedirectForOwner($lcIvy, 'https://example.com/z7-mail-one', lcOptions())['row']['redirectID'];
+lcExec("INSERT INTO `tblLinkCheckQueue` (`redirectID`, `destinationURL`, `occasion`, `queuedAt`) VALUES (?, 'https://example.com/z7-mail-two', 'change', UTC_TIMESTAMP())", 'i', [$lcExact]);
+$lcExactId = (int) getDB()->insert_id;
+lcCheck(emailLinkLineText(dynamicQrAddressLine('To ', ['check', $lcExactId], ', not ', ['code', $lcExact], '; ', ['code_before', $lcExact], '; ', ['nowhere', 1])) === 'To https[:]//example[.]com/z7-mail-two, not https[:]//example[.]com/z7-mail-one; not kept any more; not kept any more', '#225: each address comes from the record it was about, and one that is gone is said to be gone');
 
 // ==============================================================================
 // 🔐 No secret anywhere, then clean up

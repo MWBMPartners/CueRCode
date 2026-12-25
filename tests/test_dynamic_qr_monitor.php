@@ -66,7 +66,7 @@ $moCompare = substr($moSource, (int) strpos($moSource, 'function dynamicQrCompar
 assertTrue(strpos($moCompare, 'dynamicQrCronCopyProblem($options)') < strpos($moCompare, 'go2mylinkLookupLink('), 'the comparison never calls Go2My.Link before checking the declared site copy');
 assertContains('dynamicQrMarkSuspensionUnapplied(', $moCompare, 'a suspended code Go2My.Link points elsewhere gets its takedown sent again');
 $moReport = substr($moSource, (int) strpos($moSource, 'function dynamicQrMonitorReport('), (int) strpos($moSource, 'function dynamicQrMonitorHeldSection(') - (int) strpos($moSource, 'function dynamicQrMonitorReport('));
-assertTrue(substr_count($moReport, 'dynamicQrDefangUrl(') === 5 && substr_count($moReport, "\$row['destinationURL']") === substr_count($moReport, "dynamicQrDefangUrl((string) \$row['destinationURL'])"), 'every destination in the email is defanged (new, changed from and to, hits, differences)');
+assertTrue(substr_count($moReport, 'dynamicQrAddressLine(') === 3 && substr_count($moReport, 'dynamicQrDestinationLine(') === 1 && !str_contains($moReport, "\$row['destinationURL']") && !str_contains($moReport, "\$hit['destinationURL']") && !str_contains($moReport, 'dynamicQrDefangUrl('), '#225: the waiting email holds the number of a record, never the address (new, changed from and to, hits, differences)');
 assertFalse(str_contains($moReport, '`o`.`email`') || str_contains($moReport, 'ownerEmail'), 'owners are named by account number only, never by email address');
 // 🏷️ #183 Info 3: the subject names the copy of the site, so a test copy's email is never mistaken for live's.
 $moNow = gmmktime(6, 0, 0, 11, 29, 2026);

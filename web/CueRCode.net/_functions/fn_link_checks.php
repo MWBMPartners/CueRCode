@@ -1925,7 +1925,7 @@ function linkCheckNoteTry(int $queueId, string $reason, bool $safe = false): voi
  *
  * @param array<string, mixed> $row     The code
  * @param string               $subject
- * @param array<int, string>   $lines
+ * @param array<int, string|array<string, mixed>> $lines An address goes in with dynamicQrAddressLine(), never as text (#225)
  * @return void
  */
 function linkCheckTellOwner(array $row, string $subject, array $lines): void
@@ -2166,7 +2166,7 @@ function linkCheckProcessEntry(array $entry, #[\SensitiveParameter] array $safet
         //    account has no address, so nobody is emailed); a waiting new
         //    code is marked "not made", so it stops counting.
         if (linkCheckCloseEntry($queueId, 'cancelled', 'not_changeable')) {
-            linkCheckDropForAccount($row, $occasion, $destination);
+            linkCheckDropForAccount($row, $occasion, $queueId);
         }
         return $answer('cancelled');
     }
@@ -2383,7 +2383,7 @@ function linkCheckLiveEntryFoundHarmful(array $entry, array $safety, #[\Sensitiv
         return 'unsafe';
     }
 
-    linkReviewFlagRaise($row, $destination, $current, $safety, $providerName, $occasion === 'restore', $currentState);
+    linkReviewFlagRaise($row, $destination, $queueId, $safety, $providerName, $occasion === 'restore', $currentState);
 
     return 'unsafe';
 }
@@ -2559,14 +2559,14 @@ function linkCheckUpgrade0018Ready(bool $forget = false): bool
  *
  * @param array<string, mixed> $row          The code
  * @param string               $harmful      The earlier address found harmful
- * @param string               $current      The address the code uses now
+ * @param int                  $queueId      The finished check that keeps that address (for the emails)
  * @param array<string, mixed> $safety       The check's answer
  * @param string               $providerName
  * @param bool                 $byLift
  * @param string               $currentState Plain words on the newer address's own check (linkCheckReplacementNow())
  * @return bool True when a flag was saved
  */
-function linkReviewFlagRaise(array $row, string $harmful, string $current, array $safety, string $providerName, bool $byLift, string $currentState = ''): bool
+function linkReviewFlagRaise(array $row, string $harmful, int $queueId, array $safety, string $providerName, bool $byLift, string $currentState = ''): bool
 {
     $ownerId    = dynamicQrOwnerOf($row);
     $redirectId = (int) $row['redirectID'];
@@ -2619,8 +2619,8 @@ function linkReviewFlagRaise(array $row, string $harmful, string $current, array
     }
     $who = 'account ' . (int) $ownerId;
     $lines = [
-        'An earlier web address of dynamic code ' . dynamicQrPrintedAddress($row) . ' (' . $who . '), ' . dynamicQrDefangUrl($harmful) . ', is listed as harmful by ' . $providerName . ' (' . $threats . ').',
-        'It had gone live before its check and was already replaced, so the code was NOT suspended (decision 0056): it now sends people to ' . dynamicQrDefangUrl($current) . ', which ' . $currentState . '.',
+        dynamicQrAddressLine('An earlier web address of dynamic code ' . dynamicQrPrintedAddress($row) . ' (' . $who . '), ', ['check', $queueId], ', is listed as harmful by ' . $providerName . ' (' . $threats . ').'),
+        dynamicQrDestinationLine($row, 'It had gone live before its check and was already replaced, so the code was NOT suspended (decision 0056): it now sends people to ', ', which ' . $currentState . '.'),
     ];
     if ($byLift) {
         $lines[] = 'That earlier address was put live again by an administrator\'s lift, so it does not count against the member and they were not flagged.';
@@ -2644,7 +2644,7 @@ function linkReviewFlagRaise(array $row, string $harmful, string $current, array
     // ✉️ The member, in plain words.
     if (!$byLift) {
         linkCheckTellOwner($row, 'Your CueRCode dynamic QR code: an earlier address was found harmful', [
-            'An earlier web address of your dynamic code ' . dynamicQrPrintedAddress($row) . ', ' . dynamicQrDefangUrl($harmful) . ', is listed as harmful (for example phishing or malware) by our link-safety check.',
+            dynamicQrAddressLine('An earlier web address of your dynamic code ' . dynamicQrPrintedAddress($row) . ', ', ['check', $queueId], ', is listed as harmful (for example phishing or malware) by our link-safety check.'),
             'You had already changed the code, so it keeps working and sends people to its newer address. Because of this, our team will look at your account. Please make sure every address you use is safe.',
             'If you think this is a mistake, reply to this email or contact us.',
         ]);
@@ -2939,7 +2939,7 @@ function linkCheckApplyWaiting(array $entry, array $row, array $safety, #[\Sensi
                     $line = 'It is working now: make and download its picture on My dynamic codes.';
                 }
                 linkCheckTellOwner($row, 'Your CueRCode dynamic QR code has passed its safety check', [
-                    'Your new dynamic code for ' . dynamicQrDefangUrl((string) $entry['destinationURL']) . ' has passed its link-safety check.',
+                    dynamicQrAddressLine('Your new dynamic code for ', ['check', $queueId], ' has passed its link-safety check.'),
                     $line,
                 ]);
                 return ['count' => 'applied', 'stop' => false, 'reason' => ''];
@@ -2974,11 +2974,11 @@ function linkCheckApplyWaiting(array $entry, array $row, array $safety, #[\Sensi
 
     if ($changed['ok'] === true) {
         linkCheckCloseEntry($queueId, 'safe', 'applied');
-        $what = 'Your new destination ' . dynamicQrDefangUrl((string) $entry['destinationURL']) . ' has passed its link-safety check, and your code now sends people there.';
+        $what = dynamicQrAddressLine('Your new destination ', ['check', $queueId], ' has passed its link-safety check, and your code now sends people there.');
         if ($occasion === 'switch_on') {
             $what = 'Your code has passed its link-safety check and is switched on again.';
         } elseif ($entry['wantActive'] !== null && (int) $entry['wantActive'] === 0) {
-            $what = 'Your new destination ' . dynamicQrDefangUrl((string) $entry['destinationURL']) . ' has passed its link-safety check and is saved. Your code stays switched off.';
+            $what = dynamicQrAddressLine('Your new destination ', ['check', $queueId], ' has passed its link-safety check and is saved. Your code stays switched off.');
         }
         linkCheckTellOwner($row, 'Your CueRCode dynamic QR code change is done', [$what]);
         return ['count' => 'applied', 'stop' => false, 'reason' => ''];
@@ -2996,7 +2996,7 @@ function linkCheckApplyWaiting(array $entry, array $row, array $safety, #[\Sensi
 
     linkCheckCloseEntry($queueId, 'cancelled', strtolower(substr((string) $changed['errorCode'], 0, 32)));
     linkCheckTellOwner($row, 'Your CueRCode dynamic QR code change could not be made', [
-        'Your waiting change to ' . dynamicQrDefangUrl((string) $entry['destinationURL']) . ' passed its link-safety check, but it could not be made: ' . (string) $changed['message'],
+        dynamicQrAddressLine('Your waiting change to ', ['check', $queueId], ' passed its link-safety check, but it could not be made: ' . (string) $changed['message']),
         'Your code is as it was. You can try the change again on My dynamic codes.',
     ]);
 
@@ -3077,10 +3077,10 @@ function linkCheckApplyWaitingCreate(array $row, string $destination, array $saf
  *
  * @param array<string, mixed> $row
  * @param string               $occasion
- * @param string               $destination
+ * @param int                  $queueId The entry that keeps the address (for the email)
  * @return void
  */
-function linkCheckDropForAccount(array $row, string $occasion, string $destination): void
+function linkCheckDropForAccount(array $row, string $occasion, int $queueId): void
 {
     $why = 'your account cannot change dynamic codes just now (it is suspended, or its email address is not confirmed).';
     if ($occasion === 'create') {
@@ -3099,14 +3099,14 @@ function linkCheckDropForAccount(array $row, string $occasion, string $destinati
             }
         }
         linkCheckTellOwner($row, 'Your CueRCode dynamic QR code was not made', [
-            'Your new dynamic code for ' . dynamicQrDefangUrl($destination) . ' was waiting for its safety check, and it was not made, because ' . $why,
+            dynamicQrAddressLine('Your new dynamic code for ', ['check', $queueId], ' was waiting for its safety check, and it was not made, because ' . $why),
             'It does not count towards your limit. If you think this is a mistake, contact us.',
         ]);
         return;
     }
 
     linkCheckTellOwner($row, 'Your CueRCode dynamic QR code change was not made', [
-        'Your waiting change of a dynamic code to ' . dynamicQrDefangUrl($destination) . ' was not made, because ' . $why,
+        dynamicQrAddressLine('Your waiting change of a dynamic code to ', ['check', $queueId], ' was not made, because ' . $why),
         'Your code is as it was: it still sends people to its earlier destination (or stays switched off). If you think this is a mistake, contact us.',
     ]);
 }
@@ -3139,7 +3139,7 @@ function linkCheckRefuseWaiting(array $row, string $occasion, string $why): void
             }
         }
         linkCheckTellOwner($row, 'Your CueRCode dynamic QR code was not made', [
-            'Your new dynamic code for ' . dynamicQrDefangUrl((string) $row['destinationURL']) . ' did not pass its link-safety check, so it was not made. ' . $why,
+            dynamicQrDestinationLine($row, 'Your new dynamic code for ', ' did not pass its link-safety check, so it was not made. ' . $why),
             'It does not count towards your limit. If you think this is a mistake, check the address and make the code again, or contact us.',
         ]);
         return;
