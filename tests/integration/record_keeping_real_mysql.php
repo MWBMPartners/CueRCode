@@ -512,31 +512,34 @@ $rkLines = [
     'old2'   => $rkEntry('email_sent', 'email', 'To: olga@old.example.test | Subject: Hello | refused olga@old.example.test', 39),
     'failed' => $rkEntry('email_failed', 'email', 'To: olga@old.example.test | Subject: Hello | failed', 39),
     'odd'    => $rkEntry('email_skipped', 'email', 'olga@old.example.test in another form', 38),
+    // 👋 Its account was erased before: only the address was taken out then.
+    'erased' => $rkEntry('email_sent', 'email', 'To: [address removed] | Subject: Hello | sent', 38),
     'new'    => $rkEntry('email_sent', 'email', 'To: olga@old.example.test | Subject: Hello | sent', 5),
     'late'   => $rkEntry('email_sent', 'email', 'To: olga@old.example.test | Subject: Hello | sent', 41),
 ];
 $rkDb->query("DELETE FROM `tblSettings` WHERE `settingKey` IN ('activity_email_details_cleared_to', 'error_log_details_cleared_to')");
-rkCheck(emptyOldEmailActivityRows(30, 90, 2) === 2 && emptyOldEmailActivityRows(30, 90, 2) === 1 && emptyOldEmailActivityRows(30, 90, 2) === 0, 'email entries: a few at a time, each once');
+rkCheck(emptyOldEmailActivityRows(30, 90, 2) === 2 && emptyOldEmailActivityRows(30, 90, 2) === 2 && emptyOldEmailActivityRows(30, 90, 2) === 0, 'email entries: a few at a time, each once');
 $rkText = static function (string $rkWhich) use ($rkLines): array {
     return array_values(rkRow('SELECT `activityDetail`, `requestIP`, `userAgent` FROM `tblActivityLog` WHERE `activityID` = ' . $rkLines[$rkWhich]));
 };
-rkCheck($rkText('old1') === ['To: [address removed] | Subject: Hello | sent', null, null] && $rkText('old2') === ['To: [address removed] | Subject: Hello | refused [address removed]', null, null] && $rkText('odd') === ['[address removed]', null, null], 'the address is gone wherever it was, and so are the internet address and browser name; what was sent stays');
-rkCheck(rkDated('tblActivityLog', '`activityID` IN (' . $rkLines['old1'] . ', ' . $rkLines['old2'] . ', ' . $rkLines['odd'] . ')') && !str_contains((string) rkValue('SELECT GROUP_CONCAT(`additionalData`) FROM `tblActivityLog` WHERE `activityID` IN (' . $rkLines['old1'] . ', ' . $rkLines['old2'] . ')'), 'olga'), 'the extra data has it no more, and the entry says when');
+rkCheck($rkText('old1') === ['[details removed]', null, null] && $rkText('old2') === $rkText('old1') && $rkText('odd') === $rkText('old1') && $rkText('erased') === $rkText('old1'), 'the whole text is gone (address, subject, outcome), and so are the internet address and browser name');
+rkCheck(rkValue('SELECT GROUP_CONCAT(`activityType` ORDER BY `activityID`) FROM `tblActivityLog` WHERE `activityID` IN (' . $rkLines['old1'] . ', ' . $rkLines['odd'] . ')') === 'email_sent,email_skipped', 'that an email was sent or skipped stays');
+rkCheck(rkDated('tblActivityLog', '`activityID` IN (' . $rkLines['old1'] . ', ' . $rkLines['old2'] . ', ' . $rkLines['odd'] . ')') && rkCount('SELECT COUNT(*) FROM `tblActivityLog` WHERE `additionalData` IS NOT NULL AND `activityID` IN (' . $rkLines['old1'] . ', ' . $rkLines['old2'] . ', ' . $rkLines['odd'] . ')') === 0, 'the extra data is gone too, and the entry says when');
 rkCheck($rkText('failed')[1] === '192.0.2.77' && $rkText('new')[1] === '192.0.2.77' && $rkText('other')[1] === '192.0.2.77', 'a failed one keeps it for the longer time; a recent one and other entries are untouched');
 rkCheck($rkText('late')[1] === '192.0.2.77', 'one written out of time order waits...');
 $rkDb->query('UPDATE `tblActivityLog` SET `createdAt` = DATE_SUB(NOW(), INTERVAL 95 DAY) WHERE `activityID` IN (' . $rkLines['new'] . ', ' . $rkLines['failed'] . ')');
-rkCheck(emptyOldEmailActivityRows(30, 90, 500) === 3 && $rkText('late')[1] === null && rkCount('SELECT COUNT(*) FROM `tblActivityLog`') === 7, '...and is not missed; no entry was removed');
+rkCheck(emptyOldEmailActivityRows(30, 90, 500) === 3 && $rkText('late')[1] === null && rkCount('SELECT COUNT(*) FROM `tblActivityLog`') === 8, '...and is not missed; no entry was removed');
 
 // ⚠️ The error log.
 $rkDb->query('DELETE FROM `tblErrorLog`');
-$rkFault = "INSERT INTO `tblErrorLog` (`errorSeverity`, `errorCode`, `errorTitle`, `errorDetail`, `errorBacktrace`, `requestURL`, `requestMethod`, `requestHeaders`, `requestIP`, `userAgent`, `userID`, `sessionID`, `fileName`, `lineNumber`, `additionalData`, `createdAt`) VALUES ('error', '1062', ?, 'Olga', 'Olga', '/olga', 'GET', '{}', '192.0.2.77', 'OlgaBrowser', " . $rkStay['id'] . ", 'olga', '/a.php', 7, '{\"a\":\"olga\"}', DATE_SUB(NOW(), INTERVAL ? DAY))";
-foreach ([['A plain title', 91], ['Uncaught Exception: Duplicate entry Olga', 91], ['Fatal Error: Uncaught Olga', 91], ['A recent one', 89]] as $rkCase) {
+$rkFault = "INSERT INTO `tblErrorLog` (`errorSeverity`, `errorCode`, `errorTitle`, `errorDetail`, `errorBacktrace`, `requestURL`, `requestMethod`, `requestHeaders`, `requestIP`, `userAgent`, `userID`, `sessionID`, `fileName`, `lineNumber`, `additionalData`, `createdAt`) VALUES ('error', ?, ?, 'Olga', 'Olga', '/olga', 'GET', '{}', '192.0.2.77', 'OlgaBrowser', " . $rkStay['id'] . ", 'olga', '/a.php', 7, '{\"a\":\"olga\"}', DATE_SUB(NOW(), INTERVAL ? DAY))";
+foreach ([['1062', 'A plain title', 91], ['1062', 'Uncaught Exception: Duplicate entry Olga', 91], ['1062', 'Fatal Error: Uncaught Olga', 91], ['E_WARNING', 'Undefined array key "Olga"', 91], ['E_ERROR', 'Fatal Error: Uncaught Olga', 91], [null, 'No code', 91], ['E_WARNING', 'A recent one', 89]] as $rkCase) {
     $rkDb->prepare($rkFault)->execute($rkCase);
 }
-rkCheck(emptyOldErrorLogRows(90, 2) === 2 && emptyOldErrorLogRows(90, 2) === 1 && emptyOldErrorLogRows(90, 2) === 0, 'error log: a few at a time, each once');
-rkCheck(rkValue("SELECT GROUP_CONCAT(`errorTitle` ORDER BY `errorID` SEPARATOR '/') FROM `tblErrorLog`") === 'A plain title/Uncaught Exception/Fatal Error/A recent one'
-    && rkCount("SELECT COUNT(*) FROM `tblErrorLog` WHERE COALESCE(`errorDetail`, `errorBacktrace`, `requestURL`, `requestHeaders`, `requestIP`, `userAgent`, `userID`, `sessionID`, `additionalData`) IS NULL AND `errorCode` = '1062' AND `fileName` = '/a.php' AND `lineNumber` = 7") === 3
-    && rkDated('tblErrorLog', "`errorTitle` <> 'A recent one'"), 'only when, how serious, the title, the code and the place are left; a quoted message is cut from the title');
+rkCheck(emptyOldErrorLogRows(90, 4) === 4 && emptyOldErrorLogRows(90, 4) === 2 && emptyOldErrorLogRows(90, 4) === 0, 'error log: a few at a time, each once');
+rkCheck(rkValue("SELECT GROUP_CONCAT(`errorTitle` ORDER BY `errorID` SEPARATOR '/') FROM `tblErrorLog`") === 'A plain title/Uncaught Exception/Fatal Error/E_WARNING/E_ERROR/No code/A recent one'
+    && rkCount("SELECT COUNT(*) FROM `tblErrorLog` WHERE COALESCE(`errorDetail`, `errorBacktrace`, `requestURL`, `requestHeaders`, `requestIP`, `userAgent`, `userID`, `sessionID`, `additionalData`) IS NULL AND `fileName` = '/a.php' AND `lineNumber` = 7") === 6 && rkValue("SELECT GROUP_CONCAT(COALESCE(`errorCode`, '-') ORDER BY `errorID`) FROM `tblErrorLog`") === '1062,1062,1062,E_WARNING,E_ERROR,-,E_WARNING'
+    && rkDated('tblErrorLog', "`errorTitle` <> 'A recent one'"), 'only when, how serious, the title, the code and the place are left; a quoted message is cut from the title, and one that is only a message becomes the name of its code');
 rkCheck(rkCount("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorTitle` = 'A recent one' AND `requestIP` = '192.0.2.77' AND `errorDetail` = 'Olga'") === 1, 'a recent one keeps everything');
 
 // 🔗 Link checks, harmful addresses and the change history of a code.

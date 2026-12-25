@@ -23,9 +23,9 @@
  * #126 both fallbacks pass everything through cleanLogText()
  * (fn_log_mask.php), which replaces every address-shaped piece of text with
  * "[address]" and removes control characters. The DATABASE row keeps the
- * full detail, but not for ever (#129): email entries are deleted by the
- * email queue runner after the email-record periods
- * (purgeOldEmailActivityRows(), fn_email.php), and erasing an account takes
+ * full detail, but not for ever (#129, #237): the email queue runner empties
+ * the text of email entries after the email-record periods and keeps the bare
+ * entry (emptyOldEmailActivityRows(), fn_email.php), and erasing an account takes
  * its address out of them (activityLogEraseEmailAddress(), below).
  *
  * @package     CueRCode

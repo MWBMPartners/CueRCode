@@ -4595,43 +4595,23 @@ function logCleanUpMarkSave(string $key, string $value, string $what): bool
     return $saved !== null;
 }
 
-/**
- * 🧽 One email entry of the activity log without its recipient. PURE.
- *
- * logEmailAttempt() writes "To: <address> | Subject: ... | <outcome>". An
- * entry that is not written like that keeps none of its text, because where
- * an address might be in it cannot be told.
- *
- * @param string|null $detail
- * @param string|null $additionalData
- * @return array{detail: string, additionalData: string|null}
- */
-function emailEntryWithoutRecipient(?string $detail, ?string $additionalData): array
-{
-    if ($detail !== null && preg_match('/^To: (.+?) \| /su', $detail, $found) === 1) {
-        if ($found[1] === CUERCODE_ACTIVITY_REMOVED_ADDRESS) {
-            // 👋 Its account was erased: the address is gone already.
-            return ['detail' => $detail, 'additionalData' => $additionalData];
-        }
-        $without = activityLogEntryWithoutAddress($detail, $additionalData, $found[1]);
-        if ($without !== null) {
-            return $without;
-        }
-    }
-
-    return ['detail' => CUERCODE_ACTIVITY_REMOVED_ADDRESS, 'additionalData' => null];
+/** @var string What an old email entry of the activity log says instead of its text. */
+if (!defined('CUERCODE_EMAIL_ENTRY_DETAILS_REMOVED')) {
+    define('CUERCODE_EMAIL_ENTRY_DETAILS_REMOVED', '[details removed]');
 }
 
 /**
- * 🧽 S: take the recipient out of old email entries in the ACTIVITY LOG
+ * 🧽 S: empty the details of old email entries in the ACTIVITY LOG
  * (#129, #237).
  *
  * logEmailAttempt() writes the recipient's address into tblActivityLog. It is
  * kept there no longer than in the email records themselves: queued, sent and
  * skipped entries for the sent/skipped period, failed ones for the (longer)
- * given-up period. The visitor's address and browser name of the entry go at
- * the same time. The entry STAYS: what was sent, when, and how it ended. It
- * used to be deleted.
+ * given-up period. The whole text goes, not only the recipient: a subject or an
+ * error message can name somebody too. The visitor's address and browser name of
+ * the entry go at the same time. The entry STAYS: that an email was queued, sent,
+ * skipped or failed (its type), when, and the account number. It used to be
+ * deleted.
  *
  * ONLY entries with entityType 'email' and one of the four email types are
  * changed. Each type is worked through in row-number order from a remembered
@@ -4690,13 +4670,12 @@ function emptyOldEmailActivityRows(int $olderThanDays, int $failedOlderThanDays,
                     break;
                 }
                 if ($entry['entityType'] === 'email') {
-                    $without = emailEntryWithoutRecipient($entry['activityDetail'], $entry['additionalData']);
-                    if ($without['detail'] !== $entry['activityDetail'] || $entry['requestIP'] !== null || $entry['userAgent'] !== null) {
+                    if ($entry['activityDetail'] !== CUERCODE_EMAIL_ENTRY_DETAILS_REMOVED || $entry['additionalData'] !== null || $entry['requestIP'] !== null || $entry['userAgent'] !== null) {
                         $stmt = dbQuery(
                             'UPDATE `tblActivityLog` SET ' . recordDetailsRemovedSql('tblActivityLog')
-                            . '`activityDetail` = ?, `additionalData` = ?, `requestIP` = NULL, `userAgent` = NULL WHERE `activityID` = ?',
-                            'ssi',
-                            [$without['detail'], $without['additionalData'], (int) $entry['activityID']]
+                            . '`activityDetail` = ?, `additionalData` = NULL, `requestIP` = NULL, `userAgent` = NULL WHERE `activityID` = ?',
+                            'si',
+                            [CUERCODE_EMAIL_ENTRY_DETAILS_REMOVED, (int) $entry['activityID']]
                         );
                         $changed += max(0, (int) $stmt->affected_rows);
                         $stmt->close();
@@ -4714,7 +4693,7 @@ function emptyOldEmailActivityRows(int $olderThanDays, int $failedOlderThanDays,
         return null;
     }
 
-    if ($marks !== $before && !logCleanUpMarkSave(CUERCODE_EMAIL_ENTRIES_MARK_KEY, (string) json_encode($marks), 'Internal: the clean-up has taken the recipient out of every email entry up to these numbers')) {
+    if ($marks !== $before && !logCleanUpMarkSave(CUERCODE_EMAIL_ENTRIES_MARK_KEY, (string) json_encode($marks), 'Internal: the clean-up has emptied every email entry up to these numbers')) {
         return null;
     }
 
@@ -4730,7 +4709,8 @@ function emptyOldEmailActivityRows(int $olderThanDays, int $failedOlderThanDays,
  *
  * 📌 The title of an uncaught exception or fatal error repeats the program's
  * own message, which can quote a value somebody typed, so those two titles are
- * cut to their first words.
+ * cut to their first words. The title of any other PHP error (its code starts
+ * with "E_") IS that message, so the name of the code takes its place.
  *
  * It works through the log in row-number order from a remembered mark, like
  * clearOldActivityVisitorDetails(), so kept entries are never read again.
@@ -4782,7 +4762,7 @@ function emptyOldErrorLogRows(int $olderThanDays, int $limit): ?int
 
     $changed = emailQueueChangeRows(
         'UPDATE `tblErrorLog` SET ' . recordDetailsRemovedSql('tblErrorLog')
-        . "`errorTitle` = CASE WHEN `errorTitle` LIKE 'Uncaught Exception: %' THEN 'Uncaught Exception' WHEN `errorTitle` LIKE 'Fatal Error: %' THEN 'Fatal Error' ELSE `errorTitle` END, "
+        . "`errorTitle` = CASE WHEN LEFT(`errorCode`, 2) = 'E_' THEN `errorCode` WHEN `errorTitle` LIKE 'Uncaught Exception: %' THEN 'Uncaught Exception' WHEN `errorTitle` LIKE 'Fatal Error: %' THEN 'Fatal Error' ELSE `errorTitle` END, "
         . '`errorDetail` = NULL, `errorBacktrace` = NULL, `requestURL` = NULL, `requestHeaders` = NULL, `requestIP` = NULL, `userAgent` = NULL, '
         . '`userID` = NULL, `sessionID` = NULL, `additionalData` = NULL WHERE `errorID` > ? AND `errorID` <= ?',
         'ii',

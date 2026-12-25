@@ -365,6 +365,10 @@ function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, s
         }
         $abuseLines[] = $endedLine;
     }
+    // 📣 #225: its owner had changed the address after it was reported.
+    if (isset($row['onlyReportedBlocked']) && $row['onlyReportedBlocked'] === true) {
+        $abuseLines[] = 'This is not the address that was reported: the code\'s owner has changed it since. The reported address gets no new code while this one is suspended. The address above is not blocked.';
+    }
     // 🗣️ #209 L4: say the owner was told only when they really were.
     if (!$hasOwner) {
         $abuseLines[] = 'A visitor without an account made it, so there is nobody to email. Only an admin can lift a suspension, with a written reason.';
@@ -686,6 +690,8 @@ function dynamicQrTakedownDueSql(): array
  * @param string               $note    Why, in plain words (shown to admins; an admin's is required)
  * @param array<string, mixed> $options 'source' (link_safety | reports | admin), 'facts' (for the notices),
  *                                      'applyNow' (default true), 'notify' (default true),
+ *                                      'blockCurrent' (an admin says the address it leads to now is harmful
+ *                                      as well as the reported ones; ignored for the system, #225),
  *                                      'go2mylink' (tests)
  * @return array{ok: bool, outcome: string, message: string, applied: string}
  *         outcome: suspended | already | not_found | refused | failed; applied: the Go2My.Link step's outcome
@@ -798,6 +804,12 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
             return $answer(false, 'failed', 'Not suspended: the code changed at the same moment. Please try again.');
         }
 
+        // 🚫 #225: no new code for the addresses that were reported (upgrade
+        //    0071), noted before the reports' own copies are emptied below.
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+        $alsoCurrent = ($actorType === 'admin' && isset($options['blockCurrent']) && $options['blockCurrent'] === true);
+        $blocked     = webLinkNoteBlockedAddresses($redirectId, (string) $row['destinationURL'], $alsoCurrent);
+
         // 📣 An admin's suspension deals with the open reports about the code
         //    (decision 0046: their handled date starts the 12 months).
         if ($actorType === 'admin' && adminTableExists('tblAbuseReports')) {
@@ -820,7 +832,12 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
         }
         linkCheckCancelWaiting('code', $redirectId, 'suspended');
 
-        $changes = ['suspended' => ['old' => false, 'new' => true], 'source' => ['old' => null, 'new' => $source]];
+        $changes = [
+            'suspended'                => ['old' => false, 'new' => true],
+            'source'                   => ['old' => null, 'new' => $source],
+            'reportedAddressesBlocked' => ['old' => 0, 'new' => $blocked['reported']],
+            'currentAddressBlocked'    => ['old' => false, 'new' => $blocked['current']],
+        ];
         if ($actorType === 'admin') {
             $entry = adminAuditEntryForAdmin($actor['admin'], 'dynamic_code.suspend', 'dynamic_code', (string) $row['redirectUUID'], 'success', $changes, $note);
         } else {
@@ -854,7 +871,7 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
         logActivity('dynamic_code_suspended', 'Suspended dynamic code ' . (string) $row['redirectUUID'], 'redirect', $redirectId, ['uuid' => (string) $row['redirectUUID'], 'source' => $source, 'by' => $actorLabel]);
     }
 
-    // 🔐 #225: its address gets no new short link, from anybody (upgrade 0067).
+    // 🔐 #225: the address it leads to now, if that is blocked too (upgrade 0067).
     dynamicQrNoteSuspendedAddress($redirectId);
 
     // ✉️ The owner and the abuse mailbox are told.
@@ -876,6 +893,8 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
         if (isset($row['ownerUserID'])) {
             $noticeOwnerId = (int) $row['ownerUserID'];
         }
+        // 🗣️ #225: the abuse mailbox is told when the address below is not the reported one.
+        $row['onlyReportedBlocked'] = ($blocked['reported'] > 0 && !$blocked['current']);
         $twins = dynamicQrOwnerSameWebsiteCodes($noticeOwnerId, (string) $row['destinationURL'], $redirectId);
         if ($twins === null) {
             $twins = [];
@@ -900,11 +919,17 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
         $applied = $step['outcome'];
     }
 
-    return $answer(true, 'suspended', 'The code was suspended.', $applied);
+    $said = 'The code was suspended.';
+    if ($blocked['reported'] > 0 && !$blocked['current']) {
+        $said .= ' The reported address gets no new code; the one it leads to now is a different address and is not blocked.';
+    }
+
+    return $answer(true, 'suspended', $said, $applied);
 }
 
 /**
- * 🔐 #225: note the fingerprint of a suspended code's address. Best effort: the
+ * 🔐 #225: note the fingerprint of the address a suspended code leads to now,
+ *    when its suspension blocks that one too. Best effort: the
  *    every-minute job and the next new link fill in any that is missing.
  *
  * @param int $redirectId
@@ -1247,6 +1272,9 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
             // 🔐 #225: its address may have short links again.
             $clearDisabled .= ', `suspendedAddressHash` = NULL';
         }
+        // 🔐 ...and so may the ones that were reported (upgrade 0071).
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+        webLinkUnblockAddresses($redirectId);
         // 🧮 #183 Medium 1: no report up to $reportsUpTo counts again,
         //    whatever its status (an earlier lift's number is never lowered).
         $update = dbQuery(

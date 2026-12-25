@@ -434,12 +434,15 @@ assertContains("'bot_protection_provider', 'none', 'string', 0, 1, 'Active bot p
 assertFalse(str_contains($migSeedForProvider, "'Active bot protection provider (none, turnstile, recaptcha)'"), 'seed_data.sql (R1-3): the old wording is no longer seeded');
 assertEquals('7dc796cd', substr(migrationChecksumForContents((string) file_get_contents(migrationDefaultDirectory() . '0002_admin_audit_log_and_settings.php')), 0, 8), 'R1-3: migration 0002 itself is unchanged (an edit would warn on every database that already applied it)');
 
-// The two email clean-up rows are identical to the seed_data.sql rows.
+// The two email clean-up rows have the same value as the seed_data.sql rows.
+// 📌 #237: only the seed's description was corrected (records are emptied, no
+//    longer deleted). 0002 has been applied, so its file is never edited.
 $migSeedSource = (string) file_get_contents(CUERCODE_INCLUDES_DIR . 'sql' . DIRECTORY_SEPARATOR . 'seed_data.sql');
 foreach (['email_queue_retention_days', 'email_queue_failed_retention_days'] as $migEmailKey) {
     $migSeedMatch = [];
     preg_match("/\\('email', '" . $migEmailKey . "', '([0-9]+)', 'integer', 0, 1, '((?:[^']|'')*)'\\)/", $migSeedSource, $migSeedMatch);
-    assertTrue(isset($migSeedMatch[2]) && str_contains($migSource0002, $migSeedMatch[2]), 'migration 0002: ' . $migEmailKey . ' description matches seed_data.sql exactly');
+    assertTrue(isset($migSeedMatch[2]) && isset($migSettingRows[$migEmailKey]) && $migSeedMatch[1] === $migSettingRows[$migEmailKey]['value'], 'migration 0002: ' . $migEmailKey . ' has the same starting value as seed_data.sql');
+    assertTrue(isset($migSeedMatch[2]) && str_contains($migSeedMatch[2], 'the bare record stays') && !str_contains($migSeedMatch[2], 'delete'), 'seed_data.sql: ' . $migEmailKey . ' says that the record stays');
 }
 
 // ==============================================================================

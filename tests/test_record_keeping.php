@@ -86,6 +86,12 @@ assertFalse(recordKeepingIsDue('alpha'), 'the clean-up is never due on a test si
 assertFalse(recordKeepingIsDue('unknown'), 'nor on a copy that cannot tell which it is');
 assertEquals('not_live', recordKeepingRun('beta')['skipped'], 'and does nothing there when called');
 
+// 🗣️ The cron output has words for every one of them.
+foreach (array_keys($rkTasks) as $rkTask) {
+    $rkWords = recordKeepingLines(['ok' => true, 'skipped' => '', 'done' => [$rkTask => 3]]);
+    assertTrue(count($rkWords['lines']) === 1 && str_starts_with($rkWords['lines'][0], 'CueRCode kept records: 3 ') && $rkWords['problems'] === [], 'the daily clean-up says what it did: ' . $rkTask);
+}
+
 // 👋 Erasing an account ends its links in the same step, and removes neither
 //    its sessions nor its keys.
 $rkErase = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_account.php');

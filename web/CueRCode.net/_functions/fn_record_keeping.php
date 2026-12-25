@@ -875,6 +875,8 @@ function recordKeepingLines(array $result): array
         'ended_sessions'    => 'session(s) that ended long ago: address and browser name removed.',
         'ended_reset_links' => 'password-reset link(s) that ended long ago: address removed.',
         'ended_sign_in_requests' => 'emailed sign-in request(s) that ran out over a day ago: address and browser name removed.',
+        'api_rate_marks'       => 'mark(s) of API calls over a day old: internet address removed.',
+        'no_script_marks'      => 'mark(s) of forms used without JavaScript over two days old: internet address and email fingerprint removed.',
         'unconfirmed_accounts' => 'account(s) never confirmed: emptied and marked as expired.',
         'retry_labels'         => 'API repeat label(s) whose time was up: marked as ended, request fingerprint removed.',
         'app_references'       => 'deleted code(s) that still had an app\'s reference: reference removed.',

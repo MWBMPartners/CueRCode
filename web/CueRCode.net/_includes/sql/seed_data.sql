@@ -142,8 +142,8 @@ INSERT INTO `tblSettings` (`settingGroup`, `settingKey`, `settingValue`, `settin
 ('email', 'graph_client_secret', '', 'string', 1, 1, 'Microsoft Entra ID app registration client secret value - ENCRYPTED, owner-set via admin only, never commit'),
 ('email', 'graph_token_cache', '', 'json', 1, 0, 'Runtime OAuth2 access-token cache (access_token + expires_at), auto-managed by getGraphAccessToken() - ENCRYPTED, not owner-editable, do not populate manually'),
 ('email', 'email_queue_autoprocess', '0', 'boolean', 0, 1, 'Page-visit fallback for sending queued email (up to 2 per page request) - 0 = OFF (recommended: use the DreamHost cron job that runs _includes/cron/process_email_queue.php, #112); 1 = ON'),
-('email', 'email_queue_retention_days', '30', 'integer', 0, 1, 'Days to keep a SENT or SKIPPED email record in tblEmailQueue before the queue runner deletes it (#122), counted from when it was queued. Whole number 1-3650; anything else means the default of 30 is used.'),
-('email', 'email_queue_failed_retention_days', '90', 'integer', 0, 1, 'Days to keep a GIVEN-UP (failed) email record before the queue runner deletes it (#122) - longer than sent ones, because support is asked about these. Whole number 1-3650; anything else means the default of 90 is used.'),
+('email', 'email_queue_retention_days', '30', 'integer', 0, 1, 'Days after which the personal details in a SENT or SKIPPED email record (tblEmailQueue) are removed by the queue runner (#122, #237), counted from when it was queued; the bare record stays. Whole number 1-3650; anything else means the default of 30 is used.'),
+('email', 'email_queue_failed_retention_days', '90', 'integer', 0, 1, 'Days after which the personal details in a GIVEN-UP (failed) email record are removed by the queue runner (#122, #237); the bare record stays - longer than sent ones, because support is asked about these. Whole number 1-3650; anything else means the default of 90 is used.'),
 
 -- 💳 Billing / Premium Tier Settings (Epic E4 - #25/#26/#53)
 -- ------------------------------------------------------------------------------

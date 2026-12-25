@@ -1986,12 +1986,6 @@ foreach (['emptyOldErrorLogRows', 'emptyOldEmailActivityRows', 'clearOldActivity
 }
 assertTrue(str_contains($eqrEmailCode, "'UPDATE `tblActivityLog` SET `requestIP` = NULL, `userAgent` = NULL '") && !str_contains($eqrEmailCode, 'DELETE FROM `tblActivityLog` WHERE `createdAt`'), '#179: activity entries are kept (only their visitor details are cleared)');
 
-// 🧽 #237: one email entry without its recipient.
-$eqrEntry = emailEntryWithoutRecipient('To: Ann@Example.test | Subject: Hello | refused for ann@example.test', '{"to":"Ann@Example.test"}');
-assertEquals(['detail' => 'To: [address removed] | Subject: Hello | refused for [address removed]', 'additionalData' => '{"to":"[address removed]"}'], $eqrEntry, '#237: every copy of the address goes, whatever its capitals; the rest stays');
-assertEquals($eqrEntry, emailEntryWithoutRecipient($eqrEntry['detail'], $eqrEntry['additionalData']), '#237: a second look changes nothing');
-assertEquals(['detail' => '[address removed]', 'additionalData' => null], emailEntryWithoutRecipient('Sent to ann@example.test', '{"to":"ann@example.test"}'), '#237: an entry written another way keeps none of its text');
-
 // --- #123: expired links ---------------------------------------------------------------------------
 $eqrStore = $eqrNewStore();
 $eqrAddRow($eqrStore, 1, ['createdAt' => $eqrStore->now - 86280]);

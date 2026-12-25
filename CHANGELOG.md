@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - The reported address is blocked, not a harmless one put there since; and fuller clean-ups (#225, #237, decisions 0135 and 0136, 2026-12-25)
+
+- **Suspending a code blocks the web address that was reported**, also when its owner has changed it since. The address the code leads to now is blocked too only when it was reported as well, when the admin ticks the new box "The address this code leads to now is harmful too", or when no open report has an address. An automatic suspension blocks only the reported ones, if there are any. Lifting the suspension unblocks them all. **Database upgrade `0071_blocked_addresses`** (adds one table); until it is applied, only the current address is blocked, as before.
+- The admin and the abuse mailbox are told when the current address is not the reported one, and the admin change log says what was blocked.
+- **Old error-log entries of PHP errors** no longer keep the error's own message as their title: the name of the code (such as `E_WARNING`) takes its place.
+- **Old email entries in the activity log** lose their whole text, not only the recipient: the subject and the outcome go too. The privacy page (sections 5.3 and 7) says so.
+- The daily clean-up's output now also says how many counting marks (API calls, forms without JavaScript) it emptied.
+- README, install guide, developer notes, starting settings and `SECURITY.md` no longer say that these old records are deleted.
+
 ### Changed - Nothing in the database is deleted any more: stage 5, the last (#237, decisions 0120, 0123 and 0136, 2026-12-25)
 
 - **Removing a plan or a price** (only one nobody ever used) keeps its record, off sale and hidden. "Show removed plans" and "Show removed prices" list them. The key cannot be used again, and a test site cannot put a removed plan back on sale. **Database upgrade `0070_removed_records`** (adds one empty column to three tables).

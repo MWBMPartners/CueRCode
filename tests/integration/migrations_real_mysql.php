@@ -696,6 +696,8 @@ function itLaterUpgrades(): array
             'tblPlanPricePoints' => ['removedAt'],
             'tblSiteCopyValues' => ['removedAt'],
         ]],
+        // 🚫 #225: every address a suspension blocks.
+        '0071_blocked_addresses' => ['steps' => 1, 'redirectPieces' => [], 'tables' => ['tblSuspendedAddresses']],
     ];
 }
 

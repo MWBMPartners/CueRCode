@@ -17,6 +17,8 @@
  *   L3  the suspension emails about an ended code say only what is true;
  *   L4  other spellings of one address; L5  no address of an ended link in the
  *       API; L6  one line a day about an address that cannot be opened.
+ * And from the third review: a suspension blocks the address that was REPORTED,
+ * not a harmless one its owner has put there since (upgrade 0071).
  * Go2My.Link and Google are pretend ones (tests/lib/link_services_in_process.php).
  *
  * Run by tools/ci/run-integration-tests.sh, with the CUERCODE_IT_DB_* settings.
@@ -166,8 +168,17 @@ LinkServices::calm();
 ldRun('UPDATE `tblQRRedirects` SET `endTriedAt` = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 11 MINUTE) WHERE `redirectID` = ?', 'i', [$lrLink['id']]);
 webLinkTidy($lrOptions);
 ldCheck(lrRow($lrLink['id'])['endAppliedAt'] !== null, '...after ten minutes');
-ldCheck(ldUpgrade() === 'ok', 'upgrade 0068 is applied');
+ldCheck(ldUpgrade('0071_') === 'ok', 'upgrade 0068 is applied');
 recordColumnReady('', '', true);
+$lrOut    = $lrNew($lrAnn, 'https://before71.example/');
+$lrEarly  = (int) $lrOut['row']['redirectID'];
+ldCheck(dynamicQrSuspend($lrEarly, $lrActor, 'Phishing.', $lrOptions)['outcome'] === 'suspended' && webLinkAddressSuspended('https://before71.example/'), 'without upgrade 0071 a suspension blocks the address the code leads to, as before');
+ldCheck(ldUpgrade() === 'ok', 'upgrade 0071 is applied');
+recordColumnReady('', '', true);
+ldCheck(webLinkAddressSuspended('https://before71.example/'), '...and that stays so');
+ldRun('UPDATE `tblQRRedirects` SET `suspendedAddressHash` = NULL WHERE `redirectID` = ?', 'i', [$lrEarly]);
+ldCheck(webLinkAddressSuspended('https://before71.example/'), '...also when its fingerprint is made again');
+ldCheck(dynamicQrRestore($lrEarly, $lrAdmin, 'Harmless.', $lrOptions)['ok'] === true && !webLinkAddressSuspended('https://before71.example/'), '...until it is lifted');
 
 // ==============================================================================
 echo PHP_EOL . 'B. M1 and L4: a suspended address, for another account' . PHP_EOL;
@@ -251,6 +262,73 @@ ldCheck((string) ldValue('SELECT `status` FROM `tblAbuseReports` WHERE `reportID
 $lrFourth = lrReport($lrShop);
 ldRun("UPDATE `tblAbuseReports` SET `status` = 'dismissed' WHERE `reportID` = ?", 'i', [$lrFourth]);
 ldCheck(abuseReportForgetSettledAddresses() === 1 && $lrOpenTexts() === 0 && abuseReportForgetSettledAddresses() === 0, 'one that was missed is emptied by the daily job; a second run changes nothing');
+
+// ==============================================================================
+echo PHP_EOL . 'C2. Third review: reported, changed, then suspended' . PHP_EOL;
+/**
+ * 🔁 A new code of Ann's that led to one address, was reported there (unless
+ *    $lrTimes is 0), and leads to another one now.
+ */
+$lrSwapped = static function (string $lrName, int $lrTimes = 1) use ($lrNew, $lrAnn, $lrOptions): int {
+    $lrId = (int) $lrNew($lrAnn, 'https://bad-' . $lrName . '.example/login')['row']['redirectID'];
+    for ($lrTurn = 0; $lrTurn < $lrTimes; $lrTurn++) {
+        lrReport($lrId);
+    }
+    dynamicQrChangeForOwner($lrAnn, (string) lrRow($lrId)['redirectUUID'], ['destination_url' => 'https://nice-' . $lrName . '.example/'], $lrOptions);
+    return $lrId;
+};
+$lrBlocked = static function (string $lrName): array {
+    return [webLinkAddressSuspendedState('https://bad-' . $lrName . '.example/login'), webLinkAddressSuspendedState('https://nice-' . $lrName . '.example/')];
+};
+$lrCount = static function (int $lrId, string $lrWhere) : int {
+    return (int) ldValue('SELECT COUNT(*) FROM `tblSuspendedAddresses` WHERE `redirectID` = ? AND ' . $lrWhere, 'i', [$lrId]);
+};
+$lrPlain = $lrSwapped('plain', 2);
+lrEmails();
+$lrOut   = dynamicQrSuspend($lrPlain, $lrActor, 'Phishing.', $lrOptions);
+$lrMails = implode(PHP_EOL, lrEmails());
+ldCheck($lrOut['outcome'] === 'suspended' && $lrBlocked('plain') === [true, false], 'the reported address is blocked, the harmless one it leads to now is not');
+ldCheck(str_contains($lrOut['message'], 'is not blocked') && str_contains($lrMails, 'not the address that was reported'), '...and the admin and the abuse mailbox are told so');
+ldCheck($lrRefused($lrNew($lrBen, 'https://bad-plain.example/login')) && $lrNew($lrBen, 'https://nice-plain.example/')['ok'] === true, '...for a new dynamic code of somebody else');
+ldCheck(lrVisitorLink('https://bad-plain.example/login')['answer']['reason'] === 'address_suspended' && lrVisitorLink('https://nice-plain.example/')['stop'] !== '', '...and for a visitor\'s web-link code');
+ldCheck($lrCount($lrPlain, "`addressKind` = 'reported'") === 1 && $lrCount($lrPlain, "`addressKind` = 'current'") === 0 && (int) ldValue("SELECT COUNT(*) FROM `tblLinkAddresses` WHERE `redirectID` = ? AND `purpose` = 'report' AND `addressText` IS NOT NULL", 'i', [$lrPlain]) === 0, 'two reports of one address are one record; the reports\' own copies are emptied');
+ldCheck(ldWhere('bad-plain') === [] && str_contains((string) ldValue("SELECT `changesJSON` FROM `tblAdminAuditLog` WHERE `action` = 'dynamic_code.suspend' ORDER BY `auditID` DESC LIMIT 1"), 'currentAddressBlocked'), 'the address stands nowhere as text; the change log says what was blocked');
+ldRun('UPDATE `tblQRRedirects` SET `suspendedAddressHash` = CONCAT(\'00000000:\', REPEAT(\'0\', 64)) WHERE `redirectID` = ?', 'i', [$lrPlain]);
+webLinkFingerprintSuspended();
+ldCheck($lrBlocked('plain') === [true, false], 'the every-minute job does not block the harmless one later');
+ldCheck(dynamicQrRestore($lrPlain, $lrAdmin, 'Looked at it.', $lrOptions)['ok'] === true && $lrBlocked('plain') === [false, false], 'lifting the suspension unblocks it');
+ldCheck($lrCount($lrPlain, '`liftedAt` IS NOT NULL AND `blockedAddressHash` IS NULL') === 1 && $lrCount($lrPlain, '1 = 1') === 1, '...the record stays, dated, without the fingerprint');
+ldCheck(dynamicQrSuspend($lrPlain, $lrActor, 'Again.', $lrOptions)['outcome'] === 'suspended' && $lrBlocked('plain') === [false, true], 'suspended again with no open report: the address it leads to is blocked');
+
+$lrTicked = $lrSwapped('ticked');
+dynamicQrSuspend($lrTicked, $lrActor, 'Both.', $lrOptions + ['blockCurrent' => true]);
+ldCheck($lrBlocked('ticked') === [true, true], 'an admin who says that the current one is harmful too blocks both');
+ldRun('UPDATE `tblQRRedirects` SET `suspendedAddressHash` = NULL WHERE `redirectID` = ?', 'i', [$lrTicked]);
+ldCheck($lrBlocked('ticked') === [true, true] && strlen((string) lrRow($lrTicked)['suspendedAddressHash']) === 73, '...also when its fingerprint is made again');
+dynamicQrRestore($lrTicked, $lrAdmin, 'Looked at it.', $lrOptions);
+ldCheck($lrBlocked('ticked') === [false, false], '...and lifting unblocks both');
+
+$lrBoth = $lrSwapped('both');
+lrReport($lrBoth);
+dynamicQrSuspend($lrBoth, $lrActor, 'Both were reported.', $lrOptions);
+ldCheck($lrBlocked('both') === [true, true] && $lrCount($lrBoth, "`addressKind` = 'reported'") === 2, 'two addresses reported one after the other are both blocked');
+
+$lrAuto = $lrSwapped('auto');
+$lrOut  = dynamicQrSuspend($lrAuto, ['type' => 'system', 'label' => 'abuse reports'], 'Reports.', $lrOptions + ['source' => 'reports', 'blockCurrent' => true]);
+ldCheck($lrOut['outcome'] === 'suspended' && $lrBlocked('auto') === [true, false], 'an automatic suspension blocks only the reported one');
+abuseReportSetStatus($lrAdmin, (int) ldValue('SELECT MAX(`reportID`) FROM `tblAbuseReports` WHERE `redirectID` = ?', 'i', [$lrAuto]), 'actioned');
+ldCheck($lrBlocked('auto') === [true, false], '...also after its report has been dealt with');
+$lrNone = $lrSwapped('none', 0);
+dynamicQrSuspend($lrNone, ['type' => 'system', 'label' => 'link-safety check'], 'Listed.', $lrOptions + ['source' => 'link_safety']);
+ldCheck($lrBlocked('none') === [false, true], 'one that nobody reported blocks the address it leads to');
+
+$lrFailed = $lrSwapped('failed');
+ldRun('RENAME TABLE `tblAdminAuditLog` TO `tblAdminAuditLogAway`');
+ldRun('CREATE TABLE `tblAdminAuditLog` (`auditID` INT)');
+$lrOut = dynamicQrSuspend($lrFailed, $lrActor, 'Phishing.', $lrOptions);
+ldRun('DROP TABLE `tblAdminAuditLog`');
+ldRun('RENAME TABLE `tblAdminAuditLogAway` TO `tblAdminAuditLog`');
+ldCheck($lrOut['ok'] === false && $lrBlocked('failed') === [false, false] && $lrCount($lrFailed, '1 = 1') === 0, 'a suspension that could not be saved blocks nothing');
 
 // ==============================================================================
 echo PHP_EOL . 'D. M2 and L2: telling Go2My.Link' . PHP_EOL;

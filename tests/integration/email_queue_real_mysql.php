@@ -887,13 +887,13 @@ foreach ($itLogCases as $itTag => $itCase) {
 $itResult = runEmailQueueBatch($itGateway, $itOkSender, []);
 foreach ($itLogCases as $itTag => $itCase) {
     $itLeft = (int) itSelect('SELECT COUNT(*) AS `n` FROM `tblActivityLog` WHERE `activityDetail` = ?', 's', ['To: it-' . $itTag . '@it.cuercode.invalid | Subject: x | y'])[0]['n'];
-    itCheck('12b old email log entries emptied', ($itLeft === 1) === $itCase[3], 'activity log: ' . $itCase[0] . ' entry ' . $itCase[2] . ' days old ' . ($itCase[3] ? 'is untouched' : 'loses the address'));
+    itCheck('12b old email log entries emptied', ($itLeft === 1) === $itCase[3], 'activity log: ' . $itCase[0] . ' entry ' . $itCase[2] . ' days old ' . ($itCase[3] ? 'is untouched' : 'loses its text'));
 }
 itCheck('12b old email log entries emptied', ($itResult['logPurged'] ?? null) === 4, 'the run reports 4 activity-log entries changed');
-itCheck('12b old email log entries emptied', (int) itSelect("SELECT COUNT(*) AS `n` FROM `tblActivityLog` WHERE `activityDetail` = ?", 's', ['To: [address removed] | Subject: x | y'])[0]['n'] === 4, 'and all four are still there, saying what was sent');
+itCheck('12b old email log entries emptied', (int) itSelect("SELECT COUNT(*) AS `n` FROM `tblActivityLog` WHERE `activityDetail` = ?", 's', ['[details removed]'])[0]['n'] === 4, 'and all four are still there, without their text (address, subject and outcome)');
 itCheck('12b old email log entries emptied', $itResult['housekeepingFailures'] === 0, 'no clean-up step failed');
 $itResult = runEmailQueueBatch($itGateway, $itOkSender, ['retentionDays' => 7, 'givenUpRetentionDays' => 10]);
-itCheck('12b old email log entries emptied', ($itResult['logPurged'] ?? null) === 2, 'shorter periods set by the admin apply to the log too (the 29-day sent and 31-day failed entries lose the address)');
+itCheck('12b old email log entries emptied', ($itResult['logPurged'] ?? null) === 2, 'shorter periods set by the admin apply to the log too (the 29-day sent and 31-day failed entries lose their text)');
 itExec("DELETE FROM `tblActivityLog` WHERE `entityType` = ? OR `activityType` = 'it_other'", 's', ['email']);
 
 // ------------------------------------------------------------------------------

@@ -83,7 +83,10 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
         if ($abuseTarget === null) {
             $abuseMessages[] = ['type' => 'warning', 'text' => 'No dynamic code has that code, so nothing was suspended.'];
         } else {
-            $abuseDone = dynamicQrSuspend($abuseTarget, ['type' => 'admin', 'admin' => $adminUser], $abuseReason, ['source' => 'admin']);
+            // 🚫 #225: what was reported is always blocked; the address the code
+            //    leads to now only when the admin ticked that it is harmful too.
+            $abuseBlockCurrent = (isset($_POST['block_current']) && $_POST['block_current'] === '1');
+            $abuseDone = dynamicQrSuspend($abuseTarget, ['type' => 'admin', 'admin' => $adminUser], $abuseReason, ['source' => 'admin', 'blockCurrent' => $abuseBlockCurrent]);
             if ($abuseDone['ok'] === true) {
                 adminReauthTouch($adminUser);
                 $abuseNote = $abuseDone['message'];
@@ -400,6 +403,11 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                     <label class="form-label" for="abuse-suspend-reason">Reason (required)</label>
                                     <input class="form-control" type="text" id="abuse-suspend-reason" name="reason" maxlength="500" required aria-describedby="abuse-suspend-reason-help">
                                     <div class="form-text" id="abuse-suspend-reason-help">One line, up to 500 characters. Kept in the admin change log; the owner and the abuse mailbox are emailed. Its open reports are marked as dealt with.</div>
+                                </div>
+                                <div class="form-check mb-3">
+                                    <input class="form-check-input" type="checkbox" id="abuse-block-current" name="block_current" value="1" aria-describedby="abuse-block-current-help">
+                                    <label class="form-check-label" for="abuse-block-current">The address this code leads to now is harmful too</label>
+                                    <div class="form-text" id="abuse-block-current-help">While a code is suspended, nobody can make a new code with a short link to an address that was reported. The owner may have changed the address since. Tick this to block the address it leads to now as well; it is always blocked when it was reported itself, or when no open report has an address.</div>
                                 </div>
                                 <button type="submit" class="btn btn-danger">
                                     <i class="fa-solid fa-ban me-1" aria-hidden="true"></i> Suspend this code

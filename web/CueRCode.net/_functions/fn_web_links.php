@@ -955,6 +955,21 @@ function webLinkAddressSuspendedState(#[\SensitiveParameter] string $address): ?
         $stmt = dbQuery('SELECT 1 FROM `tblQRRedirects` /* any kind of link */ WHERE `suspendedAddressHash` = ? AND `suspendedAt` IS NOT NULL LIMIT 1', 's', [$wanted]);
         $found = ($stmt->get_result()->num_rows > 0);
         $stmt->close();
+        // 📣 An address that was reported, though the code has led elsewhere since.
+        $several = recordColumnReady('tblSuspendedAddresses', 'blockedAddressHash');
+        if ($several === null) {
+            return null;
+        }
+        if (!$found && $several) {
+            $stmt = dbQuery(
+                'SELECT 1 FROM `tblSuspendedAddresses` AS `b` INNER JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `b`.`redirectID` '
+                . 'WHERE `b`.`blockedAddressHash` = ? AND `b`.`liftedAt` IS NULL AND `r`.`suspendedAt` IS NOT NULL LIMIT 1',
+                's',
+                [$wanted]
+            );
+            $found = ($stmt->get_result()->num_rows > 0);
+            $stmt->close();
+        }
     } catch (\Throwable $e) {
         return null;
     }
@@ -963,9 +978,132 @@ function webLinkAddressSuspendedState(#[\SensitiveParameter] string $address): ?
 }
 
 /**
- * 🔐 Give suspended codes that have none the fingerprint of their address, at
- *    most 200 at a time: those from before upgrade 0067 and those made with
- *    another key. One without an address gets the key's name with nothing after
+ * 🚫 #225: note which addresses the suspension of a code blocks (upgrade 0071).
+ *    Its owner may have changed the address after it was reported, so what was
+ *    REPORTED is blocked: the address kept with every open report. The address
+ *    it leads to NOW is blocked too when
+ *      - it is one of the reported ones, or
+ *      - an admin says that it is harmful as well ($alsoCurrent), or
+ *      - no report tells us an address (there is none open, or none has one
+ *        that can be read).
+ *    Call it in the transaction that suspends the code, BEFORE the addresses of
+ *    its reports are emptied. A database problem throws, so that the suspension
+ *    is not saved without it. Before the upgrade nothing is noted, and the
+ *    current address is blocked, as before.
+ *
+ *    ⚠️ A reported address is known only by its fingerprint once its report has
+ *    been dealt with. After a change of ENCRYPTION_KEY, or of the way addresses
+ *    are compared, it is not recognised any more (the current one still is).
+ *
+ * @param int    $linkID
+ * @param string $current     Where the code leads now ('' = not known)
+ * @param bool   $alsoCurrent
+ * @return array{reported: int, current: bool} How many reported addresses are blocked, and whether the current one is
+ */
+function webLinkNoteBlockedAddresses(int $linkID, #[\SensitiveParameter] string $current, bool $alsoCurrent): array
+{
+    if (recordColumnReady('tblSuspendedAddresses', 'blockedAddressHash') !== true || recordColumnReady('tblAbuseReports', 'reportedAddress') !== true) {
+        return ['reported' => 0, 'current' => ($current !== '')];
+    }
+
+    // 🔒 Locked: a report that comes in now waits until the code is suspended.
+    $stmt = dbQuery("SELECT `reportID`, `reportedAddress` FROM `tblAbuseReports` WHERE `redirectID` = ? AND `status` IN ('new', 'reviewing') AND `reportedAddress` IS NOT NULL ORDER BY `reportID` FOR UPDATE", 'i', [$linkID]);
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+
+    $blocked     = [];
+    $currentHash = '';
+    try {
+        foreach (linkAddressOpenRows($rows, ['reportedAddress'], true) as $row) {
+            // 🔑 One that cannot be opened here is left out.
+            if (isset($row['addressUnreadable']) || (string) $row['reportedAddress'] === '') {
+                continue;
+            }
+            $hash = webLinkAddressFingerprint((string) $row['reportedAddress']);
+            if (!isset($blocked[$hash])) {
+                $blocked[$hash] = (int) $row['reportID'];
+            }
+        }
+        if ($current !== '') {
+            $currentHash = webLinkAddressFingerprint($current);
+        }
+    } catch (\mysqli_sql_exception $e) {
+        throw $e;
+    } catch (\Throwable $e) {
+        // 🚨 A harmful code is stopped even when no fingerprint can be made.
+        if (function_exists('logError')) {
+            logError('error', 'The addresses a suspension blocks could not be noted', 'redirectID: ' . $linkID . ' | ' . get_class($e));
+        }
+        return ['reported' => 0, 'current' => false];
+    }
+
+    $currentToo = ($currentHash !== '' && ($alsoCurrent || $blocked === [] || isset($blocked[$currentHash])));
+    foreach ($blocked as $hash => $reportID) {
+        $stmt = dbQuery("INSERT INTO `tblSuspendedAddresses` (`redirectID`, `reportID`, `addressKind`, `blockedAddressHash`, `createdAt`) VALUES (?, ?, 'reported', ?, UTC_TIMESTAMP())", 'iis', [$linkID, $reportID, $hash]);
+        $stmt->close();
+    }
+    if ($currentToo || $alsoCurrent) {
+        // 🔑 An address that cannot be opened now has no fingerprint yet; the
+        //    record still says that it is to be blocked, once it can be read.
+        $storedHash = null;
+        if ($currentHash !== '') {
+            $storedHash = $currentHash;
+        }
+        $stmt = dbQuery("INSERT INTO `tblSuspendedAddresses` (`redirectID`, `addressKind`, `blockedAddressHash`, `createdAt`) VALUES (?, 'current', ?, UTC_TIMESTAMP())", 'is', [$linkID, $storedHash]);
+        $stmt->close();
+    }
+
+    return ['reported' => count($blocked), 'current' => $currentToo];
+}
+
+/**
+ * ↩️ The suspension of a code is lifted: its addresses may have codes again. The
+ *    fingerprints are emptied and the date is noted; the records stay. Call it
+ *    in the transaction that lifts it. Throws on a database problem.
+ *
+ * @param int $linkID
+ * @return int How many were lifted
+ */
+function webLinkUnblockAddresses(int $linkID): int
+{
+    if (recordColumnReady('tblSuspendedAddresses', 'blockedAddressHash') !== true) {
+        return 0;
+    }
+    $stmt   = dbQuery('UPDATE `tblSuspendedAddresses` SET `blockedAddressHash` = NULL, `liftedAt` = UTC_TIMESTAMP() WHERE `redirectID` = ? AND `liftedAt` IS NULL', 'i', [$linkID]);
+    $lifted = (int) $stmt->affected_rows;
+    $stmt->close();
+
+    return $lifted;
+}
+
+/**
+ * 🔎 Does the suspension of a code block the address it leads to now? Only when
+ *    webLinkNoteBlockedAddresses() decided otherwise it does not.
+ *
+ * @param int $linkID
+ * @return bool
+ */
+function webLinkCurrentAddressBlocked(int $linkID): bool
+{
+    $ready = recordColumnReady('tblSuspendedAddresses', 'blockedAddressHash');
+    if ($ready === null) {
+        throw new \RuntimeException('It cannot be told which addresses a suspension blocks.');
+    }
+    if (!$ready) {
+        return true;
+    }
+    $stmt  = dbQuery('SELECT `addressKind` FROM `tblSuspendedAddresses` WHERE `redirectID` = ? AND `liftedAt` IS NULL', 'i', [$linkID]);
+    $kinds = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'addressKind');
+    $stmt->close();
+
+    return ($kinds === [] || in_array('current', $kinds, true));
+}
+
+/**
+ * 🔐 Give suspended codes that have none the fingerprint of the address they lead
+ *    to now, at most 200 at a time: those from before upgrade 0067 and those made
+ *    with another key. One without an address, or whose suspension does not block
+ *    it (webLinkNoteBlockedAddresses()), gets the key's name with nothing after
  *    it, so that it is looked at only once.
  *
  * @param int|null $linkID Only this code
@@ -997,7 +1135,7 @@ function webLinkFingerprintSuspended(?int $linkID = null): int
             continue;
         }
         $hash = $keyName;
-        if ((string) $row['destinationURL'] !== '') {
+        if ((string) $row['destinationURL'] !== '' && webLinkCurrentAddressBlocked((int) $row['redirectID'])) {
             $hash = webLinkAddressFingerprint((string) $row['destinationURL']);
         }
         $stmt = dbQuery('UPDATE `tblQRRedirects` /* any kind of link */ SET `suspendedAddressHash` = ?, `updatedAt` = `updatedAt` WHERE `redirectID` = ? AND `suspendedAt` IS NOT NULL', 'si', [$hash, (int) $row['redirectID']]);

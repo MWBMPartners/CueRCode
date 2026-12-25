@@ -1051,6 +1051,7 @@ daCheck(str_contains($daPage['html'], 'Fake shop.') && str_contains($daPage['htm
 daCheck(!str_contains(str_replace('<script>' . CUERCODE_SCRIPT_MARK_JS . '</script>', '', $daPage['html']), '<script>') && preg_match('/\son[a-z]+="/', $daPage['html']) === 0, '...no inline script (but the "scripts run" mark, #206 M1) or handler');
 $daLastJ = (int) daRows('SELECT COALESCE(MAX(`reportID`), 0) AS `m` FROM `tblAbuseReports` WHERE `redirectID` = ?', 'i', [(int) $daRowJ['redirectID']])[0]['m'];
 daCheck($daLastJ > 0 && str_contains($daPage['html'], 'name="seen_report" value="' . $daLastJ . '"'), '#183 Medium 2: each lift form sends the newest report the screen showed for that code (' . $daLastJ . ')');
+daCheck(preg_match('/<input class="form-check-input" type="checkbox" id="abuse-block-current" name="block_current" value="1" aria-describedby="abuse-block-current-help">/', $daPage['html']) === 1, '#225: the box that also blocks the address a code leads to now is not ticked by itself');
 // 🌊 #183 Medium 6: the open reports, real codes first and grouped by code, then those about no code here.
 $daOpenList = abuseReportList(true, 500);
 $daKnownSeen = false;
@@ -1088,12 +1089,17 @@ $daUnknownLeft = (int) daRows("SELECT COUNT(*) AS `c` FROM `tblAbuseReports` WHE
 $daBulkAudit = daRows("SELECT `actorUserID`, `changesJSON` FROM `tblAdminAuditLog` WHERE `action` = 'abuse.report_bulk_dismiss'");
 daCheck($daUnknownLeft === 0 && count($daBulkAudit) === 1 && (int) $daBulkAudit[0]['actorUserID'] === $daAdmin && str_contains((string) $daBulkAudit[0]['changesJSON'], (string) $daUnknownOpen), 'one press (with a fresh password) dismisses every open report about an unknown code, recorded once in the admin change log with the number');
 daCheck((int) daRows("SELECT COUNT(*) AS `c` FROM `tblAbuseReports` WHERE `redirectID` IS NULL AND `status` = 'dismissed' AND (`handledAt` IS NULL OR `handledByUserID` IS NULL)")[0]['c'] === 0, '...each with its handled date and who (decision 0046: the 12 months start)');
-$daSuspendPost = ['csrf_token' => $daCsrf, 'abuse_action' => 'suspend', 'code' => 'QRmy.Link/' . $daCodeJ, 'reason' => 'Admin test: suspended from the screen'];
+// 📣 #225: reported at another address, and the admin ticks the box.
+daExec("INSERT INTO `tblAbuseReports` (`redirectID`, `shortCode`, `category`, `status`, `reportedAddress`, `createdAt`) VALUES (?, ?, 'phishing', 'new', 'https://swapped.example/', UTC_TIMESTAMP())", 'is', [$daCodeG, $daCodeJ]);
+$daSuspendPost = ['csrf_token' => $daCsrf, 'abuse_action' => 'suspend', 'code' => 'QRmy.Link/' . $daCodeJ, 'reason' => 'Admin test: suspended from the screen', 'block_current' => '1'];
 $daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'reauth' => false, 'post' => $daSuspendPost]));
 daCheck(daCode($daCodeG)['suspendedAt'] === null && str_contains($daPage['html'], 'confirm your password'), 'suspending without a fresh password confirmation: nothing happens');
 $daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => $daSuspendPost]));
 $daAuditJ = daRows("SELECT `actorType`, `actorUserID`, `reason` FROM `tblAdminAuditLog` WHERE `action` = 'dynamic_code.suspend' AND `entityKey` = ? ORDER BY `auditID` DESC LIMIT 1", 's', [(string) daCode($daCodeG)['redirectUUID']]);
 daCheck(daCode($daCodeG)['suspendedAt'] !== null && (int) daCode($daCodeG)['suspendedByUserID'] === $daAdmin && $daAuditJ[0]['actorType'] === 'admin' && str_contains((string) $daAuditJ[0]['reason'], 'from the screen'), 'with it: suspended by the admin, with the reason, in the admin change log');
+$daKinds = array_column(daRows('SELECT DISTINCT `addressKind` FROM `tblSuspendedAddresses` WHERE `redirectID` = ? AND `liftedAt` IS NULL ORDER BY `addressKind`', 'i', [$daCodeG]), 'addressKind');
+sort($daKinds);
+daCheck($daKinds === ['current', 'reported'], '#225: with the box ticked, the reported address and the one it leads to now are both blocked: ' . json_encode($daKinds));
 $daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => ['csrf_token' => $daCsrf, 'abuse_action' => 'restore', 'redirect' => (string) $daCodeG, 'seen_report' => '0', 'reason' => '']]));
 daCheck(daCode($daCodeG)['suspendedAt'] !== null && str_contains($daPage['html'], 'Write why the suspension is lifted'), 'lifting with no reason through the screen: refused, still suspended');
 $daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => ['csrf_token' => $daCsrf, 'abuse_action' => 'restore', 'redirect' => (string) $daCodeG, 'reason' => 'Checked: a page from before the field existed']]));
