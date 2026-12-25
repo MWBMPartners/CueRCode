@@ -33,6 +33,9 @@ require_once __DIR__ . '/../../../_includes/bootstrap.php';
 //    available only while they are switched on (dynamic_qr_enabled).
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
 $developersDynamicOn = dynamicQrMasterSwitchOn();
+// 🔗 #27: whether codes for an ordinary web address hold a short link now.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
+$developersWebLinks = webLinksSwitchOn();
 
 // ==============================================================================
 // ⚙️ Page Variables
@@ -112,11 +115,21 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             below.
                         </p>
                         <?php } ?>
+                        <?php if ($developersWebLinks) { ?>
                         <p>
-                            We also plan to use its short links inside other QR codes for web addresses. That is not
-                            built yet: today such a code holds your own address, so neither we nor Go2My.Link see
-                            who scans it. We will say so here before that changes.
+                            Other QR codes for an ordinary web address hold a QRmy.Link short link too, so scans pass through
+                            Go2My.Link, which counts them and records the scanner's internet address and browser.
+                            <code>short_link</code> in the API's answer says which address a code holds. Codes for anything
+                            else, such as Wi-Fi or contact details, never use a link. See the
+                            <a href="/developers/integration/#keeping-time">Integration Guide</a>.
                         </p>
+                        <?php } else { ?>
+                        <p>
+                            We also plan to use its short links inside other QR codes for ordinary web addresses. That is
+                            not switched on yet: today such a code holds your own address, so neither we nor Go2My.Link see
+                            who scans it. This page will say so as soon as that changes.
+                        </p>
+                        <?php } ?>
 
                         <?php /* ============================================================
                              Our own apps

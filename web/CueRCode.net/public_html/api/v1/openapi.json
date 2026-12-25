@@ -2622,11 +2622,25 @@
                             "format": "uuid",
                             "example": "a1b2c3d4-e5f6-4890-abcd-ef1234567890"
                         }
+                    },
+                    {
+                        "name": "stop_link",
+                        "in": "query",
+                        "required": false,
+                        "description": "Only matters for a web-address code that holds a short link of yours. `true`: the link is ended too, for good, so printed copies stop working within a few minutes. Without it, or with `false`, the link and printed copies go on working after the code is deleted. Anything else is refused (400 INVALID_REQUEST).",
+                        "schema": {
+                            "type": "string",
+                            "enum": [
+                                "true",
+                                "false"
+                            ],
+                            "default": "false"
+                        }
                     }
                 ],
                 "responses": {
                     "200": {
-                        "description": "The saved QR code was deleted",
+                        "description": "The saved QR code was deleted. `data.short_link_stopped` is present only when the code held a short link that still worked: true when it was ended, false when it goes on working.",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -2639,6 +2653,17 @@
                                             "success": true,
                                             "message": "QR code deleted successfully.",
                                             "data": {},
+                                            "timestamp": "2026-02-27T12:00:00+00:00"
+                                        }
+                                    },
+                                    "shortLinkStopped": {
+                                        "summary": "Deleted, and its short link ended (stop_link=true)",
+                                        "value": {
+                                            "success": true,
+                                            "message": "QR code deleted successfully. Printed copies stop working within a few minutes.",
+                                            "data": {
+                                                "short_link_stopped": true
+                                            },
                                             "timestamp": "2026-02-27T12:00:00+00:00"
                                         }
                                     }
@@ -3310,7 +3335,7 @@
                     "Account"
                 ],
                 "summary": "Download a complete JSON export of your own data (GDPR/CCPA)",
-                "description": "Returns a complete, machine-readable JSON export of only the caller's own data: profile, saved QR codes (metadata + payload, never the rendered image blob), sessions (masked identifier + ip/user agent/times, never a replayable raw session token), subscriptions + payment ledger, linked SSO providers (provider name + masked subject + link date, never the provider tokens), and API keys (prefix/name/scopes/rate-limits only, never the secret or its hash), your dynamic codes with their kept styles, and each logo you uploaded for them, once (`uploaded_logos`). The JSON answer is written a piece at a time, so it has no Content-Length and works however many codes and logos you have. The response is sent with `Content-Disposition: attachment; filename=\"cuercode-data-export.json\"`. **Session-only.** Account management is reserved for an interactive (CSRF/session) caller - an X-API-Key-authenticated request gets `403 ACCOUNT_MANAGEMENT_FORBIDDEN` regardless of that key's scopes.",
+                "description": "Returns a complete, machine-readable JSON export of only the caller's own data: profile, saved QR codes (metadata + payload, never the rendered image blob), sessions (masked identifier + ip/user agent/times, never a replayable raw session token), subscriptions + payment ledger, linked SSO providers (provider name + masked subject + link date, never the provider tokens), and API keys (prefix/name/scopes/rate-limits only, never the secret or its hash), your dynamic codes with their kept styles, the short links of your web-address codes (`web_link_codes`), and each logo you uploaded for them, once (`uploaded_logos`). The JSON answer is written a piece at a time, so it has no Content-Length and works however many codes and logos you have. The response is sent with `Content-Disposition: attachment; filename=\"cuercode-data-export.json\"`. **Session-only.** Account management is reserved for an interactive (CSRF/session) caller - an X-API-Key-authenticated request gets `403 ACCOUNT_MANAGEMENT_FORBIDDEN` regardless of that key's scopes.",
                 "operationId": "exportAccountData",
                 "security": [
                     {
@@ -3398,7 +3423,7 @@
                     "Account"
                 ],
                 "summary": "Permanently erase your own account by anonymization (GDPR/CCPA)",
-                "description": "Erases the caller's own account by anonymization, never a hard delete of the record: the email is replaced with a non-reversible `deleted-<userID>@deleted.invalid` placeholder, the display name becomes 'Deleted user', the first name, last name and avatar are cleared (the avatar file is also deleted), the password is cleared (login becomes impossible), and the account status becomes 'deleted' with an erasure timestamp. All sessions are revoked and all API keys deactivated (their records stay, without internet addresses, browser names or key names), all linked SSO providers unlinked, and all the account's QR codes, saved or not, set aside with their content, name, design choices and stored pictures removed (dynamic codes follow `dynamic_codes`) - all inside one database transaction. Subscription/payment records are retained (for financial/audit obligations) but carry no PII beyond the now-anonymized account reference. Requires the caller's current password (wrong password -> `401 INVALID_PASSWORD`, nothing is changed) and an explicit `\"confirm\": true` in the request body (`400 CONFIRMATION_REQUIRED` otherwise). A Global Admin account cannot be erased here (`409 GLOBAL_ADMIN_CANNOT_ERASE`, nothing is changed): its admin access must be removed first. **Dynamic codes:** the optional `dynamic_codes` field says what happens to all the caller's dynamic codes - `switch_off` (the default), `keep_30_days`, `keep_90_days`, `keep_1_year` or `keep_forever`; see `AccountEraseRequest`. When the account has dynamic codes and a needed database upgrade has not been applied, nothing is changed (`503 UPGRADE_WAITING`); while a change to one of the caller's codes is being sent, nothing is changed (`429 DYNAMIC_LOCK_BUSY`, try again in a moment). Ends the session on success. **Session-only.** Account management is reserved for an interactive (CSRF/session) caller - an X-API-Key-authenticated request gets `403 ACCOUNT_MANAGEMENT_FORBIDDEN` regardless of that key's scopes.",
+                "description": "Erases the caller's own account by anonymization, never a hard delete of the record: the email is replaced with a non-reversible `deleted-<userID>@deleted.invalid` placeholder, the display name becomes 'Deleted user', the first name, last name and avatar are cleared (the avatar file is also deleted), the password is cleared (login becomes impossible), and the account status becomes 'deleted' with an erasure timestamp. All sessions are revoked and all API keys deactivated (their records stay, without internet addresses, browser names or key names), all linked SSO providers unlinked, and all the account's QR codes, saved or not, set aside with their content, name, design choices and stored pictures removed (dynamic codes follow `dynamic_codes`) - all inside one database transaction. Subscription/payment records are retained (for financial/audit obligations) but carry no PII beyond the now-anonymized account reference. Requires the caller's current password (wrong password -> `401 INVALID_PASSWORD`, nothing is changed) and an explicit `\"confirm\": true` in the request body (`400 CONFIRMATION_REQUIRED` otherwise). A Global Admin account cannot be erased here (`409 GLOBAL_ADMIN_CANNOT_ERASE`, nothing is changed): its admin access must be removed first. **Dynamic codes:** the optional `dynamic_codes` field says what happens to all the caller's dynamic codes - `switch_off` (the default), `keep_30_days`, `keep_90_days`, `keep_1_year` or `keep_forever`; see `AccountEraseRequest`. The same choice covers the short links of the caller's web-address codes. When the account has dynamic codes and a needed database upgrade has not been applied, nothing is changed (`503 UPGRADE_WAITING`); while a change to one of the caller's codes is being sent, nothing is changed (`429 DYNAMIC_LOCK_BUSY`, try again in a moment). Ends the session on success. **Session-only.** Account management is reserved for an interactive (CSRF/session) caller - an X-API-Key-authenticated request gets `403 ACCOUNT_MANAGEMENT_FORBIDDEN` regardless of that key's scopes.",
                 "operationId": "eraseAccount",
                 "security": [
                     {
@@ -3435,6 +3460,11 @@
                                                     "count": 2,
                                                     "choice": "keep_90_days",
                                                     "switch_off_at": "2026-10-08T19:12:58+00:00"
+                                                },
+                                                "web_link_codes": {
+                                                    "count": 0,
+                                                    "choice": "keep_90_days",
+                                                    "switch_off_at": null
                                                 }
                                             },
                                             "timestamp": "2026-02-27T12:00:00+00:00"
@@ -6901,7 +6931,7 @@
                             "keep_forever"
                         ],
                         "default": "switch_off",
-                        "description": "What happens to ALL the caller's dynamic codes. `switch_off` (the default when the field is absent): switched off straight away - people who scan them see CueRCode's neutral 'not in use' page, and each code's destination is then removed. `keep_30_days`, `keep_90_days`, `keep_1_year`: kept working that long (a calendar year for `keep_1_year`), then switched off the same way. `keep_forever`: kept working, with nobody able to change or switch them off. Whatever is chosen: a code suspended for abuse stays suspended; a kept code can still be reported, its destination is still checked daily for harmful pages, and it may be suspended; each code's earlier destination and its pictures are removed at once. If Go2My.Link cannot be reached at the moment of erasure the erasure still happens and the switch-off is retried every minute by the cron job until it is confirmed. Any other value: 400 INVALID_DYNAMIC_CODES_CHOICE, nothing is changed.",
+                        "description": "What happens to ALL the caller's dynamic codes, and to the short links of their web-address codes. `switch_off` (the default when the field is absent): switched off straight away - people who scan them see CueRCode's neutral 'not in use' page, and each code's destination is then removed. `keep_30_days`, `keep_90_days`, `keep_1_year`: kept working that long (a calendar year for `keep_1_year`), then switched off the same way. `keep_forever`: kept working, with nobody able to change or switch them off. Whatever is chosen: a code suspended for abuse stays suspended; a kept code can still be reported, its destination is still checked daily for harmful pages, and it may be suspended; each code's earlier destination and its pictures are removed at once. A web-address code's link that is switched off is also erased at Go2My.Link with its scan records, which can take some days when there are many. If Go2My.Link cannot be reached at the moment of erasure the erasure still happens and the switch-off is retried every minute by the cron job until it is confirmed. Any other value: 400 INVALID_DYNAMIC_CODES_CHOICE, nothing is changed.",
                         "example": "switch_off"
                     }
                 }
@@ -6952,6 +6982,35 @@
                                         "nullable": true,
                                         "description": "When the codes are switched off (RFC 3339, UTC); null when the account had no dynamic codes or chose `keep_forever`. For `switch_off` it is the erasure time: a few codes are switched off at once and the cron job does the rest within minutes.",
                                         "example": "2027-02-27T19:12:58+00:00"
+                                    }
+                                }
+                            },
+                            "web_link_codes": {
+                                "type": "object",
+                                "description": "What happens to the short links of the caller's web-address codes.",
+                                "properties": {
+                                    "count": {
+                                        "type": "integer",
+                                        "description": "How many of them still worked.",
+                                        "example": 0
+                                    },
+                                    "choice": {
+                                        "type": "string",
+                                        "enum": [
+                                            "switch_off",
+                                            "keep_30_days",
+                                            "keep_90_days",
+                                            "keep_1_year",
+                                            "keep_forever"
+                                        ],
+                                        "example": "keep_90_days"
+                                    },
+                                    "switch_off_at": {
+                                        "type": "string",
+                                        "format": "date-time",
+                                        "nullable": true,
+                                        "description": "When they are switched off (RFC 3339, UTC); null when there were none or `keep_forever` was chosen.",
+                                        "example": null
                                     }
                                 }
                             }
@@ -7363,6 +7422,73 @@
                                             }
                                         }
                                     ]
+                                }
+                            },
+                            "web_link_codes": {
+                                "type": "array",
+                                "description": "The short links of your web-address codes, also ended ones and those whose code has been deleted. Nothing about the people who scanned them.",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "uuid": {
+                                            "type": "string",
+                                            "format": "uuid"
+                                        },
+                                        "url": {
+                                            "type": "string",
+                                            "format": "uri",
+                                            "description": "The short address."
+                                        },
+                                        "destination": {
+                                            "type": "string",
+                                            "format": "uri",
+                                            "nullable": true,
+                                            "description": "Where it leads. Null once the link has ended."
+                                        },
+                                        "works": {
+                                            "type": "boolean"
+                                        },
+                                        "created_at": {
+                                            "type": "string",
+                                            "format": "date-time",
+                                            "nullable": true,
+                                            "description": "When it was made."
+                                        },
+                                        "updated_at": {
+                                            "type": "string",
+                                            "format": "date-time",
+                                            "nullable": true,
+                                            "description": "When its record last changed."
+                                        },
+                                        "suspended_at": {
+                                            "type": "string",
+                                            "format": "date-time",
+                                            "nullable": true,
+                                            "description": "When our team suspended it."
+                                        },
+                                        "ended_at": {
+                                            "type": "string",
+                                            "format": "date-time",
+                                            "nullable": true,
+                                            "description": "When it ended for good."
+                                        },
+                                        "ended_reason": {
+                                            "type": "string",
+                                            "nullable": true,
+                                            "description": "Why it ended: `unused`, `stop_code`, `code_deleted` or `account_erased`."
+                                        },
+                                        "scan_total": {
+                                            "type": "integer",
+                                            "nullable": true,
+                                            "description": "The total scans last counted by the link service; null until first counted."
+                                        },
+                                        "scan_total_at": {
+                                            "type": "string",
+                                            "format": "date-time",
+                                            "nullable": true,
+                                            "description": "When that was counted."
+                                        }
+                                    }
                                 }
                             },
                             "dynamic_qr_review_flags": {

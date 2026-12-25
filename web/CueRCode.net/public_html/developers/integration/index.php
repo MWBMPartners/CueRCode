@@ -30,6 +30,9 @@ require_once __DIR__ . '/../../../_includes/bootstrap.php';
 // 🔗 Dynamic codes are described as available only while they are switched on.
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
 $developersDynamicOn = dynamicQrMasterSwitchOn();
+// 🔗 #27: whether codes for an ordinary web address hold a short link now.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
+$developersWebLinks = webLinksSwitchOn();
 
 // 🔑 When a key ends and how long an old secret works, as set now (#236).
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_auth.php';
@@ -263,8 +266,20 @@ curl -o event-42.svg <?php echo $siteURLEscaped; ?>/api/v1/download/PUT-THE-UUID
                         <h2 id="keeping-time" class="h5 mt-4 mb-3">5. How long codes are kept</h2>
                         <p>
                             This is about our copy of the picture. <strong>A QR code that is printed or shown keeps
-                            working</strong>, because the code itself holds your address.
+                            working</strong><?php if ($developersWebLinks) { ?>: it holds either your address itself, or a short
+                            link that goes on working after our copy of the code has gone<?php } else { ?>, because the code itself holds your address<?php } ?>.
                         </p>
+                        <?php if ($developersWebLinks) { ?>
+                        <p id="guide-short-links">
+                            <strong>A code for an ordinary web address holds a short QRmy.Link address</strong> that leads to
+                            yours. <code>short_link</code> in the answer says whether it does, which address it is and where it
+                            leads; when no link could be made, the code holds your address itself and
+                            <code>reason</code> says why. Both can be scanned, so your app does not have to treat them
+                            differently. Scans pass through Go2My.Link, which counts them and keeps the scanner's internet
+                            address: say so in your own privacy notice. To stop printed copies working when you delete a
+                            code, use <code>DELETE /qrcodes/{uuid}?stop_link=true</code>. Without it, the link goes on.
+                        </p>
+                        <?php } ?>
                         <ul>
                             <li><strong>Usually</strong> we keep a code that nobody saves
                                 <?php if ($guideKeep !== '') { ?><?php echo htmlspecialchars($guideKeep, ENT_QUOTES, 'UTF-8'); ?><?php } else { ?>for a limited time<?php } ?>,
@@ -272,7 +287,9 @@ curl -o event-42.svg <?php echo $siteURLEscaped; ?>/api/v1/download/PUT-THE-UUID
                             <li><strong><code>"keep_days"</code></strong> sets the time for one code;
                                 <code>-1</code> keeps it until you delete it, if your plan allows that. What you may
                                 choose is in <code>keeping_time</code> in the answer of <code>/me</code>.</li>
-                            <li><strong><code>"store": false</code></strong> keeps nothing at all. Use it when you store
+                            <li><strong><code>"store": false</code></strong> keeps no picture and no record of the code<?php if ($developersWebLinks) { ?>
+                                (but a short link, and the address it leads to, are kept: without them the code would not
+                                work)<?php } ?>. Use it when you store
                                 the picture yourself and never need to find the code here. It cannot have a reference
                                 then. In the PHP client it is <code>makeWithoutKeeping()</code>.</li>
                         </ul>

@@ -358,6 +358,7 @@ $ctFieldChecks = [
     ['accountExportParts', 'provider_txn_ref', $ctSchemas['AccountExportPayment']],
     ['accountExportParts', 'plan_key', $ctSchemas['AccountExportSubscription']],
     ['accountExportParts', 'masked_subject', $ctSchemas['AccountExportLinkedSsoProvider']],
+    ['webLinkMemberExportEach', 'ended_reason', $ctSchemas['AccountDataExportResponse']['properties']['data']['properties']['web_link_codes']['items']],
     ['linkReviewFlagsForExport', 'raised_at', $ctSchemas['AccountDataExportResponse']['properties']['data']['properties']['dynamic_qr_review_flags']['items']],
 ];
 foreach ($ctFieldChecks as [$ctFunction, $ctMarker, $ctSchema]) {
@@ -429,7 +430,7 @@ assertTrue(preg_match('/[0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}/', $ctSpecT
 //    through apiDateTime(). The three below are also read by the account
 //    page, so their API handlers convert them instead.
 $ctSharedWithPages = ['listUserSessions', 'listApiKeysForUser', 'createApiKeyForUser'];
-$ctAnswering = ['accountExportParts', 'accountExportUnsavedCodesEach', 'eraseUserAccount', 'qrCodeListAnswer', 'handleGetQRCode', 'handlePatchQRCode', 'dynamicQrPublicView'];
+$ctAnswering = ['accountExportParts', 'accountExportUnsavedCodesEach', 'webLinkMemberExportEach', 'eraseUserAccount', 'qrCodeListAnswer', 'handleGetQRCode', 'handlePatchQRCode', 'dynamicQrPublicView'];
 foreach ($ctAnswering as $ctFunction) {
     $ctRaw = [];
     foreach ($ctArrays($ctSource[$ctFunction] ?? '') as $ctItems) {

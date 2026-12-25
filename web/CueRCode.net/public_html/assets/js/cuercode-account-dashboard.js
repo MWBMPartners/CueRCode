@@ -471,6 +471,30 @@
         }
     }
 
+    /* 🔗 A code that holds a short link has a tick box "also stop the printed
+          code working". What it was set to goes with the delete request, and is
+          repeated in the question, so nobody stops a poster by accident. */
+
+    /** 🔗 The words about printed copies ('' when the code has no short link) */
+    function printedCopiesWords($form) {
+        var $stop = $form.find('input[name="stop_link"]');
+        if ($stop.length === 0) {
+            return '';
+        }
+        if ($stop.prop('checked')) {
+            return '\n\nPrinted copies will STOP working, for good.';
+        }
+        return '\n\nPrinted copies will keep working.';
+    }
+
+    /** 🔗 The same choice for the API */
+    function stopLinkQuery($form) {
+        if ($form.find('input[name="stop_link"]').prop('checked')) {
+            return '?stop_link=true';
+        }
+        return '';
+    }
+
     function wireDeleteQrForms() {
         $(document).on('submit', '.delete-qr-form', function (event) {
             event.preventDefault();
@@ -483,14 +507,14 @@
                 return;
             }
 
-            if (!window.confirm('Delete this saved QR code? This cannot be undone.')) {
+            if (!window.confirm('Delete this saved QR code? This cannot be undone.' + printedCopiesWords($form))) {
                 return;
             }
 
             setBusy($btn, true, 'Deleting...');
 
             CueRCode.ajax({
-                url: API_BASE + '/qrcodes/' + encodeURIComponent(uuid),
+                url: API_BASE + '/qrcodes/' + encodeURIComponent(uuid) + stopLinkQuery($form),
                 method: 'DELETE',
                 success: function (response) {
                     showAlert('library-ajax-alert', response.message, 'success');
@@ -1008,7 +1032,7 @@
             var $form = $(this);
             var $btn  = $form.find('button[type="submit"]');
 
-            if (!window.confirm('Delete this QR code and its picture? This cannot be undone.')) {
+            if (!window.confirm('Delete this QR code and its picture? This cannot be undone.' + printedCopiesWords($form))) {
                 return;
             }
 
@@ -1016,7 +1040,7 @@
             setBusy($btn, true, 'Deleting...');
 
             CueRCode.ajax({
-                url: API_BASE + '/qrcodes/' + encodeURIComponent($form.find('input[name="uuid"]').val()),
+                url: API_BASE + '/qrcodes/' + encodeURIComponent($form.find('input[name="uuid"]').val()) + stopLinkQuery($form),
                 method: 'DELETE',
                 success: function (response) {
                     showAlert('unsaved-ajax-alert', response.message, 'success');

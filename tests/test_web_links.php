@@ -130,6 +130,15 @@ foreach (['', '7KQM-2XWT-9BHD-RCFV-4NP', '7KQM-2XWT-9BHD-RCFV-4NPS2', '0KQM-2XWT
 assertTrue(webLinkPlan('url', 'https://example.com/x', null)['link'], 'a visitor without an account gets a short link too');
 assertEquals('no account', linkRowOwnerWords(['ownerUserID' => null]), 'a code without an account is never called "account 0"');
 
+// 🗑️ What somebody is told after deleting a code.
+assertEquals('', webLinkDeletedNote(null), 'a code without a working short link: nothing about printed copies');
+assertEquals('Printed copies keep working.', webLinkDeletedNote(false), 'the link goes on unless they asked to stop it');
+assertEquals('Printed copies stop working within a few minutes.', webLinkDeletedNote(true), 'and says so when it was stopped');
+// ☑️ The question is never ticked beforehand, on the page or in the API.
+$wlAccountPage = (string) file_get_contents(CUERCODE_SITE_ROOT . 'public_html' . DIRECTORY_SEPARATOR . 'account' . DIRECTORY_SEPARATOR . 'index.php');
+assertEquals(2, substr_count($wlAccountPage, 'type="checkbox" name="stop_link" value="1"'), 'saved and unsaved codes both ask "also stop the printed code working?"');
+assertTrue(preg_match('/name="stop_link"[^\n]*checked/', $wlAccountPage) !== 1, '...not ticked by default');
+
 // 🚪 The test services can only be put in place from the command line.
 $wlSource = (string) file_get_contents(CUERCODE_SITE_ROOT . '_functions' . DIRECTORY_SEPARATOR . 'fn_web_links.php');
 assertContains("if (PHP_SAPI !== 'cli') {\n        return [];", $wlSource, 'a web request can never be given pretend services');

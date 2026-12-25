@@ -1104,6 +1104,10 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
             $lookup = go2mylinkLookupLink($shortCode, $go2Options);
             $confirmed = ($lookup['ok'] === true && $lookup['data']['destinationUrl'] === go2mylinkEncodeDestination($target));
         }
+        if (!$confirmed && $ended && $result['ok'] !== true && $result['reason'] === 'not_found') {
+            // 🧹 Go2My.Link has erased it since, because its account was erased.
+            $confirmed = true;
+        }
         if (!$confirmed) {
             if ((string) $row['syncState'] === 'active') {
                 dynamicQrNoteSyncError($redirectId, (string) $result['reason']);

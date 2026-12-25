@@ -2514,8 +2514,22 @@ function handleDeleteQRCode(string $uuid, array $auth): void
 
     // 🗑️ #232: contents and picture go at once; a bare record stays. Each
     //    statement checks again whose code it is.
-    $wasDeleted = true;
+    // 🔗 ?stop_link=true: also end the short link of a web-link code, so that
+    //    printed copies stop working. Without it they go on (decision 0129).
+    $stopLink = false;
+    if (isset($_GET['stop_link'])) {
+        if (!in_array($_GET['stop_link'], ['true', 'false'], true)) {
+            errorResponse('Query parameter "stop_link" must be true or false.', 400, 'INVALID_REQUEST');
+            return;
+        }
+        $stopLink = ($_GET['stop_link'] === 'true');
+    }
+
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    $linkStopped = null;
+    $wasDeleted  = true;
     try {
+        $linkStopped = webLinkStopForDeletedCode((int) $row['qrID'], $currentUserId, $stopLink);
         if ($isUnsaved) {
             $wasDeleted = codeRetentionDeleteUnsaved((int) $row['qrID'], $currentUserId);
         } else {
@@ -2538,7 +2552,12 @@ function handleDeleteQRCode(string $uuid, array $auth): void
         logActivity('qr_deleted', 'Deleted QR code: ' . $uuid, 'qr_code', (int) $row['qrID'], ['uuid' => $uuid]);
     }
 
-    successResponse([], 'QR code deleted successfully.');
+    // 💬 Only a code that held a working short link gets the extra words.
+    if ($linkStopped === null) {
+        successResponse([], 'QR code deleted successfully.');
+        return;
+    }
+    successResponse(['short_link_stopped' => $linkStopped], 'QR code deleted successfully. ' . webLinkDeletedNote($linkStopped));
 }
 
 // ==============================================================================

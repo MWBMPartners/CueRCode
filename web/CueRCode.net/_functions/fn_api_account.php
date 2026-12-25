@@ -1591,6 +1591,7 @@ function handleAccountChangePassword(array $requestBody, array $auth): void
  *   linked_sso_providers: array,
  *   api_keys: array,
  *   dynamic_qr_codes: array|null,
+ *   web_link_codes: array|null,
  *   dynamic_qr_review_flags: array,
  *   uploaded_logos: array|null
  * }
@@ -1634,6 +1635,7 @@ function accountExportParts(int $userID, bool $streamed): array
         'linked_sso_providers' => [],
         'api_keys'             => [],
         'dynamic_qr_codes'     => [],
+        'web_link_codes'       => [],
         'dynamic_qr_review_flags' => [],
         // 🖼️ #197 M2: each uploaded logo once (always the last part).
         'uploaded_logos'       => [],
@@ -1913,6 +1915,17 @@ function accountExportParts(int $userID, bool $streamed): array
         $export['dynamic_qr_codes'] = dynamicQrMemberExportCodes($userID, $exportLogos);
     }
 
+    // 🔗 The short links of their web-link codes, read in small groups: an app
+    //    can have thousands.
+    if (!function_exists('webLinkMemberExportEach')) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    }
+    if ($streamed) {
+        $export['web_link_codes'] = null;
+    } else {
+        $export['web_link_codes'] = iterator_to_array(webLinkMemberExportEach($userID), false);
+    }
+
     // 🚩 Decision 0056: any review flag on the account (when it was raised,
     //    the earlier address found harmful, whether it has been reviewed;
     //    never the administrator's note).
@@ -2149,6 +2162,19 @@ function accountExportWrite(int $userID, callable $write, ?string $message = nul
             $write('[');
             $firstCode = true;
             foreach (accountExportUnsavedCodesEach($userID) as $code) {
+                $separator = ',';
+                if ($firstCode) {
+                    $separator = '';
+                }
+                $write($separator . PHP_EOL . $encode($code));
+                $firstCode = false;
+            }
+            $write(']');
+        } elseif ($key === 'web_link_codes' && $value === null) {
+            // 🔗 As with the unsaved codes.
+            $write('[');
+            $firstCode = true;
+            foreach (webLinkMemberExportEach($userID) as $code) {
                 $separator = ',';
                 if ($firstCode) {
                     $separator = '';
@@ -2896,14 +2922,17 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     }
     $dynamicLockHeld  = true;
     $dynamicCodesHeld = dynamicQrCountHeldCodes($userID);
+    // 🔗 And the short links of their web-link codes: the same choice covers them.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    $webLinksHeld     = webLinkCountWorking($userID);
     $dynamicReady     = dynamicQrUpgrade0011Ready();
     $dynamicRefusal   = null;
-    if ($dynamicCodesHeld === null) {
+    if ($dynamicCodesHeld === null || $webLinksHeld === null) {
         $dynamicRefusal = [
             'success'   => false,
             'httpCode'  => 503,
             'errorCode' => 'SERVICE_UNAVAILABLE',
-            'message'   => 'Your dynamic codes could not be read, so your account was NOT erased. Please try again later.',
+            'message'   => 'Your dynamic codes and short links could not be read, so your account was NOT erased. Please try again later.',
             'data'      => [],
         ];
     } elseif ($dynamicCodesHeld > 0 && !$dynamicReady) {
@@ -3221,12 +3250,16 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
     // the email/name that was just anonymized.
     // ------------------------------------------------------------------
     if (function_exists('logActivity')) {
-        logActivity('account_erased', 'User erased their own account (anonymization)', 'user', $userID, ['dynamicCodes' => $dynamicCodesHeld, 'dynamicCodesChoice' => $dynamicCodesChoice]);
+        logActivity('account_erased', 'User erased their own account (anonymization)', 'user', $userID, ['dynamicCodes' => $dynamicCodesHeld, 'webLinkCodes' => $webLinksHeld, 'dynamicCodesChoice' => $dynamicCodesChoice]);
     }
 
     $dynamicSwitchOffAt = null;
     if ($dynamicCodesHeld > 0) {
         $dynamicSwitchOffAt = dynamicQrErasureDueAt($dynamicCodesChoice, $erasedAtTime);
+    }
+    $webLinksSwitchOffAt = null;
+    if ($webLinksHeld > 0) {
+        $webLinksSwitchOffAt = dynamicQrErasureDueAt($dynamicCodesChoice, $erasedAtTime);
     }
 
     return [
@@ -3240,6 +3273,11 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
                 'count'         => $dynamicCodesHeld,
                 'choice'        => $dynamicCodesChoice,
                 'switch_off_at' => apiDateTime($dynamicSwitchOffAt),
+            ],
+            'web_link_codes' => [
+                'count'         => $webLinksHeld,
+                'choice'        => $dynamicCodesChoice,
+                'switch_off_at' => apiDateTime($webLinksSwitchOffAt),
             ],
         ],
     ];

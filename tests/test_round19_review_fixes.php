@@ -206,7 +206,7 @@ function dbQuery(string $sql, string $types = '', array $params = [])
         $rows = [['found' => count($params)]];
     } elseif (str_contains($sql, 'FROM `tblSubscriptions`')) {
         $rows = [['subscriptionID' => 3, 'planKey' => 'free', 'planName' => 'Free', 'status' => 'active', 'currentPeriodStart' => null, 'currentPeriodEnd' => null, 'provider' => null, 'providerSubscriptionRef' => null, 'createdAt' => '2026-11-01 00:00:00', 'updatedAt' => '2026-11-01 00:00:00']];
-    } elseif (str_contains($sql, 'FROM `tblQRRedirects` WHERE `ownerUserID`')) {
+    } elseif (str_contains($sql, 'FROM `tblQRRedirects` WHERE `ownerUserID`') && !str_contains($sql, "'automatic'")) {
         $rows = [['redirectID' => 9, 'redirectUUID' => '11111111-2222-4333-8444-555555555555', 'shortCode' => 'abc', 'syncState' => 'synced', 'lastSyncError' => null, 'qrID' => null, 'ownerUserID' => 7, 'ownerOrgID' => null, 'destinationURL' => 'https://example.com/', 'previousDestinationURL' => null, 'destinationUpdatedAt' => null, 'updatedByUserID' => 7, 'isActive' => 1, 'disabledReason' => null, 'suspendedAt' => null, 'suspendedByUserID' => null, 'scheduledStartAt' => null, 'expiresAt' => null, 'isDualFunction' => 0, 'hitCount' => 0, 'createdAt' => '2026-11-01 00:00:00', 'updatedAt' => '2026-11-01 00:00:00', 'scanTotal' => 4, 'scanTotalAt' => null, 'erasureChoice' => null, 'erasureSwitchOffDueAt' => null, 'styled' => 1]];
     } elseif (str_contains($sql, 'SELECT `styleJSON`')) {
         $rows = [['styleJSON' => '{"fg_color":"#111111"}']];

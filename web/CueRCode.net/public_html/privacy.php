@@ -143,6 +143,12 @@ $privacyBackupDays  = codeKeepBackupDays();
 // 🔐 #232: only what is true now is said about encryption and older codes.
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_content_reseal.php';
 $privacyCodeSealing = contentResealPrivacyFacts();
+// 🔗 #27 (decisions 0127 to 0133): web-link codes that use a short link are
+//    described while they are switched on, and for as long as any was made.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
+$privacyWebLinks       = webLinkStopPageAvailable();
+$privacyLinksEncrypted = ($privacyCodeSealing['allEncrypted'] && linkAddressReady());
+$privacyVisitorLinks   = (int) linkCheckSettings()['allowanceVisitor'];
 $privacyDaysText    = static function (int $days): string {
     if ($days === 1) {
         return '1&nbsp;day';
@@ -176,7 +182,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <h1 class="h2 fw-bold mb-4">Privacy &amp; Data Protection Policy</h1>
                     <p class="text-body-secondary mb-2">
                         <?php // 📅 Fixed on purpose: change this date ONLY when the wording of this page changes (it used to print today's date) ?>
-                        <strong>Last updated:</strong> 24 December 2026
+                        <strong>Last updated:</strong> 25 December 2026
                     </p>
                     <p class="text-body-secondary mb-4">
                         <strong>Applies to:</strong> the
@@ -196,9 +202,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <li><a href="#data-collected">2. Information we collect</a></li>
                                 <li><a href="#purposes">3. Purposes &amp; lawful bases</a></li>
                                 <li><a href="#cookies">4. Cookies, localStorage &amp; similar technologies</a></li>
-                                <li><a href="#sharing">5. How we share information</a> (including <a href="#human-check">5.1 the human check</a>, <a href="#link-safety">5.2 checking where dynamic QR codes lead</a> , <a href="#abuse-reports">5.3 reports about dynamic QR codes</a> and <a href="#dynamic-scans">5.4 when a dynamic QR code is scanned</a>)</li>
+                                <li><a href="#sharing">5. How we share information</a> (including <a href="#human-check">5.1 the human check</a>, <a href="#link-safety">5.2 checking where QR codes with a short link lead</a>, <a href="#abuse-reports">5.3 reports about QR codes with a short link</a> and <a href="#dynamic-scans">5.4 when a QR code with a short link is scanned</a>)</li>
                                 <li><a href="#transfers">6. International data transfers</a></li>
-                                <li><a href="#retention">7. Data retention</a> (including <a href="#dynamic-codes-deleted">7.2 dynamic QR codes when you erase your account</a>)</li>
+                                <li><a href="#retention">7. Data retention</a> (including <a href="#dynamic-codes-deleted">7.2 QR codes with a short link when you erase your account</a>)</li>
                                 <li><a href="#security">8. Data security</a></li>
                                 <li><a href="#breach">9. Breach notification</a></li>
                                 <li><a href="#children">10. Children&rsquo;s data</a></li>
@@ -455,7 +461,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
 
                         <?php /* 🛡️ 5.2 The link-safety check for dynamic QR codes (#168).
                              Factual wording; the legal review (#38) adds the rest. */ ?>
-                        <h3 id="link-safety" class="h6 mt-3 mb-2">5.2 Dynamic QR Codes: Checking Where They Lead</h3>
+                        <h3 id="link-safety" class="h6 mt-3 mb-2">5.2 QR Codes With a Short Link: Checking Where They Lead</h3>
                         <p>
                             A dynamic QR code sends the people who scan it on to a web address chosen by the
                             code&rsquo;s owner, and the owner can change that address later. To protect the
@@ -495,12 +501,22 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days. How Google handles the
                             information is described in <a href="https://policies.google.com/privacy" rel="noopener">Google&rsquo;s privacy policy</a>.
                         </p>
+                        <?php if ($privacyWebLinks) { ?>
+                        <p id="link-safety-web-links">
+                            <strong>Codes for an ordinary web address</strong> can use a short link too, with or without an
+                            account (<a href="#dynamic-scans">section 5.4</a>). We send the web address to Google Web Risk
+                            before we make the link, and again regularly while the link works. If Google lists the address, we
+                            make no code, or we suspend the link. If the check cannot be made, nothing waits: the code holds the
+                            web address itself and has no short link. Codes for anything that is not an ordinary web address,
+                            such as Wi-Fi or contact details, never use a short link and are not sent to Google.
+                        </p>
+                        <?php } ?>
 
                         <?php /* 📣 5.3 Reports about dynamic QR codes (#169). Factual
                              wording; the legal review (#38) adds the rest. */ ?>
-                        <h3 id="abuse-reports" class="h6 mt-3 mb-2">5.3 Reports About Dynamic QR Codes</h3>
+                        <h3 id="abuse-reports" class="h6 mt-3 mb-2">5.3 Reports About QR Codes With a Short Link</h3>
                         <p>
-                            Anyone can tell us on our <?php if (abuseReportPageAvailable()) { ?><a href="/report/">report page</a><?php } else { ?>report page (open once dynamic codes are available)<?php } ?> about a dynamic QR code that leads
+                            Anyone can tell us on our <?php if (abuseReportPageAvailable()) { ?><a href="/report/">report page</a><?php } else { ?>report page (open once dynamic codes are available)<?php } ?> about a QR code with a short QRmy.Link address that leads
                             somewhere harmful. A report holds the code, the kind of harm chosen, what the reporter wrote,
                             and, only if they choose to give it, their email address (stored encrypted). We do not store the
                             reporter&rsquo;s internet address with the report: we keep only two scrambled fingerprints of it
@@ -513,7 +529,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <p>
                             Reports are read by our team, through our abuse mailbox and our administration screen. The owner
                             of the reported code is told that it was reported and what kind of harm was chosen, but never who
-                            reported it, their email address or what they wrote. We send nothing to the reporter. The
+                            reported it, their email address or what they wrote (a code made without an account has no owner we could tell). We send nothing to the reporter. The
                             reporter&rsquo;s email address, what they wrote and the fingerprints are removed
                             <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has
                             been dealt with; a bare record that a report was made is kept. For a report about a code that does
@@ -525,7 +541,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <?php /* 🔗 5.4 When a dynamic QR code is scanned (WP4i, #171). Factual wording
                              only; the legal review (#38) checks it, including Go2My.Link's own
                              privacy wording (not read from here). */ ?>
-                        <h3 id="dynamic-scans" class="h6 mt-3 mb-2">5.4 When a Dynamic QR Code Is Scanned</h3>
+                        <h3 id="dynamic-scans" class="h6 mt-3 mb-2">5.4 When a QR Code With a Short Link Is Scanned</h3>
                         <?php if (!$privacyDynamicOn) { ?>
                         <p id="dynamic-scans-coming-soon">
                             <strong>Dynamic QR codes are coming soon and cannot be made yet.</strong> This section describes
@@ -533,14 +549,26 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </p>
                         <?php } ?>
                         <p>
-                            A dynamic QR code holds a short web address on QRmy.Link. When someone scans it, their device
+                            A dynamic QR code<?php if ($privacyWebLinks) { ?>, and a code for an ordinary web address that uses a short link,<?php } ?> holds a short web address on QRmy.Link. When someone scans it, their device
                             visits that address, which is answered by <strong>Go2My.Link</strong>, our link service; it
-                            sends them on to the code&rsquo;s destination and counts the scan. What Go2My.Link records
-                            about the visit, and for how long, is set out in Go2My.Link&rsquo;s own privacy policy.
+                            sends them on to the code&rsquo;s destination and counts the scan. For each scan Go2My.Link records
+                            the time, the full internet address of the person&rsquo;s device, the name of their browser and,
+                            if there is one, the page they came from. It keeps these records without an end date, so for as
+                            long as the link exists. Go2My.Link&rsquo;s own privacy policy says more about how it handles them.
                             CueRCode does not receive any information about the people who scan a code: Go2My.Link tells
                             us only the total number of scans of each code, which we show to the code&rsquo;s owner and
                             keep with the code.
                         </p>
+                        <?php if ($privacyWebLinks) { ?>
+                        <p id="scans-web-links">
+                            The download of a code tells you whether it holds a short link, and which one. If you put such a
+                            code where other people scan it, you are asking them to pass through Go2My.Link: say so in your own
+                            privacy notice if you have one. To limit how many short links are made without an account
+                            (<?php echo (int) $privacyVisitorLinks; ?> a day from one internet address), we keep a scrambled fingerprint of the
+                            internet address with the day&rsquo;s count. The fingerprint is different every day and is removed
+                            within three days. The internet address itself is not kept for this.
+                        </p>
+                        <?php } ?>
                         <p>
                             To make and manage the link, we send Go2My.Link the code&rsquo;s destination, its short
                             address and two internal reference numbers of the code &mdash; never the owner&rsquo;s name
@@ -575,7 +603,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <?php } ?>
                         <p>
                             Google Web Risk (<a href="#link-safety">section 5.2</a>) is run by Google LLC in
-                            the United States, so the web addresses of dynamic QR codes that we send it may be
+                            the United States, so the web addresses that we send it may be
                             processed there.
                         </p>
 
@@ -595,6 +623,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <li>If you have an account, codes you save are kept until you delete them or erase your account, and codes you make but do not save are <?php if ($privacyCodeKeeping['accountUntilDeleted']) { ?>kept until you delete them or erase your account<?php } elseif ($privacyCodeKeeping['accountDays'] !== null) { ?>deleted with their pictures <?php echo $privacyDaysText($privacyCodeKeeping['accountDays']); ?> after you make them<?php } else { ?>deleted with their pictures after a set time<?php } ?><?php if ($privacyCodeKeeping['choice'] !== null) { ?>, unless you choose another time. On your account page you can choose <?php echo htmlspecialchars(codeKeepLimitsWords($privacyCodeKeeping['choice']), ENT_QUOTES, 'UTF-8'); ?>, and an app can ask for a time within the same limits for a single code. Your plan can set a different longest time; your account page shows the times that apply to you<?php } ?>. An app can also save a code for a set time only, and it is then deleted when that time has passed. These times apply to codes made from now on: a code keeps the time that was in force when it was made, except that a shorter time for codes made without an account also applies to codes already waiting. <?php if ($privacyCodeSealing['oldCodesDated']) { ?>Codes made before we introduced these times, where we do not know who made them, are deleted after the time for codes made without an account that was in force when we set their date, counted from when they were made, but never less than <?php echo $privacyDaysText(CUERCODE_CODE_OLD_GRACE_DAYS); ?> after we set their date. Later changes to that time do not move it. Other unsaved codes from before then have no set time and are not yet deleted automatically<?php } else { ?>Unsaved codes made before we introduced these times have no set time and are not yet deleted automatically<?php } ?>;</li>
                             <?php } ?>
                             <li id="retention-bare-record">When a code is deleted, by you or because its time has passed, what was in it, its name, its picture and any internet address or browser name stored with it are removed. A bare record remains (an identifying number, the type of code, its output format, which account and API key made it if any, and dates, including when it expired and was deleted), so that we can trace faults. The picture of a dynamic code is kept for as long as the dynamic code uses it;</li>
+                            <?php if ($privacyWebLinks) { ?>
+                            <li id="retention-web-links">If a code for an ordinary web address uses a short link, the link works until somebody ends it or we take it down, <strong>also after our copy of the code has been deleted</strong>, so that printed copies do not stop working. For as long as it works, we and Go2My.Link keep the short address and the web address it leads to (our copy is encrypted; Go2My.Link&rsquo;s is not, because it has to send people on). You can end the link when you delete the code, by erasing your account, or, for a code made without an account, with the stop code shown when it was made (we keep only a fingerprint of the stop code) on our <a href="/stop-link/">stop page</a>; otherwise, contact us. When a link ends, we remove our copy of the web address and point the short address at a page saying the code is not in use. A record that there was a link, with its dates, stays. If our team has suspended the link, we keep the web address until the suspension is lifted;</li>
+                            <?php } ?>
                             <?php if ($privacyBackupDays !== null) { ?>
                             <li id="retention-backups">Codes that have been deleted may remain in our database backups for up to <?php echo $privacyDaysText($privacyBackupDays); ?>, until those backups are themselves deleted;</li>
                             <?php } ?>
@@ -610,8 +641,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php } ?>
                             <li id="retention-sessions">The internet address and browser name stored with each time you sign in, and the internet address stored with a request to reset your password, are removed <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days after that sign-in or reset link has ended, by a scheduled clean-up. The record itself, with its dates, is kept;</li>
                             <li id="retention-logs">Our error log, which can include your internet address, the name of your browser and the address of the page you were on (never your email address, and never the code from a one-time link), is deleted after <?php echo (int) $privacyEmailPeriods['errorLogRetentionDays']; ?>&nbsp;days; the internet address and browser name stored with other entries in our activity log are removed after <?php echo (int) $privacyEmailPeriods['visitorDetailsRetentionDays']; ?>&nbsp;days (the entry itself, saying what happened and when, is kept), by a scheduled clean-up. Our record of changes made by administrators keeps the administrator's internet address;</li>
-                            <li id="retention-abuse-reports">The reporter&rsquo;s email address, description and address fingerprints in a report about a dynamic QR code (<a href="#abuse-reports">section 5.3</a>) are removed <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has been dealt with (for a report about a code that does not exist on our service, <?php echo (int) $privacyEmailPeriods['unknownCodeReportRetentionDays']; ?>&nbsp;days after it arrived), by a scheduled clean-up;</li>
-                            <li id="retention-link-safety">The record of a dynamic QR code&rsquo;s web address that Google Web Risk listed as harmful (the address, the account and the time, <a href="#link-safety">section 5.2</a>) is deleted after <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days by a scheduled clean-up;</li>
+                            <li id="retention-abuse-reports">The reporter&rsquo;s email address, description and address fingerprints in a report about a QR code (<a href="#abuse-reports">section 5.3</a>) are removed <?php echo (int) $privacyEmailPeriods['abuseReportRetentionDays']; ?>&nbsp;days after the report has been dealt with (for a report about a code that does not exist on our service, <?php echo (int) $privacyEmailPeriods['unknownCodeReportRetentionDays']; ?>&nbsp;days after it arrived), by a scheduled clean-up;</li>
+                            <li id="retention-link-safety">The record of a QR code&rsquo;s web address that Google Web Risk listed as harmful (the address, the account and the time, <a href="#link-safety">section 5.2</a>) is deleted after <?php echo (int) $privacyLinkSafetyDays; ?>&nbsp;days by a scheduled clean-up;</li>
                             <li id="retention-email">Records of the emails we send you, and the matching entries in our activity log (both include your email address), are deleted after <?php echo (int) $privacyEmailPeriods['retentionDays']; ?>&nbsp;days for emails that were sent or deliberately not sent, and after <?php echo (int) $privacyEmailPeriods['givenUpRetentionDays']; ?>&nbsp;days for emails that could not be delivered, by a scheduled clean-up;</li>
                             <li>Records we must keep for legal, tax or accounting reasons are retained for the period required by law.</li>
                         </ul>
@@ -636,7 +667,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             make it, its name, its design choices and its stored picture file. A bare
                             record remains (an identifying number, the type of code, its output format,
                             which API key was used if any, and dates), linked only to the anonymized
-                            account. Dynamic codes you choose to keep working are covered in
+                            account. Codes with a short link that you choose to keep working are covered in
                             <a href="#dynamic-codes-deleted">section 7.2</a>. We do <strong>not</strong>,
                             however, delete the underlying account record outright at that moment. Instead it
                             is <strong>anonymized in place</strong>, so that:
@@ -663,9 +694,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
 
                         <?php /* 🔗 7.2 Dynamic QR codes when an account is erased (decision 0050, #184).
                              Factual wording only; the legal review (#38) checks it. */ ?>
-                        <h3 id="dynamic-codes-deleted" class="h6 mt-3 mb-2">7.2 Dynamic QR Codes When You Erase Your Account</h3>
+                        <h3 id="dynamic-codes-deleted" class="h6 mt-3 mb-2">7.2 QR Codes With a Short Link When You Erase Your Account</h3>
                         <p>
-                            If you have dynamic QR codes, you choose when you erase your account what happens to all of
+                            If you have dynamic QR codes<?php if ($privacyWebLinks) { ?>, or codes for an ordinary web address that use a short link<?php } ?>, you choose when you erase your account what happens to all of
                             them: switched off straight away (chosen for you unless you pick another option), or kept
                             working for 30&nbsp;days, 90&nbsp;days, 1&nbsp;year or for ever.
                         </p>
@@ -692,6 +723,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 A code we have suspended stays suspended whatever you choose. We keep its destination
                                 with the record of the reports or the safety check that led to the suspension.
                             </li>
+                            <?php if ($privacyWebLinks) { ?>
+                            <li id="erase-web-links">
+                                When a short link of a code for an ordinary web address is switched off because you erased
+                                your account, or had ended before that, we also ask Go2My.Link to erase it, with its whole
+                                record of scans. Go2My.Link erases a limited number of links a day, so this can take some
+                                days if you have many.
+                            </li>
+                            <?php } ?>
                         </ul>
 
                         <?php /* ============================================================
@@ -702,7 +741,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <ul>
                             <li>AES-256-GCM encryption for sensitive configuration data</li>
                             <?php if ($privacyCodeSealing['allEncrypted']) { ?>
-                            <li id="security-codes">What your codes contain, and their pictures, are encrypted in the database and files our service uses. Our server can decrypt them, for example when you download a code. The names you give your codes, and the web address a dynamic code leads to, are not encrypted in this way.<?php if ($privacyBackupDays !== null) { ?> Backups, which are kept for up to <?php echo $privacyDaysText($privacyBackupDays); ?>, may hold copies from before codes were encrypted<?php } ?></li>
+                            <li id="security-codes">What your codes contain, and their pictures, are encrypted in the database and files our service uses. Our server can decrypt them, for example when you download a code. <?php if ($privacyLinksEncrypted) { ?>The web addresses that our short links lead to are encrypted too, in our own database. The names you give your codes are not encrypted in this way.<?php } else { ?>The names you give your codes, and the web address a dynamic code leads to, are not encrypted in this way.<?php } ?><?php if ($privacyBackupDays !== null) { ?> Backups, which are kept for up to <?php echo $privacyDaysText($privacyBackupDays); ?>, may hold copies from before codes were encrypted<?php } ?></li>
                             <?php } ?>
                             <li>CSRF token protection for all state-changing requests</li>
                             <li>Prepared statements for all database operations (SQL-injection prevention)</li>
@@ -791,7 +830,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 codes (including their content), codes you made but have not saved, dynamic QR codes (their short addresses,
                                 destinations, state, total scans, the picture style chosen for each, including
                                 any logo you uploaded, any change still waiting for its safety
-                                check, and any cooling-off), any review of your account after an earlier
+                                check, and any cooling-off), the short links of your codes for ordinary web addresses (where they lead,
+                                total scans, and when they were made or ended), any review of your account after an earlier
                                 address was found harmful, active sessions, subscription and payment history, linked sign-in
                                 providers, and API keys. Secrets such as your password
                                 hash, session tokens, SSO access/refresh tokens, and API key secrets are never
@@ -807,10 +847,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 deactivate every API key, unlink every SSO sign-in provider, remove every
                                 saved QR code from your library, and remove the content and stored picture
                                 of every code recorded against your account, saved or not &mdash; see
-                                Section&nbsp;7.1 above for what is retained (anonymized) afterwards and why. If you have dynamic QR codes, you also
+                                Section&nbsp;7.1 above for what is retained (anonymized) afterwards and why. If you have QR codes with a short link, you also
                                 choose what happens to them (Section&nbsp;7.2). Available to API/developer callers
                                 as <code>POST /api/v1/account/erase</code> (requires your current password and
-                                an explicit confirmation flag in the request; the dynamic-code choice is the
+                                an explicit confirmation flag in the request; the choice about codes with a short link is the
                                 optional <code>dynamic_codes</code> field).
                             </li>
                         </ul>

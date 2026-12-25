@@ -171,6 +171,7 @@ assertEquals([], $emptyExport['sessions'], 'collectAccountExportData(): sessions
 assertEquals([], $emptyExport['subscriptions'], 'collectAccountExportData(): subscriptions is an empty array when dbQuery() is unavailable');
 assertEquals([], $emptyExport['linked_sso_providers'], 'collectAccountExportData(): linked_sso_providers is an empty array (listLinkedOAuthProvidersForUser() is not even loaded in this harness)');
 assertEquals([], $emptyExport['api_keys'], 'collectAccountExportData(): api_keys is an empty array (listApiKeysForUser() is not even loaded in this harness)');
+assertEquals([], $emptyExport['web_link_codes'], '#27 collectAccountExportData(): web_link_codes is an empty array when dbQuery() is unavailable');
 assertEquals([], $emptyExport['dynamic_qr_codes'], '#188 collectAccountExportData(): dynamic_qr_codes is an empty array when dbQuery() is unavailable');
 $adMember = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_member.php');
 // 📤 #197 M2: the codes are read one at a time by dynamicQrMemberExportCodesEach().

@@ -221,7 +221,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                 <div class="col-lg-9">
                     <h1 class="h2 fw-bold mb-3">Abuse reports</h1>
                     <p class="text-body-secondary mb-4">
-                        Reports about dynamic QR codes from the public report page, and every suspended code.
+                        Reports about QR codes with a short link from the public report page, and every suspended code.
                         A code is suspended automatically when <?php echo (int) $abuseSettings['autoSuspendReports']; ?> different people report it
                         within <?php echo (int) $abuseSettings['windowHours']; ?> hours (only reports that passed the human check count), or when
                         the daily link-safety check finds its destination listed as harmful. Only an admin can lift a suspension.

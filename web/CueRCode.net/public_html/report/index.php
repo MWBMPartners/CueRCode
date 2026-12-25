@@ -189,7 +189,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php } else { ?>
 
                             <p class="mb-3">
-                                Did a QR code printed with a <strong>QRmy.Link</strong> address take you to a page that tries to
+                                Did a QR code that holds a <strong>QRmy.Link</strong> address take you to a page that tries to
                                 trick people, asks for passwords or bank details, installs harmful software, or shows illegal content?
                                 Tell us here. <?php echo htmlspecialchars($reportPromise, ENT_QUOTES, 'UTF-8'); ?>
                             </p>

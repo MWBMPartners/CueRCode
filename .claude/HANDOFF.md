@@ -5,13 +5,17 @@
 
 ## 0. ⚡ LATEST — 2026-12-25
 
-**Web-link short links: stage 1 (groundwork) built** (`.claude/plans/web-link-short-links-plan.md`; decisions 0127-0133; #27, #225, #232). Upgrade `0065_web_links` (only adds; **update the code on every copy before applying it**). `_functions/fn_link_address.php`: kinds of link (`linkKindSql()`) and encrypted addresses (`linkAddressStore()` / `linkAddressOpenRows()`; other tables hold a reference, `tblLinkAddresses` the encrypted text). `tests/test_link_kinds.php` fails on a query that names no kind. Real-database test: `link_address`.
+**Web-link short links: stages 1 to 5 are built, switched OFF. NEXT: stage 6 (trial on alpha), which needs a live Go2My.Link and the owner's steps in plan section 8.** Owed: Codex review of all five stages, GitHub updates on #27, #225, #232 and #237 (nothing was pushed when this was written), and the legal review (#38) of the new privacy and terms wording. Open point for the owner: an account cannot end the link of a code that is already deleted (no list of links in the account yet).
+
+**Stage 1 (groundwork) built** (`.claude/plans/web-link-short-links-plan.md`; decisions 0127-0133; #27, #225, #232). Upgrade `0065_web_links` (only adds; **update the code on every copy before applying it**). `_functions/fn_link_address.php`: kinds of link (`linkKindSql()`) and encrypted addresses (`linkAddressStore()` / `linkAddressOpenRows()`; other tables hold a reference, `tblLinkAddresses` the encrypted text). `tests/test_link_kinds.php` fails on a query that names no kind. Real-database test: `link_address`.
 
 **Stage 2 (the Go2My.Link connection) built:** stable error names, `go2mylinkEraseLink()`, and `go2mylinkIsFailing()` (upgrade `0065` gained `tblGo2MyLinkCalls.failed`). **To check against a real Go2My.Link:** where exactly the names stand in an error answer, and the shape of an erasure's answer; its code was not available here, so `go2mylinkStableReason()` looks in the usual places, and an answer without `history_erased: true` never counts as erased.
 
 **Stage 3 (the link itself, for accounts) built, switched OFF:** `_functions/fn_web_links.php` (read its header first: the order of the steps and what each failure leaves behind), called by `generateQRCode()` when its `$webLinks` is true, by the preview, bulk and the label sheet. `web_links_enabled` is a per-copy switch with the same conditions as dynamic codes plus encryption. Real-database test: `web_links`; the section 3 table: `tests/test_web_links.php`.
 
 **Stage 4 (visitors, stop code, looking after the links) built:** upgrade `0066_web_link_visitors`; `/stop-link/`; an account's own number is `link_checks_per_day` on `/admin/limits/`. **A link can now have no account** (`ownerUserID` NULL): use `linkRowOwnerWords()` in messages. Real-database test: `web_link_visitors`.
+
+**Stage 5 (ending and erasing links, wording) built:** `?stop_link=true` and the tick box on the account page; `webLinkEndErased()`; `web_link_codes` in the data download and the erasure answer. Real-database test: `web_link_erasure`.
 
 **Erasing an account now empties its error log lines too (#237, `a65f8b6`)**: the `tblErrorLog` gap described under "Also asked to look into" below is fixed. `logError()` had never recorded which account a request belonged to; it does now. Lines from before the fix name no account and go with the log's normal keeping time. Issue update owed.
 

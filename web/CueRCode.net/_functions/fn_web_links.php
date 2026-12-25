@@ -1117,7 +1117,7 @@ function webLinkDrop(#[\SensitiveParameter] array $link, bool $mayExist, string 
  *    nothing to stop, the every-minute job then tells Go2My.Link.
  *
  * A link our team has switched off is ended too, but keeps its address until
- * the account is erased: the team needs it to follow a report up.
+ * the team lifts the suspension: they need it to follow a report up.
  *
  * @param int    $linkID
  * @param string $reason  unused, stop_code, code_deleted or account_erased
@@ -1141,7 +1141,7 @@ function webLinkEnd(int $linkID, string $reason, bool $settled = false, string $
     $stmt = dbQuery(
         'UPDATE `tblQRRedirects` SET `endedAt` = UTC_TIMESTAMP(), `endedReason` = ?, `endAppliedAt` = ' . $applied . ', `syncState` = ' . $state . ', `lastSyncError` = ?, '
         . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner'), `stopCodeHash` = NULL, "
-        . "`previousDestinationURL` = NULL, `destinationURL` = IF(`suspendedAt` IS NULL, '', `destinationURL`), `updatedAt` = NOW() "
+        . "`previousDestinationURL` = NULL, `monitorRemoteURL` = NULL, `destinationURL` = IF(`suspendedAt` IS NULL, '', `destinationURL`), `updatedAt` = NOW() "
         . 'WHERE `redirectID` = ? AND `endedAt` IS NULL AND ' . linkKindSql('automatic'),
         'ssi',
         [$reason, $lastError, $linkID]
@@ -1153,6 +1153,233 @@ function webLinkEnd(int $linkID, string $reason, bool $settled = false, string $
     }
 
     return $ended;
+}
+
+// ==============================================================================
+// 👤 An account's links: how many, its data download, and when it is erased
+// ==============================================================================
+
+/**
+ * 🔢 How many short links of web-link codes an account has that still work, or
+ *    are being made.
+ *
+ * @param int $userID
+ * @return int|null Null when it cannot be told (then nothing may be erased)
+ */
+function webLinkCountWorking(int $userID): ?int
+{
+    try {
+        if (!linkAddressReady()) {
+            return 0;
+        }
+        $stmt = dbQuery(
+            "SELECT COUNT(*) AS `working` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `endedAt` IS NULL AND `syncState` <> 'failed' AND " . linkKindSql('automatic'),
+            'i',
+            [$userID]
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Short links of an account could not be counted', 'userID: ' . $userID . ' | ' . get_class($e));
+        }
+        return null;
+    }
+
+    return (int) $row['working'];
+}
+
+/**
+ * 👤 An account is erased: its links that are not to be kept working are ended
+ *    and our copy of their addresses is emptied. The every-minute job then
+ *    switches them off on Go2My.Link and has them erased there with their scan
+ *    history, also those that had ended before.
+ *
+ * A link our team has switched off keeps its address: it is the record of the
+ * abuse, as with a dynamic code. It is emptied when the team lifts it.
+ *
+ * Called with an account inside the transaction that erases it, after
+ * dynamicQrMarkOwnerErased() has noted the person's choice (decision 0050), or
+ * with one link whose chosen time is over. Throws on a database problem.
+ *
+ * @param int|null $userID The account, or null
+ * @param int|null $linkID The one link, or null
+ * @param bool     $all    True: also links that were to be kept working
+ * @return int Links dealt with
+ */
+function webLinkEndErased(?int $userID, ?int $linkID = null, bool $all = false): int
+{
+    if (!linkAddressReady()) {
+        return 0;
+    }
+    $which = '`ownerUserID` = ?';
+    $value = $userID;
+    if ($linkID !== null) {
+        $which = '`redirectID` = ?';
+        $value = $linkID;
+    }
+    $due = '';
+    if (!$all) {
+        $due = " AND (`endedAt` IS NOT NULL OR `syncState` <> 'active' OR `erasureSwitchOffDueAt` <= UTC_TIMESTAMP())";
+    }
+
+    $stmt = dbQuery(
+        'UPDATE `tblQRRedirects` SET `ownerErasedAt` = COALESCE(`ownerErasedAt`, UTC_TIMESTAMP()), `erasureSwitchedOffAt` = COALESCE(`erasureSwitchedOffAt`, UTC_TIMESTAMP()), '
+        . "`endedReason` = COALESCE(`endedReason`, 'account_erased'), `endedAt` = COALESCE(`endedAt`, UTC_TIMESTAMP()), "
+        . recordSwitchDateSql('tblQRRedirects', false) . "`isActive` = 0, `disabledReason` = COALESCE(`disabledReason`, 'owner'), `stopCodeHash` = NULL, "
+        . "`previousDestinationURL` = NULL, `monitorRemoteURL` = NULL, `destinationURL` = IF(`suspendedAt` IS NULL, '', `destinationURL`), `updatedAt` = NOW() "
+        . 'WHERE ' . $which . ' AND ' . linkKindSql('automatic') . $due,
+        'i',
+        [$value]
+    );
+    $ended = (int) $stmt->affected_rows;
+    $stmt->close();
+
+    // 🧹 The encrypted texts nothing points at any more.
+    if ($linkID !== null) {
+        linkAddressForgetUnused($linkID);
+    } else {
+        linkAddressForgetForUser((int) $userID);
+    }
+
+    return $ended;
+}
+
+/**
+ * 📦 "Download my data": every short link of the account's web-link codes, a
+ *    few hundred at a time, also the ended ones and those whose code has gone.
+ *
+ * @param int $userID
+ * @return \Generator<int, array<string, mixed>>
+ */
+function webLinkMemberExportEach(int $userID): \Generator
+{
+    $after = 0;
+    do {
+        $rows = [];
+        try {
+            if (linkAddressReady()) {
+                $stmt = dbQuery(
+                    'SELECT ' . dynamicQrRowColumns() . ', `scanTotal`, `scanTotalAt` FROM `tblQRRedirects` WHERE `ownerUserID` = ? AND `redirectID` > ? AND ' . linkKindSql('automatic') . ' ORDER BY `redirectID` LIMIT 200',
+                    'ii',
+                    [$userID, $after]
+                );
+                $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC));
+                $stmt->close();
+            }
+        } catch (\Throwable $e) {
+            readFailureNote($e); // 🧾 "Download my data" must not look complete without this part
+            if (function_exists('logError')) {
+                logError('error', 'Account export: short links lookup failed', 'userID: ' . $userID . ' | ' . get_class($e));
+            }
+            return;
+        }
+        foreach ($rows as $row) {
+            $after       = (int) $row['redirectID'];
+            $destination = null;
+            if ((string) $row['destinationURL'] !== '') {
+                $destination = (string) $row['destinationURL'];
+            }
+            $scans = null;
+            if ($row['scanTotal'] !== null) {
+                $scans = (int) $row['scanTotal'];
+            }
+            yield [
+                'uuid'          => (string) $row['redirectUUID'],
+                'url'           => dynamicQrShortLinkBaseOf($row) . '/' . (string) $row['shortCode'],
+                'destination'   => $destination,
+                'works'         => ($row['syncState'] === 'active' && $row['endedAt'] === null && $row['suspendedAt'] === null && (int) $row['isActive'] === 1),
+                'created_at'    => apiDateTime((string) $row['createdAt']),
+                'updated_at'    => apiDateTime((string) $row['updatedAt']),
+                'suspended_at'  => apiDateTime($row['suspendedAt']),
+                'ended_at'      => apiDateTime($row['endedAt']),
+                'ended_reason'  => $row['endedReason'],
+                'scan_total'    => $scans,
+                'scan_total_at' => apiDateTime($row['scanTotalAt']),
+            ];
+        }
+    } while (count($rows) === 200);
+}
+
+// ==============================================================================
+// 🗑️ "Also stop the printed code working?" when a code is deleted
+// ==============================================================================
+
+/**
+ * 🔎 Which of these stored codes hold a short link of this account that still
+ *    works? Only for those is the question asked.
+ *
+ * @param array<int, string> $uuids
+ * @param int                $userID
+ * @return array<string, true> By the code's identifier; empty when it cannot be told
+ */
+function webLinkCodesWithWorkingLink(array $uuids, int $userID): array
+{
+    if ($uuids === []) {
+        return [];
+    }
+    try {
+        if (!linkAddressReady()) {
+            return [];
+        }
+        $stmt = dbQuery(
+            'SELECT `q`.`qrUUID` FROM `tblQRCodes` AS `q` INNER JOIN `tblQRRedirects` AS `r` ON `r`.`redirectID` = `q`.`webLinkID` '
+            . 'WHERE `q`.`qrUUID` IN (' . implode(', ', array_fill(0, count($uuids), '?')) . ") AND `r`.`ownerUserID` = ? AND `r`.`endedAt` IS NULL AND `r`.`syncState` = 'active' AND " . linkKindSql('automatic', 'r'),
+            str_repeat('s', count($uuids)) . 'i',
+            array_merge(array_values($uuids), [$userID])
+        );
+        $found = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'qrUUID');
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'The short links of stored codes could not be read', get_class($e));
+        }
+        return [];
+    }
+
+    return array_fill_keys(array_map('strval', $found), true);
+}
+
+/**
+ * 🛑 Before a code is deleted: end its short link, if the person asked for
+ *    that and the link is theirs. Done FIRST, so that "deleted and stopped" is
+ *    never said about a link that still works. Throws on a database problem;
+ *    the code must then not be deleted.
+ *
+ * @param int  $qrID   A code this person may delete (already checked)
+ * @param int  $userID
+ * @param bool $stop   What the person chose. Not chosen: the link goes on.
+ * @return bool|null Whether it was stopped; null when there was no working link
+ */
+function webLinkStopForDeletedCode(int $qrID, int $userID, bool $stop): ?bool
+{
+    $link = webLinkOfCode($qrID);
+    if ($link === null || $link['endedAt'] !== null || (string) $link['syncState'] !== 'active' || $link['ownerUserID'] === null || (int) $link['ownerUserID'] !== $userID) {
+        return null;
+    }
+    if (!$stop) {
+        return false;
+    }
+
+    return webLinkEnd((int) $link['redirectID'], 'code_deleted');
+}
+
+/**
+ * 💬 What a person is told after deleting a code. PURE.
+ *
+ * @param bool|null $stopped From webLinkStopForDeletedCode()
+ * @return string '' when the code had no working short link
+ */
+function webLinkDeletedNote(?bool $stopped): string
+{
+    if ($stopped === null) {
+        return '';
+    }
+    if ($stopped) {
+        return 'Printed copies stop working within a few minutes.';
+    }
+
+    return 'Printed copies keep working.';
 }
 
 // ==============================================================================
@@ -1361,7 +1588,7 @@ function webLinkTidy(#[\SensitiveParameter] array $options = []): array
         $wait    = static function (string $since, string $tried): string {
             return '(`' . $tried . '` IS NULL OR `' . $tried . '` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL LEAST(1440, GREATEST(?, TIMESTAMPDIFF(MINUTE, `' . $since . '`, `' . $tried . '`))) MINUTE))';
         };
-        $toErase = "(`endedReason` IN ('unused', 'account_erased') AND `remoteErasedAt` IS NULL)";
+        $toErase = "((`endedReason` IN ('unused', 'account_erased') OR `ownerErasedAt` IS NOT NULL) AND `remoteErasedAt` IS NULL)";
         $stmt    = dbQuery(
             'SELECT ' . dynamicQrRowColumns() . ', `endAppliedAt` FROM `tblQRRedirects` WHERE ' . linkKindSql('automatic')
             . " AND `endedAt` IS NOT NULL AND `syncState` <> 'failed' AND ("

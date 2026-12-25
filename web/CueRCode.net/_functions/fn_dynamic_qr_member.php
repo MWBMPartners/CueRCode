@@ -1382,6 +1382,10 @@ function dynamicQrMarkOwnerErased(int $userId, string $choice, int $now): int
     // 🔐 Decision 0132: empty the encrypted addresses kept for this member,
     //    except those their links still need until they are switched off; and
     //    the plain ones in log lines written before addresses were encrypted.
+    // 🔗 Short links of web-link codes: those not to be kept working end now,
+    //    and this empties every address of the account nothing needs.
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    webLinkEndErased($userId);
     linkAddressForgetForUser($userId);
     linkAddressEmptyLogLinesOf($userId);
 
@@ -1505,6 +1509,14 @@ function dynamicQrApplyErasureSwitchOffLocked(int $redirectId, #[\SensitiveParam
     //    Go2My.Link; another copy leaves it for that copy's job.
     if (siteCopyRowForeignRefusal($row) !== '') {
         return ['outcome' => 'waiting', 'reason' => 'other_copy'];
+    }
+
+    // 🔗 The short link of a web-link code is ended for good. The every-minute
+    //    job tells Go2My.Link and has it erased there (webLinkTidy()).
+    if (isset($row['linkKind']) && $row['linkKind'] === 'automatic') {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+        webLinkEndErased(null, $redirectId, true);
+        return ['outcome' => 'off', 'reason' => 'web_link_ended'];
     }
 
     $action = dynamicQrErasureActionFor($row);

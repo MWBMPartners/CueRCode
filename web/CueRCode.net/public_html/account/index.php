@@ -375,9 +375,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 } else {
                     // 🗑️ #232: contents and picture go at once.
                     require_once CUERCODE_FUNCTIONS_DIR . 'fn_code_retention.php';
+                    require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
                     try {
+                        // 🔗 "Also stop the printed code working?", unticked unless they ticked it.
+                        $stoppedLink = webLinkStopForDeletedCode((int) $qrRow['qrID'], $currentUserId, isset($_POST['stop_link']));
                         codeRetentionDeleteSaved((int) $qrRow['qrID'], $currentUserId);
-                        $qrMessage = ['success' => true, 'text' => 'QR code deleted.'];
+                        $qrMessage = ['success' => true, 'text' => trim('QR code deleted. ' . webLinkDeletedNote($stoppedLink))];
                         if (function_exists('logActivity')) {
                             logActivity('qr_deleted', 'Deleted saved QR code (no-JS form): ' . $targetUuid, 'qr_code', (int) $qrRow['qrID'], []);
                         }
@@ -431,8 +434,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $unsavedRow = fetchQrCodeRowByUuid($targetUuid);
             try {
                 // 📌 The statement itself checks who made it and that it is not saved.
+                $stoppedLink = null;
+                if ($unsavedRow !== null && codeUnsavedIsOf((int) $unsavedRow['qrID'], $currentUserId)) {
+                    require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
+                    $stoppedLink = webLinkStopForDeletedCode((int) $unsavedRow['qrID'], $currentUserId, isset($_POST['stop_link']));
+                }
                 if ($unsavedRow !== null && codeRetentionDeleteUnsaved((int) $unsavedRow['qrID'], $currentUserId)) {
-                    $unsavedMessage = ['success' => true, 'text' => 'QR code deleted.'];
+                    $unsavedMessage = ['success' => true, 'text' => trim('QR code deleted. ' . webLinkDeletedNote($stoppedLink))];
                     logActivity('qr_deleted', 'Deleted unsaved QR code (no-JS form): ' . $targetUuid, 'qr_code', (int) $unsavedRow['qrID'], []);
                 }
             } catch (\Throwable $e) {
@@ -685,6 +693,27 @@ if (function_exists('dynamicQrCountHeldCodes')) {
     }
 }
 
+// 🗑️ What "Delete my account" asks about: their dynamic codes, and their
+//    web-link codes that lead through a short link of ours.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
+$eraseHeldParts = [];
+if ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0) {
+    $eraseHeldPart = number_format($dynamicCodesHeld) . ' dynamic codes';
+    if ($dynamicCodesHeld === 1) {
+        $eraseHeldPart = '1 dynamic code';
+    }
+    $eraseHeldParts[] = $eraseHeldPart;
+}
+$webLinkCodesHeld = webLinkCountWorking($currentUserId);
+if ($webLinkCodesHeld !== null && $webLinkCodesHeld > 0) {
+    $eraseHeldPart = number_format($webLinkCodesHeld) . ' web-link codes that use a short link';
+    if ($webLinkCodesHeld === 1) {
+        $eraseHeldPart = '1 web-link code that uses a short link';
+    }
+    $eraseHeldParts[] = $eraseHeldPart;
+}
+$eraseHeldWords = implode(' and ', $eraseHeldParts);
+
 // ==============================================================================
 // 📚 Saved codes library (server-rendered page 1 / ?page=N - no-JS friendly)
 // ==============================================================================
@@ -755,6 +784,14 @@ try {
 } catch (\Throwable $e) {
     logError('error', 'Account page unsaved-codes list failed', 'userID: ' . $currentUserId . ' | ' . get_class($e));
 }
+
+// 🔗 Which of the codes shown hold a short link that still works: only those
+//    are asked "also stop the printed code working?".
+$shownUuids = array_map('strval', array_column($savedCodes, 'qrUUID'));
+if ($unsavedCodes !== null) {
+    $shownUuids = array_merge($shownUuids, array_map('strval', array_column($unsavedCodes, 'qrUUID')));
+}
+$linkedCodes = webLinkCodesWithWorkingLink($shownUuids, $currentUserId);
 
 // 🗓️ Null: it cannot be read, or upgrade 0047 has not been run.
 $keepFacts     = codeKeepAccountFacts($currentUserId);
@@ -1024,6 +1061,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <?php echo csrfField(); ?>
                                         <input type="hidden" name="delete_qr_submit" value="1">
                                         <input type="hidden" name="uuid" value="<?php echo htmlspecialchars((string) $savedCode['qrUUID'], ENT_QUOTES, 'UTF-8'); ?>">
+                                        <?php if (isset($linkedCodes[(string) $savedCode['qrUUID']])) { ?>
+                                        <?php $stopLinkId = 'stop-link-' . (string) $savedCode['qrUUID']; ?>
+                                        <div class="form-check small mb-2">
+                                            <input class="form-check-input" type="checkbox" name="stop_link" value="1" id="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>" aria-describedby="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>-help">
+                                            <label class="form-check-label" for="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>">When deleting, also stop the printed code working</label>
+                                            <div class="form-text mt-0" id="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>-help">Left unticked, printed copies keep working after you delete the code here. Stopping cannot be undone.</div>
+                                        </div>
+                                        <?php } ?>
                                         <button type="submit" class="btn btn-sm btn-outline-danger">
                                             <i class="fa-solid fa-trash me-1" aria-hidden="true"></i> Delete
                                         </button>
@@ -1144,6 +1189,14 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <?php echo csrfField(); ?>
                                         <input type="hidden" name="delete_unsaved_submit" value="1">
                                         <input type="hidden" name="uuid" value="<?php echo htmlspecialchars($unsavedUuid, ENT_QUOTES, 'UTF-8'); ?>">
+                                        <?php if (isset($linkedCodes[$unsavedUuid])) { ?>
+                                        <?php $stopLinkId = 'stop-link-' . $unsavedUuid; ?>
+                                        <div class="form-check small mb-2">
+                                            <input class="form-check-input" type="checkbox" name="stop_link" value="1" id="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>" aria-describedby="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>-help">
+                                            <label class="form-check-label" for="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>">When deleting, also stop the printed code working</label>
+                                            <div class="form-text mt-0" id="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>-help">Left unticked, printed copies keep working after you delete the code here. Stopping cannot be undone.</div>
+                                        </div>
+                                        <?php } ?>
                                         <button type="submit" class="btn btn-sm btn-outline-danger">
                                             <i class="fa-solid fa-trash me-1" aria-hidden="true"></i> Delete<span class="visually-hidden">: <?php echo htmlspecialchars($unsavedWhich, ENT_QUOTES, 'UTF-8'); ?></span>
                                         </button>
@@ -1715,9 +1768,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             (detached from your identity) for the legally-required financial/audit retention
                             period - see <a href="/privacy#retention" class="alert-link">Section&nbsp;7 of our Privacy Policy</a>.
                         </p>
-                        <?php if ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0) { ?>
+                        <?php if ($eraseHeldWords !== '') { ?>
                         <p class="mb-0 mt-2">
-                            Your dynamic codes are dealt with as you choose below.
+                            You choose below what happens to your <?php echo htmlspecialchars($eraseHeldWords, ENT_QUOTES, 'UTF-8'); ?>.
                         </p>
                         <?php } ?>
                     </div>
@@ -1732,12 +1785,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                    name="erase_current_password" autocomplete="current-password" required maxlength="256">
                         </div>
 
-                        <?php if ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0) { ?>
+                        <?php if ($eraseHeldWords !== '') { ?>
                         <?php /* 🔗 Decision 0050: one choice for ALL the member's dynamic codes,
+                                 and for their web-link codes that use a short link,
                                  "switch off" ticked by default. */ ?>
                         <fieldset class="mb-3" id="erase-dynamic-codes" aria-describedby="erase-dynamic-codes-help">
                             <legend class="form-label h6">
-                                What should happen to your <?php echo (int) $dynamicCodesHeld; ?> dynamic code<?php if ($dynamicCodesHeld !== 1) { ?>s<?php } ?>?
+                                What should happen to your <?php echo htmlspecialchars($eraseHeldWords, ENT_QUOTES, 'UTF-8'); ?>?
                             </legend>
                             <?php foreach (dynamicQrErasureChoiceLabels() as $eraseChoiceKey => $eraseChoiceText) { ?>
                             <?php $eraseChoiceId = 'erase-dynamic-' . str_replace('_', '-', $eraseChoiceKey); ?>

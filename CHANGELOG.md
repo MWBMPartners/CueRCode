@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - Web-link short links, stage 5: ending links, erasure, and the wording (#27, #225, 2026-12-25)
+
+**Still off by default.** The pages describe short links for web addresses only while they are switched on (privacy page and terms: for as long as any was ever made).
+
+- **Deleting a code asks "also stop the printed code working?"**, not ticked by default, and only for a code whose short link still works. In the API: `DELETE /qrcodes/{uuid}?stop_link=true`. The answer says which of the two happened.
+- **Erasing an account covers these links too**, with the same choice as for dynamic codes (off now, 30 days, 90 days, 1 year or for ever). A link that ends leaves no web address here, and Go2My.Link is asked to erase it with its scan records; that also goes for links that had ended before. The answer has `web_link_codes`. A suspended link keeps its address as the record of the abuse until our team lifts the suspension.
+- **"Download my data" lists them** (`web_link_codes`), also ended ones and those whose code has gone.
+- **Privacy page (sections 5.2 to 5.4, 7, 7.1, 7.2, 8 and 11.1) and terms (4.1, new 4.3):** which codes use a short link, how long it works, how to end it, and what Go2My.Link records about a scan: the full internet address, browser and previous page, without an end date (decision 0133). **For the legal review (#38).**
+- **API documents, Integration Guide, recipes and "Planned integrations"** no longer say that a code holds the address itself while short links are on.
+
 ### Added - Web-link short links, stage 4: visitors without an account, and looking after the links (#27, #225, 2026-12-25)
 
 **Still off by default.** Nothing below changes anything until "Web-link codes use a short link" is switched on, except the wording of a few admin emails and pages.

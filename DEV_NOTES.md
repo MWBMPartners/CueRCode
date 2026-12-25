@@ -928,6 +928,13 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Never proved ours:** the job leaves a link alone when Go2My.Link's look-up does not show our QR id (its #276). It then tries again after ever longer waits.
 - **Testing:** `webLinkTestOptions()` puts pretend services in place, on the command line only.
 
+### Ending and erasing web-link links (web-link plan stage 5, 2026-12-25)
+
+- **Two ways to end a link:** `webLinkEnd()` (one link, with a reason) and `webLinkEndErased()` (an account's, or one whose kept time is over). Both only write here; `webLinkTidy()` then tells Go2My.Link: first "lead to our page", then, for a link never used or of an erased account, "erase it". Only `history_erased: true` counts as erased.
+- **Erasing an account:** `dynamicQrMarkOwnerErased()` notes the choice on every kind of link; `webLinkEndErased()` ends the automatic ones that are due, inside the same transaction. Kept ones are ended later by `dynamicQrApplyErasureSwitchOffs()`.
+- **Deleting a code:** `webLinkStopForDeletedCode()` runs before the deletion and only ends a link that belongs to the person deleting.
+- **Page wording:** use `webLinksSwitchOn()` for what happens to new codes, and `webLinkStopPageAvailable()` for what is still true of printed ones after it is switched off.
+
 ### Web-link codes without an account (web-link plan stage 4, 2026-12-25)
 
 - **`ownerUserID` is NULL for a visitor's link.** Never cast it to a number in a message: use `linkRowOwnerWords()` ("account 12" or "no account") and `linkRowWord()` / `linkRowOwnerWord()` ("dynamic code" or "web-link code").

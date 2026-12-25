@@ -458,6 +458,8 @@ function recordUnconfirmedExpire(int $userID, int $days): bool
     $activityRemovedAt = recordDetailsRemovedSql('tblActivityLog');
     $errorRemovedAt    = recordDetailsRemovedSql('tblErrorLog');
     recordColumnReady('tblAPIRetryLabels', 'activeLabel');
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    linkAddressReady();
 
     $db = getDB();
     $db->begin_transaction();
@@ -483,6 +485,9 @@ function recordUnconfirmedExpire(int $userID, int $days): bool
         accountEraseEmailRecords((string) $row['email'], $placeholder, 'Account expired before this email was sent');
         activityLogForgetVisitor($userID, $activityRemovedAt);
         errorLogForgetVisitor($userID, $errorRemovedAt);
+        // 🔗 Somebody who never signed in cannot have made a short link; should
+        //    there be one after all, it goes like everything else.
+        webLinkEndErased($userID, null, true);
         $db->commit();
     } catch (\Throwable $e) {
         try {

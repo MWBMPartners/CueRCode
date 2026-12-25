@@ -209,7 +209,13 @@ assertTrue($aeStepAt < strpos($aeCron, "define('CUERCODE_EMAIL_RUNNER_FINISHED',
 
 $aePage = $aeRead('public_html/account/index.php');
 assertContains("eraseUserAccount(\$currentUserId, \$erasePassword, true, \$eraseDynamicChoice)", $aePage, 'the screen passes the member\'s choice');
-assertContains('<?php if ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0) { ?>' . "\n" . '                        <?php /* 🔗 Decision 0050', $aePage, 'the screen offers the choice when the member has dynamic codes');
+assertContains("<?php if (\$eraseHeldWords !== '') { ?>\n                        <?php /* 🔗 Decision 0050", $aePage, 'the screen offers the choice when the member has dynamic codes, or web-link codes with a short link');
+assertContains('if ($dynamicCodesHeld !== null && $dynamicCodesHeld > 0) {' . "\n" . '    $eraseHeldPart = ', $aePage, '...and names the dynamic codes');
+// 🔗 #27: the same choice covers the short links of web-link codes.
+$aeLinksAt = strpos($aeErase, 'webLinkCountWorking($userID)');
+assertTrue($aeLockAt < $aeLinksAt && $aeLinksAt < $aeBeginAt, 'the short links are counted under the lock, before the transaction');
+assertContains('if ($dynamicCodesHeld === null || $webLinksHeld === null) {', $aeErase, '...and an account whose links cannot be read is not erased');
+assertContains('webLinkEndErased($userId);', $aeMark, '...and are ended inside the transaction, with everything else');
 assertContains('<?php if ($eraseChoiceKey === CUERCODE_ERASURE_DYNAMIC_DEFAULT) { ?>checked<?php } ?>', $aePage, '..."switch off" ticked by default');
 assertContains('name="erase_dynamic_codes"', $aePage, '...as radio buttons in a fieldset with a legend');
 

@@ -32,6 +32,9 @@ require_once __DIR__ . '/../../../_includes/bootstrap.php';
 //    available only while they are switched on (dynamic_qr_enabled).
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php';
 $developersDynamicOn = dynamicQrMasterSwitchOn();
+// 🔗 #27: whether codes for an ordinary web address hold a short link now.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
+$developersWebLinks = webLinksSwitchOn();
 
 // ==============================================================================
 // ⚙️ Page Variables
@@ -342,6 +345,13 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
                             of its items. The usual note that a request was made, and its type and format,
                             is still written to the activity log; the content of the code is not.
                         </p>
+                        <?php if ($developersWebLinks) { ?>
+                        <p>
+                            <strong>One exception:</strong> a code for an ordinary web address still gets its short link, and
+                            the web address is kept, encrypted, for as long as the link works. <code>short_link</code> in the
+                            answer says so. A code with no web address in it, such as the one above, never has a link.
+                        </p>
+                        <?php } ?>
 
                         <?php /* ============================================================
                              7. How long a code is kept (#232)
@@ -366,7 +376,8 @@ cat codes-output/manifest.txt   # per-row success/failure detail</code></pre>
                             it is deleted, which you can ask for with <code>"keep_days": -1</code>. A time outside
                             the range your plan allows is refused (<code>400 KEEP_DAYS_OUT_OF_RANGE</code>) with
                             the range. <code>GET /qrcodes?saved=false</code> lists the codes you made and have not
-                            saved (<code>saved=all</code> lists saved ones too), and <code>DELETE /qrcodes/{uuid}</code> deletes one at once.
+                            saved (<code>saved=all</code> lists saved ones too), and <code>DELETE /qrcodes/{uuid}</code> deletes one at once<?php if ($developersWebLinks) { ?>; add
+                            <code>?stop_link=true</code> to stop printed copies working too<?php } ?>.
                         </p>
 
                         <h2 id="repeat-safely" class="h5 mt-4 mb-3">8. Send a request again without making a second code</h2>

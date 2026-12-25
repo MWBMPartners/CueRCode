@@ -587,7 +587,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </form>
                             <?php if ($generatorWebLinks) { ?>
                             <?php /* 🔗 #27: said before an address is typed, as it leaves this site */ ?>
-                            <p class="small text-body-secondary mb-0" id="qr-secret-warning"><?php echo htmlspecialchars(CUERCODE_WEB_LINK_SECRET_WARNING, ENT_QUOTES, 'UTF-8'); ?></p>
+                            <p class="small text-body-secondary mb-0" id="qr-secret-warning">A code for a web address holds a short QRmy.Link address that leads to yours and works until it is ended. <a href="/privacy#dynamic-scans">What happens when it is scanned</a>. <?php echo htmlspecialchars(CUERCODE_WEB_LINK_SECRET_WARNING, ENT_QUOTES, 'UTF-8'); ?></p>
                             <?php } ?>
                         </div>
                     </div>

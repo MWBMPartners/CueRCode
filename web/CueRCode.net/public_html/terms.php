@@ -43,6 +43,10 @@ $termsAbusePromise  = dynamicQrTakedownPromise();
 // 🔗 WP4i (#171, decisions 0022 and 0028): dynamic codes are described as
 //    available only while they are switched on (dynamic_qr_enabled).
 $termsDynamicOn     = dynamicQrMasterSwitchOn();
+// 🔗 #27: web-link codes that use a short link, described while they are
+//    switched on and for as long as any was made.
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
+$termsWebLinks      = webLinkStopPageAvailable();
 
 // ==============================================================================
 // ⚙️ Page Variables
@@ -140,7 +144,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <li><a href="#acceptance">1. Acceptance of terms</a></li>
                                 <li><a href="#description">2. Description of the Service</a></li>
                                 <li><a href="#eligibility">3. Eligibility &amp; accounts</a></li>
-                                <li><a href="#acceptable-use">4. Acceptable use</a> (including <a href="#reporting">4.1 dynamic QR codes: reports and takedowns</a> and <a href="#dynamic-codes">4.2 how dynamic QR codes work</a>)</li>
+                                <li><a href="#acceptable-use">4. Acceptable use</a> (including <a href="#reporting">4.1 dynamic QR codes: reports and takedowns</a> and <a href="#dynamic-codes">4.2 how dynamic QR codes work</a><?php if ($termsWebLinks) { ?> and <a href="#web-link-codes">4.3 codes for an ordinary web address</a><?php } ?>)</li>
                                 <li><a href="#user-content">5. Your content &amp; responsibilities</a></li>
                                 <li><a href="#ip">6. Intellectual property &amp; copyright</a></li>
                                 <li><a href="#api">7. API usage terms</a></li>
@@ -267,6 +271,16 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </li>
                         </ul>
 
+                        <?php if ($termsWebLinks) { ?>
+                        <p id="reporting-web-links">
+                            <strong>The same applies to a code for an ordinary web address that uses a short link</strong>
+                            (<a href="#web-link-codes">section 4.3</a>): it must not lead to such a page, its address is
+                            checked before the link is made and regularly afterwards, anyone can report it, and we may
+                            suspend it. If the check cannot be made at that moment, the code is made without a short link.
+                            For a code made without an account there is nobody we can tell.
+                        </p>
+                        <?php } ?>
+
                         <?php /* 🔗 4.2 How dynamic QR codes work (WP4i, #171). Factual description of
                              what the service does today; the legal review (#38) adds the rest.
                              Described as available only while dynamic codes are switched on. */ ?>
@@ -311,6 +325,38 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <a href="/privacy#dynamic-codes-deleted">section 7.2 of our Privacy Policy</a>.
                             </li>
                         </ul>
+
+                        <?php if ($termsWebLinks) { ?>
+                        <?php /* 🔗 4.3 Web-link codes that use a short link (#27, decisions 0127 to
+                             0131). Factual description; the legal review (#38) adds the rest. */ ?>
+                        <h3 id="web-link-codes" class="h6 mt-3 mb-2">4.3 Codes for an Ordinary Web Address</h3>
+                        <ul>
+                            <li>
+                                A code for an ordinary web address can hold a short web address on QRmy.Link instead of the
+                                address itself. Go2My.Link then sends each person who scans it on, and counts the scan. The page or
+                                the answer that gives you the code says whether it holds a short link. When no short link can
+                                be made at that moment, the code holds your web address itself. Codes for anything else are
+                                never shortened.
+                            </li>
+                            <li>
+                                The short link works until it is ended or we take it down, also after we have deleted our copy of the
+                                code. Printed copies need the link service to be running. Where the link leads cannot be
+                                changed; use a dynamic code for that.
+                            </li>
+                            <li>
+                                You can end the link for good when you delete the code from your account. For a code made without an
+                                account, use the stop code that was shown with it on our <a href="/stop-link/">stop page</a>. An
+                                ended link cannot be brought back.
+                            </li>
+                            <li>
+                                Do not use a web address with a secret in it, such as a link to reset a password or to a
+                                private file: anybody who scans the code can open it.
+                            </li>
+                            <li>
+                                When you delete your account, the choice described in section 4.2 covers these codes too.
+                            </li>
+                        </ul>
+                        <?php } ?>
 
                         <?php /* ============================================================
                              5. Your content & responsibilities

@@ -6,5 +6,5 @@
 - **Answer (owner):** Keep (everything, for ever, as Go2My.Link already does), and fix the wording - the plan's option (b), not its recommended option (a) (which would have blanked the internet address and browser name after 90 days for QR scans specifically).
 - **Rules out:** building a QR-scan-only 90-day blanking step in Go2My.Link to match today's wording (the plan's recommended option (a)).
 - **Rules in:** Go2My.Link's privacy wording is corrected to say what it actually does (keeps this data without an end date); this is a legal review point (issue #38) and the data protection risk assessment must cover it before web-link short links, which multiply how many scans carry this data, go live.
-- **Where implemented:** not yet (planning and wording only; no code change follows from this decision alone).
+- **Where implemented:** CueRCode's own privacy page, section 5.4, says what is recorded and that it has no end date. Go2My.Link's own wording is changed in its repository, not here.
 - **Supersedes:** nothing.

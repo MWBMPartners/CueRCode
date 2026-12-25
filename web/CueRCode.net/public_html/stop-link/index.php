@@ -112,7 +112,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 <i class="fa-solid fa-circle-check me-1" aria-hidden="true"></i>
                                 Your QR code has been stopped. Within a few minutes, people who scan it will see a page saying that it is not in use.
                             </div>
-                            <p class="mb-0">We have removed our copy of its web address. <a href="/">Go to the CueRCode home page</a>.</p>
+                            <p class="mb-0">We have removed our copy of its web address, unless our team is looking into a report about it. <a href="/">Go to the CueRCode home page</a>.</p>
                             <?php } else { ?>
                             <p class="mb-3">
                                 Did you make a QR code for a web address without an account? We showed you a stop code with it.

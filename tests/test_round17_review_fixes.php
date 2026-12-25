@@ -242,6 +242,10 @@ function dynamicQrMemberExportCodes($userID, $logos)
 {
     return [];
 }
+function webLinkMemberExportEach($userID)
+{
+    yield from [];
+}
 function linkReviewFlagsForExport($userID)
 {
     return [];
