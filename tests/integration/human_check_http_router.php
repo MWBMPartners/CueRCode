@@ -98,7 +98,20 @@ if (str_starts_with($hcrPath, '/api/v1/')) {
     return true;
 }
 
-// 📄 A real file (CSS, JavaScript, images): served as it is.
+// 📄 A real file (CSS, JavaScript, images): served as it is, here. "return
+//    false" would look in the folder the server was started from, so pages
+//    came without their styles, and a browser check of their width was wrong.
+if (str_starts_with($hcrPath, '/assets/') && !str_contains($hcrPath, '..') && is_file($hcrPublicRoot . ltrim($hcrPath, '/'))) {
+    $hcrTypes = ['css' => 'text/css', 'js' => 'text/javascript', 'svg' => 'image/svg+xml', 'png' => 'image/png', 'woff2' => 'font/woff2', 'json' => 'application/json'];
+    $hcrKind  = strtolower(pathinfo($hcrPath, PATHINFO_EXTENSION));
+    $hcrType  = 'application/octet-stream';
+    if (isset($hcrTypes[$hcrKind])) {
+        $hcrType = $hcrTypes[$hcrKind];
+    }
+    header('Content-Type: ' . $hcrType);
+    readfile($hcrPublicRoot . ltrim($hcrPath, '/'));
+    return true;
+}
 if ($hcrPath !== '/' && !str_ends_with($hcrPath, '/') && is_file($hcrPublicRoot . ltrim($hcrPath, '/'))) {
     return false;
 }

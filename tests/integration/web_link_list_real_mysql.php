@@ -245,6 +245,9 @@ waAsk('/api/v1/auth/login', ['email' => 'ld-ada@ld.cuercode.invalid', 'password'
 $waPage = waAsk('/account/', null, $waJar);
 $waUrl  = 'https://QRmy.Link/' . $waSaved['link']['shortCode'];
 ldCheck($waPage['status'] === 200 && str_contains($waPage['body'], 'id="short-links-section"') && str_contains($waPage['body'], $waUrl) && str_contains($waPage['body'], 'https://saved.example/menu'), 'the page lists them');
+$waNoJar = [];
+$waStyle = waAsk('/assets/css/cuercode.css', null, $waNoJar);
+ldCheck($waStyle['status'] === 200 && str_contains($waStyle['body'], '.cuercode-wrap-anywhere code') && str_contains($waPage['body'], '<div class="cuercode-wrap-anywhere">'), 'the test server hands out the page\'s styles, and long session names may break anywhere (#235), so the page never scrolls sideways');
 ldCheck(str_contains($waPage['body'], 'Window &lt;poster&gt;') && !str_contains($waPage['body'], '<poster>'), '...with names shown as text');
 ldCheck(str_contains($waPage['body'], 'id="short-links-off"'), '...also while no new ones are made, and says that');
 ldCheck(!str_contains($waPage['body'], (string) $waBobs['link']['shortCode']), '...and nobody else\'s');
