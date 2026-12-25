@@ -107,6 +107,9 @@ const CUERCODE_WEB_LINK_STOP_LENGTH = 20;
 const CUERCODE_WEB_LINK_STOP_ENDPOINT = 'web_link_stop';
 const CUERCODE_WEB_LINK_STOP_TRIES_PER_HOUR = 20;
 
+/** @var int How many short links the account page lists at a time (decision 0134). */
+const CUERCODE_WEB_LINK_LIST_PAGE_SIZE = 20;
+
 /** @var string Shown with a stop code, on the website and in a bulk request's list. */
 const CUERCODE_WEB_LINK_STOP_NOTE = 'Keep it: it is shown only once. Anybody who has it can stop the code working for good.';
 
@@ -1120,7 +1123,7 @@ function webLinkDrop(#[\SensitiveParameter] array $link, bool $mayExist, string 
  * the team lifts the suspension: they need it to follow a report up.
  *
  * @param int    $linkID
- * @param string $reason  unused, stop_code, code_deleted or account_erased
+ * @param string $reason  unused, stop_code, code_deleted, owner_stopped or account_erased
  * @param bool   $settled True: Go2My.Link never had it
  * @param string $error   Kept in lastSyncError
  * @return bool False when it is not an automatic link or had ended already
@@ -1380,6 +1383,210 @@ function webLinkDeletedNote(?bool $stopped): string
     }
 
     return 'Printed copies keep working.';
+}
+
+// ==============================================================================
+// 📋 "Short links" on the account page: see every link and stop any of them
+//    (decision 0134), also when its code was deleted or its time was up
+// ==============================================================================
+
+/**
+ * 📋 One page of an account's short links: those not ended first, then newest
+ *    first. Links that never got into use are left out: nobody was ever given
+ *    their code.
+ *
+ * An address that cannot be opened here (a test site does not hold live's key)
+ * leaves its link in the list with 'addressUnreadable', because it can still be
+ * stopped. Each row also has 'code': the stored code that holds the link
+ * (qrLabel, userID), or null when it is not in this person's lists any more.
+ *
+ * @param int $userID Resolved from the sign-in, never from the request
+ * @param int $page   From 1; past the end, the last page is given
+ * @return array{rows: array<int, array<string, mixed>>, total: int, page: int, pages: int}|null
+ *         Null when it cannot be read
+ */
+function webLinkMemberList(int $userID, int $page): ?array
+{
+    try {
+        if (!linkAddressReady()) {
+            return ['rows' => [], 'total' => 0, 'page' => 1, 'pages' => 1];
+        }
+        $which = "`ownerUserID` = ? AND `syncState` = 'active' AND COALESCE(`endedReason`, '') <> 'unused'";
+        $stmt  = dbQuery('SELECT COUNT(*) AS `total` FROM `tblQRRedirects` WHERE ' . linkKindSql('automatic') . ' AND ' . $which, 'i', [$userID]);
+        $total = (int) $stmt->get_result()->fetch_assoc()['total'];
+        $stmt->close();
+        $pages = max(1, (int) ceil($total / CUERCODE_WEB_LINK_LIST_PAGE_SIZE));
+        $page  = min(max(1, $page), $pages);
+
+        $stmt = dbQuery(
+            'SELECT ' . dynamicQrRowColumns() . ', `endAppliedAt` FROM `tblQRRedirects` WHERE ' . linkKindSql('automatic') . ' AND ' . $which
+            . ' ORDER BY `endedAt` IS NOT NULL, `createdAt` DESC, `redirectID` DESC LIMIT ? OFFSET ?',
+            'iii',
+            [$userID, CUERCODE_WEB_LINK_LIST_PAGE_SIZE, ($page - 1) * CUERCODE_WEB_LINK_LIST_PAGE_SIZE]
+        );
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
+        $stmt->close();
+
+        // 🖼️ Which of these links' codes are still in this person's lists? One
+        //    that somebody else saved is theirs, and so is its name.
+        $codes = [];
+        if ($rows !== []) {
+            $linkIDs = array_map('intval', array_column($rows, 'redirectID'));
+            $stmt    = dbQuery(
+                'SELECT `webLinkID`, `qrLabel`, `userID` FROM `tblQRCodes` WHERE `deletedAt` IS NULL AND (`userID` IS NULL OR `userID` = ?) AND `webLinkID` IN (' . implode(', ', array_fill(0, count($linkIDs), '?')) . ')',
+                'i' . str_repeat('i', count($linkIDs)),
+                array_merge([$userID], $linkIDs)
+            );
+            $codes = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), null, 'webLinkID');
+            $stmt->close();
+        }
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'The list of an account\'s short links could not be read', 'userID: ' . $userID . ' | ' . get_class($e));
+        }
+        return null;
+    }
+    foreach ($rows as $index => $row) {
+        $rows[$index]['code'] = null;
+        if (isset($codes[(int) $row['redirectID']])) {
+            $rows[$index]['code'] = $codes[(int) $row['redirectID']];
+        }
+    }
+
+    return ['rows' => $rows, 'total' => $total, 'page' => $page, 'pages' => $pages];
+}
+
+/**
+ * 🗣️ One link of webLinkMemberList() in plain words. PURE apart from working
+ *    out which copy of the site this is.
+ *
+ * @param array<string, mixed> $row
+ * @param string               $mailbox The abuse mailbox ('' = none set)
+ * @return array{state: string, label: string, badge: string, explanation: string, address: string, code: string, mayStop: bool, elsewhere: string}
+ *         state: working, stopped_by_link_service, suspended, stopping (we are
+ *         still telling Go2My.Link) or stopped. elsewhere: the copy of the
+ *         site that made it, when it can only be stopped there
+ */
+function webLinkMemberFacts(array $row, string $mailbox): array
+{
+    $facts = [
+        'state'       => 'working',
+        'label'       => 'Working',
+        'badge'       => 'text-bg-success',
+        'explanation' => 'People who scan its code are sent to the web address below.',
+        'address'     => (string) $row['destinationURL'],
+        'code'        => 'Its code is not in your lists any more. Printed or downloaded copies still depend on this link.',
+        'mayStop'     => true,
+        'elsewhere'   => '',
+    ];
+    if (isset($row['addressUnreadable'])) {
+        $facts['address'] = 'Cannot be shown at the moment.';
+    }
+    if (is_array($row['code'])) {
+        $facts['code'] = 'Its code is in your list of codes you have not saved.';
+        if ($row['code']['userID'] !== null) {
+            $facts['code'] = 'Its code is one of your saved codes.';
+            if (trim((string) $row['code']['qrLabel']) !== '') {
+                $facts['code'] = 'Its code is your saved code "' . trim((string) $row['code']['qrLabel']) . '".';
+            }
+        }
+    }
+
+    if ($row['endedAt'] !== null) {
+        // 🛑 For good. No address is shown: it has been removed, or is kept
+        //    only for our team.
+        $facts['state']       = 'stopped';
+        $facts['label']       = 'Stopped';
+        $facts['badge']       = 'text-bg-secondary';
+        $facts['explanation'] = 'People who scan its code see a page saying that it is not in use. It cannot be started again.';
+        $facts['address']     = '';
+        $facts['code']        = '';
+        $facts['mayStop']     = false;
+        if ($row['endAppliedAt'] === null) {
+            $facts['state']       = 'stopping';
+            $facts['label']       = 'Being stopped';
+            $facts['badge']       = 'text-bg-warning';
+            $facts['explanation'] = 'The link service has not confirmed this yet, so its code may still lead to the old page. We keep asking until it does; that usually takes a few minutes, and longer when the link service cannot be reached.';
+        }
+    } elseif (dynamicQrRowIsSuspended($row)) {
+        $contact = 'contact us';
+        if ($mailbox !== '') {
+            $contact = 'email ' . $mailbox;
+        }
+        $facts['state']       = 'suspended';
+        $facts['label']       = 'Suspended';
+        $facts['badge']       = 'text-bg-danger';
+        $facts['explanation'] = 'Our team has switched this link off, after reports or a safety check. People who scan its code see a neutral page. If you think this is a mistake, ' . $contact . '. If you stop the link, it stays off for good, whatever our team decides.';
+        $facts['address']     = '';
+    } elseif (isset($row['monitorDifference']) && $row['monitorDifference'] === 'switched_off') {
+        $facts['state']       = 'stopped_by_link_service';
+        $facts['label']       = 'Not working just now';
+        $facts['badge']       = 'text-bg-warning';
+        $facts['explanation'] = 'The link service has switched this link off, so people who scan its code do not reach the web address below just now. Our team has been told.';
+    }
+
+    if ($facts['mayStop'] && siteCopyRowForeignRefusal($row) !== '') {
+        // 🏷️ Another copy of the site made it: only listed here.
+        $facts['mayStop']   = false;
+        $facts['elsewhere'] = siteCopyRowMadeOnPlace(siteCopyRowCopyOf($row));
+    }
+
+    return $facts;
+}
+
+/**
+ * 🛑 Stop one of an account's links for good, from its list. Works while short
+ *    links are switched off and while Go2My.Link cannot be reached: it is
+ *    recorded here at once, and the every-minute job tells Go2My.Link.
+ *
+ * @param int    $userID Resolved from the sign-in, never from the request
+ * @param string $uuid   As sent by the form
+ * @param bool   $sure   The box "printed copies stop working too" was ticked
+ * @return array{success: bool, text: string}
+ */
+function webLinkStopForOwner(int $userID, string $uuid, bool $sure): array
+{
+    // 🔐 Unknown and somebody else's: the same words.
+    $unknown = ['success' => false, 'text' => 'That short link could not be found.'];
+    if (preg_match('/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iD', $uuid) !== 1 || !linkAddressReady()) {
+        return $unknown;
+    }
+
+    try {
+        $stmt = dbQuery(
+            'SELECT ' . dynamicQrRowColumns() . " FROM `tblQRRedirects` WHERE `redirectUUID` = ? AND `ownerUserID` = ? AND `syncState` = 'active' AND " . linkKindSql('automatic') . ' LIMIT 1',
+            'si',
+            [$uuid, $userID]
+        );
+        $row = $stmt->get_result()->fetch_assoc();
+        $stmt->close();
+        if (!is_array($row)) {
+            return $unknown;
+        }
+        $name = dynamicQrShortLinkBaseOf($row) . '/' . (string) $row['shortCode'];
+        if ($row['endedAt'] !== null) {
+            return ['success' => true, 'text' => $name . ' had already been stopped.'];
+        }
+        if (siteCopyRowForeignRefusal($row) !== '') {
+            return ['success' => false, 'text' => $name . ' was made on ' . siteCopyRowMadeOnPlace(siteCopyRowCopyOf($row)) . ', so it can only be stopped there. Nothing was changed.'];
+        }
+        if (!$sure) {
+            return ['success' => false, 'text' => 'Nothing was stopped. To stop ' . $name . ', tick the box to confirm that printed copies stop working too.'];
+        }
+        if (!webLinkEnd((int) $row['redirectID'], 'owner_stopped')) {
+            return ['success' => true, 'text' => $name . ' had already been stopped.'];
+        }
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'A short link could not be stopped from the account page', 'userID: ' . $userID . ' | ' . get_class($e));
+        }
+        return ['success' => false, 'text' => 'That short link could not be stopped just now. Please try again in a moment.'];
+    }
+    if (function_exists('logActivity')) {
+        logActivity('web_link_stopped', 'A short link was stopped by its owner', 'redirect', (int) $row['redirectID'], ['uuid' => (string) $row['redirectUUID']]);
+    }
+
+    return ['success' => true, 'text' => $name . ' has been stopped for good. Printed copies of its code stop working, usually within a few minutes.'];
 }
 
 // ==============================================================================

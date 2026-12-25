@@ -543,7 +543,7 @@ if (function_exists('siteFormatDatabaseTime')) {
 $auAccountCode = (string) file_get_contents($accountIndexPagePath);
 assertFalse(str_contains($auAccountCode, 'strtotime('), '#178: the account page no longer reads stored times with strtotime()');
 // 🗓️ #232: also when an unsaved code was made, and when either kind is deleted.
-assertEquals(12, substr_count($auAccountCode, 'siteFormatDatabaseTime('), '#178: the twelve stored times (saved, linked, created, last used, made, "kept until" twice, the four dates of when a key ends or ended, and when it was last tried after that, #236) all go through the helper');
+assertEquals(14, substr_count($auAccountCode, 'siteFormatDatabaseTime('), '#178: the fourteen stored times (when a short link was made and stopped, decision 0134; saved, linked, created, last used, made, "kept until" twice, the four dates of when a key ends or ended, and when it was last tried after that, #236) all go through the helper');
 
 // ==============================================================================
 // 🗓️ #232 stage 6: codes not saved, and how long they are kept

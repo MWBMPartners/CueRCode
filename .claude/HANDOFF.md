@@ -5,7 +5,7 @@
 
 ## 0. ⚡ LATEST — 2026-12-25
 
-**Web-link short links: stages 1 to 5 are built, switched OFF. NEXT: stage 6 (trial on alpha), which needs a live Go2My.Link and the owner's steps in plan section 8.** Owed: Codex review of all five stages, GitHub updates on #27, #225, #232 and #237 (nothing was pushed when this was written), and the legal review (#38) of the new privacy and terms wording. Open point for the owner: an account cannot end the link of a code that is already deleted (no list of links in the account yet).
+**Web-link short links: stages 1 to 5 are built, switched OFF. NEXT: stage 6 (trial on alpha), which needs a live Go2My.Link and the owner's steps in plan section 8.** Owed: Codex review of all five stages, GitHub updates on #27, #225, #232 and #237 (nothing was pushed when this was written), and the legal review (#38) of the new privacy and terms wording. The list of links on the account page is built too (decision 0134; real-database test `web_link_list`).
 
 **Stage 1 (groundwork) built** (`.claude/plans/web-link-short-links-plan.md`; decisions 0127-0133; #27, #225, #232). Upgrade `0065_web_links` (only adds; **update the code on every copy before applying it**). `_functions/fn_link_address.php`: kinds of link (`linkKindSql()`) and encrypted addresses (`linkAddressStore()` / `linkAddressOpenRows()`; other tables hold a reference, `tblLinkAddresses` the encrypted text). `tests/test_link_kinds.php` fails on a query that names no kind. Real-database test: `link_address`.
 

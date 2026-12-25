@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - A list of your short links, and stopping any of them (#27, #225, decision 0134, 2026-12-25)
+
+- **"Short links" on the account page** lists every short link of your web-link codes: its address, where it leads, whether it works and which code holds it. Links whose code was deleted, or removed after its keeping time, are there too.
+- **Any of them can be stopped for good**, after ticking a box that says printed copies stop working. No JavaScript is needed. The record stays, with when and why. It works while Go2My.Link is down (the page says until when it is not confirmed) and while short links are switched off.
+- A suspended link can be stopped too, but that does not lift the suspension. An address that cannot be opened is shown as such. A link made on another copy of the site can only be stopped there.
+- "Download my data" gives the new reason `owner_stopped`. Privacy page, terms and API documents say where to stop a link.
+
 ### Added - Web-link short links, stage 5: ending links, erasure, and the wording (#27, #225, 2026-12-25)
 
 **Still off by default.** The pages describe short links for web addresses only while they are switched on (privacy page and terms: for as long as any was ever made).

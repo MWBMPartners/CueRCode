@@ -344,7 +344,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 changed; use a dynamic code for that.
                             </li>
                             <li>
-                                You can end the link for good when you delete the code from your account. For a code made without an
+                                You can end the link for good on your account page, under Short links, also after the code has been
+                                deleted, or when you delete the code. For a code made without an
                                 account, use the stop code that was shown with it on our <a href="/stop-link/">stop page</a>. An
                                 ended link cannot be brought back.
                             </li>

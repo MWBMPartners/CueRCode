@@ -39,7 +39,7 @@ set -euo pipefail
 
 # 📋 Every script that must exist. Add a new script's name here in the same
 #    commit that adds the script; a missing one fails the run.
-REQUIRED_SCRIPTS="account_erasure_upgrades account_recovery admin_access admin_plans admin_recovery admin_settings api_contract api_key_expiry api_key_reminders api_limits api_retry app_reference code_keeping_choice code_retention content_reseal content_store dynamic_qr dynamic_qr_abuse dynamic_qr_review_fixes email_queue first_admin human_check link_address link_checks logo_uploads migrations php_client qr_code_owner record_keeping resend_verification round_thirteen_fixes site_copy_jobs site_copy_rows site_copy_values site_timezone store_false web_link_visitors web_link_erasure web_links"
+REQUIRED_SCRIPTS="account_erasure_upgrades account_recovery admin_access admin_plans admin_recovery admin_settings api_contract api_key_expiry api_key_reminders api_limits api_retry app_reference code_keeping_choice code_retention content_reseal content_store dynamic_qr dynamic_qr_abuse dynamic_qr_review_fixes email_queue first_admin human_check link_address link_checks logo_uploads migrations php_client qr_code_owner record_keeping resend_verification round_thirteen_fixes site_copy_jobs site_copy_rows site_copy_values site_timezone store_false web_link_visitors web_link_erasure web_link_list web_links"
 
 export CUERCODE_IT_DB_HOST="${CUERCODE_IT_DB_HOST:-127.0.0.1}"
 export CUERCODE_IT_DB_PORT="${CUERCODE_IT_DB_PORT:-3306}"

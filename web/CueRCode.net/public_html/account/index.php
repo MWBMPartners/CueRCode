@@ -120,6 +120,7 @@ $passwordMessage = null;
 $sessionMessage  = null;
 $qrMessage       = null;
 $unsavedMessage  = null; // 🗓️ #232: the "Codes you have not saved" section
+$shortLinkMessage = null; // 🔗 Decision 0134: the "Short links" section
 $apiKeyMessage   = null;
 $ssoMessage      = null; // Epic E2, #55/#19/#20/#28 - linked-provider unlink feedback
 $eraseMessage    = null; // #37/#52 - GDPR/CCPA account-erasure feedback (only ever populated on FAILURE - success redirects away)
@@ -447,6 +448,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 logError('error', 'No-JS unsaved QR code delete failed', get_class($e));
                 $unsavedMessage['text'] = 'That QR code could not be deleted. Please try again.';
             }
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 🛑 Stop one of their short links for good (decision 0134)
+    // ------------------------------------------------------------------
+    if (isset($_POST['stop_short_link_submit'])) {
+        $targetUuid = '';
+        if (isset($_POST['uuid']) && is_string($_POST['uuid'])) {
+            $targetUuid = trim($_POST['uuid']);
+        }
+        if (!accountPagePostCsrfValid()) {
+            $shortLinkMessage = ['success' => false, 'text' => 'Your session has expired. Please reload the page and try again.'];
+        } else {
+            require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
+            $shortLinkMessage = webLinkStopForOwner($currentUserId, $targetUuid, isset($_POST['sure']));
         }
     }
 
@@ -793,6 +810,18 @@ if ($unsavedCodes !== null) {
 }
 $linkedCodes = webLinkCodesWithWorkingLink($shownUuids, $currentUserId);
 
+// 🔗 Decision 0134: every short link of theirs. The section is there while such
+//    links are made, and for as long as they have any.
+$rawShortLinksPage = 1;
+if (isset($_GET['links_page'])) {
+    $rawShortLinksPage = $_GET['links_page'];
+}
+$shortLinks        = webLinkMemberList($currentUserId, clampPaginationParams($rawShortLinksPage, 1, 1, 1)['page']);
+$shortLinksOn      = webLinksSwitchOn();
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_takedown.php';
+$shortLinksMailbox = dynamicQrAbuseMailbox();
+$showShortLinks    = ($shortLinks === null || $shortLinks['total'] > 0 || $shortLinksOn || $shortLinkMessage !== null);
+
 // 🗓️ Null: it cannot be read, or upgrade 0047 has not been run.
 $keepFacts     = codeKeepAccountFacts($currentUserId);
 $keepNumber    = '';
@@ -885,6 +914,9 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <li class="nav-item"><a class="nav-link" href="#library-section">Saved codes</a></li>
                     <?php if ($showDynamicCodesLink) { ?>
                     <li class="nav-item"><a class="nav-link" href="/account/dynamic-codes/" id="dynamic-codes-link">Dynamic codes</a></li>
+                    <?php } ?>
+                    <?php if ($showShortLinks) { ?>
+                    <li class="nav-item"><a class="nav-link" href="#short-links-section">Short links</a></li>
                     <?php } ?>
                     <li class="nav-item"><a class="nav-link" href="#security-section">Security</a></li>
                     <li class="nav-item"><a class="nav-link" href="#sso-section">Linked accounts</a></li>
@@ -1066,7 +1098,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <div class="form-check small mb-2">
                                             <input class="form-check-input" type="checkbox" name="stop_link" value="1" id="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>" aria-describedby="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>-help">
                                             <label class="form-check-label" for="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>">When deleting, also stop the printed code working</label>
-                                            <div class="form-text mt-0" id="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>-help">Left unticked, printed copies keep working after you delete the code here. Stopping cannot be undone.</div>
+                                            <div class="form-text mt-0" id="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>-help">Left unticked, printed copies keep working after you delete the code here; you can still stop them later under Short links. Stopping cannot be undone.</div>
                                         </div>
                                         <?php } ?>
                                         <button type="submit" class="btn btn-sm btn-outline-danger">
@@ -1194,7 +1226,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                         <div class="form-check small mb-2">
                                             <input class="form-check-input" type="checkbox" name="stop_link" value="1" id="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>" aria-describedby="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>-help">
                                             <label class="form-check-label" for="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>">When deleting, also stop the printed code working</label>
-                                            <div class="form-text mt-0" id="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>-help">Left unticked, printed copies keep working after you delete the code here. Stopping cannot be undone.</div>
+                                            <div class="form-text mt-0" id="<?php echo htmlspecialchars($stopLinkId, ENT_QUOTES, 'UTF-8'); ?>-help">Left unticked, printed copies keep working after you delete the code here; you can still stop them later under Short links. Stopping cannot be undone.</div>
                                         </div>
                                         <?php } ?>
                                         <button type="submit" class="btn btn-sm btn-outline-danger">
@@ -1273,6 +1305,114 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <?php } ?>
                 </div>
             </div>
+
+            <?php if ($showShortLinks) { ?>
+            <?php /* ================================================================
+                 🔗 Short Links (decision 0134): see each one, stop any of them.
+                 No JavaScript needed; <details> opens the form by itself.
+                 ================================================================ */ ?>
+            <div class="card shadow-sm mb-4" id="short-links-section">
+                <div class="card-header bg-transparent d-flex justify-content-between align-items-center flex-wrap gap-2">
+                    <h2 class="h5 mb-0"><i class="fa-solid fa-link me-2" aria-hidden="true"></i>Short links</h2>
+                    <?php if ($shortLinks !== null) { ?>
+                    <span class="badge text-bg-secondary" id="short-links-count"><?php echo htmlspecialchars(number_format($shortLinks['total']), ENT_QUOTES, 'UTF-8'); ?> listed</span>
+                    <?php } ?>
+                </div>
+                <div class="card-body">
+                    <?php if ($shortLinkMessage !== null) { ?>
+                    <?php
+                    $shortLinkAlert = ['class' => 'alert-danger', 'role' => 'alert', 'icon' => 'fa-triangle-exclamation'];
+                    if ($shortLinkMessage['success']) {
+                        $shortLinkAlert = ['class' => 'alert-success', 'role' => 'status', 'icon' => 'fa-circle-check'];
+                    }
+                    ?>
+                    <div class="alert text-break <?php echo $shortLinkAlert['class']; ?>" role="<?php echo $shortLinkAlert['role']; ?>" id="short-link-message">
+                        <i class="fa-solid <?php echo $shortLinkAlert['icon']; ?> me-1" aria-hidden="true"></i>
+                        <?php echo htmlspecialchars($shortLinkMessage['text'], ENT_QUOTES, 'UTF-8'); ?>
+                    </div>
+                    <?php } ?>
+
+                    <p class="text-body-secondary">
+                        A code for an ordinary web address can hold a short link that leads to it. The link keeps working after the
+                        code has been deleted here, so that printed copies do not stop working. You can stop any of them here.
+                    </p>
+                    <?php if (!$shortLinksOn && $shortLinks !== null && $shortLinks['total'] > 0) { ?>
+                    <p class="text-body-secondary" id="short-links-off">No new short links are being made at the moment. The ones below are not affected by that.</p>
+                    <?php } ?>
+
+                    <?php if ($shortLinks === null) { ?>
+                    <div class="alert alert-warning mb-0" role="alert">This list cannot be shown at the moment. Please try again later.</div>
+                    <?php } elseif ($shortLinks['rows'] === []) { ?>
+                    <p class="mb-0" id="short-links-empty">You have no short links yet.</p>
+                    <?php } else { ?>
+                    <ul class="list-unstyled d-flex flex-column gap-3 mb-0" id="short-links-list">
+                        <?php foreach ($shortLinks['rows'] as $shortLink) { ?>
+                        <?php
+                        $shortLinkFacts  = webLinkMemberFacts($shortLink, $shortLinksMailbox);
+                        $shortLinkUrl    = dynamicQrShortLinkBaseOf($shortLink) . '/' . (string) $shortLink['shortCode'];
+                        $shortLinkFormId = 'stop-short-link-' . (string) $shortLink['redirectUUID'];
+                        $shortLinkCopy   = siteCopyRowCopyOf($shortLink);
+                        $shortLinkDates  = 'Made ' . siteFormatDatabaseTime((string) $shortLink['createdAt'], 'j M Y, H:i');
+                        if ($shortLink['endedAt'] !== null) {
+                            $shortLinkDates .= '. Stopped ' . siteFormatDatabaseTime((string) $shortLink['endedAt'], 'j M Y, H:i');
+                        }
+                        ?>
+                        <li class="border rounded p-3">
+                            <h3 class="h6 fw-bold mb-1 text-break"><?php echo htmlspecialchars($shortLinkUrl, ENT_QUOTES, 'UTF-8'); ?></h3>
+                            <p class="mb-2">
+                                <span class="badge <?php echo $shortLinkFacts['badge']; ?>"><?php echo htmlspecialchars($shortLinkFacts['label'], ENT_QUOTES, 'UTF-8'); ?></span>
+                                <?php if (siteCopyRowShowMadeOn($shortLinkCopy)) { ?>
+                                <span class="badge text-bg-light border"><i class="fa-solid fa-location-dot me-1" aria-hidden="true"></i>Made on <?php echo htmlspecialchars(siteCopyRowMadeOnPlace($shortLinkCopy), ENT_QUOTES, 'UTF-8'); ?></span>
+                                <?php } ?>
+                                <span class="small text-body-secondary"><?php echo htmlspecialchars($shortLinkDates, ENT_QUOTES, 'UTF-8'); ?></span>
+                            </p>
+                            <p class="small mb-1"><?php echo htmlspecialchars($shortLinkFacts['explanation'], ENT_QUOTES, 'UTF-8'); ?></p>
+                            <?php if ($shortLinkFacts['address'] !== '') { ?>
+                            <p class="small mb-1 text-break"><span class="fw-semibold">Leads to:</span> <?php echo htmlspecialchars($shortLinkFacts['address'], ENT_QUOTES, 'UTF-8'); ?></p>
+                            <?php } ?>
+                            <?php if ($shortLinkFacts['code'] !== '') { ?>
+                            <p class="small text-body-secondary mb-0 text-break"><?php echo htmlspecialchars($shortLinkFacts['code'], ENT_QUOTES, 'UTF-8'); ?></p>
+                            <?php } ?>
+                            <?php if ($shortLinkFacts['elsewhere'] !== '') { ?>
+                            <p class="small mt-2 mb-0"><i class="fa-solid fa-circle-info me-1" aria-hidden="true"></i>To stop this link, use <?php echo htmlspecialchars($shortLinkFacts['elsewhere'], ENT_QUOTES, 'UTF-8'); ?>.</p>
+                            <?php } ?>
+                            <?php if ($shortLinkFacts['mayStop']) { ?>
+                            <details class="mt-2">
+                                <summary class="small fw-semibold">Stop this link<span class="visually-hidden">: <?php echo htmlspecialchars($shortLinkUrl, ENT_QUOTES, 'UTF-8'); ?></span></summary>
+                                <form method="POST" action="/account/?links_page=<?php echo $shortLinks['page']; ?>#short-links-section" class="mt-2">
+                                    <?php echo csrfField(); ?>
+                                    <input type="hidden" name="stop_short_link_submit" value="1">
+                                    <input type="hidden" name="uuid" value="<?php echo htmlspecialchars((string) $shortLink['redirectUUID'], ENT_QUOTES, 'UTF-8'); ?>">
+                                    <div class="form-check small mb-2">
+                                        <input class="form-check-input" type="checkbox" name="sure" value="1" required id="<?php echo htmlspecialchars($shortLinkFormId, ENT_QUOTES, 'UTF-8'); ?>">
+                                        <label class="form-check-label" for="<?php echo htmlspecialchars($shortLinkFormId, ENT_QUOTES, 'UTF-8'); ?>">I understand that every printed and downloaded copy of this code stops working, and that this cannot be undone.</label>
+                                    </div>
+                                    <button type="submit" class="btn btn-sm btn-danger">
+                                        <i class="fa-solid fa-ban me-1" aria-hidden="true"></i> Stop for good<span class="visually-hidden">: <?php echo htmlspecialchars($shortLinkUrl, ENT_QUOTES, 'UTF-8'); ?></span>
+                                    </button>
+                                </form>
+                            </details>
+                            <?php } ?>
+                        </li>
+                        <?php } ?>
+                    </ul>
+
+                    <?php if ($shortLinks['pages'] > 1) { ?>
+                    <?php // 📌 An app can make thousands, so no link for every page. ?>
+                    <nav aria-label="Pages of short links" class="mt-3 d-flex justify-content-center align-items-center flex-wrap gap-3">
+                        <?php if ($shortLinks['page'] > 1) { ?>
+                        <a class="btn btn-sm btn-outline-primary" rel="prev" href="/account/?links_page=<?php echo $shortLinks['page'] - 1; ?>#short-links-section">Previous</a>
+                        <?php } ?>
+                        <span>Page <?php echo $shortLinks['page']; ?> of <?php echo htmlspecialchars(number_format($shortLinks['pages']), ENT_QUOTES, 'UTF-8'); ?></span>
+                        <?php if ($shortLinks['page'] < $shortLinks['pages']) { ?>
+                        <a class="btn btn-sm btn-outline-primary" rel="next" href="/account/?links_page=<?php echo $shortLinks['page'] + 1; ?>#short-links-section">Next</a>
+                        <?php } ?>
+                    </nav>
+                    <?php } ?>
+                    <?php } ?>
+                </div>
+            </div>
+            <?php } ?>
 
             <?php /* ================================================================
                  🔐 Security / Sessions Section
