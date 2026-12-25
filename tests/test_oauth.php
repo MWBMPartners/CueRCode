@@ -905,9 +905,9 @@ assertContains(
     'F-027 regression guard: the linked-provider count check runs INSIDE the locked section (between acquire and finally)'
 );
 assertContains(
-    'DELETE FROM `tblUserOAuth`',
+    "recordEndSignInsSql('tblUserOAuth', 'unlinked', \$userID)",
     $unlinkLockedSection,
-    'F-027 regression guard: the DELETE runs INSIDE the locked section (between acquire and finally) - this is what closes the TOCTOU race'
+    'F-027 regression guard: the statement that ends the link runs INSIDE the locked section (between acquire and finally) - this is what closes the TOCTOU race'
 );
 
 // ==============================================================================

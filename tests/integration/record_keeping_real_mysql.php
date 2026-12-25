@@ -664,6 +664,84 @@ $rkDb->query('UPDATE `tblUsers` SET `passwordHash` = NULL WHERE `userID` = ' . $
 $rkLast = (int) rkRow("SELECT `oauthID` FROM `tblUserOAuth` WHERE `providerSubjectID` = 'rk-microsoft'")['oauthID'];
 rkCheck(unlinkOAuthProviderForUser($rkLinked['id'], $rkLast)['success'] === false && ($rkSignIn('microsoft', 'rk-microsoft', $rkLinked['email'])['data']['userID'] ?? 0) === $rkLinked['id'], 'and does not count as another way in: the last working one cannot be removed');
 
+// 🔗 #237 stage 4: ending a link, linking it again, and erasing the account.
+$rkDb->query('UPDATE `tblUsers` SET `passwordHash` = \'x\' WHERE `userID` = ' . $rkLinked['id']);
+$rkDb->query("UPDATE `tblUserOAuth` SET `tokensEncrypted` = 'secret-tokens' WHERE `oauthID` = " . $rkLast);
+rkCheck(unlinkOAuthProviderForUser($rkLinked['id'], $rkLast)['success'] === true, 'a link can be ended while there is a password');
+$rkKept = rkRow('SELECT * FROM `tblUserOAuth` WHERE `oauthID` = ' . $rkLast);
+rkCheck(str_starts_with($rkKept['providerSubjectID'], 'ended:' . $rkLast . ':') && $rkKept['tokensEncrypted'] === null && $rkKept['endedAt'] !== null && $rkKept['endedReason'] === 'unlinked' && (int) $rkKept['endedByUserID'] === $rkLinked['id'] && $rkKept['detailsRemovedAt'] === null, 'its record stays, dated, with why and by whom, without tokens or identity');
+rkCheck(rkFind('rk-microsoft') === [], 'the identity itself is in no table');
+rkCheck(unlinkOAuthProviderForUser($rkLinked['id'], $rkLast)['success'] === false && rkRow('SELECT * FROM `tblUserOAuth` WHERE `oauthID` = ' . $rkLast) === $rkKept, 'ending it twice changes nothing');
+oauthNoteLinkUsed($rkLast);
+rkCheck(rkRow('SELECT * FROM `tblUserOAuth` WHERE `oauthID` = ' . $rkLast) === $rkKept, 'nor does noting a use of it');
+rkCheck($rkSignIn('microsoft', 'rk-microsoft', $rkLinked['email'])['errorCode'] === 'SSO_EMAIL_COLLISION', 'the identity signs nobody in: it must be linked from the account first');
+foreach ([$rkKept['providerSubjectID'], strtoupper($rkKept['providerSubjectID'])] as $rkFake) {
+    rkCheck($rkSignIn('microsoft', $rkFake, 'fake@records.example.test')['errorCode'] === 'SSO_LINK_ENDED', 'an identity that looks like an ended record is refused');
+}
+$rkLinkTo = static function (int $rkUserID, string $rkProvider, string $rkSubject): array {
+    return applyOAuthAccountLink($rkProvider, $rkSubject, null, true, null, 'new-tokens', $rkUserID, rkRow('SELECT `sessionsValidFrom` FROM `tblUsers` WHERE `userID` = ' . $rkUserID)['sessionsValidFrom']);
+};
+rkCheck($rkLinkTo($rkStay['id'], 'microsoft', 'rk-microsoft')['success'] === true && $rkSignIn('microsoft', 'rk-microsoft', $rkStay['email'])['data']['userID'] === $rkStay['id'], 'another account may link the freed identity');
+rkCheck($rkLinkTo($rkLinked['id'], 'microsoft', 'rk-microsoft')['errorCode'] === 'SSO_ALREADY_LINKED_ELSEWHERE' && rkRow('SELECT * FROM `tblUserOAuth` WHERE `oauthID` = ' . $rkLast) === $rkKept, 'and then the first account cannot take it back');
+rkCheck($rkLinkTo($rkLinked['id'], 'microsoft', 'rk-second')['success'] === true, 'the first account can link Microsoft again');
+$rkAgain = rkRow('SELECT * FROM `tblUserOAuth` WHERE `oauthID` = ' . $rkLast);
+rkCheck($rkAgain['providerSubjectID'] === 'rk-second' && $rkAgain['endedAt'] === null && $rkAgain['endedReason'] === null && $rkAgain['endedByUserID'] === null && $rkAgain['lastUsedAt'] === null && $rkAgain['tokensEncrypted'] === 'new-tokens' && rkCount('SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ' . $rkLinked['id'] . " AND `provider` = 'microsoft'") === 1, 'the same record is used again');
+rkCheck($rkSignIn('microsoft', 'rk-second', $rkLinked['email'])['data']['userID'] === $rkLinked['id'], 'and signs them in');
+rkCheck($rkLinkTo($rkLinked['id'], 'microsoft', 'rk-third')['success'] === false && $rkSignIn('microsoft', 'rk-second', $rkLinked['email'])['data']['userID'] === $rkLinked['id'], 'a working link is never replaced by another');
+$rkDb->query('INSERT INTO `tblWebAuthnCredentials` (`userID`, `credentialID`, `publicKey`, `nickname`, `transports`) VALUES (' . $rkLinked['id'] . ", 'rk-credential', 'rk-public-key', 'rk-nickname', '[\"usb\"]')");
+$rkDb->query("UPDATE `tblUserOAuth` SET `providerSubjectID` = 'rk-google-2', `endedAt` = NULL, `endedReason` = NULL WHERE `providerSubjectID` = 'rk-google'");
+$rkEnd = static function (int $rkUserID): array {
+    $GLOBALS['rkDb']->begin_transaction();
+    $rkCounts = accountRemoveOtherWaysIn($rkUserID, true);
+    $GLOBALS['rkDb']->commit();
+    return $rkCounts;
+};
+$rkCounts = $rkEnd($rkLinked['id']);
+rkCheck($rkCounts['linked_sign_ins_removed'] === 2 && $rkCounts['passkeys_removed'] === 1 && rkFind('rk-second') === [] && rkFind('rk-public-key') === [] && rkFind('rk-credential') === [], 'a reset ends both links and the passkey');
+rkCheck(rkCount('SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ' . $rkLinked['id'] . " AND `endedReason` = 'access_reset' AND `endedAt` IS NOT NULL") === 2 && rkRow('SELECT `endedReason`, `nickname` FROM `tblWebAuthnCredentials` WHERE `userID` = ' . $rkLinked['id']) === ['endedReason' => 'access_reset', 'nickname' => 'rk-nickname'], 'the records stay and say why');
+$rkRows = static function (int $rkUserID): array {
+    return [rkRow('SELECT GROUP_CONCAT(CONCAT_WS(\'|\', `oauthID`, `providerSubjectID`, `endedAt`, `endedReason`, `updatedAt`)) AS `x` FROM `tblUserOAuth` WHERE `userID` = ' . $rkUserID), rkRow('SELECT * FROM `tblWebAuthnCredentials` WHERE `userID` = ' . $rkUserID)];
+};
+$rkThen   = $rkRows($rkLinked['id']);
+$rkCounts = $rkEnd($rkLinked['id']);
+rkCheck($rkCounts['linked_sign_ins_removed'] === 0 && $rkCounts['passkeys_removed'] === 0 && $rkRows($rkLinked['id']) === $rkThen, 'a second reset changes nothing');
+$rkDb->begin_transaction();
+recordForgetSignIns($rkLinked['id'], 'account_erased');
+$rkDb->commit();
+rkCheck(rkCount('SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ' . $rkLinked['id'] . " AND `providerSubjectID` = CONCAT('ended:', `oauthID`, ':') AND `detailsRemovedAt` IS NOT NULL AND `endedReason` = 'access_reset'") === 2, 'erasing also takes the fingerprint, and keeps why it first ended');
+$rkKey = rkRow('SELECT * FROM `tblWebAuthnCredentials` WHERE `userID` = ' . $rkLinked['id']);
+rkCheck($rkKey['credentialID'] === 'ended:' . $rkKey['webauthnID'] . ':' && $rkKey['nickname'] === null && $rkKey['transports'] === null && $rkKey['detailsRemovedAt'] !== null, 'and the name of the passkey');
+
+// ⏮️ Before upgrade 0063 (no dates to write): ended all the same.
+$rkAfter = [];
+foreach (['tblUserOAuth' => ['lastUsedAt', 'updatedAt', 'endedAt', 'endedReason', 'endedByUserID', 'detailsRemovedAt'], 'tblWebAuthnCredentials' => ['updatedAt', 'endedAt', 'endedReason', 'endedByUserID', 'detailsRemovedAt']] as $rkTable => $rkColumns) {
+    $rkAfter[$rkTable] = $rkDb->query('SHOW CREATE TABLE `' . $rkTable . '`')->fetch_row()[1];
+    foreach ($rkDb->query("SELECT DISTINCT `CONSTRAINT_NAME` FROM `information_schema`.`KEY_COLUMN_USAGE` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = '" . $rkTable . "' AND `COLUMN_NAME` = 'endedByUserID' AND `REFERENCED_TABLE_NAME` IS NOT NULL")->fetch_all() as $rkKeyName) {
+        $rkDb->query('ALTER TABLE `' . $rkTable . '` DROP FOREIGN KEY `' . $rkKeyName[0] . '`');
+    }
+    foreach ($rkColumns as $rkColumn) {
+        $rkDb->query('ALTER TABLE `' . $rkTable . '` DROP COLUMN `' . $rkColumn . '`');
+    }
+}
+recordColumnReady('', '', true);
+$rkOlder = rkAccount('older', '192.0.2.62', 'OlderBrowser');
+rkCheck($rkLinkTo($rkOlder['id'], 'google', 'rk-older')['success'] === true && $rkSignIn('google', 'rk-older', $rkOlder['email'])['data']['userID'] === $rkOlder['id'], 'before upgrade 0063 linking and signing in work');
+$rkOlderId = (int) rkRow('SELECT `oauthID` FROM `tblUserOAuth` WHERE `userID` = ' . $rkOlder['id'])['oauthID'];
+rkCheck(unlinkOAuthProviderForUser($rkOlder['id'], $rkOlderId)['success'] === true && listLinkedOAuthProvidersForUser($rkOlder['id']) === [] && $rkSignIn('google', 'rk-older', $rkOlder['email'])['success'] === false && rkFind('rk-older') === [], 'ending a link works');
+rkCheck($rkLinkTo($rkOlder['id'], 'google', 'rk-older')['success'] === true && $rkSignIn('google', 'rk-older', $rkOlder['email'])['data']['userID'] === $rkOlder['id'], 'linking it again works');
+rkCheck($rkEnd($rkOlder['id'])['linked_sign_ins_removed'] === 1 && countLinkedOAuthProvidersForUser($rkOlder['id']) === 0, 'a reset ends it');
+$rkDb->begin_transaction();
+recordForgetSignIns($rkOlder['id'], 'account_erased');
+$rkDb->commit();
+rkCheck(rkRow('SELECT `providerSubjectID` FROM `tblUserOAuth` WHERE `oauthID` = ' . $rkOlderId)['providerSubjectID'] === 'ended:' . $rkOlderId . ':', 'and erasing empties it');
+foreach ($rkAfter as $rkTable => $rkCreate) {
+    $rkDb->query('SET FOREIGN_KEY_CHECKS = 0');
+    $rkDb->query('DROP TABLE `' . $rkTable . '`');
+    $rkDb->query($rkCreate);
+    $rkDb->query('SET FOREIGN_KEY_CHECKS = 1');
+}
+recordColumnReady('', '', true);
+
 // ------------------------------------------------------------------------
 echo 'G. Accounts never confirmed' . PHP_EOL;
 /**

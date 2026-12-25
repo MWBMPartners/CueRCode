@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Ended sign-ins and passkeys are kept: stage 4 (#237, decisions 0120 and 0121, 2026-12-25)
+
+- **Unlinking Google or Microsoft, resetting a password, the first-admin command and erasing an account** no longer delete linked sign-ins and passkeys. They stop working at once and the record stays, with when, why and by whom (where upgrade `0063` is applied). The provider's identity and the access tokens are taken out at once, so nothing can sign in with a kept record.
+- **Linking the same provider again** works as before and uses the kept record again.
+- Erasing an account also removes what is left in these records. The privacy page (sections 7 and 7.1) says what is kept.
+
 ### Changed - Old records are emptied, not deleted: stage 3 (#237, decisions 0120 and 0136, 2026-12-25)
 
 - **Old emails, email entries in the activity log, error-log entries, finished link checks, records of harmful addresses, the change history of dynamic codes and emailed sign-in requests** are no longer deleted. When their time is up, the personal details in them are removed and the bare record stays, with its dates and, where upgrade `0062` is applied, the date it was emptied. The times are the same as before.

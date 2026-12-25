@@ -164,7 +164,7 @@ assertContains("'linkValidFromSaved' => \$linkValidFromSaved,", $svComplete, 'co
 $svApply = svBody($svOauth, 'applyOAuthAccountLink');
 assertContains('?string $requestingUserValidFrom = null', $svApply, 'applyOAuthAccountLink() takes the saved mark');
 assertContains("(`sessionsValidFrom` <=> ?) AS `markMatches` FROM `tblUsers` WHERE `userID` = ? LIMIT 1 FOR UPDATE", $svApply, 'the link is re-checked with the account row LOCKED');
-assertTrue(strpos($svApply, 'LIMIT 1 FOR UPDATE') < strpos($svApply, "INSERT INTO `tblUserOAuth` (`userID`, `provider`, `providerSubjectID`, `tokensEncrypted`) VALUES (?, ?, ?, ?)',\n                    'isss',\n                    [\$requestingUserID"), '...before the link row is written, in the same transaction');
+assertTrue(strpos($svApply, 'LIMIT 1 FOR UPDATE') < strpos($svApply, "if (!oauthReuseEndedLink(\$requestingUserID"), '...before the link row is written, in the same transaction');
 assertContains("'sessionsValidFromSeen' => \$linkedUserValidFrom,", $svApply, 'a Google/Microsoft SIGN-IN carries the mark read with the linked sign-in');
 assertContains('INNER JOIN `tblUsers` AS `u` ON `u`.`userID` = `o`.`userID`', $svApply, '...read in the SAME statement as the link');
 

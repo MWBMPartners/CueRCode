@@ -2255,13 +2255,50 @@ function oauthNoteLinkUsed(int $oauthID): void
         return;
     }
     try {
-        $stmt = dbQuery('UPDATE `tblUserOAuth` SET `lastUsedAt` = NOW() WHERE `oauthID` = ?', 'i', [$oauthID]);
+        $stmt = dbQuery('UPDATE `tblUserOAuth` SET `lastUsedAt` = NOW() WHERE `oauthID` = ? AND `providerSubjectID` NOT LIKE ?', 'is', [$oauthID, CUERCODE_ENDED_SIGN_IN_PREFIX . '%']);
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
             logError('warning', 'The last use of a linked sign-in could not be noted', get_class($e));
         }
     }
+}
+
+/**
+ * ♻️ Link a provider again to an account that had it before (#237). The ended
+ *    record becomes the new link: the database allows one per account and
+ *    provider (that rule cannot be dropped by an upgrade). When the earlier
+ *    link was made and ended is then only in the activity log.
+ *
+ * Call inside a transaction that holds the account row locked. A database
+ * error throws, for example when the identity is in use elsewhere.
+ *
+ * @param int         $userID
+ * @param string      $provider
+ * @param string      $subject
+ * @param string|null $tokensEncrypted
+ * @return bool False: there was no ended record, so make a new one
+ */
+function oauthReuseEndedLink(int $userID, string $provider, string $subject, ?string $tokensEncrypted): bool
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+    $fresh = '';
+    $ended = "`providerSubjectID` LIKE '" . CUERCODE_ENDED_SIGN_IN_PREFIX . "%'";
+    if (recordColumnReady('tblUserOAuth', 'endedAt') === true) {
+        $fresh = ', `endedAt` = NULL, `endedReason` = NULL, `endedByUserID` = NULL, `lastUsedAt` = NULL, `detailsRemovedAt` = NULL';
+        $ended = '(`endedAt` IS NOT NULL OR ' . $ended . ')';
+    }
+
+    $stmt = dbQuery(
+        'UPDATE `tblUserOAuth` SET `providerSubjectID` = ?, `tokensEncrypted` = ?, `linkedAt` = NOW()' . $fresh
+        . ' WHERE `userID` = ? AND `provider` = ? AND ' . $ended,
+        'ssis',
+        [$subject, $tokensEncrypted, $userID, $provider]
+    );
+    $reused = ((int) $stmt->affected_rows === 1);
+    $stmt->close();
+
+    return $reused;
 }
 
 // ==============================================================================
@@ -2311,6 +2348,19 @@ function applyOAuthAccountLink(
             'data'      => [],
         ];
     }
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+
+    // 🛡️ #237: the identity of an ended link starts like this. No provider sends
+    //    one like it; should one ever arrive, it must not find such a record.
+    if (stripos($subject, CUERCODE_ENDED_SIGN_IN_PREFIX) === 0) {
+        return [
+            'success'   => false,
+            'httpCode'  => 403,
+            'errorCode' => 'SSO_LINK_ENDED',
+            'message'   => 'This sign-in is no longer linked to an account. Please sign in another way.',
+            'data'      => [],
+        ];
+    }
 
     // 🔍 Step 1: does a tblUserOAuth row already exist for (provider, subject)?
     $identityAlreadyLinked  = false;
@@ -2320,7 +2370,7 @@ function applyOAuthAccountLink(
 
     // 🕐 Review finding 1: the linked account's "sessions valid from" mark is
     //    read in the SAME statement as the link itself. A password reset
-    //    removes the link AND moves the mark in one transaction, so a sign-in
+    //    ends the link AND moves the mark in one transaction, so a sign-in
     //    that saw the link before the reset carries the old mark, and its
     //    session is refused (issueUserSession() / currentUser()).
     $markReady = function_exists('authSessionsValidFromReady') && authSessionsValidFromReady();
@@ -2435,10 +2485,12 @@ function applyOAuthAccountLink(
             // (re)link/login - rotates any refresh token the IdP issued.
             if ($existingOAuthID !== null && $tokensEncrypted !== null) {
                 try {
+                    // 🚫 Only while it is still this identity's: a link ended a
+                    //    moment ago keeps no tokens (#237).
                     $refreshStmt = dbQuery(
-                        'UPDATE `tblUserOAuth` SET `tokensEncrypted` = ? WHERE `oauthID` = ?',
-                        'si',
-                        [$tokensEncrypted, $existingOAuthID]
+                        'UPDATE `tblUserOAuth` SET `tokensEncrypted` = ? WHERE `oauthID` = ? AND `providerSubjectID` = ?',
+                        'sis',
+                        [$tokensEncrypted, $existingOAuthID, $subject]
                     );
                     $refreshStmt->close();
                 } catch (\Throwable $e) {
@@ -2502,12 +2554,16 @@ function applyOAuthAccountLink(
                     ];
                 }
 
-                $linkStmt = dbQuery(
-                    'INSERT INTO `tblUserOAuth` (`userID`, `provider`, `providerSubjectID`, `tokensEncrypted`) VALUES (?, ?, ?, ?)',
-                    'isss',
-                    [$requestingUserID, $provider, $subject, $tokensEncrypted]
-                );
-                $linkStmt->close();
+                // ♻️ #237: an account has one record per provider, so linking
+                //    the same provider again uses the ended one again.
+                if (!oauthReuseEndedLink($requestingUserID, $provider, $subject, $tokensEncrypted)) {
+                    $linkStmt = dbQuery(
+                        'INSERT INTO `tblUserOAuth` (`userID`, `provider`, `providerSubjectID`, `tokensEncrypted`) VALUES (?, ?, ?, ?)',
+                        'isss',
+                        [$requestingUserID, $provider, $subject, $tokensEncrypted]
+                    );
+                    $linkStmt->close();
+                }
 
                 $linkDb->commit();
             } catch (\Throwable $e) {
@@ -2668,15 +2724,21 @@ function applyOAuthAccountLink(
  *
  * It looks at the row itself, not at whether an upgrade has been applied, so
  * there is no moment at which an ended link could be taken for a working one:
- * read EVERY column (SELECT *). Before upgrade 0063 there is no such column,
- * and then no link can have ended.
+ * read EVERY column (SELECT *). Either sign is enough: an "ended" date
+ * (upgrade 0063), or an identity that was replaced when the link was ended
+ * (recordEndSignInsSql(), also before that upgrade).
  *
  * @param array<string, mixed> $row A whole tblUserOAuth row
  * @return bool
  */
 function oauthLinkHasEnded(array $row): bool
 {
-    return array_key_exists('endedAt', $row) && $row['endedAt'] !== null;
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+    if (array_key_exists('endedAt', $row) && $row['endedAt'] !== null) {
+        return true;
+    }
+
+    return isset($row['providerSubjectID']) && stripos((string) $row['providerSubjectID'], CUERCODE_ENDED_SIGN_IN_PREFIX) === 0;
 }
 
 /**
@@ -2907,9 +2969,11 @@ function releaseOAuthUnlinkLock(int $userID): void
 }
 
 /**
- * 📋 Unlink ONE provider from the caller's OWN account.
+ * 📋 Unlink ONE provider from the caller's OWN account. Since #237 the record is
+ * ended and kept, not deleted; what is said about the DELETE below and in the
+ * lock's description holds for that UPDATE.
  *
- * IDOR-safe: the DELETE's WHERE clause checks `userID = ?` in the SAME
+ * IDOR-safe: the statement's WHERE clause checks `userID = ?` in the SAME
  * statement (mirrors fn_api_account.php's revokeUserSession() convention) -
  * an oauthID that exists but belongs to a DIFFERENT user affects zero rows.
  *
@@ -2969,13 +3033,15 @@ function unlinkOAuthProviderForUser(int $userID, int $oauthID): array
             if (!in_array($oauthID, array_map('intval', array_column(oauthLiveLinksOfUser($userID), 'oauthID')), true)) {
                 return ['success' => false, 'message' => 'That linked account could not be found.'];
             }
-            $deleteStmt = dbQuery(
-                'DELETE FROM `tblUserOAuth` WHERE `oauthID` = ? AND `userID` = ?',
+            // 🚫 Ended, not deleted: recordEndSignInsSql() says why the
+            //    record can never sign anybody in.
+            $endStmt = dbQuery(
+                recordEndSignInsSql('tblUserOAuth', 'unlinked', $userID) . ' AND `oauthID` = ?',
                 'ii',
-                [$oauthID, $userID]
+                [$userID, $oauthID]
             );
-            $deleted = ($deleteStmt->affected_rows === 1);
-            $deleteStmt->close();
+            $ended = ($endStmt->affected_rows === 1);
+            $endStmt->close();
         } catch (\Throwable $e) {
             if (function_exists('logError')) {
                 logError('error', 'OAuth unlink failed', 'userID: ' . $userID . ' | ' . $e->getMessage());
@@ -2983,7 +3049,7 @@ function unlinkOAuthProviderForUser(int $userID, int $oauthID): array
             return ['success' => false, 'message' => 'That linked account could not be found.'];
         }
 
-        if (!$deleted) {
+        if (!$ended) {
             return ['success' => false, 'message' => 'That linked account could not be found.'];
         }
     } finally {

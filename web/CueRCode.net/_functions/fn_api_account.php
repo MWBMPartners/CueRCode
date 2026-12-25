@@ -2659,7 +2659,7 @@ function accountEraseCodeContent(int $userID, bool $dynamicReady): array
  *     and their names are emptied (#237).
  *   - ALL emailed links are ended and lose the visitor's address
  *     (recordEndAccountLinks()).
- *   - ALL linked SSO identities are removed (`DELETE FROM tblUserOAuth`) -
+ *   - ALL linked SSO identities are ended and emptied (recordForgetSignIns()) -
  *     these rows carry no independent audit value once the local account
  *     they point at is anonymized.
  *   - ALL their QR codes, saved or not, are set aside (deletedAt) and their
@@ -2975,6 +2975,7 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         $sessionsRemovedAt = recordDetailsRemovedSql('tblUserSessions');
         recordLinkEndSql('tblPasswordResets', 'account_erased');
         recordColumnReady('tblLinkTrust', 'removedAt');
+        recordColumnReady('tblUserOAuth', 'endedAt');
         recordColumnReady('tblAPIRetryLabels', 'activeLabel');
         $keysOffPiece = recordKeyOffSql('account_erased');
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_activity_log.php';
@@ -3096,16 +3097,10 @@ function eraseUserAccount(int $userID, #[\SensitiveParameter] string $currentPas
         $keyNamesStmt = dbQuery('UPDATE `tblAPIKeys` SET `apiKeyName` = NULL WHERE `userID` = ?', 'i', [$userID]);
         $keyNamesStmt->close();
 
-        // 🔗 Unlink ALL SSO providers.
-        $oauthStmt = dbQuery('DELETE FROM `tblUserOAuth` WHERE `userID` = ?', 'i', [$userID]);
-        $oauthStmt->close();
-
-        // 🔑 Independent review (Codex C3 finding 2, 2026-11-25): delete ALL
-        // passkeys too. They were left behind (reproduced on real MySQL),
-        // and, like the SSO links above, mean nothing once the account is
-        // anonymised.
-        $passkeysStmt = dbQuery('DELETE FROM `tblWebAuthnCredentials` WHERE `userID` = ?', 'i', [$userID]);
-        $passkeysStmt->close();
+        // 🔗 End ALL linked sign-ins and passkeys and empty the identity in
+        //    them (Codex C3 finding 2, 2026-11-25: passkeys had been left
+        //    behind). The bare records stay (#237, decision 0121).
+        recordForgetSignIns($userID, 'account_erased');
 
         // 🎫 ...and end every emailed link of the account: password reset,
         // email check and emailed sign-in. The records stay, used up or

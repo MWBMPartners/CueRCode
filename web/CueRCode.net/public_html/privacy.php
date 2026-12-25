@@ -641,6 +641,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php } ?>
                             <li id="retention-account">Account data is kept for the life of your account. When you erase it, your personal details are removed at once, apart from log entries (see below)<?php if ($privacyBackupDays !== null) { ?> and backups<?php } ?>, and only an anonymized record stays (<a href="#retention-erasure">section 7.1</a>);</li>
                             <li id="retention-api-keys">When an API key stops working (because it was not used, was replaced or was revoked), its record is kept: its name, its first characters, its permissions, and dates such as when it was made, last used, stopped, and last tried. We never store the key itself. The name is removed when you erase your account;</li>
+                            <li id="retention-linked-sign-ins">When a linked Google or Microsoft sign-in or a passkey ends (because you unlinked it, or your password was reset), the identity we got from the provider, its access tokens and the passkey&rsquo;s key are removed at once. A record is kept: which provider it was, a fingerprint of the identity (which we do not use to recognize you), the name of a passkey, dates, and why it ended. The fingerprint and the name are removed when you erase your account. If you link the same provider again, that record is used for the new link;</li>
                             <li id="retention-app-references">An app can give a code its own short reference, so that it can find the code again. We keep it readable with the code and show it only to the account that made or saved the code. It is removed when the code is deleted, when its time is up and when you erase your account;</li>
                             <li id="retention-repeat-labels">If your app labels a request so that it can safely send it again, we keep a scrambled form of the label, a fingerprint of the request (from which its contents cannot be read back), which code was made and the dates. The fingerprint is removed when the label&rsquo;s time is up, by a scheduled clean-up. Both are removed when you erase your account; the bare record stays;</li>
                             <li id="retention-dynamic-counts">The daily counts of how your dynamic codes were used are kept for as long as your account exists, and after you erase it only against the anonymized record;</li>
@@ -665,13 +666,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             When you erase your account (Section&nbsp;11.1 below), we remove your personal
                             identifiers immediately, apart from the text of log entries (see above)<?php if ($privacyBackupDays !== null) { ?> and backups<?php } ?> &mdash; your email address and display name are replaced
                             with a non-reversible placeholder, your password is cleared so the account can
-                            never be signed back into, your active sessions, API keys and linked sign-in
-                            providers are all revoked or removed, and your email address is
+                            never be signed back into, your active sessions, API keys, passkeys and linked sign-in
+                            providers all stop working, and your email address is
                             also removed from our email records and activity log entries, and the internet address and
                             browser name are removed from the activity log entries you made or that are about your account, and from
                             the error log entries of your own requests. The records of
-                            your past sign-ins, one-time links and API keys stay, without the internet
-                            addresses, browser names and key names that were in them. For every code
+                            your past sign-ins, one-time links, API keys, passkeys and linked sign-in providers stay,
+                            without the internet addresses, browser names, key names and provider identities that were in them. For every code
                             recorded against your account, saved or not (including ones you had already
                             deleted), we remove what was in it: the content and the details you typed to
                             make it, its name, its design choices and its stored picture file. A bare

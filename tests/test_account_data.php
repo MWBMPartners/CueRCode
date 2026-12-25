@@ -346,7 +346,7 @@ assertContains('deleteUserAvatarFiles($userID)', $eraseFnBody, 'eraseUserAccount
 
 assertContains('`tblUserSessions` SET `revokedAt` = NOW()', $eraseFnBody, 'eraseUserAccount() regression guard: revokes ALL sessions');
 assertContains("'UPDATE `tblAPIKeys` SET ' . \$keysOffPiece . '`isActive` = 0 WHERE `userID` = ? AND `isActive` = 1'", $eraseFnBody, 'eraseUserAccount() regression guard: deactivates ALL API keys (soft, not a hard delete - matches revokeApiKeyForUser()\'s own convention)');
-assertContains('DELETE FROM `tblUserOAuth`', $eraseFnBody, 'eraseUserAccount() regression guard: unlinks ALL SSO providers');
+assertContains("recordForgetSignIns(\$userID, 'account_erased')", $eraseFnBody, 'eraseUserAccount() regression guard: ends and empties ALL linked sign-ins and passkeys');
 assertContains('accountEraseCodeContent($userID', $eraseFnBody, 'eraseUserAccount() regression guard: sets aside and blanks ALL their codes inside the erasure');
 assertContains('dynamicQrRemovePictureFiles($idChunk)', $eraseFnBody, 'eraseUserAccount() regression guard: and removes their picture files');
 

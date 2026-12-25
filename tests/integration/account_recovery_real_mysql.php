@@ -377,8 +377,8 @@ function arSnapshot(int $arUserID): array
         'user'          => $arUser,
         'liveSessions'  => arCount('SELECT COUNT(*) FROM `tblUserSessions` WHERE `userID` = ? AND `revokedAt` IS NULL', 'i', [$arUserID]),
         'activeKeys'    => arCount('SELECT COUNT(*) FROM `tblAPIKeys` WHERE `userID` = ? AND `isActive` = 1', 'i', [$arUserID]),
-        'oauth'         => arCount('SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ?', 'i', [$arUserID]),
-        'passkeys'      => arCount('SELECT COUNT(*) FROM `tblWebAuthnCredentials` WHERE `userID` = ?', 'i', [$arUserID]),
+        'oauth'         => arCount('SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ? AND `providerSubjectID` NOT LIKE \'ended:%\'', 'i', [$arUserID]),
+        'passkeys'      => arCount('SELECT COUNT(*) FROM `tblWebAuthnCredentials` WHERE `userID` = ? AND `credentialID` NOT LIKE \'ended:%\'', 'i', [$arUserID]),
         'unusedResets'  => arCount('SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = ? AND `usedAt` IS NULL', 'i', [$arUserID]),
         'unusedVerifs'  => arCount('SELECT COUNT(*) FROM `tblEmailVerifications` WHERE `userID` = ? AND `usedAt` IS NULL', 'i', [$arUserID]),
         'activityRows'  => arCount("SELECT COUNT(*) FROM `tblActivityLog` WHERE `entityType` = 'user' AND `entityID` = ?", 'i', [$arUserID]),
@@ -556,7 +556,7 @@ arGiveWaysIn($arF, 'f');
 $arFLink = arResetLink($arF);
 $arFBefore = arSnapshot($arF);
 $arConn->query('DROP TRIGGER IF EXISTS `arForcedFailure`');
-$arConn->query("CREATE TRIGGER `arForcedFailure` BEFORE DELETE ON `tblWebAuthnCredentials` FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'forced failure for the integration test'");
+$arConn->query("CREATE TRIGGER `arForcedFailure` BEFORE UPDATE ON `tblWebAuthnCredentials` FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'forced failure for the integration test'");
 $arR = resetPasswordWithToken($arFLink, $arOwnerPassword);
 $arConn->query('DROP TRIGGER IF EXISTS `arForcedFailure`');
 arCheck($arR['success'] === false && $arR['errorCode'] === 'RESET_FAILED' && $arR['httpCode'] === 500, 'a forced failure part-way (removing passkeys): RESET_FAILED');
@@ -1085,7 +1085,7 @@ arCheck(arSessionWorks($arCpOther) === false, 'the other session is signed out')
 arCheck(issueUserSession($arCp, '203.0.113.50', 'integration-check', $arCpUnderWay['sessionsValidFrom']) === '', 'a sign-in that had checked the OLD password just before cannot make a session afterwards (the mark moved)');
 arUseSession(null);
 arCheck(arCount('SELECT COUNT(*) FROM `tblAPIKeys` WHERE `userID` = ? AND `isActive` = 1', 'i', [$arCp]) === 1, 'decision 0016: the API key is still on');
-arCheck(arCount('SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ?', 'i', [$arCp]) === 1, 'decision 0016: the linked Google sign-in is still there');
+arCheck(arCount('SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ? AND `providerSubjectID` NOT LIKE \'ended:%\'', 'i', [$arCp]) === 1, 'decision 0016: the linked Google sign-in is still there');
 $arCpHash = (string) arOne('SELECT `passwordHash` FROM `tblUsers` WHERE `userID` = ?', 'i', [$arCp])['passwordHash'];
 arCheck(verifyPassword($arOwnerPassword, $arCpHash) && !verifyPassword($arStrangerPassword, $arCpHash), 'the new password works and the old one does not');
 $arR = changeUserPassword($arCp, 'not-the-password', $arAttackerPassword, $arCpKeep);
@@ -1335,10 +1335,11 @@ logEmailAttempt('email_sent', 'AR-CX@ar.cuercode.invalid', 'Verify', 'Graph send
 logEmailAttempt('email_failed', 'ar-cx@ar.cuercode.invalid', 'Reset', 'Template render failed for ar-cx@ar.cuercode.invalid');
 logEmailAttempt('email_sent', "ar-c\u{00E9}x@ar.cuercode.invalid", 'Verify', 'other person (accent)');
 logEmailAttempt('email_sent', 'not-ar-cx@ar.cuercode.invalid', 'Verify', 'other person (longer)');
-arCheck(arCount('SELECT COUNT(*) FROM `tblWebAuthnCredentials` WHERE `userID` = ?', 'i', [$arCx]) === 1, 'erase (C3-2): the account starts with a passkey');
+arCheck(arCount('SELECT COUNT(*) FROM `tblWebAuthnCredentials` WHERE `userID` = ? AND `credentialID` NOT LIKE \'ended:%\'', 'i', [$arCx]) === 1, 'erase (C3-2): the account starts with a passkey');
 $arCxErase = eraseUserAccount($arCx, $arStrangerPassword, true);
 arCheck($arCxErase['success'] === true, 'erase (C3-2): the erase succeeds');
-arCheck(arCount('SELECT COUNT(*) FROM `tblWebAuthnCredentials` WHERE `userID` = ?', 'i', [$arCx]) === 0, 'erase (C3-2): its passkeys are deleted');
+arCheck(arCount('SELECT COUNT(*) FROM `tblWebAuthnCredentials` WHERE `userID` = ? AND `credentialID` NOT LIKE \'ended:%\'', 'i', [$arCx]) === 0, 'erase (C3-2): its passkeys are ended');
+arCheck(arOne("SELECT COUNT(*) AS `n` FROM `tblWebAuthnCredentials` WHERE `userID` = ? AND `publicKey` = '' AND `nickname` IS NULL AND `transports` IS NULL AND `detailsRemovedAt` IS NOT NULL AND `endedReason` = 'account_erased'", 'i', [$arCx])['n'] == 1, 'erase (C3-2): the bare record stays, dated');
 // 🗃️ Decision 0120: the records of its links stay, used up and without an address.
 arCheck(arCount('SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = ? AND (`usedAt` IS NULL OR `requestIP` IS NOT NULL)', 'i', [$arCx]) === 0 && arCount('SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = ?', 'i', [$arCx]) > 0, 'erase (C3-2): its password-reset links are used up and hold no request address');
 arCheck(arCount('SELECT COUNT(*) FROM `tblEmailVerifications` WHERE `userID` = ? AND `usedAt` IS NULL', 'i', [$arCx]) === 0 && arCount('SELECT COUNT(*) FROM `tblEmailVerifications` WHERE `userID` = ?', 'i', [$arCx]) > 0, 'erase (C3-2): its verification links are used up');
@@ -1453,7 +1454,7 @@ foreach ($arExVariants as $arExName => $arExVariant) {
     arCheck(adminCliFindAccounts($arExVariant) === [], 'admin command-line look-up, ' . $arExName . ' spelling: no account');
 
     $arExSso = applyOAuthAccountLink('google', 'ex-subject-' . $arExName, $arExVariant, true, 'Ex', null, null);
-    arCheck($arExSso['success'] === false && arCount('SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ?', 'i', [$arEx]) === 0, 'Google sign-in with a checked ' . $arExName . ' spelling: never linked to, or signed in as, this account');
+    arCheck($arExSso['success'] === false && arCount('SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ? AND `providerSubjectID` NOT LIKE \'ended:%\'', 'i', [$arEx]) === 0, 'Google sign-in with a checked ' . $arExName . ' spelling: never linked to, or signed in as, this account');
 
     registerUser($arExVariant, 'Plenty-Long-Pass-41');
 }

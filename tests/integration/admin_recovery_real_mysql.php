@@ -298,8 +298,8 @@ function raWaysLeft(mysqli $raDb, int $raUserID): string
         . '(SELECT COUNT(*) FROM `tblUserSessions` WHERE `userID` = ' . $raUserID . ' AND `revokedAt` IS NULL), '
         . '(SELECT COUNT(*) FROM `tblAPIKeys` WHERE `userID` = ' . $raUserID . ' AND `isActive` = 1), '
         . '(SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = ' . $raUserID . ' AND `usedAt` IS NULL), '
-        . '(SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ' . $raUserID . '), '
-        . '(SELECT COUNT(*) FROM `tblWebAuthnCredentials` WHERE `userID` = ' . $raUserID . '))');
+        . '(SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ' . $raUserID . ' AND `providerSubjectID` NOT LIKE \'ended:%\'), '
+        . '(SELECT COUNT(*) FROM `tblWebAuthnCredentials` WHERE `userID` = ' . $raUserID . ' AND `credentialID` NOT LIKE \'ended:%\'))');
 }
 
 /**

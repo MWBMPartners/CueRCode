@@ -4,9 +4,9 @@ Written 2026-12-24 against commit `468687c`. No tracked file was changed.
 **Read** = seen in the code. **Run** = I ran it on a throwaway MariaDB 10.11 with all 34 upgrades applied. **Inferred** = reasoning, not proven.
 
 ## 0. Answers and progress (added when building; these win over the text below)
-- **0121** ended sign-ins and passkeys are flagged where they are (no `tblEndedSignIns`): `0063` adds columns to the two tables. The unique keys (provider + identity, account + provider) cannot be dropped, so in stage 4 linking again must reuse the flagged row.
+- **0121** ended sign-ins and passkeys are flagged where they are (no `tblEndedSignIns`): `0063` adds columns to the two tables. The unique keys (provider + identity, account + provider) cannot be dropped, so linking again reuses the flagged row (stage 4).
 - **0122** unconfirmed accounts: emptied after an adjustable 90 days (stage 2). **0123** every counting mark is kept (stage 5). **0124** the erased account's record is kept.
-- **Built:** stages 1 to 3. Stage 2's upgrades and dates are in place; nothing flags a sign-in yet (stage 4). Stage 3 (rows 11-20 and 25): what stays in each record is in decision 0136; it finds rows by what they still hold, not by `detailsRemovedAt`, because erased accounts' rows have that date before they are empty; upgrade `0069` adds indexes.
+- **Built:** stages 1 to 4. Stage 4 (rows 3, 4, 7-9): ending a sign-in replaces the identity in the record, so section 3's rule holds for every version of the site; no upgrade needed (`recordEndSignInsSql()`). Stage 3 (rows 11-20 and 25): what stays in each record is in decision 0136; it finds rows by what they still hold, not by `detailsRemovedAt`, because erased accounts' rows have that date before they are empty; upgrade `0069` adds indexes.
 
 ## 1. Bottom line
 - The program removes rows in **34 statements**, in 18 files. (Read) There is no TRUNCATE, REPLACE INTO or DROP in the program, and the upgrade tool already refuses DROP, TRUNCATE and DELETE.

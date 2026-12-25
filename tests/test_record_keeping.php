@@ -59,13 +59,10 @@ foreach (["// DELETE FROM `tblX`", "/* TRUNCATE `tblX` */", "\$a = 'ON DELETE CA
 //    instead (decision 0120). A line may only go.
 $rkAllowed = [
     '_functions/fn_admin_plans.php'        => 2, // a plan or price nobody used (stage 5)
-    '_functions/fn_api_account.php'        => 2, // erasure: linked sign-ins, passkeys (stage 4)
     '_functions/fn_api_auth.php'           => 1, // API rate marks (stage 5)
-    '_functions/fn_auth.php'               => 2, // password reset: linked sign-ins, passkeys (stage 4)
     '_functions/fn_go2mylink.php'          => 1, // call marks (stage 5)
     '_functions/fn_human_check.php'        => 1, // human-check marks (stage 5)
     '_functions/fn_no_script_route.php'    => 1, // form marks (stage 5)
-    '_functions/fn_oauth.php'              => 1, // a member unlinks a sign-in (stage 4)
     '_functions/fn_site_copy_plans.php'    => 1, // a test site's own plan (stage 5)
     '_functions/fn_site_copy_values.php'   => 1, // a test site's own setting (stage 5)
 ];

@@ -2911,10 +2911,11 @@ function authMoveSessionsValidFrom(int $userID): ?string
  *     same as the "revoke" button);
  *   - tblPasswordResets: unused reset links -> cancelled (usedAt set; the
  *     link being used right now was already used up by the caller);
- *   - tblUserOAuth: linked Microsoft/Google sign-ins -> removed (a link has
- *     no "off" switch; the owner can link their own again afterwards);
- *   - tblWebAuthnCredentials: passkeys -> removed (not in use yet, but
- *     removed so nothing is left behind when they are);
+ *   - tblUserOAuth: linked Microsoft/Google sign-ins -> ended (the owner can
+ *     link their own again afterwards);
+ *   - tblWebAuthnCredentials: passkeys -> ended (not in use yet, but ended so
+ *     nothing works when they are). The records of both stay, but can never
+ *     be found by a sign-in again: recordEndSignInsSql() says why (#237);
  *   - tblEmailVerifications (only when $alsoCancelVerificationLinks): unused
  *     email-check links -> cancelled. The command-line grant leaves them:
  *     they only work on a 'pending' account, and it activates the account in
@@ -2949,8 +2950,9 @@ function accountRemoveOtherWaysIn(int $userID, bool $alsoCancelVerificationLinks
         'sessions_ended'                 => 'UPDATE `tblUserSessions` SET `revokedAt` = NOW() WHERE `userID` = ? AND `revokedAt` IS NULL',
         'api_keys_turned_off'            => 'UPDATE `tblAPIKeys` SET ' . recordKeyOffSql('access_reset') . '`isActive` = 0 WHERE `userID` = ? AND `isActive` = 1',
         'password_reset_links_cancelled' => 'UPDATE `tblPasswordResets` SET ' . authLinkEndSql('tblPasswordResets', 'cancelled') . '`usedAt` = NOW() WHERE `userID` = ? AND `usedAt` IS NULL AND `expiresAt` > NOW()',
-        'linked_sign_ins_removed'        => 'DELETE FROM `tblUserOAuth` WHERE `userID` = ?',
-        'passkeys_removed'               => 'DELETE FROM `tblWebAuthnCredentials` WHERE `userID` = ?',
+        // 🚫 `tblUserOAuth` and `tblWebAuthnCredentials`: ended, not deleted.
+        'linked_sign_ins_removed'        => recordEndSignInsSql('tblUserOAuth', 'access_reset'),
+        'passkeys_removed'               => recordEndSignInsSql('tblWebAuthnCredentials', 'access_reset'),
     ];
 
     if ($alsoCancelVerificationLinks) {

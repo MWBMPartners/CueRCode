@@ -192,6 +192,91 @@ function recordDetailsRemovedSql(string $table): string
     return '`detailsRemovedAt` = COALESCE(`detailsRemovedAt`, NOW()), ';
 }
 
+// ==============================================================================
+// 🚫 Linked sign-ins and passkeys that have ended (decisions 0121 and 0137)
+// ==============================================================================
+
+/** @var string What the identity of an ended sign-in starts with. No provider makes one like it. */
+const CUERCODE_ENDED_SIGN_IN_PREFIX = 'ended:';
+
+/** @var array<int, string> Why a linked sign-in or passkey ended (upgrade 0063, endedReason). */
+const CUERCODE_SIGN_IN_END_REASONS = ['unlinked', 'access_reset', 'account_erased', 'account_expired'];
+
+/**
+ * 🚫 The statement that ends linked sign-ins or passkeys of one account. The
+ *    record stays. Takes one value, the account number; the caller may add
+ *    conditions (" AND ...") with values of their own.
+ *
+ * ⚠️ WHY IT CAN NEVER LET ANYBODY IN AGAIN. The identity the provider sends
+ *    (or the passkey's number) is replaced by "ended:<number>:<fingerprint>".
+ *    A sign-in is looked up by that identity, so nothing finds the record any
+ *    more: not this version of the site, not an older one that has never
+ *    heard of "ended", and not before upgrade 0063 is applied. The stored
+ *    access tokens and the passkey's key are emptied too. The dates and the
+ *    reason only add information: when their columns are missing, or that
+ *    cannot be told, the sign-in is ended all the same.
+ *
+ * The identity itself is free again, as it was when the record was deleted, so
+ * it can be linked to another account.
+ *
+ * @param string   $table    tblUserOAuth or tblWebAuthnCredentials
+ * @param string   $reason   One of CUERCODE_SIGN_IN_END_REASONS
+ * @param int|null $byUserID The account that ended it (null = not known, or the system)
+ * @return string
+ */
+function recordEndSignInsSql(string $table, string $reason, ?int $byUserID = null): string
+{
+    if (!in_array($reason, CUERCODE_SIGN_IN_END_REASONS, true)) {
+        throw new \InvalidArgumentException('Unknown reason for ending a sign-in: ' . $reason);
+    }
+
+    $dates = '';
+    if (recordColumnReady($table, 'endedAt') === true) {
+        $dates = "`endedAt` = COALESCE(`endedAt`, NOW()), `endedReason` = COALESCE(`endedReason`, '" . $reason . "'), ";
+        if ($byUserID !== null) {
+            $dates = $dates . '`endedByUserID` = COALESCE(`endedByUserID`, ' . $byUserID . '), ';
+        }
+    }
+
+    if ($table === 'tblUserOAuth') {
+        return 'UPDATE `tblUserOAuth` SET ' . $dates . '`tokensEncrypted` = NULL, '
+            . "`providerSubjectID` = CONCAT('" . CUERCODE_ENDED_SIGN_IN_PREFIX . "', `oauthID`, ':', SHA2(CONCAT(`provider`, '|', `providerSubjectID`), 256)) "
+            . "WHERE `userID` = ? AND `providerSubjectID` NOT LIKE '" . CUERCODE_ENDED_SIGN_IN_PREFIX . "%'";
+    }
+
+    return 'UPDATE `tblWebAuthnCredentials` SET ' . $dates . "`publicKey` = '', "
+        . "`credentialID` = CONCAT('" . CUERCODE_ENDED_SIGN_IN_PREFIX . "', `webauthnID`, ':', SHA2(`credentialID`, 256)) "
+        . "WHERE `userID` = ? AND `credentialID` NOT LIKE '" . CUERCODE_ENDED_SIGN_IN_PREFIX . "%'";
+}
+
+/**
+ * 👋 End every linked sign-in and passkey of an account whose details are being
+ *    removed, and empty what is left in them, also in ones that ended earlier:
+ *    the fingerprint of the identity, and the name of a passkey. The records
+ *    stay: which provider, when it was linked, last used and ended, and why.
+ *
+ * Call inside the caller's transaction. A database error throws.
+ *
+ * @param int    $userID
+ * @param string $reason 'account_erased' or 'account_expired'
+ * @return void
+ */
+function recordForgetSignIns(int $userID, string $reason): void
+{
+    $statements = [
+        recordEndSignInsSql('tblUserOAuth', $reason),
+        recordEndSignInsSql('tblWebAuthnCredentials', $reason),
+        'UPDATE `tblUserOAuth` SET ' . recordDetailsRemovedSql('tblUserOAuth')
+            . "`providerSubjectID` = CONCAT('" . CUERCODE_ENDED_SIGN_IN_PREFIX . "', `oauthID`, ':') WHERE `userID` = ?",
+        'UPDATE `tblWebAuthnCredentials` SET ' . recordDetailsRemovedSql('tblWebAuthnCredentials')
+            . "`credentialID` = CONCAT('" . CUERCODE_ENDED_SIGN_IN_PREFIX . "', `webauthnID`, ':'), `transports` = NULL, `nickname` = NULL WHERE `userID` = ?",
+    ];
+    foreach ($statements as $sql) {
+        $stmt = dbQuery($sql, 'i', [$userID]);
+        $stmt->close();
+    }
+}
+
 /**
  * 📅 The column and value that date a new record (createdAt), for the tables
  *    that got the column late. It has no value of its own in the database,
@@ -469,6 +554,7 @@ function recordUnconfirmedExpire(int $userID, int $days): bool
     $activityRemovedAt = recordDetailsRemovedSql('tblActivityLog');
     $errorRemovedAt    = recordDetailsRemovedSql('tblErrorLog');
     recordColumnReady('tblAPIRetryLabels', 'activeLabel');
+    recordColumnReady('tblUserOAuth', 'endedAt');
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
     linkAddressReady();
 
@@ -493,6 +579,9 @@ function recordUnconfirmedExpire(int $userID, int $days): bool
         );
         $stmt->close();
         recordEndAccountLinks($userID, $signInsReady, 'account_expired');
+        // 🚫 Nobody unconfirmed can have linked a sign-in; should there be one
+        //    after all, it goes like everything else.
+        recordForgetSignIns($userID, 'account_expired');
         accountEraseEmailRecords((string) $row['email'], $placeholder, 'Account expired before this email was sent');
         activityLogForgetVisitor($userID, $activityRemovedAt);
         errorLogForgetVisitor($userID, $errorRemovedAt);

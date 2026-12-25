@@ -855,7 +855,7 @@ The browser UI over stage 1 (accounts) and stage 2a (saved codes) - `public_html
 | `tblUsers` | ANONYMIZE in place: `email`→`deleted-<userID>@deleted.invalid` (RFC 2606 `.invalid` TLD - never resolvable, never re-registrable, deterministic per userID), `displayName`→`'Deleted user'`, `firstName`/`lastName`/`avatarPath`→`NULL` (avatar FILE also deleted from disk), `passwordHash`→`NULL` (login becomes permanently impossible), `status`→`'deleted'`, `erasedAt`→`NOW()` | The row must survive (see FK rationale above) but must no longer identify or authenticate anyone |
 | `tblUserSessions` | Revoke ALL (`revokedAt = NOW()`) and empty `ipAddress` and `userAgent` on every one, ended ones included (#237) | Same reversible mechanism `logoutCurrentUser()`/`revokeUserSession()` already use elsewhere - no new state model introduced |
 | `tblAPIKeys` | Deactivate ALL (`isActive = 0`) and empty `apiKeyName` (#237) | Matches `revokeApiKeyForUser()`'s own soft-revoke convention exactly - a future admin audit can still see how many keys the account had |
-| `tblUserOAuth`, `tblWebAuthnCredentials` | `DELETE` all rows, for now | Stage 4 of `.claude/plans/keep-records-plan.md` flags them where they are instead (decision 0121) |
+| `tblUserOAuth`, `tblWebAuthnCredentials` | `recordForgetSignIns()`: end ALL of them and empty the identity, its fingerprint, the tokens, the passkey's key and name (#237) | The bare record stays (decision 0121): which provider, dates, why it ended |
 | `tblPasswordResets`, `tblEmailVerifications`, `tblEmailSignInRequests` | `recordEndAccountLinks()` (`_functions/fn_record_keeping.php`): open links marked used, open sign-in requests cancelled, addresses and browser names emptied (#237) | They were deleted before. A used link is refused by the checks that already existed; one that had ended keeps its own end date |
 | `tblLinkTrust` | `status = 'removed'`, neutral reason, no administrator named (#237) | Only `trusted` counts anywhere |
 | `tblQRCodes` | For every code of the account, saved or not: set aside (`deletedAt`) AND blank the content, typed details, name, design choices and logo path, then remove the picture file (#228). Only the bare record stays | The content can hold Wi-Fi passwords and contact cards, so hiding it is not erasing it. A picture that cannot be removed keeps its path, is logged by record number, and is retried by the every-minute job on the live copy (`dynamicQrRetryErasedPictureFiles()`, Step 11b) |
@@ -873,7 +873,7 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 
 ### Records are kept and flagged (decision 0120, #237, 2026-12-24)
 
-- **The rule:** no row is removed as routine clean-up. Empty the personal parts, keep the row and its dates. `tests/test_record_keeping.php` lists every statement that still removes rows and fails on a new one; the list may only shrink. The remaining ones wait for stages 4 and 5 of `.claude/plans/keep-records-plan.md`.
+- **The rule:** no row is removed as routine clean-up. Empty the personal parts, keep the row and its dates. `tests/test_record_keeping.php` lists every statement that still removes rows and fails on a new one; the list may only shrink. The remaining ones wait for stage 5 of `.claude/plans/keep-records-plan.md`.
 - **Old emails, log entries, link checks, harmful addresses, change history and emailed sign-in requests (stage 3, decision 0136)** are emptied, not deleted. Each clean-up finds what still HOLDS something (an address that is not empty), never `detailsRemovedAt IS NULL`: an erased account's rows already have that date but are not empty yet. The two logs are worked through by row number from marks in `tblSettings` (`activity_email_details_cleared_to`, `error_log_details_cleared_to`), so kept entries are never read again; deleting a mark only starts again. Upgrade `0069_kept_record_indexes` keeps the other searches quick.
 - **Never read a kept record's empty address as an address:** `''` means "not kept any more". Every reader of `tblLinkCheckQueue` asks for `waiting` ones, and every reader of `tblLinkSafetyHits` for unexpired or recent ones; a new one must do the same.
 - **Codes:** `deletedAt` set, contents empty and `qrFilePath` empty = finished. "Due" (`codeRetentionDueSql()`) must keep asking `deletedAt IS NULL`: without it, kept rows crowd out new ones and codes stop being emptied on time. A picture that could not be removed keeps its path; the every-minute job looks again at ones up to 2 days old, and once an hour at all of them (that search is slow on a large table).
@@ -881,7 +881,8 @@ Every mutating statement above runs inside ONE MySQL transaction (`getDB()->begi
 - **Kept rows must never let anybody in.** `tests/integration/record_keeping_real_mysql.php` tries a flagged session, API key, reset link, email-check link and emailed sign-in request.
 - The hourly and daily counts (link checks, scan totals, Go2My.Link calls) are no longer tidied.
 - **Dates (upgrade 0062):** use the pieces in `fn_record_keeping.php` (`recordSwitchDateSql()`, `recordLinkEndSql()`, `recordDetailsRemovedSql()`, `recordCreatedAtSql()`). Put them in FRONT of `isActive` or `usedAt`, because SET runs left to right. They are empty until the upgrade is applied, or when that cannot be told: a lost date is better than a failed password reset. An empty date means "not known"; never fill one in. API keys get theirs from upgrade `0060` (`recordKeyOffSql()`). No code writes yet to discounts, code types, ready-made logos, organisations, subscriptions, payments, purchases, invitations or account suspension: whoever builds those must write the dates.
-- **Linked sign-ins (upgrade 0063, decision 0121):** read whole rows (`SELECT *`) and ask `oauthLinkHasEnded()`, so the flag is seen whether or not the upgrade check is up to date. `tests/test_record_keeping.php` fails if another statement reads them. Passkeys have no reader yet; the one that is built must refuse an `endedAt` too. Stage 4 will flag instead of delete; the unique keys stay, so linking again must reuse the flagged row.
+- **Linked sign-ins (upgrade 0063, decision 0121):** read whole rows (`SELECT *`) and ask `oauthLinkHasEnded()`, so the flag is seen whether or not the upgrade check is up to date. `tests/test_record_keeping.php` fails if another statement reads them. Passkeys have no reader yet; the one that is built must refuse an `endedAt` too.
+- **Ending a linked sign-in or passkey (stage 4):** only with `recordEndSignInsSql()`. It replaces the provider's identity (or the passkey's number) with `ended:<number>:<fingerprint>`, so no lookup finds the record, whatever the version of the site and also before upgrade 0063; the dates and the reason are extra. The identity is free to be linked elsewhere, as after a deletion. An account has one record per provider (a unique key that cannot be dropped), so linking again uses the ended record again (`oauthReuseEndedLink()`); the earlier link is then only in the activity log.
 - **Unconfirmed accounts (decision 0122):** `recordUnconfirmedRun()`, part of the daily clean-up. Only `pending`, never confirmed, never signed in and not a Global Admin; each account in its own transaction, checked again under a lock. A setting that cannot be read, or makes no sense, empties nothing.
 
 ### When an API key ends (decisions 0107 and 0119, #236, 2026-12-24)
@@ -1632,7 +1633,7 @@ Points that are easy to undo by accident:
    - ends every signed-in session of that account;
    - switches off its API keys;
    - cancels any unused password-reset links;
-   - removes any linked Microsoft/Google sign-ins and passkeys.
+   - ends any linked Microsoft/Google sign-ins and passkeys.
 
    The change-log row says `password_reset: true` and how many of each
    were removed. It never holds the password. This needs a **real terminal**
@@ -1693,14 +1694,14 @@ end earlier sign-ins. If you must use it:
    ```sql
    -- API keys (anything you did not create yourself is the stranger's)
    SELECT `apiKeyID`, `apiKeyPrefix`, `isActive`, `createdAt` FROM `tblAPIKeys` WHERE `userID` = 123;
-   DELETE FROM `tblAPIKeys` WHERE `userID` = 123;
+   UPDATE `tblAPIKeys` SET `isActive` = 0 WHERE `userID` = 123;
 
    -- Linked Google / Microsoft sign-ins
    SELECT `provider`, `linkedAt` FROM `tblUserOAuth` WHERE `userID` = 123;
-   DELETE FROM `tblUserOAuth` WHERE `userID` = 123;
+   UPDATE `tblUserOAuth` SET `providerSubjectID` = CONCAT('ended:', `oauthID`, ':'), `tokensEncrypted` = NULL WHERE `userID` = 123;
 
    -- Passkeys, other sign-ins and unused password-reset links
-   DELETE FROM `tblWebAuthnCredentials` WHERE `userID` = 123;
+   UPDATE `tblWebAuthnCredentials` SET `credentialID` = CONCAT('ended:', `webauthnID`, ':'), `publicKey` = '' WHERE `userID` = 123;
    UPDATE `tblUserSessions` SET `revokedAt` = UTC_TIMESTAMP() WHERE `userID` = 123 AND `revokedAt` IS NULL;
    UPDATE `tblPasswordResets` SET `usedAt` = UTC_TIMESTAMP() WHERE `userID` = 123 AND `usedAt` IS NULL;
    ```
@@ -1985,7 +1986,7 @@ Codex (OpenAI) reviewed the new-install work read-only (29 findings). Each was r
 - **Logos.** A request-supplied logo path may only point into `uploads/logos/` (never the temp folder). Internally created temp files are passed straight through and deleted afterwards with `cleanUpLogoPath()` in a `finally` block - call it after every `getLogoPath()` (a test counts the pairs). The SVG overlay embeds only content that is a real image (`detectEmbeddableLogoMime()`). SVG logos are refused above 4096 x 4096 px (`measureSvgLogoCanvas()`, at intake and before Imagick). On ImageMagick 7, `setFormat('svg')` before reading also fixes the OUTPUT format, so `loadLogoImage()` sets `setFormat('png32')` after reading.
 - **Emailed links.** The final "use the link" step checks expiry in SQL (`expiresAt > NOW()`), with the clock that set it. The two request forms lock the account row with `FOR UPDATE NOWAIT` (`authLockAccountRowNoWait()`; MySQL reports a busy row as 3572, MariaDB as 1205): a busy row gets the usual answer, so a known account is never slower than an unknown one.
 - **Before upgrade 0003,** password resets and changes are refused (`authUpgradeNeededResult()`, `503 DATABASE_UPGRADE_NEEDED`, link not used up). Sign-in still works the old way, so the admin can apply the upgrade.
-- **Erase** also deletes passkeys and emailed links and stops waiting emails to the erased address (`skipped`, details removed). Since #129 sent and skipped queue records keep their status and times but lose the address, name and details, and the activity log's email entries have the address replaced by `[address removed]` (`activityLogEraseEmailAddress()`), all in the same transaction. An email being sent at that very moment keeps its record until the clean-up deletes it. Accounts erased before this change keep their old entries until the periods run out.
+- **Erase** also ends passkeys and emailed links (kept, but emptied, since #237) and stops waiting emails to the erased address (`skipped`, details removed). Since #129 sent and skipped queue records keep their status and times but lose the address, name and details, and the activity log's email entries have the address replaced by `[address removed]` (`activityLogEraseEmailAddress()`), all in the same transaction. An email being sent at that very moment keeps its record until the clean-up deletes it. Accounts erased before this change keep their old entries until the periods run out.
 - **Admin audit order.** Unlock editing only through `adminReauthRecordSuccess()` (row first, fail closed). `adminRunUpgrades()` writes `schema.migrate.started` before changing anything. Settings `afterSave` cache clearing runs inside the save's transaction and a failure refuses the save.
 - **Full notation.** `tests/test_full_notation.php` (with `tests/lib/shorthand_scan.php`) fails if shorthand appears in a file that has none, or grows in one of the 21 older files still listed (#157).
 - **Not a fault:** PHP's own web client drops the Authorization header when a redirect goes to another host or port (measured), so the library watch's token cannot leak that way.

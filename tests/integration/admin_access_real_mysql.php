@@ -546,8 +546,8 @@ function aiOwnerSnapshot(\mysqli $aiDb, int $aiUserID): array
     $aiSnapshot['liveSessions'] = aiCount($aiDb, 'SELECT COUNT(*) FROM `tblUserSessions` WHERE `userID` = ? AND `revokedAt` IS NULL', 'i', [$aiUserID]);
     $aiSnapshot['activeKeys']   = aiCount($aiDb, 'SELECT COUNT(*) FROM `tblAPIKeys` WHERE `userID` = ? AND `isActive` = 1', 'i', [$aiUserID]);
     $aiSnapshot['unusedResets'] = aiCount($aiDb, 'SELECT COUNT(*) FROM `tblPasswordResets` WHERE `userID` = ? AND `usedAt` IS NULL', 'i', [$aiUserID]);
-    $aiSnapshot['oauthLinks']   = aiCount($aiDb, 'SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ?', 'i', [$aiUserID]);
-    $aiSnapshot['passkeys']     = aiCount($aiDb, 'SELECT COUNT(*) FROM `tblWebAuthnCredentials` WHERE `userID` = ?', 'i', [$aiUserID]);
+    $aiSnapshot['oauthLinks']   = aiCount($aiDb, 'SELECT COUNT(*) FROM `tblUserOAuth` WHERE `userID` = ? AND `providerSubjectID` NOT LIKE \'ended:%\'', 'i', [$aiUserID]);
+    $aiSnapshot['passkeys']     = aiCount($aiDb, 'SELECT COUNT(*) FROM `tblWebAuthnCredentials` WHERE `userID` = ? AND `credentialID` NOT LIKE \'ended:%\'', 'i', [$aiUserID]);
     $aiSnapshot['grantRows']    = aiCount($aiDb, "SELECT COUNT(*) FROM `tblAdminAuditLog` WHERE `action` = 'admin.grant' AND `entityKey` = ?", 's', [(string) $aiUserID]);
     return $aiSnapshot;
 }
@@ -722,7 +722,7 @@ aiCheck('C', aiOwnerSnapshot($aiServer, $aiOwnerID) === $aiOwnerBefore, 'C1 ...a
 $aiForcedHash = hashPassword('Forced-' . bin2hex(random_bytes(8)));
 $aiForcedFailures = [
     'the audit row (last step)'        => ['tblAdminAuditLog', 'INSERT'],
-    'removing linked sign-ins (middle)' => ['tblUserOAuth', 'DELETE'],
+    'removing linked sign-ins (middle)' => ['tblUserOAuth', 'UPDATE'],
 ];
 foreach ($aiForcedFailures as $aiWhere => $aiTrigger) {
     $aiServer->query('DROP TRIGGER IF EXISTS `aiForcedFailure`');
