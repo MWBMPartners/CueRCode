@@ -326,6 +326,10 @@ function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, s
     $word       = linkRowWord($row);
     $hasOwner   = isset($row['ownerUserID']);
     $hasEnded   = isset($row['endedAt']);
+    // 🔐 #225 L3: an ended code's address may have been emptied already. Only one
+    //    that is held is kept, and only one that can be read is blocked.
+    $canBlock   = ((string) $row['destinationURL'] !== '');
+    $isHeld     = ($canBlock || isset($row['addressUnreadable']));
     $ownerLines = [
         'Your ' . linkRowOwnerWord($row) . ' ' . $shortUrl . ' has been suspended. People who scan it now see a neutral page instead of your destination.',
         'Why: ' . $why,
@@ -333,7 +337,11 @@ function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, s
     if ($hasEnded) {
         // 🛑 #225: it had been stopped already; only new links are affected.
         $ownerLines[0] = 'Your ' . linkRowOwnerWord($row) . ' ' . $shortUrl . ', which had already been stopped, has been suspended.';
-        $ownerLines[]  = 'It stays stopped. While it is suspended, a new code for the same website holds the web address itself instead of a short link.';
+        $staysLine     = 'It stays stopped.';
+        if ($canBlock) {
+            $staysLine .= ' While it is suspended, a new code for the same website holds the web address itself instead of a short link.';
+        }
+        $ownerLines[] = $staysLine;
     } elseif (linkRowIsAutomatic($row)) {
         $ownerLines[] = 'Only our team can make it work again.';
     } else {
@@ -349,7 +357,13 @@ function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, s
         dynamicQrDestinationLine($row, 'Destination (written so it is not a link - do not open it on an unprotected computer): '),
     ];
     if ($hasEnded) {
-        $abuseLines[] = 'It had already been ended for good. We keep its web address until the suspension is lifted, and that address gets no new short link.';
+        $endedLine = 'It had already been ended for good. Its web address had been removed by then, so new codes for that address cannot be recognised.';
+        if ($canBlock) {
+            $endedLine = 'It had already been ended for good. We keep its web address until the suspension is lifted, and that address gets no new short link.';
+        } elseif ($isHeld) {
+            $endedLine = 'It had already been ended for good. We keep its web address until the suspension is lifted, but it cannot be opened here at the moment, so new codes for that address are not recognised yet.';
+        }
+        $abuseLines[] = $endedLine;
     }
     // 🗣️ #209 L4: say the owner was told only when they really were.
     if (!$hasOwner) {
@@ -794,6 +808,8 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
                 [$adminUserId, $redirectId]
             );
             $reports->close();
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
+            abuseReportForgetSettledAddresses($redirectId);
         }
 
         // ⏳ #185: a change of the owner's still waiting for its link-safety
@@ -1201,6 +1217,14 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
     // 💾 4. Then here, with its audit row, in one transaction.
     try {
         getDB()->begin_transaction();
+        // 🛑 #225 L1: its maker may have stopped it while Go2My.Link was being
+        //    asked. Read again, and locked until this is saved.
+        $endedMeanwhile = false;
+        $now            = dynamicQrLoadTakedownRow($redirectId, true);
+        if (!$ended && $now !== null && isset($now['endedAt'])) {
+            $ended          = true;
+            $endedMeanwhile = true;
+        }
         $clearDisabled = '';
         if ($ownerGone && !$ended) {
             // 🗑️ #190: off for the owner's deletion, destination removed.
@@ -1208,7 +1232,11 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
                 . '`erasureSwitchedOffAt` = COALESCE(`erasureSwitchedOffAt`, UTC_TIMESTAMP())';
         } elseif ($ended) {
             $clearDisabled = ', `previousDestinationURL` = NULL';
-            if ($remoteChanged) {
+            if ($endedMeanwhile && $remoteChanged) {
+                // 🔁 We have just sent it back to its old address, perhaps after
+                //    the every-minute job had led it away: that is to be done again.
+                $clearDisabled .= ', `endAppliedAt` = NULL, `endTriedAt` = NULL';
+            } elseif ($remoteChanged) {
                 // 🛑 #225: Go2My.Link has just confirmed the neutral page.
                 $clearDisabled .= ', `endAppliedAt` = COALESCE(`endAppliedAt`, UTC_TIMESTAMP())';
             }
@@ -1239,6 +1267,8 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
                 [$adminUserId, $redirectId, $reportsUpTo]
             );
             $reports->close();
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
+            abuseReportForgetSettledAddresses($redirectId);
         }
         if ($changed && $ended) {
             require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
@@ -1310,13 +1340,16 @@ function dynamicQrRestoreLocked(int $redirectId, array $admin, int $adminUserId,
 
     // ⏳ #185: the destination went live again before its check.
     $checkNote = '';
-    if ($checkWaits) {
+    if ($checkWaits && !$ended) {
         linkCheckEnqueueQuietly($redirectId, $target, 'restore', null, true, $adminUserId);
         $checkNote = ' The link-safety check could not be made just now, so it waits in the queue; if it finds the destination harmful, the code is suspended again.';
     }
 
     if ($heldNote !== '') {
         return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted here. ' . $heldNote . $checkNote];
+    }
+    if ($endedMeanwhile) {
+        return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. The code was ended for good at the same moment, so it stays ended: Go2My.Link is told within a few minutes to lead it to the neutral page. Its web address is removed as soon as no report about it is open.'];
     }
     if ($ended) {
         return ['ok' => true, 'outcome' => 'restored', 'message' => 'The suspension was lifted. The code had been ended for good meanwhile, so it stays ended (it points at the neutral page). Its web address is removed as soon as no report about it is open.'];

@@ -758,7 +758,7 @@ function abuseReportCopyRefusal(string $code, ?string $copy = null): string
  * @param array<string, mixed> $context 'ip' (getClientIP()), 'counted' (passed the human check,
  *                                      abuseReportCheckOutcome()), 'settings' (abuseReportSettings(), tests),
  *                                      and 'takedown' (options for dynamicQrSuspend(), tests)
- * @return array{stored: bool, reportID: int, known: bool, suspended: bool}
+ * @return array{stored: bool, reportID: int, known: bool, suspended: bool, addressKept?: bool} addressKept: the address as reported is kept with the report
  */
 function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context): array
 {
@@ -848,11 +848,28 @@ function abuseReportSubmit(array $report, #[\SensitiveParameter] array $context)
             $countedFlag = 1;
         }
 
+        // 🔐 #225 M3: the address as it is NOW, encrypted. Its owner may change
+        //    it before our team looks (upgrade 0068).
+        $addressColumn = '';
+        $addressMark   = '';
+        $addressTypes  = '';
+        $addressValue  = [];
+        if ($row !== null && (string) $row['destinationURL'] !== '' && recordColumnReady('tblAbuseReports', 'reportedAddress') === true) {
+            $kept = linkAddressStoreQuietly((string) $row['destinationURL'], 'report', $redirectId, dynamicQrOwnerOf($row));
+            if (linkAddressIsReference($kept)) {
+                $addressColumn = '`reportedAddress`, ';
+                $addressMark   = '?, ';
+                $addressTypes  = 's';
+                $addressValue  = [$kept];
+                $result['addressKept'] = true;
+            }
+        }
+
         $insert = dbQuery(
-            'INSERT INTO `tblAbuseReports` (' . $copyTag['column'] . '`redirectID`, `shortCode`, `category`, `details`, `reporterEmailEncrypted`, `reporterAddressHash`, `reporterNetworkHash`, `countedForSuspension`, `status`, `createdAt`) '
-            . 'VALUES (' . $copyTag['mark'] . "?, ?, ?, ?, ?, ?, ?, ?, 'new', UTC_TIMESTAMP())",
-            $copyTag['types'] . 'issssssi',
-            array_merge($copyTag['params'], [$redirectId, substr($report['code'], 0, 50), $report['category'], $details, $encryptedEmail, abuseReporterAddressHash($ip), abuseReporterNetworkHash($ip), $countedFlag])
+            'INSERT INTO `tblAbuseReports` (' . $copyTag['column'] . $addressColumn . '`redirectID`, `shortCode`, `category`, `details`, `reporterEmailEncrypted`, `reporterAddressHash`, `reporterNetworkHash`, `countedForSuspension`, `status`, `createdAt`) '
+            . 'VALUES (' . $copyTag['mark'] . $addressMark . "?, ?, ?, ?, ?, ?, ?, ?, 'new', UTC_TIMESTAMP())",
+            $copyTag['types'] . $addressTypes . 'issssssi',
+            array_merge($copyTag['params'], $addressValue, [$redirectId, substr($report['code'], 0, 50), $report['category'], $details, $encryptedEmail, abuseReporterAddressHash($ip), abuseReporterNetworkHash($ip), $countedFlag])
         );
         $result['reportID'] = (int) $insert->insert_id;
         $insert->close();
@@ -996,7 +1013,12 @@ function abuseReportNotify(array $report, ?array $row, array $result, bool $coun
         $lines = ['A report about the code "' . $report['code'] . '": ' . $categoryText . '.'];
         if ($row !== null) {
             $lines[] = 'It matches the ' . linkRowWord($row) . ' ' . dynamicQrPrintedAddress($row) . ' (' . linkRowOwnerWords($row) . ').';
-            $lines[] = dynamicQrDestinationLine($row, 'Destination (written so it is not a link): ');
+            if (isset($result['addressKept']) && $result['addressKept'] === true) {
+                // 📌 #225 M3: where it led when it was reported, whatever it leads to by now.
+                $lines[] = dynamicQrAddressLine('Destination when it was reported (written so it is not a link): ', ['report', (int) $result['reportID']]);
+            } else {
+                $lines[] = dynamicQrDestinationLine($row, 'Destination (written so it is not a link): ');
+            }
         } else {
             $lines[] = 'No code here has that short code (it may be mistyped, or not one of ours).';
         }
@@ -1038,6 +1060,56 @@ function abuseReportNotify(array $report, ?array $row, array $result, bool $coun
     }
 }
 
+/**
+ * 🧹 #225 M3: empty the reported address of every report that has been dealt
+ *    with. Called in the same transaction as the change of a report's status;
+ *    the daily job calls it again for any that were missed. The records stay.
+ *    Nothing before upgrade 0068. Throws on a database problem.
+ *
+ * @param int|null $redirectID Only reports about this code
+ * @return int How many were emptied
+ */
+function abuseReportForgetSettledAddresses(?int $redirectID = null): int
+{
+    if (recordColumnReady('tblAbuseReports', 'reportedAddress') !== true) {
+        return 0;
+    }
+    $only   = '';
+    $types  = '';
+    $values = [];
+    if ($redirectID !== null) {
+        $only   = ' AND `redirectID` = ?';
+        $types  = 'i';
+        $values = [$redirectID];
+    }
+
+    $emptied = 0;
+    do {
+        $stmt = dbQuery("SELECT `reportID`, `reportedAddress` FROM `tblAbuseReports` WHERE `reportedAddress` IS NOT NULL AND `status` IN ('actioned', 'dismissed')" . $only . ' ORDER BY `reportID` LIMIT 200', $types, $values);
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+        if ($rows === []) {
+            break;
+        }
+        $references = [];
+        foreach ($rows as $row) {
+            if (linkAddressIsReference($row['reportedAddress'])) {
+                $references[] = substr((string) $row['reportedAddress'], strlen(CUERCODE_LINK_ADDRESS_PREFIX));
+            }
+        }
+        linkAddressEmpty($references);
+        $stmt = dbQuery(
+            'UPDATE `tblAbuseReports` SET `reportedAddress` = NULL WHERE `reportID` IN (' . implode(', ', array_fill(0, count($rows), '?')) . ')',
+            str_repeat('i', count($rows)),
+            array_map('intval', array_column($rows, 'reportID'))
+        );
+        $emptied += (int) $stmt->affected_rows;
+        $stmt->close();
+    } while (count($rows) === 200);
+
+    return $emptied;
+}
+
 // ==============================================================================
 // 🧑‍💼 The admin screen (/admin/abuse/)
 // ==============================================================================
@@ -1068,6 +1140,10 @@ function abuseReportList(bool $open, int $limit, int $offset = 0): ?array
         $groupSql = "LEFT JOIN (SELECT `redirectID`, COUNT(*) AS `openForCode` FROM `tblAbuseReports` WHERE `status` IN ('new', 'reviewing') AND `redirectID` IS NOT NULL GROUP BY `redirectID`) AS `g` ON `g`.`redirectID` = `a`.`redirectID` ";
         $orderSql = '`a`.`redirectID` IS NULL, `g`.`openForCode` DESC, `a`.`redirectID`, `a`.`createdAt` DESC, `a`.`reportID` DESC';
     }
+    $reportedSql = 'NULL AS `reportedAddress`';
+    if (recordColumnReady('tblAbuseReports', 'reportedAddress') === true) {
+        $reportedSql = '`a`.`reportedAddress`';
+    }
     $openForCodeSql = '0 AS `openForCode`';
     if ($open) {
         $openForCodeSql = 'COALESCE(`g`.`openForCode`, 0) AS `openForCode`';
@@ -1077,14 +1153,14 @@ function abuseReportList(bool $open, int $limit, int $offset = 0): ?array
         $stmt = dbQuery(
             'SELECT `a`.`reportID`, `a`.`redirectID`, `a`.`shortCode`, `a`.`category`, `a`.`details`, `a`.`reporterEmailEncrypted`, `a`.`countedForSuspension`, '
             . '`a`.`status`, `a`.`handledAt`, `a`.`personalDetailsRemovedAt`, `a`.`createdAt`, `h`.`email` AS `handledByEmail`, '
-            . '`r`.`redirectUUID`, `r`.`shortCode` AS `matchedCode`, `r`.`ownerUserID`, `r`.`destinationURL`, `r`.`suspendedAt`, ' . linkKindColumnSql('r') . ', ' . $openForCodeSql . ' '
+            . '`r`.`redirectUUID`, `r`.`shortCode` AS `matchedCode`, `r`.`ownerUserID`, `r`.`destinationURL`, `r`.`suspendedAt`, ' . linkKindColumnSql('r') . ', ' . $reportedSql . ', ' . $openForCodeSql . ' '
             . 'FROM `tblAbuseReports` AS `a` LEFT JOIN `tblQRRedirects` /* any kind of link */ AS `r` ON `r`.`redirectID` = `a`.`redirectID` '
             . 'LEFT JOIN `tblUsers` AS `h` ON `h`.`userID` = `a`.`handledByUserID` ' . $groupSql
             . 'WHERE ' . $statusSql . ' ORDER BY ' . $orderSql . ' LIMIT ? OFFSET ?',
             'ii',
             [$limit, max(0, $offset)]
         );
-        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL', 'reportedAddress'], true);
         $stmt->close();
     } catch (\Throwable $e) {
         return null;
@@ -1256,6 +1332,9 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
             $update = dbQuery('UPDATE `tblAbuseReports` SET `status` = ?, `handledByUserID` = NULL, `handledAt` = NULL WHERE `reportID` = ?', 'si', [$status, $reportId]);
         }
         $update->close();
+        if ($status === 'actioned' || $status === 'dismissed') {
+            abuseReportForgetSettledAddresses(siteCopyRedirectOfReport($reportId));
+        }
 
         if (!adminAuditWrite(adminAuditEntryForAdmin($admin, 'abuse.report_update', 'abuse_report', (string) $reportId, 'success', ['status' => ['old' => (string) $old['status'], 'new' => $status]]))) {
             adminRollbackQuietly(getDB());

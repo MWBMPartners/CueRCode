@@ -58,9 +58,9 @@ $r21Getter = static function (array $r21Values): callable {
 // ✅ H1: takedowns' own calls, the job's order, a member's scan totals
 // ==============================================================================
 $r21Pace = go2mylinkPaceSettings($r21Getter([]));
-assertTrue($r21Pace['priorityReserve'] === 5 && $r21Pace['member'] === 45 && $r21Pace['background'] === 25, 'H1: by default 5 calls of the 50 a minute are kept for takedowns; members may use 45, the jobs 25');
-assertEquals(['perMinute' => 2, 'priorityReserve' => 1, 'memberReserve' => 0, 'member' => 1, 'background' => 1], go2mylinkPaceLimits(2, 5, 5), 'H1: every reserve is clamped so the kind below keeps at least one call a minute');
-assertEquals(['perMinute' => 1, 'priorityReserve' => 0, 'memberReserve' => 0, 'member' => 1, 'background' => 1], go2mylinkPaceLimits(1, 5, 5), 'H1: one call a minute is shared by everyone');
+assertTrue($r21Pace['priorityReserve'] === 5 && $r21Pace['stopReserve'] === 2 && $r21Pace['member'] === 43 && $r21Pace['background'] === 23, 'H1: by default 5 calls of the 50 a minute are kept for takedowns and 2 for links a person has stopped (#225 M2); members may use 43, the jobs 23');
+assertEquals(['perMinute' => 2, 'priorityReserve' => 1, 'stopReserve' => 0, 'memberReserve' => 0, 'member' => 1, 'background' => 1], go2mylinkPaceLimits(2, 5, 5), 'H1: every reserve is clamped so the kind below keeps at least one call a minute');
+assertEquals(['perMinute' => 1, 'priorityReserve' => 0, 'stopReserve' => 0, 'memberReserve' => 0, 'member' => 1, 'background' => 1], go2mylinkPaceLimits(1, 5, 5), 'H1: one call a minute is shared by everyone');
 assertEquals('priority', go2mylinkPaceKind(['paceKind' => 'priority']), 'H1: a takedown\'s call is "priority" (it used to be counted as an ordinary scheduled job\'s)');
 assertEquals('background', go2mylinkPaceKind(['paceKind' => 'anything']), 'H1: an unknown kind is never priority');
 
@@ -94,8 +94,8 @@ assertTrue(strpos($r21Refresh, 'dynamicQrTakeScanTotalPlace(') !== false && strp
 // ==============================================================================
 // ✅ M1: a long "wait", the day's number, the admins' email
 // ==============================================================================
-assertEquals(['perDay' => 4500, 'priorityPerDay' => 250, 'takedownMaxWait' => 300], go2mylinkPaceDaySettings($r21Getter([])), 'M1: by default 4,500 calls a day (under Go2My.Link\'s 5,000), 250 of them kept for takedowns, and a takedown waits at most 5 minutes');
-assertEquals(['perDay' => 100, 'priorityPerDay' => 99, 'takedownMaxWait' => 3600], go2mylinkPaceDaySettings($r21Getter(['go2mylink_calls_per_day' => '100', 'go2mylink_priority_reserve_per_day' => '500', 'go2mylink_takedown_max_wait_minutes' => '60'])), 'M1: the takedowns\' daily share always leaves members one call; the longest wait is at most an hour');
+assertEquals(['perDay' => 4500, 'priorityPerDay' => 250, 'stopPerDay' => 50, 'takedownMaxWait' => 300], go2mylinkPaceDaySettings($r21Getter([])), 'M1: by default 4,500 calls a day (under Go2My.Link\'s 5,000), 250 of them kept for takedowns, 50 for links a person has stopped (#225 M2), and a takedown waits at most 5 minutes');
+assertEquals(['perDay' => 100, 'priorityPerDay' => 99, 'stopPerDay' => 0, 'takedownMaxWait' => 3600], go2mylinkPaceDaySettings($r21Getter(['go2mylink_calls_per_day' => '100', 'go2mylink_priority_reserve_per_day' => '500', 'go2mylink_takedown_max_wait_minutes' => '60'])), 'M1: the takedowns\' daily share always leaves members one call; the longest wait is at most an hour');
 assertEquals(300, go2mylinkPaceDaySettings($r21Getter(['go2mylink_takedown_max_wait_minutes' => '0']))['takedownMaxWait'], 'M1: a takedown never waits forever (0 is not usable: the default applies)');
 $r21Never = static function (string $r21Key, int $r21Gap): bool {
     return false;

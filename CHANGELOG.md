@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - Suspended addresses, reports and stopped links: second review (#225, decision 0135, 2026-12-25)
+
+- **Dynamic codes cannot lead to a suspended address either**, whoever's code was suspended: refused with the new `DESTINATION_NOT_ALLOWED` for a new code, a change, an undo, a switch-on, and one that waited for its safety check. The answer does not say why.
+- **Other spellings of a suspended address are recognised** (`%6C` for "l", "." and "..", extra slashes). Existing fingerprints are made again by themselves.
+- **A report keeps the web address as it was reported**, encrypted, until it is dealt with. The email and the admin screen show it, and the address now when that is different. **Database upgrade `0068_reported_address_and_refused_ends`** (adds two columns); until it is applied, reports show the current address as before.
+- **Stopping a link gets through on a busy day:** 2 calls a minute and 50 a day are kept for links people have stopped (two new settings), without touching the takedowns' share. After a day of clear refusals by Go2My.Link the job asks less often, at least every 6 hours.
+- **A link counts as stopped only when Go2My.Link shows our "not in use" page.** A code stopped at the moment its suspension is lifted is stopped again.
+- **The suspension emails** say that an address is kept or blocked only when we still have it. The API shows no address for an ended link. An address that cannot be opened is logged once a day, not every minute.
+
 ### Fixed - Waiting emails hold no web address (#225, decision 0132, 2026-12-25)
 
 - **The emails about safety checks, held codes and the daily report** now hold only the number of the record that keeps the address, as report emails already did. The address is read when the email is sent; one that has been emptied by then is shown as "not kept any more". Emails already waiting are sent as they are.

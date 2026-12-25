@@ -147,6 +147,8 @@ $privacyCodeSealing = contentResealPrivacyFacts();
 //    described while they are switched on, and for as long as any was made.
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_web_links.php';
 $privacyWebLinks       = webLinkStopPageAvailable();
+// 📣 #225 M3: does a report keep the address as it was reported (upgrade 0068)?
+$privacyReportedAddress = (linkAddressMode() === 'sealed' && recordColumnReady('tblAbuseReports', 'reportedAddress') === true);
 $privacyLinksEncrypted = ($privacyCodeSealing['allEncrypted'] && linkAddressReady());
 $privacyVisitorLinks   = (int) linkCheckSettings()['allowanceVisitor'];
 $privacyDaysText    = static function (int $days): string {
@@ -526,6 +528,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             forms, the internet address is also used for a short time to limit how many reports one
                             connection can send.
                         </p>
+                        <?php if ($privacyReportedAddress) { ?>
+                        <p id="abuse-reports-address">
+                            With the report we also keep, encrypted, the web address the code led to at that moment, because
+                            the owner of a code can change where it leads. It is removed as soon as our team has dealt with
+                            the report, and it is kept until then also when the owner erases their account.
+                        </p>
+                        <?php } ?>
                         <p>
                             Reports are read by our team, through our abuse mailbox and our administration screen. The owner
                             of the reported code is told that it was reported and what kind of harm was chosen, but never who
@@ -624,7 +633,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php } ?>
                             <li id="retention-bare-record">When a code is deleted, by you or because its time has passed, what was in it, its name, its picture and any internet address or browser name stored with it are removed. A bare record remains (an identifying number, the type of code, its output format, which account and API key made it if any, and dates, including when it expired and was deleted), so that we can trace faults. The picture of a dynamic code is kept for as long as the dynamic code uses it;</li>
                             <?php if ($privacyWebLinks) { ?>
-                            <li id="retention-web-links">If a code for an ordinary web address uses a short link, the link works until somebody ends it or we take it down, <strong>also after our copy of the code has been deleted</strong>, so that printed copies do not stop working. For as long as it works, we and Go2My.Link keep the short address and the web address it leads to (our copy is encrypted; Go2My.Link&rsquo;s is not, because it has to send people on). You can end the link under Short links on your account page, also when the code itself has been deleted, when you delete the code, by erasing your account, or, for a code made without an account, with the stop code shown when it was made (we keep only a fingerprint of the stop code) on our <a href="/stop-link/">stop page</a>; otherwise, contact us. When a link ends, we point the short address at a page saying the code is not in use, and remove our copy of the web address. There are two exceptions: if somebody has reported the link, we keep its web address (encrypted) until our team has dealt with every report about it, and if our team has suspended the link, we keep it until the suspension is lifted, also when the link was ended by you or by erasing your account. While a link is suspended we also keep a fingerprint of its web address, so that the same address gets no new short link. A record that there was a link, with its dates, stays;</li>
+                            <li id="retention-web-links">If a code for an ordinary web address uses a short link, the link works until somebody ends it or we take it down, <strong>also after our copy of the code has been deleted</strong>, so that printed copies do not stop working. For as long as it works, we and Go2My.Link keep the short address and the web address it leads to (our copy is encrypted; Go2My.Link&rsquo;s is not, because it has to send people on). You can end the link under Short links on your account page, also when the code itself has been deleted, when you delete the code, by erasing your account, or, for a code made without an account, with the stop code shown when it was made (we keep only a fingerprint of the stop code) on our <a href="/stop-link/">stop page</a>; otherwise, contact us. When a link ends, we point the short address at a page saying the code is not in use, and remove our copy of the web address. There are two exceptions: if somebody has reported the link, we keep its web address (encrypted) until our team has dealt with every report about it, and if our team has suspended the link, we keep it until the suspension is lifted, also when the link was ended by you or by erasing your account. While a link is suspended we also keep a fingerprint of its web address, so that the same address gets no new short link and no new dynamic code. Your account page does not show the address of a link that has ended; if we still hold it, it is in &ldquo;Download my data&rdquo;. A record that there was a link, with its dates, stays;</li>
                             <?php } ?>
                             <?php if ($privacyBackupDays !== null) { ?>
                             <li id="retention-backups">Codes that have been deleted may remain in our database backups for up to <?php echo $privacyDaysText($privacyBackupDays); ?>, until those backups are themselves deleted;</li>
@@ -723,6 +732,13 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 A code we have suspended stays suspended whatever you choose. We keep its destination
                                 with the record of the reports or the safety check that led to the suspension.
                             </li>
+                            <?php if ($privacyReportedAddress) { ?>
+                            <li id="erase-reported-address">
+                                When somebody has reported one of your codes, the web address it led to then stays with the
+                                report, encrypted, until our team has dealt with the report
+                                (<a href="#abuse-reports">section 5.3</a>).
+                            </li>
+                            <?php } ?>
                             <?php if ($privacyWebLinks) { ?>
                             <li id="erase-web-links-reported">
                                 When somebody has reported a short link of a code for an ordinary web address and our team

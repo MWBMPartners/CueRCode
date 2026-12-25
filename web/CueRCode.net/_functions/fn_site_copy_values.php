@@ -179,7 +179,7 @@ function siteCopySettingSharedKeys(): array
         // ⏳ #210 round 25 M2: the pacing of calls to Go2My.Link, which a test
         //    site using live's key shares with live.
         'go2mylink_calls_per_minute', 'go2mylink_member_reserve_per_minute', 'go2mylink_priority_reserve_per_minute',
-        'go2mylink_calls_per_day', 'go2mylink_priority_reserve_per_day',
+        'go2mylink_calls_per_day', 'go2mylink_priority_reserve_per_day', 'go2mylink_stop_reserve_per_minute', 'go2mylink_stop_reserve_per_day',
         // ⏱️ #210 P6 (decision 0087 item 6): when a test site's timed jobs
         //    count as running, and when live re-checks its codes instead.
         //    Set on live, so a test site cannot loosen its own safety gate.

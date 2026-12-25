@@ -580,6 +580,38 @@ function dynamicQrSuspendedWebsiteRefusal(?bool $clash): ?array
 }
 
 /**
+ * 🚫 #225 M1: may a dynamic code lead to this address, or is it the very address
+ *    of a code our team has switched off, whoever that belongs to? The same
+ *    question as for web-link codes (decision 0135); only the address itself, not
+ *    its whole website. The answer never says that another code was suspended.
+ *    Before database upgrade 0067 nothing is asked, as before.
+ *
+ * @param string $destination
+ * @return array{httpCode: int, errorCode: string, message: string}|null Null = it may
+ */
+function dynamicQrSuspendedAddressRefusal(#[\SensitiveParameter] string $destination): ?array
+{
+    try {
+        if (recordColumnReady('tblQRRedirects', 'suspendedAddressHash') !== true) {
+            return null;
+        }
+    } catch (\Throwable $e) {
+        return null;
+    }
+
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    $suspended = webLinkAddressSuspendedState($destination);
+    if ($suspended === false) {
+        return null;
+    }
+    if ($suspended === null) {
+        return ['httpCode' => 503, 'errorCode' => 'SERVICE_UNAVAILABLE', 'message' => 'The dynamic-code service is temporarily unavailable. Please try again later.'];
+    }
+
+    return ['httpCode' => 422, 'errorCode' => 'DESTINATION_NOT_ALLOWED', 'message' => 'This web address cannot be used for a dynamic code. Contact support if you think this is a mistake.'];
+}
+
+/**
  * 🆔 A new random UUID v4 for a code (the generator every other record uses).
  *
  * @return string
@@ -2122,6 +2154,11 @@ function createDynamicRedirectForOwner(int $ownerUserId, string $destinationUrl,
     if ($suspendedWebsite !== null) {
         return dynamicQrOutcome(false, $suspendedWebsite);
     }
+    // 🚫 #225 M1: nor the very address of anybody's suspended code.
+    $suspendedAddress = dynamicQrSuspendedAddressRefusal($destination);
+    if ($suspendedAddress !== null) {
+        return dynamicQrOutcome(false, $suspendedAddress);
+    }
 
     // 🧮 #209 L5: a person already at their limit (or without the feature)
     //    is refused BEFORE the link-safety check, so it spends no check. The
@@ -2976,6 +3013,19 @@ function dynamicQrApplyChange(int $callerUserId, int $redirectId, array $body, #
         $suspendedWebsite = dynamicQrSuspendedWebsiteRefusal(dynamicQrOwnerHasSuspendedSameWebsite($callerUserId, (string) $plan['newDestination']));
         if ($suspendedWebsite !== null) {
             return dynamicQrOutcome(false, $suspendedWebsite);
+        }
+    }
+    // 🚫 #225 M1: nor may a new destination, or one that goes live again (an
+    //    undo, a switch-on, a change that waited for its check), be the very
+    //    address of anybody's suspended code.
+    $wantedAddress = (string) $plan['checkDestination'];
+    if ($plan['destinationChanged'] === true) {
+        $wantedAddress = (string) $plan['newDestination'];
+    }
+    if ($wantedAddress !== '') {
+        $suspendedAddress = dynamicQrSuspendedAddressRefusal($wantedAddress);
+        if ($suspendedAddress !== null) {
+            return dynamicQrOutcome(false, $suspendedAddress);
         }
     }
 

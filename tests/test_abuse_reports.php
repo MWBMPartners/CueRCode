@@ -204,7 +204,7 @@ $arTakedown = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr
 $arRestore  = substr($arTakedown, (int) strpos($arTakedown, 'function dynamicQrRestore('), 3000);
 assertContains("adminAccessDecision(['userID' => \$adminUserId], adminLoadAccessRow(\$adminUserId)) !== 'admin'", $arRestore, 'lifting a suspension checks the Global Admin again, fresh from the database');
 assertContains("\$reason === ''", $arRestore, '...and refuses without a written reason');
-$arLocked = substr($arTakedown, (int) strpos($arTakedown, 'function dynamicQrRestoreLocked('), 10000);
+$arLocked = substr($arTakedown, (int) strpos($arTakedown, 'function dynamicQrRestoreLocked('), 11500);
 assertTrue(strpos($arLocked, "dynamicQrCheckDestinationSafety(\$target, 'restore'") < strpos($arLocked, 'go2mylinkUpdateDestination(') && strpos($arLocked, 'go2mylinkUpdateDestination(') < strpos($arLocked, "'dynamic_code.restore'"), 'lifting: the destination is checked again, Go2My.Link is changed first, and only then the record here');
 $arApi = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_api_redirects.php');
 assertFalse(str_contains($arApi, 'dynamicQrRestore('), 'no member route can lift a suspension (only the admin screen calls dynamicQrRestore())');

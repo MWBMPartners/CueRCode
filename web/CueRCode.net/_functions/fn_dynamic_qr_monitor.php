@@ -1070,7 +1070,7 @@ function dynamicQrGo2MyLinkPauseAlert(array $options = []): array
         $lines[] = 'Go2My.Link answered "too many calls" and asked CueRCode to wait ' . (int) ceil((int) $state['pauseLength'] / 60) . ' minutes, until ' . (string) $state['pauseUntil'] . ' UTC.';
     }
     if ($dayUsed) {
-        $lines[] = 'CueRCode has made ' . number_format((int) $state['dayUsed']) . ' calls to Go2My.Link in the last 24 hours. Members and the scheduled jobs stop at ' . number_format((int) $state['dayStop']) . ' ("Most calls to Go2My.Link a day" less the calls kept for takedowns), so the rest of the day is kept for takedowns.';
+        $lines[] = 'CueRCode has made ' . number_format((int) $state['dayUsed']) . ' calls to Go2My.Link in the last 24 hours. Members and the scheduled jobs stop at ' . number_format((int) $state['dayStop']) . ' ("Most calls to Go2My.Link a day" less the calls kept for takedowns and for codes people have stopped), so the rest of the day is kept for those.';
     }
     $lines[] = 'Until this ends, members cannot make or change dynamic codes (they are told the link service is busy), and settling codes, the waiting link checks and the comparison wait. Codes already printed keep working: Go2My.Link answers the scans.';
     $lines[] = 'Takedowns are NOT held up: a suspended code is still sent to Go2My.Link every few minutes, gently, until it is confirmed.';

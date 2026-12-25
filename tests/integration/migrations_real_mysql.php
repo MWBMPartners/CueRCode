@@ -682,6 +682,8 @@ function itLaterUpgrades(): array
         '0066_web_link_visitors' => ['steps' => 2, 'redirectPieces' => ['idx_redirect_stop_code'], 'tables' => ['tblLinkCheckVisitorUsage']],
         // 🔐 #225: recognising the address of a suspended code.
         '0067_suspended_address_hash' => ['steps' => 2, 'redirectPieces' => ['suspendedAddressHash', 'idx_redirect_suspended_address'], 'tables' => []],
+        // 📣 #225: the address as it was reported, and refused switch-offs.
+        '0068_reported_address_and_refused_ends' => ['steps' => 2, 'redirectPieces' => ['endRefusedSince'], 'tables' => []],
     ];
 }
 

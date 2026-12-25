@@ -942,6 +942,14 @@ function adminSettingsRegistry(): array
         'min' => 0, 'max' => CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_RESERVE,
         'description' => 'Go2My.Link: calls a minute only takedowns may use (#212)',
     ]);
+    // 🛑 #225 M2: the few calls kept for links a person has stopped.
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_GO2MYLINK_STOP_RESERVE, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Calls a minute kept for codes people have stopped',
+        'help' => 'Whole number, 0 to ' . CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE . '. The default is ' . CUERCODE_GO2MYLINK_PACE_DEFAULT_STOP_RESERVE . '. When somebody stops a web-link code, it may go on working until Go2My.Link has been told. These calls are kept for that, besides the ones kept for takedowns, so a busy minute does not hold it up.',
+        'min' => 0, 'max' => CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_PACE_DEFAULT_STOP_RESERVE,
+        'description' => 'Go2My.Link: calls a minute kept for links a person has stopped (#225)',
+    ]);
     // 📅 #212 M1: the day's number, the takedowns' share of it, their longest wait, and the alert.
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_GO2MYLINK_PER_DAY, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
@@ -956,6 +964,13 @@ function adminSettingsRegistry(): array
         'help' => 'Whole number, 0 to ' . number_format(CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY) . '. The default is ' . CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_PER_DAY . '. Members and the scheduled jobs stop while only this many of the day\'s calls are left, so takedowns can always be sent. Takedowns themselves are never stopped by the day\'s number. It is always at least one fewer than the number above.',
         'min' => 0, 'max' => CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_PER_DAY,
         'description' => 'Go2My.Link: calls in any 24 hours only takedowns may use (#212)',
+    ]);
+    $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_GO2MYLINK_STOP_PER_DAY, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',
+        'label' => 'Calls a day kept for codes people have stopped',
+        'help' => 'Whole number, 0 to ' . number_format(CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY) . '. The default is ' . CUERCODE_GO2MYLINK_PACE_DEFAULT_STOP_PER_DAY . '. Members and the other scheduled jobs leave this many of the day\'s calls, besides the ones kept for takedowns, so that a web-link code somebody stops is switched off on Go2My.Link even on a very busy day.',
+        'min' => 0, 'max' => CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY, 'rowOptional' => true, 'default' => CUERCODE_GO2MYLINK_PACE_DEFAULT_STOP_PER_DAY,
+        'description' => 'Go2My.Link: calls in any 24 hours kept for links a person has stopped (#225)',
     ]);
     $fields[] = adminSettingsField([
         'key' => CUERCODE_SETTING_GO2MYLINK_TAKEDOWN_MAX_WAIT, 'section' => 'dynamic', 'kind' => 'int', 'group' => 'redirects', 'type' => 'integer',

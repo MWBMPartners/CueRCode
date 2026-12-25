@@ -311,8 +311,23 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                             <?php if ($abuseRow['matchedCode'] === null) { ?>
                                                 No code here has that short code.
                                             <?php } else { ?>
-                                                <?php echo adminEscape(ucfirst(linkRowWord($abuseRow)) . ', ' . linkRowOwnerWords($abuseRow)); ?>; destination (not a link):
-                                                <code><?php echo adminEscape((string) $abuseRow['destinationURL']); ?></code>
+                                                <?php echo adminEscape(ucfirst(linkRowWord($abuseRow)) . ', ' . linkRowOwnerWords($abuseRow)); ?>;
+                                                <?php
+                                                // 📌 #225 M3: where it led when it was reported, and where it leads now if that is different.
+                                                $abuseReported = (string) $abuseRow['reportedAddress'];
+                                                $abuseNow      = (string) $abuseRow['destinationURL'];
+                                                ?>
+                                                <?php if ($abuseReported !== '') { ?>
+                                                    destination when it was reported (not a link):
+                                                    <code><?php echo adminEscape($abuseReported); ?></code>
+                                                    <?php if ($abuseNow !== $abuseReported) { ?>
+                                                        <br>Destination now (not a link):
+                                                        <?php if ($abuseNow === '') { ?>removed.<?php } else { ?><code><?php echo adminEscape($abuseNow); ?></code><?php } ?>
+                                                    <?php } ?>
+                                                <?php } else { ?>
+                                                    destination now (not a link):
+                                                    <?php if ($abuseNow === '') { ?>removed, or it cannot be opened.<?php } else { ?><code><?php echo adminEscape($abuseNow); ?></code><?php } ?>
+                                                <?php } ?>
                                                 <?php if ($abuseRow['suspendedAt'] !== null) { ?><br><span class="fw-semibold">Suspended.</span><?php } ?>
                                             <?php } ?>
                                         </dd>

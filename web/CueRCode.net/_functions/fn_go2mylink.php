@@ -245,6 +245,27 @@ if (!defined('CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_RESERVE')) {
     define('CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_RESERVE', 5);
 }
 
+/**
+ * @var int #225 M2: of the calls a minute, and of the calls in any 24 hours, how
+ *          many are kept by default for links that a PERSON has stopped
+ *          ("go2mylink_stop_reserve_per_minute", "go2mylink_stop_reserve_per_day"):
+ *          until Go2My.Link is told, their printed code may still work. They
+ *          come out of the members' and the jobs' part, never out of the
+ *          takedowns'.
+ */
+if (!defined('CUERCODE_GO2MYLINK_PACE_DEFAULT_STOP_RESERVE')) {
+    define('CUERCODE_GO2MYLINK_PACE_DEFAULT_STOP_RESERVE', 2);
+}
+if (!defined('CUERCODE_GO2MYLINK_PACE_DEFAULT_STOP_PER_DAY')) {
+    define('CUERCODE_GO2MYLINK_PACE_DEFAULT_STOP_PER_DAY', 50);
+}
+if (!defined('CUERCODE_SETTING_GO2MYLINK_STOP_RESERVE')) {
+    define('CUERCODE_SETTING_GO2MYLINK_STOP_RESERVE', 'go2mylink_stop_reserve_per_minute');
+}
+if (!defined('CUERCODE_SETTING_GO2MYLINK_STOP_PER_DAY')) {
+    define('CUERCODE_SETTING_GO2MYLINK_STOP_PER_DAY', 'go2mylink_stop_reserve_per_day');
+}
+
 /** @var string tblSettings keys of the pacing settings (no seeded rows: the defaults apply until saved). */
 if (!defined('CUERCODE_SETTING_GO2MYLINK_PER_MINUTE')) {
     define('CUERCODE_SETTING_GO2MYLINK_PER_MINUTE', 'go2mylink_calls_per_minute');
@@ -353,9 +374,9 @@ if (!defined('CUERCODE_GO2MYLINK_FAILURE_PAUSE_DEFAULT')) {
     define('CUERCODE_GO2MYLINK_FAILURE_PAUSE_DEFAULT', 120);
 }
 
-/** @var array<int, string> The three kinds of call the pacing tells apart (#212 H1). */
+/** @var array<int, string> The kinds of call the pacing tells apart (#212 H1; 'stop': a link a person has stopped, #225 M2). */
 if (!defined('CUERCODE_GO2MYLINK_PACE_KINDS')) {
-    define('CUERCODE_GO2MYLINK_PACE_KINDS', ['priority', 'member', 'background']);
+    define('CUERCODE_GO2MYLINK_PACE_KINDS', ['priority', 'stop', 'member', 'background']);
 }
 
 /** @var int Seconds to wait when Go2My.Link answers 429 without a usable Retry-After, and the longest wait honoured (one day). */
@@ -1393,26 +1414,33 @@ function go2mylinkPaceTagOf(#[\SensitiveParameter] array $options): string
  * 🧮 The numbers of the minute for each kind of call, from the three
  *    settings, kept within bounds (#212 H1). PURE.
  *      - priority (takedowns) may use the whole minute;
- *      - members and admins all of it except the priority reserve;
+ *      - members and admins all of it except the priority reserve and the
+ *        few calls kept for links a person has stopped (#225 M2);
  *      - the scheduled jobs all of that except the member reserve.
+ *    Links a person has stopped may use the jobs' part, and past that only
+ *    their own few calls (go2mylinkPaceTake()).
  *    Each reserve is clamped so the kind below it keeps at least one call
  *    a minute (when the minute has room for that).
  *
  * @param int $perMinute       Calls a minute, everyone together (1 or more)
  * @param int $priorityReserve Calls a minute kept for takedowns only
  * @param int $memberReserve   Calls a minute the jobs leave for members
- * @return array{perMinute: int, priorityReserve: int, memberReserve: int, member: int, background: int}
+ * @param int $stopReserve     Calls a minute kept for links a person has stopped
+ * @return array{perMinute: int, priorityReserve: int, stopReserve: int, memberReserve: int, member: int, background: int}
  */
-function go2mylinkPaceLimits(int $perMinute, int $priorityReserve, int $memberReserve): array
+function go2mylinkPaceLimits(int $perMinute, int $priorityReserve, int $memberReserve, int $stopReserve = 0): array
 {
     $perMinute       = max(1, $perMinute);
     $priorityReserve = min(max(0, $priorityReserve), max(0, $perMinute - 1));
     $member          = $perMinute - $priorityReserve;
+    $stopReserve     = min(max(0, $stopReserve), max(0, $member - 1));
+    $member         -= $stopReserve;
     $memberReserve   = min(max(0, $memberReserve), max(0, $member - 1));
 
     return [
         'perMinute'       => $perMinute,
         'priorityReserve' => $priorityReserve,
+        'stopReserve'     => $stopReserve,
         'memberReserve'   => $memberReserve,
         'member'          => $member,
         'background'      => $member - $memberReserve,
@@ -1445,7 +1473,7 @@ function go2mylinkPaceNumber(callable $configGetter, string $key, int $default, 
  *    (go2mylinkPaceLimits()). PURE apart from reading the settings.
  *
  * @param callable|null $configGetter Stand-in for getConfig() (tests); null = the site's
- * @return array{perMinute: int, priorityReserve: int, memberReserve: int, member: int, background: int}
+ * @return array{perMinute: int, priorityReserve: int, stopReserve: int, memberReserve: int, member: int, background: int}
  */
 function go2mylinkPaceSettings(?callable $configGetter = null): array
 {
@@ -1456,7 +1484,8 @@ function go2mylinkPaceSettings(?callable $configGetter = null): array
     return go2mylinkPaceLimits(
         go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_PER_MINUTE, CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_MINUTE, 1, CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE),
         go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_PRIORITY_RESERVE, CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_RESERVE, 0, CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE),
-        go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_MEMBER_RESERVE, CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE, 0, CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE)
+        go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_MEMBER_RESERVE, CUERCODE_GO2MYLINK_PACE_DEFAULT_MEMBER_RESERVE, 0, CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE),
+        go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_STOP_RESERVE, CUERCODE_GO2MYLINK_PACE_DEFAULT_STOP_RESERVE, 0, CUERCODE_GO2MYLINK_PACE_MAX_PER_MINUTE)
     );
 }
 
@@ -1466,11 +1495,13 @@ function go2mylinkPaceSettings(?callable $configGetter = null): array
  *      - perDay:          calls in any 24 hours, everyone together;
  *      - priorityPerDay:  of those, kept for takedowns (members and the
  *                         jobs stop while only this many are left);
+ *      - stopPerDay:      kept besides those for links a person has stopped
+ *                         (#225 M2);
  *      - takedownMaxWait: seconds a takedown waits at most after a "wait"
  *                         answer from Go2My.Link.
  *
  * @param callable|null $configGetter Stand-in for getConfig() (tests); null = the site's
- * @return array{perDay: int, priorityPerDay: int, takedownMaxWait: int}
+ * @return array{perDay: int, priorityPerDay: int, stopPerDay: int, takedownMaxWait: int}
  */
 function go2mylinkPaceDaySettings(?callable $configGetter = null): array
 {
@@ -1480,11 +1511,14 @@ function go2mylinkPaceDaySettings(?callable $configGetter = null): array
 
     $perDay   = go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_PER_DAY, CUERCODE_GO2MYLINK_PACE_DEFAULT_PER_DAY, 100, CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY);
     $priority = go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_PRIORITY_PER_DAY, CUERCODE_GO2MYLINK_PACE_DEFAULT_PRIORITY_PER_DAY, 0, CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY);
+    $priority = min($priority, $perDay - 1);
+    $stop     = go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_STOP_PER_DAY, CUERCODE_GO2MYLINK_PACE_DEFAULT_STOP_PER_DAY, 0, CUERCODE_GO2MYLINK_PACE_MAX_PER_DAY);
     $minutes  = go2mylinkPaceNumber($configGetter, CUERCODE_SETTING_GO2MYLINK_TAKEDOWN_MAX_WAIT, CUERCODE_GO2MYLINK_TAKEDOWN_MAX_WAIT_DEFAULT, 1, 60);
 
     return [
         'perDay'          => $perDay,
-        'priorityPerDay'  => min($priority, $perDay - 1),
+        'priorityPerDay'  => $priority,
+        'stopPerDay'      => min($stop, $perDay - $priority - 1),
         'takedownMaxWait' => $minutes * 60,
     ];
 }
@@ -1509,8 +1543,9 @@ function go2mylinkPaceApplies(#[\SensitiveParameter] array $options): bool
 /**
  * 🧭 Whose call it is: 'background' for a scheduled job (the command line),
  *    'member' for a web request (a member, or an admin). A takedown says
- *    'priority' itself (#212 H1, dynamicQrApplySuspensionLocked()), and a
- *    test may say any of the three. PURE.
+ *    'priority' itself (#212 H1, dynamicQrApplySuspensionLocked()), the job
+ *    that switches off a link a person has stopped says 'stop' (#225 M2,
+ *    webLinkApplyEnd()), and a test may say any of them. PURE.
  *
  * @param array<string, mixed> $options 'paceKind' (a takedown, or a test)
  * @return string
@@ -1537,14 +1572,16 @@ function go2mylinkPaceKind(#[\SensitiveParameter] array $options): string
  *         answer, then at most the takedowns' calls a minute - so a
  *         day-long wait never holds a takedown, and Go2My.Link is not
  *         hammered (each new "wait" starts the time again);
- *      2. the minute (#209; #212 H1: each kind its own share);
+ *      2. the minute (#209; #212 H1: each kind its own share; #225 M2: a
+ *         link a person has stopped may use the jobs' part, and past it at
+ *         most the few calls a minute kept for such links);
  *      3. #212 M1: the day - members and the jobs stop while only the
- *         takedowns' daily reserve is left (upgrade 0027; not counted
+ *         daily reserves are left, stopped links while only the takedowns' is (upgrade 0027; not counted
  *         before it), so Go2My.Link's own daily limit is not reached.
  *
- * @param string               $kind    'priority', 'member' or 'background'
+ * @param string               $kind    'priority', 'stop', 'member' or 'background'
  * @param array<string, mixed> $options 'paceSettings' (tests: any of perMinute, priorityReserve,
- *                                      memberReserve, perDay, priorityPerDay, takedownMaxWait;
+ *                                      memberReserve, stopReserve, perDay, priorityPerDay, stopPerDay, takedownMaxWait;
  *                                      the minute's shares are worked out by go2mylinkPaceLimits())
  * @return array{ok: bool, waitSeconds: int, reason: string} reason: '' | paused | full | day | busy
  */
@@ -1558,8 +1595,8 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
     $day    = go2mylinkPaceDaySettings();
     if (isset($options['paceSettings']) && is_array($options['paceSettings'])) {
         $given  = array_merge($limits, $day, $options['paceSettings']);
-        $limits = go2mylinkPaceLimits((int) $given['perMinute'], (int) $given['priorityReserve'], (int) $given['memberReserve']);
-        $day    = ['perDay' => (int) $given['perDay'], 'priorityPerDay' => (int) $given['priorityPerDay'], 'takedownMaxWait' => (int) $given['takedownMaxWait']];
+        $limits = go2mylinkPaceLimits((int) $given['perMinute'], (int) $given['priorityReserve'], (int) $given['memberReserve'], (int) $given['stopReserve']);
+        $day    = ['perDay' => (int) $given['perDay'], 'priorityPerDay' => (int) $given['priorityPerDay'], 'stopPerDay' => min((int) $given['stopPerDay'], max(0, (int) $given['perDay'] - (int) $given['priorityPerDay'] - 1)), 'takedownMaxWait' => (int) $given['takedownMaxWait']];
     }
     // 🚦 #212 H1: a takedown may use the whole minute; a member all but the
     //    takedowns' reserve; a scheduled job all but both reserves.
@@ -1616,7 +1653,7 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
 
         // 🔢 2. The calls in the last 60 seconds.
         $countStmt = dbQuery(
-            'SELECT COUNT(*) AS `made`, TIMESTAMPDIFF(SECOND, MIN(`calledAt`), UTC_TIMESTAMP()) AS `oldestAge` FROM `tblGo2MyLinkCalls` '
+            'SELECT COUNT(*) AS `made`, COALESCE(SUM(`forMember` = 2), 0) AS `forStops`, TIMESTAMPDIFF(SECOND, MIN(`calledAt`), UTC_TIMESTAMP()) AS `oldestAge` FROM `tblGo2MyLinkCalls` '
             . 'WHERE `pausedUntil` IS NULL AND `calledAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 60 SECOND)' . $clause['sql'],
             $clause['types'],
             $clause['params']
@@ -1628,16 +1665,24 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
         if (is_array($countRow)) {
             $made = (int) $countRow['made'];
             $oldestAge = (int) $countRow['oldestAge'];
+            if ($kind === 'stop' && $made >= $allowed && (int) $countRow['forStops'] < (int) $limits['stopReserve']) {
+                // 🛑 #225 M2: one of the few calls kept for stopped links.
+                $allowed = (int) $limits['member'] + (int) $limits['stopReserve'];
+            }
         }
         if ($made >= $allowed) {
             return ['ok' => false, 'waitSeconds' => max(1, 61 - $oldestAge), 'reason' => 'full'];
         }
 
-        // 📅 3. #212 M1: the day. Only members and the jobs stop here.
+        // 📅 3. #212 M1: the day. Only members, the jobs and (later) stopped links stop here.
         //    #210 P3: only live counts the day (see the section note above).
         if ($kind !== 'priority' && $tag === '') {
-            $used = go2mylinkPaceDayUsed();
-            if ($used !== null && $used['used'] >= (int) $day['perDay'] - (int) $day['priorityPerDay']) {
+            $used    = go2mylinkPaceDayUsed();
+            $dayStop = (int) $day['perDay'] - (int) $day['priorityPerDay'];
+            if ($kind !== 'stop') {
+                $dayStop -= (int) $day['stopPerDay'];
+            }
+            if ($used !== null && $used['used'] >= $dayStop) {
                 return ['ok' => false, 'waitSeconds' => $used['waitSeconds'], 'reason' => 'day'];
             }
         }
@@ -1645,6 +1690,8 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
         $forMember = 0;
         if ($kind === 'member') {
             $forMember = 1;
+        } elseif ($kind === 'stop') {
+            $forMember = 2;
         }
         if ($clause['column']) {
             $insert = dbQuery('INSERT INTO `tblGo2MyLinkCalls` (`calledAt`, `forMember`, `paceKey`) VALUES (UTC_TIMESTAMP(), ?, ?)', 'is', [$forMember, $tag]);
@@ -1826,7 +1873,7 @@ function go2mylinkPaceNoteHour(bool $priority): void
 function go2mylinkPaceState(): array
 {
     $day   = go2mylinkPaceDaySettings();
-    $state = ['pauseLeft' => 0, 'pauseLength' => 0, 'pauseUntil' => '', 'dayUsed' => null, 'dayStop' => $day['perDay'] - $day['priorityPerDay'], 'perDay' => $day['perDay']];
+    $state = ['pauseLeft' => 0, 'pauseLength' => 0, 'pauseUntil' => '', 'dayUsed' => null, 'dayStop' => $day['perDay'] - $day['priorityPerDay'] - $day['stopPerDay'], 'perDay' => $day['perDay']];
     if (!function_exists('dbQuery')) {
         return $state;
     }

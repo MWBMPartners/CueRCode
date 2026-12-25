@@ -420,6 +420,7 @@ const CUERCODE_EMAIL_ADDRESS_SOURCES = [
     'code_found'  => 'SELECT `monitorRemoteURL` AS `address` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ?',
     'check'       => 'SELECT `destinationURL` AS `address` FROM `tblLinkCheckQueue` WHERE `queueID` = ?',
     'hit'         => 'SELECT `destinationURL` AS `address` FROM `tblLinkSafetyHits` WHERE `hitID` = ?',
+    'report'      => 'SELECT `reportedAddress` AS `address` FROM `tblAbuseReports` WHERE `reportID` = ?',
 ];
 
 /**

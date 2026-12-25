@@ -232,6 +232,7 @@ if (linkCheckPurgeClosedEntries() === null) {
 }
 // 🧹 Decision 0132: encrypted link addresses nothing refers to any more.
 try {
+    abuseReportForgetSettledAddresses(); // 📣 #225 M3: any that were missed.
     linkAddressTidy();
 } catch (\Throwable $dailyError) {
     logError('error', 'Link addresses no longer used could not be emptied', get_class($dailyError));

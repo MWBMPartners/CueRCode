@@ -2952,6 +2952,9 @@ function linkCheckApplyWaiting(array $entry, array $row, array $safety, #[\Sensi
                 return ['count' => 'waiting', 'stop' => $stopNow, 'reason' => (string) $made['reason']];
             }
             linkCheckCloseEntry($queueId, 'cancelled', (string) $made['reason']);
+            if ($made['reason'] === 'destination_not_allowed') {
+                linkCheckDropForAccount($row, $occasion, $queueId, 'this web address cannot be used for a dynamic code.', 'destination_not_allowed');
+            }
             return ['count' => 'cancelled', 'stop' => false, 'reason' => ''];
         }
 
@@ -3030,6 +3033,12 @@ function linkCheckApplyWaitingCreate(array $row, string $destination, array $saf
     if ($ownerId === null || !dynamicQrOwnerMayActNow($ownerId)) {
         return ['ok' => false, 'retry' => false, 'reason' => 'not_changeable'];
     }
+    // 🚫 #225 M1: a code with this very address may have been suspended while
+    //    this one waited for its check.
+    $suspendedAddress = dynamicQrSuspendedAddressRefusal($destination);
+    if ($suspendedAddress !== null) {
+        return ['ok' => false, 'retry' => ($suspendedAddress['httpCode'] === 503), 'reason' => strtolower($suspendedAddress['errorCode'])];
+    }
     $notErasedSql = '';
     if (dynamicQrUpgrade0011Ready()) {
         $notErasedSql = ' AND `ownerErasedAt` IS NULL';
@@ -3078,17 +3087,21 @@ function linkCheckApplyWaitingCreate(array $row, string $destination, array $saf
  * @param array<string, mixed> $row
  * @param string               $occasion
  * @param int                  $queueId The entry that keeps the address (for the email)
+ * @param string               $why     Another reason, in the words of the email (#225 M1)
+ * @param string               $error   Kept in lastSyncError
  * @return void
  */
-function linkCheckDropForAccount(array $row, string $occasion, int $queueId): void
+function linkCheckDropForAccount(array $row, string $occasion, int $queueId, string $why = '', string $error = 'account_not_able'): void
 {
-    $why = 'your account cannot change dynamic codes just now (it is suspended, or its email address is not confirmed).';
+    if ($why === '') {
+        $why = 'your account cannot change dynamic codes just now (it is suspended, or its email address is not confirmed).';
+    }
     if ($occasion === 'create') {
         try {
             $failed = dbQuery(
-                "UPDATE `tblQRRedirects` /* any kind of link */ SET `syncState` = 'failed', `lastSyncError` = 'account_not_able', `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked'",
-                'i',
-                [(int) $row['redirectID']]
+                "UPDATE `tblQRRedirects` /* any kind of link */ SET `syncState` = 'failed', `lastSyncError` = ?, `updatedAt` = NOW() WHERE `redirectID` = ? AND `syncState` = 'unlinked'",
+                'si',
+                [$error, (int) $row['redirectID']]
             );
             $failed->close();
             // 🧹 #195 M2: a code never made keeps no style.

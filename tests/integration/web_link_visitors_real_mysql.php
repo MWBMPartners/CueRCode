@@ -257,7 +257,7 @@ ldCheck(dynamicQrSuspend((int) $wvRow['redirectID'], ['type' => 'admin', 'admin'
 // 📣 Stopped by its maker while a report about it is open.
 $wvAdminActor = ['type' => 'admin', 'admin' => $wvAdmin];
 $wvHasAddress = static function (array $wvWhich): bool {
-    return linkAddressIsReference((string) wvAgain($wvWhich)['destinationURL']) && (int) ldValue('SELECT COUNT(*) FROM `tblLinkAddresses` WHERE `redirectID` = ? AND `addressText` IS NOT NULL', 'i', [(int) $wvWhich['redirectID']]) === 1;
+    return linkAddressIsReference((string) wvAgain($wvWhich)['destinationURL']) && (int) ldValue('SELECT COUNT(*) FROM `tblLinkAddresses` WHERE `redirectID` = ? AND `purpose` = \'link\' AND `addressText` IS NOT NULL', 'i', [(int) $wvWhich['redirectID']]) === 1;
 };
 $wvReportedLink = static function (string $wvAddress): array {
     $wvMade = wvMake($wvAddress);

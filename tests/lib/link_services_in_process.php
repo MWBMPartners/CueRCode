@@ -16,6 +16,8 @@
  *   tooMany     429, wait 60 seconds
  *   takenOnce   the first code tried is taken
  *   eraseBlocked  refuses to erase a link
+ *   changeRefused refuses to change where a link leads
+ *   changeIgnored says a link was changed, but shows where it led before
  * (The network half of the connection code is tested by test_go2mylink.php.)
  *
  * The place of the stable error names ("error": {"reason": "own_domain"}) and
@@ -53,6 +55,9 @@ final class LinkServices
 
     /** @var array<int, string> Addresses Google was asked about. */
     public static array $asked = [];
+
+    /** @var callable|null Called once, just before the next change of a link is answered. */
+    public static $beforeChange = null;
 
     /** @var bool Can Google not be reached? */
     public static bool $googleDown = false;
@@ -173,6 +178,17 @@ final class LinkServices
                 return self::answer(200, ['status' => 'success', 'data' => self::shown(self::$links[$key])]);
             }
             if ($method === 'PUT') {
+                if (in_array('changeRefused', self::$modes, true)) {
+                    return self::refusal(403, 'forbidden', 'You may not change this link.');
+                }
+                if (in_array('changeIgnored', self::$modes, true)) {
+                    return self::answer(200, ['status' => 'success', 'data' => self::shown(self::$links[$key])]);
+                }
+                if (self::$beforeChange !== null) {
+                    $now                = self::$beforeChange;
+                    self::$beforeChange = null;
+                    $now();
+                }
                 self::$links[$key]['destination'] = (string) $body['destination_url'];
                 return self::answer(200, ['status' => 'success', 'data' => self::shown(self::$links[$key])]);
             }

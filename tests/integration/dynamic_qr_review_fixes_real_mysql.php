@@ -750,7 +750,7 @@ function fxPaceReset(): void
 }
 
 // 📌 #212: no takedown reserve here, so these checks see the #209 shares (section F checks the reserve).
-$fxSmall = ['perMinute' => 5, 'priorityReserve' => 0, 'memberReserve' => 2];
+$fxSmall = ['perMinute' => 5, 'priorityReserve' => 0, 'stopReserve' => 0, 'memberReserve' => 2];
 fxCheck(dynamicQrUpgrade0024Ready(true) === true, 'D0: upgrade 0024 made the call count and the comparison columns');
 fxPaceReset();
 fxFakeModes([]);
@@ -916,7 +916,7 @@ fxPaceReset();
 echo PHP_EOL . 'F. Round twenty-one: takedowns first, a member\'s scan totals limited' . PHP_EOL;
 
 // 🚨 F1 (H1). 5 a minute, 2 kept for takedowns: members get 3, takedowns all 5.
-$fxRes = ['perMinute' => 5, 'priorityReserve' => 2, 'memberReserve' => 1];
+$fxRes = ['perMinute' => 5, 'priorityReserve' => 2, 'stopReserve' => 0, 'memberReserve' => 1];
 fxPaceReset();
 fxFakeModes([]);
 $fxSeen = [];
@@ -969,7 +969,7 @@ fxPaceReset();
 
 // ⏸️ F4 (M1). Go2My.Link's day-long "wait": members and the jobs wait all of
 //    it; a takedown at most 5 minutes after the latest "wait" answer.
-$fxM1 = ['perMinute' => 50, 'priorityReserve' => 2, 'memberReserve' => 1, 'takedownMaxWait' => 300];
+$fxM1 = ['perMinute' => 50, 'priorityReserve' => 2, 'stopReserve' => 0, 'memberReserve' => 1, 'takedownMaxWait' => 300];
 $fxTooMany = ['ok' => true, 'status' => 429, 'body' => (string) json_encode(['status' => 'error', 'error' => ['code' => 429, 'message' => 'Rate limit exceeded.', 'field' => null]]), 'retryAfter' => 86400, 'errno' => 0, 'tooLarge' => false, 'sent' => true];
 fxPaceReset();
 fxFakeModes([]);
@@ -1006,7 +1006,7 @@ fxCheck($fxTry['reason'] === 'rate_limited' && $fxAgain['reason'] === 'paced' &&
 fxPaceReset();
 fxCheck(adminTableExists('tblGo2MyLinkCallHours', true) === true, 'F6 (M1): upgrade 0027 made the count of calls by the hour');
 fxExec('DELETE FROM `tblGo2MyLinkCallHours`');
-$fxDay = ['perMinute' => 50, 'priorityReserve' => 2, 'memberReserve' => 1, 'perDay' => 10, 'priorityPerDay' => 3];
+$fxDay = ['perMinute' => 50, 'priorityReserve' => 2, 'stopReserve' => 0, 'memberReserve' => 1, 'perDay' => 10, 'priorityPerDay' => 3, 'stopPerDay' => 0];
 fxFakeModes([]);
 $fxDaySeen = [];
 for ($fxI = 0; $fxI < 8; $fxI++) {
@@ -1129,7 +1129,7 @@ for ($fxI = 0; $fxI < 4; $fxI++) {
 $fxGusIn = implode(', ', $fxGusCodes);
 // 🎭 Go2My.Link answers every call with a 503 (not its own "API switched off").
 $fx503 = ['ok' => true, 'status' => 503, 'body' => '{"status":"error"}', 'retryAfter' => 0, 'errno' => 0, 'tooLarge' => false, 'sent' => true];
-$fxG2  = ['perMinute' => 50, 'priorityReserve' => 2, 'memberReserve' => 1];
+$fxG2  = ['perMinute' => 50, 'priorityReserve' => 2, 'stopReserve' => 0, 'memberReserve' => 1];
 $fxGusStep = static function () use ($fx503, $fxG2): array {
     fxFakeModes([]);
     $GLOBALS['fxFake']['next'] = array_fill(0, 20, $fx503);
@@ -1196,7 +1196,7 @@ fxExec("UPDATE `tblQRRedirects` SET `syncState` = 'pending', `updatedAt` = NOW()
 fxPaceReset();
 fxFakeModes(['lookupGivesUrl', 'lookupGivesQrId']);
 // 6 calls a minute, 5 kept for takedowns, 1 for members: none for the jobs.
-$fxNoJobs = ['perMinute' => 6, 'priorityReserve' => 5, 'memberReserve' => 1];
+$fxNoJobs = ['perMinute' => 6, 'priorityReserve' => 5, 'stopReserve' => 0, 'memberReserve' => 1];
 dynamicQrTidyPendingRows(fxOptions(['go2mylink' => ['pace' => true, 'paceKind' => 'background', 'paceSettings' => $fxNoJobs]]));
 fxCheck(fxCode($fxLostCode)['syncState'] !== 'pending', 'G6 (L2): with no calls left for the jobs this minute, the tidy step still settles a suspended pending code (state ' . fxCode($fxLostCode)['syncState'] . ', ' . (string) fxCode($fxLostCode)['lastSyncError'] . '; seen ' . implode(', ', fxFakeSeen()) . ')');
 fxPaceReset();
@@ -1265,7 +1265,7 @@ fxFakeModes([]);
 $fxPMade = createDynamicRedirectForOwner(fxUser('r24paced'), 'https://example.com/r24-paced', fxOptions());
 $fxP     = (int) $fxPMade['row']['redirectID'];
 dynamicQrSuspend($fxP, ['type' => 'admin', 'admin' => $fxAdmin], 'Test: paced takedown', fxOptions(['notify' => false, 'applyNow' => false]));
-$fxFull = ['perMinute' => 2, 'priorityReserve' => 1, 'memberReserve' => 1];
+$fxFull = ['perMinute' => 2, 'priorityReserve' => 1, 'stopReserve' => 0, 'memberReserve' => 1];
 fxPaceReset();
 for ($fxI = 0; $fxI < 2; $fxI++) {
     go2mylinkLookupLink('UseUp' . $fxI, fxPaced('priority', $fxFull));

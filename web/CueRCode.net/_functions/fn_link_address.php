@@ -59,6 +59,7 @@ if (isset($_SERVER['SCRIPT_FILENAME']) && realpath((string) $_SERVER['SCRIPT_FIL
 
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_content_store.php';
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy_rows.php';
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
 
 // 🔖 What a column holds instead of an address: this, and an identifier.
 //    No web address can start with it.
@@ -419,11 +420,13 @@ function linkAddressRemembered(#[\SensitiveParameter] ?array $add = null, bool $
  * @param bool                                    $tolerant True = an address that cannot be opened comes back as ''
  *                                                          and the row gets addressUnreadable = true. Only for work that
  *                                                          must go on without it, such as taking a link down.
+ * @param string                                  $dailyLog A short name, for work that is repeated every minute: the
+ *                                                          line in the error log is then written at most once a day
  * @return array<int|string, array<string, mixed>>
  *
  * @throws ContentStoreException When one cannot be opened (not tolerant)
  */
-function linkAddressOpenRows(array $rows, array $columns = ['destinationURL', 'previousDestinationURL'], bool $tolerant = false): array
+function linkAddressOpenRows(array $rows, array $columns = ['destinationURL', 'previousDestinationURL'], bool $tolerant = false, string $dailyLog = ''): array
 {
     // 1️⃣ Which references are there?
     $wanted = [];
@@ -482,7 +485,13 @@ function linkAddressOpenRows(array $rows, array $columns = ['destinationURL', 'p
     linkAddressRemembered($open);
 
     if ($bad !== []) {
-        if (function_exists('logError')) {
+        $writeLine = function_exists('logError');
+        if ($writeLine && $dailyLog !== '') {
+            // 📝 #225 L6: the same records would fail again a minute later.
+            require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_human_check.php';
+            $writeLine = humanCheckStateLogDue('log:' . $dailyLog, 86400);
+        }
+        if ($writeLine) {
             logError('error', 'A stored link address could not be opened', 'count: ' . count($bad) . ' | key: ' . $failedKey);
         }
         if (!$tolerant) {
@@ -664,6 +673,8 @@ function linkAddressForgetForUser(int $userID): int
         return 0;
     }
 
+    // 📣 #225 M3: the address as it was reported stays while its report is open
+    //    (decision 0135); it is emptied when the report is dealt with.
     $stmt = dbQuery(
         'UPDATE `tblLinkAddresses` AS `a` LEFT JOIN `tblQRRedirects` /* any kind of link */ AS `r` '
         . "ON `r`.`redirectID` = `a`.`redirectID` AND `r`.`destinationURL` = CONCAT('" . CUERCODE_LINK_ADDRESS_PREFIX . "', `a`.`addressRef`) "
@@ -671,6 +682,7 @@ function linkAddressForgetForUser(int $userID): int
         . "AND `q`.`destinationURL` = CONCAT('" . CUERCODE_LINK_ADDRESS_PREFIX . "', `a`.`addressRef`) "
         . 'SET `a`.`addressText` = NULL, `a`.`contentKeyID` = NULL, `a`.`emptiedAt` = UTC_TIMESTAMP(), `a`.`updatedAt` = CURRENT_TIMESTAMP '
         . 'WHERE (`a`.`userID` = ? OR `a`.`redirectID` IN (SELECT `redirectID` FROM (SELECT `redirectID` FROM `tblQRRedirects` /* any kind of link */ WHERE `ownerUserID` = ?) AS `theirs`)) '
+        . "AND `a`.`purpose` <> 'report' "
         . 'AND `a`.`emptiedAt` IS NULL AND `r`.`redirectID` IS NULL AND `q`.`queueID` IS NULL',
         'ii',
         [$userID, $userID]
@@ -703,6 +715,10 @@ function linkAddressTidy(int $limit = 500): int
         'flag'    => ['tblLinkReviewFlags', ['destinationURL']],
         'hit'     => ['tblLinkSafetyHits', ['destinationURL']],
     ];
+    if (recordColumnReady('tblAbuseReports', 'reportedAddress') === true) {
+        // 📣 #225 M3: the address as it was when somebody reported it (upgrade 0068).
+        $holders['report'] = ['tblAbuseReports', ['reportedAddress']];
+    }
     $emptied = 0;
     foreach ($holders as $purpose => $holder) {
         // 🔗 A link's own addresses are found by the link's number, which is
