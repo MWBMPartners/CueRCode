@@ -434,7 +434,10 @@ function dynamicQrRefusedDestinationHosts(): array
  *    destination (dynamicQrSameWebsite())? Eighth-round review, Low 1
  *    (#183): after a suspension (reports, an admin or the link-safety check)
  *    the owner could otherwise make a new code, or point another one, at the
- *    same page at once. Null when it cannot be read (the caller refuses).
+ *    same page at once. #225: the addresses kept with the reports about those
+ *    codes count too (not those of dismissed reports), because the owner may
+ *    have changed the address after it was reported. Null when it cannot be
+ *    read (the caller refuses).
  *
  * @param int    $ownerUserId
  * @param string $destination Already checked and normalised
@@ -460,6 +463,37 @@ function dynamicQrOwnerHasSuspendedSameWebsite(int $ownerUserId, string $destina
         }
     }
 
+    // 📣 #225: where those codes led when they were reported, 200 at a time.
+    try {
+        $ready = recordColumnReady('tblAbuseReports', 'reportedAddress');
+        if ($ready === null) {
+            return null;
+        }
+        $lastID = 0;
+        $rows   = [];
+        do {
+            if (!$ready) {
+                break;
+            }
+            $stmt = dbQuery(
+                'SELECT `a`.`reportID`, `a`.`reportedAddress` FROM `tblQRRedirects` /* any kind of link */ AS `r` INNER JOIN `tblAbuseReports` AS `a` ON `a`.`redirectID` = `r`.`redirectID` '
+                . "WHERE `r`.`ownerUserID` = ? AND `r`.`suspendedAt` IS NOT NULL AND `a`.`status` <> 'dismissed' AND `a`.`reportedAddress` IS NOT NULL AND `a`.`reportID` > ? ORDER BY `a`.`reportID` LIMIT 200",
+                'ii',
+                [$ownerUserId, $lastID]
+            );
+            $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['reportedAddress']);
+            $stmt->close();
+            foreach ($rows as $row) {
+                $lastID = (int) $row['reportID'];
+                if (dynamicQrSameWebsite((string) $row['reportedAddress'], $destination)) {
+                    return true;
+                }
+            }
+        } while (count($rows) === 200);
+    } catch (\Throwable $e) {
+        return null;
+    }
+
     return false;
 }
 
@@ -470,15 +504,17 @@ function dynamicQrOwnerHasSuspendedSameWebsite(int $ownerUserId, string $destina
  *    suspended (round-ten review, Info 1, #186): an admin can then look at
  *    the "twins" too. Only WORKING codes are listed (#193 I5: not one
  *    waiting for its check, held, switched off or never made). At most 50.
+ *    #225: given several addresses (where the suspended code leads now, and
+ *    where it led when it was reported), one on any of their websites counts.
  *    Null when it cannot be read.
  *
  * @param int|null   $ownerUserId
- * @param string     $destination
+ * @param string|array<int, string> $destination One address, or several
  * @param int        $excludeRedirectId The suspended code itself
  * @param array|null $preloaded         dynamicQrOwnersWorkingCodes() for several owners at once (the admin screen), or null
  * @return array<int, string>|null
  */
-function dynamicQrOwnerSameWebsiteCodes(?int $ownerUserId, string $destination, int $excludeRedirectId, ?array $preloaded = null): ?array
+function dynamicQrOwnerSameWebsiteCodes(?int $ownerUserId, string|array $destination, int $excludeRedirectId, ?array $preloaded = null): ?array
 {
     if ($ownerUserId === null) {
         return [];
@@ -502,8 +538,14 @@ function dynamicQrOwnerSameWebsiteCodes(?int $ownerUserId, string $destination, 
         if (count($codes) >= 50) {
             break;
         }
-        if ((int) $row['redirectID'] !== $excludeRedirectId && dynamicQrSameWebsite((string) $row['destinationURL'], $destination)) {
-            $codes[] = (string) $row['shortCode'];
+        if ((int) $row['redirectID'] === $excludeRedirectId) {
+            continue;
+        }
+        foreach ((array) $destination as $address) {
+            if (dynamicQrSameWebsite((string) $row['destinationURL'], $address)) {
+                $codes[] = (string) $row['shortCode'];
+                break;
+            }
         }
     }
 
@@ -576,7 +618,7 @@ function dynamicQrSuspendedWebsiteRefusal(?bool $clash): ?array
         return ['httpCode' => 503, 'errorCode' => 'SERVICE_UNAVAILABLE', 'message' => 'The dynamic-code service is temporarily unavailable. Please try again later.'];
     }
 
-    return ['httpCode' => 422, 'errorCode' => 'DESTINATION_ON_SUSPENDED_CODE', 'message' => 'One of your dynamic codes that leads to this website is suspended, so the website cannot be used for a dynamic code until we have looked at that suspension. Contact support if you think this is a mistake.'];
+    return ['httpCode' => 422, 'errorCode' => 'DESTINATION_ON_SUSPENDED_CODE', 'message' => 'One of your codes that leads to this website, or led to it when it was reported, is suspended, so the website cannot be used for a dynamic code until we have looked at that suspension. Contact support if you think this is a mistake.'];
 }
 
 /**

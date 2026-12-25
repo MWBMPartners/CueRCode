@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed - A harmless address does not stay blocked, and a harmful one does not slip through (#225, decisions 0135 and 0137, 2026-12-25)
+
+- **An automatic suspension blocks only addresses that were reported by somebody who passed the human check.** Before, one report without it could have a harmless address blocked.
+- **Dismissing the last report about an address ends its block**, while the code stays suspended.
+- **When suspending a code, an admin can first look at the reported addresses and untick a harmless one** (`/admin/abuse/`). It is not blocked, and the reports about it are dismissed.
+- **"Block this address too"** on a suspended code: the address it leads to now, or a reported one that is not blocked. The screen says of each address whether it is blocked.
+- **The address the Google link check listed is always blocked**, also when the code leads elsewhere by now or nobody reported it.
+- **A report cannot be marked "dealt with" while its code is not suspended and leads to another address by now**: suspend the code first, or dismiss the report.
+- **The owner of a suspended code cannot make a new code for the website it led to when it was reported**, not only for the one it leads to now. The abuse screen and email look for the owner's other codes in the same way.
+- When the current address cannot be opened, the screen and the email say that it could not be compared, not that it is a different one.
+- For a code with very many reports, the abuse screen opens the first 250 and the last 250, not only the first 500.
+- Wording, also on the privacy page: a blocked address gets "no new short link and no new dynamic code". No database upgrade is needed.
+
 ### Changed - The reported address is kept while a code is suspended (#225, decision 0137, 2026-12-25)
 
 - **While a code is suspended, the encrypted copy of each address that was reported is kept**, so that our team can look at it again when the owner appeals. Before, it was emptied as soon as the reports were dealt with. It goes when the suspension is lifted, or at once when the reports are dealt with and the code was not suspended. Erasing the owner's account does not remove it.

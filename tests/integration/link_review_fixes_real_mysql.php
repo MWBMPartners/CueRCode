@@ -21,6 +21,7 @@
  * not a harmless one its owner has put there since (upgrade 0071).
  * And decision 0137 (C3): while a suspension stands, the reported addresses are
  * kept for an appeal, and an address Google has just listed is blocked as well.
+ * And from the fourth review (C4): a harmless address does not stay blocked.
  * Go2My.Link and Google are pretend ones (tests/lib/link_services_in_process.php).
  *
  * Run by tools/ci/run-integration-tests.sh, with the CUERCODE_IT_DB_* settings.
@@ -103,6 +104,10 @@ function lrEmails(): array
     $lrMails = [];
     foreach (ldRows('SELECT * FROM `tblEmailQueue` WHERE `emailID` > ? ORDER BY `emailID`', 'i', [$lrSeen]) as $lrMail) {
         $lrSeen    = (int) $lrMail['emailID'];
+        if ($lrMail['paramsJSON'] === null) {
+            // 🧹 Emptied when its reader's account was erased.
+            continue;
+        }
         $lrMails[] = $lrMail['toAddress'] . ': ' . $lrMail['subject'] . ' ' . html_entity_decode(strip_tags(renderEmailTemplate((string) $lrMail['templateKey'], json_decode((string) $lrMail['paramsJSON'], true))[1]));
     }
     return $lrMails;
@@ -111,14 +116,15 @@ function lrEmails(): array
 /**
  * 📣 A report about this code, from somebody on another network each time.
  *
- * @param int $lrId
+ * @param int  $lrId
+ * @param bool $lrCounted Whether they passed the human check
  * @return int The report's number
  */
-function lrReport(int $lrId): int
+function lrReport(int $lrId, bool $lrCounted = true): int
 {
     static $lrPerson = 0;
     $lrPerson++;
-    return abuseReportSubmit(['code' => (string) lrRow($lrId)['shortCode'], 'category' => 'phishing', 'details' => 'It asks for my bank login.', 'email' => ''], ['ip' => '198.51.' . $lrPerson . '.9', 'counted' => true, 'settings' => ['autoSuspendReports' => 50]])['reportID'];
+    return abuseReportSubmit(['code' => (string) lrRow($lrId)['shortCode'], 'category' => 'phishing', 'details' => 'It asks for my bank login.', 'email' => ''], ['ip' => '198.51.' . $lrPerson . '.9', 'counted' => $lrCounted, 'settings' => ['autoSuspendReports' => 50]])['reportID'];
 }
 
 $lrOptions = LinkServices::options();
@@ -128,7 +134,7 @@ $lrNeutral = 'https://cuercode.net/unavailable/';
 // ==============================================================================
 echo PHP_EOL . 'A. Before the upgrades: as before' . PHP_EOL;
 ldCheck(ldUpgrade('0067_') === 'ok', 'every upgrade before 0067 is applied');
-foreach (['site_url' => 'https://cuercode.net', 'dynamic_redirect_base_url' => 'https://QRmy.Link', 'dynamic_qr_enabled' => '1', 'go2mylink_calls_per_minute' => '1000', 'email_enabled' => '1', 'abuse_mailbox' => 'abuse@cuercode.invalid', CUERCODE_SETTING_CONTENT_ENCRYPT => '1', CUERCODE_SETTING_WEB_LINKS => '1', 'link_check_allowance_visitor_per_day' => '1000', 'dynamic_code_changes_per_day' => '50', 'dynamic_code_undos_per_day' => '20', 'dynamic_code_undos_before_cooling_off' => '20'] as $lrSetting => $lrValue) {
+foreach (['site_url' => 'https://cuercode.net', 'dynamic_redirect_base_url' => 'https://QRmy.Link', 'dynamic_qr_enabled' => '1', 'go2mylink_calls_per_minute' => '1000', 'email_enabled' => '1', 'abuse_mailbox' => 'abuse@cuercode.invalid', CUERCODE_SETTING_CONTENT_ENCRYPT => '1', CUERCODE_SETTING_WEB_LINKS => '1', 'link_check_allowance_visitor_per_day' => '1000', 'link_check_allowance_member_per_day' => '1000', 'dynamic_code_changes_per_day' => '50', 'dynamic_code_undos_per_day' => '20', 'dynamic_code_undos_before_cooling_off' => '20'] as $lrSetting => $lrValue) {
     ldSetting($lrSetting, $lrValue);
 }
 $lrAnn   = ldUser('ann');
@@ -251,7 +257,7 @@ ldCheck($lrHeld($lrFirst), 'erasing the account, and the daily clean-up, leave i
 $lrSecond = lrReport($lrShop);
 abuseReportSetStatus($lrAdmin, $lrFirst, 'reviewing');
 ldCheck($lrHeld($lrFirst) && $lrHeld($lrSecond), 'also while somebody is looking at it');
-abuseReportSetStatus($lrAdmin, $lrFirst, 'actioned');
+abuseReportSetStatus($lrAdmin, $lrFirst, 'dismissed');
 $lrOpenTexts = static function () use ($lrShop): int {
     return (int) ldValue("SELECT COUNT(*) FROM `tblLinkAddresses` WHERE `redirectID` = ? AND `purpose` = 'report' AND `addressText` IS NOT NULL", 'i', [$lrShop]);
 };
@@ -441,6 +447,214 @@ LinkServices::$harmful = [];
 ldCheck(lrRow($lrQueued)['suspendedAt'] !== null && $lrBlocked('queued') === [true, true], 'an address checked only after it went live is blocked too when it is listed');
 
 // ==============================================================================
+echo PHP_EOL . 'C4. Fourth review: a harmless address does not stay blocked, a harmful one does not slip through' . PHP_EOL;
+$lrSystem = ['type' => 'system', 'label' => 'abuse reports'];
+$lrGoogle = ['type' => 'system', 'label' => 'link-safety check'];
+$lrMoveTo = static function (int $lrId, string $lrAddress) use ($lrAnn, $lrOptions): void {
+    $lrOut = dynamicQrChangeForOwner($lrAnn, (string) lrRow($lrId)['redirectUUID'], ['destination_url' => $lrAddress], $lrOptions);
+    ldCheck($lrOut['ok'] === true, 'setup: the owner leads the code to ' . $lrAddress . ' ' . $lrOut['message']);
+};
+/**
+ * 🖥️ A suspended code as the admin screen gets it.
+ */
+$lrListedCode = static function (int $lrId): array {
+    foreach (abuseSuspendedList(200) as $lrListedRow) {
+        if ((int) $lrListedRow['redirectID'] === $lrId) {
+            return $lrListedRow;
+        }
+    }
+    return [];
+};
+$lrLastChange = static function (): string {
+    return (string) ldValue('SELECT `changesJSON` FROM `tblAdminAuditLog` ORDER BY `auditID` DESC LIMIT 1');
+};
+
+ldRun("UPDATE `tblUserLimitOverrides` SET `limitValue` = 500 WHERE `userID` = ? AND `limitKey` = 'dynamic_codes'", 'i', [$lrAnn]);
+featuresCacheStore('clear', 'limit_override:' . $lrAnn . ':dynamic_codes');
+
+// 1️⃣ Reported once without the human check, at a harmless address; then swapped.
+$lrTrick = (int) $lrNew($lrAnn, 'https://victim-one.example/')['row']['redirectID'];
+$lrUnchecked = lrReport($lrTrick, false);
+$lrMoveTo($lrTrick, 'https://evil-one.example/');
+$lrChecked = lrReport($lrTrick);
+lrEmails();
+$lrOut   = dynamicQrSuspend($lrTrick, $lrSystem, 'Reports.', $lrOptions + ['source' => 'reports']);
+$lrMails = implode(PHP_EOL, lrEmails());
+$lrIs    = static function (string ...$lrAddresses): array {
+    return array_map('webLinkAddressSuspendedState', $lrAddresses);
+};
+ldCheck($lrIs('https://victim-one.example/', 'https://evil-one.example/') === [false, true], '1: an automatic suspension blocks only an address reported by somebody who passed the human check');
+ldCheck(str_contains($lrMails, '1 reported address(es) are not blocked') && str_contains($lrLastChange(), '"reportedAddressesLeftOut":{"old":0,"new":1}'), '...the abuse mailbox and the change log say so');
+
+// 1️⃣ ...the address of a checked report: dismissing its last report ends the block.
+$lrSwap2  = (int) $lrNew($lrAnn, 'https://victim-two.example/')['row']['redirectID'];
+$lrTwoA   = lrReport($lrSwap2);
+$lrTwoB   = lrReport($lrSwap2, false);
+$lrMoveTo($lrSwap2, 'https://evil-two.example/');
+$lrTwoC   = lrReport($lrSwap2);
+dynamicQrSuspend($lrSwap2, $lrSystem, 'Reports.', $lrOptions + ['source' => 'reports']);
+ldCheck($lrIs('https://victim-two.example/', 'https://evil-two.example/') === [true, true], 'two addresses of checked reports are both blocked');
+abuseReportSetStatus($lrAdmin, $lrTwoA, 'dismissed');
+ldCheck($lrIs('https://victim-two.example/') === [true], 'dismissing one report leaves the block while another one names the address');
+$lrOut = abuseReportSetStatus($lrAdmin, $lrTwoB, 'dismissed');
+ldCheck($lrIs('https://victim-two.example/', 'https://evil-two.example/') === [false, true] && str_contains($lrOut['message'], 'not blocked any more') && str_contains($lrLastChange(), 'addressBlocked'), 'dismissing the last one ends it, and says so; the other address stays blocked');
+ldCheck($lrNew($lrBen, 'https://victim-two.example/')['ok'] === true && $lrRefused($lrNew($lrBen, 'https://evil-two.example/')), '...for a new code of somebody else');
+ldCheck($lrCount($lrSwap2, '`liftedAt` IS NOT NULL AND `blockedAddressHash` IS NULL') === 1 && $lrCount($lrSwap2, '1 = 1') === 3 && $lrKept($lrSwap2) === 3, '...the record stays, dated, and so do the addresses kept for an appeal');
+abuseReportSetStatus($lrAdmin, $lrTwoC, 'dismissed');
+ldCheck($lrIs('https://evil-two.example/') === [false] && lrRow($lrSwap2)['suspendedAt'] !== null, 'the same for the address the code leads to now, when only a report blocked it; the code stays suspended');
+webLinkFingerprintSuspended();
+ldRun('UPDATE `tblQRRedirects` SET `suspendedAddressHash` = NULL WHERE `redirectID` = ?', 'i', [$lrSwap2]);
+ldCheck($lrIs('https://evil-two.example/') === [false], '...also after the every-minute job, and when its fingerprint is made again');
+
+// 1️⃣ ...in the same transaction: not recorded = not ended.
+$lrSwap3  = (int) $lrNew($lrAnn, 'https://victim-three.example/')['row']['redirectID'];
+$lrThreeA = lrReport($lrSwap3);
+$lrMoveTo($lrSwap3, 'https://evil-three.example/');
+dynamicQrSuspend($lrSwap3, $lrActor, 'Both.', $lrOptions + ['blockCurrent' => true]);
+ldRun('RENAME TABLE `tblAdminAuditLog` TO `tblAdminAuditLogAway`');
+ldRun('CREATE TABLE `tblAdminAuditLog` (`auditID` INT)');
+$lrOut = abuseReportSetStatus($lrAdmin, $lrThreeA, 'dismissed');
+ldRun('DROP TABLE `tblAdminAuditLog`');
+ldRun('RENAME TABLE `tblAdminAuditLogAway` TO `tblAdminAuditLog`');
+ldCheck($lrOut['ok'] === false && $lrIs('https://victim-three.example/') === [true], 'a dismissal that could not be saved leaves the block');
+abuseReportSetStatus($lrAdmin, $lrThreeA, 'dismissed');
+ldCheck($lrIs('https://victim-three.example/', 'https://evil-three.example/') === [false, true], 'what an admin blocked by hand does not end with a report');
+
+// 1️⃣ ...and the admin leaves single addresses out when suspending.
+$lrSwap4 = (int) $lrNew($lrAnn, 'https://victim-four.example/')['row']['redirectID'];
+$lrFourA = lrReport($lrSwap4, false);
+$lrFourB = lrReport($lrSwap4, false);
+$lrMoveTo($lrSwap4, 'https://evil-four.example/');
+$lrFourC = lrReport($lrSwap4);
+$lrPick  = abuseSuspendChoices($lrSwap4);
+ldCheck(array_column($lrPick['list'], 'reports', 'address') === ['https://victim-four.example/' => 2, 'https://evil-four.example/' => 1] && array_column($lrPick['list'], 'counted') === [0, 1] && array_column($lrPick['list'], 'reportID') === [$lrFourA, $lrFourC], 'the suspend form gets each address its open reports name: ' . json_encode($lrPick));
+$lrOut = dynamicQrSuspend($lrSwap4, $lrActor, 'Phishing.', $lrOptions + ['notBlocked' => [$lrFourA]]);
+ldCheck($lrIs('https://victim-four.example/', 'https://evil-four.example/') === [false, true] && str_contains($lrOut['message'], 'left out as asked'), 'an unticked address is not blocked');
+$lrStatuses = array_column(ldRows('SELECT `reportID`, `status` FROM `tblAbuseReports` WHERE `redirectID` = ?', 'i', [$lrSwap4]), 'status', 'reportID');
+ldCheck($lrStatuses === [$lrFourA => 'dismissed', $lrFourB => 'dismissed', $lrFourC => 'actioned'], '...and every report about it is dismissed: ' . json_encode($lrStatuses));
+$lrSwap5 = (int) $lrNew($lrAnn, 'https://victim-five.example/')['row']['redirectID'];
+$lrFiveA = lrReport($lrSwap5);
+$lrOut   = dynamicQrSuspend($lrSwap5, $lrActor, 'Something else.', $lrOptions + ['notBlocked' => [$lrFiveA]]);
+$lrMails = implode(PHP_EOL, lrEmails());
+ldCheck($lrIs('https://victim-five.example/') === [false] && str_contains($lrOut['message'], 'leads to now is not blocked') && str_contains($lrMails, 'chose not to block it'), 'also when the code still leads there: the block of "no address known" does not take over ' . $lrOut['message']);
+webLinkFingerprintSuspended();
+ldCheck($lrIs('https://victim-five.example/') === [false] && $lrListedCode($lrSwap5)['currentBlocked'] === false && dynamicQrBlockAddress($lrSwap5, $lrAdmin, 'Harmful after all.', 'now:' . webLinkAddressFingerprint('https://victim-five.example/'))['ok'] === true && $lrIs('https://victim-five.example/') === [true], '...and it can be blocked later after all');
+$lrSwap6 = $lrSwapped('six');
+dynamicQrSuspend($lrSwap6, $lrSystem, 'Reports.', $lrOptions + ['source' => 'reports', 'notBlocked' => [$lrNewest($lrSwap6)]]);
+ldCheck($lrBlocked('six') === [true, false], 'an automatic suspension cannot leave an address out');
+
+// 2️⃣ What Google listed is always blocked, also with no report at all.
+$lrGone = $lrSwapped('gone', 0);
+$lrOut  = dynamicQrSuspend($lrGone, $lrGoogle, 'Listed.', $lrOptions + ['source' => 'link_safety', 'listedAddress' => 'https://bad-gone.example/login']);
+$lrMails = implode(PHP_EOL, lrEmails());
+ldCheck($lrBlocked('gone') === [true, false], '2: with no reports, the listed address is blocked, not the one the code has been led to since');
+ldCheck(str_contains($lrOut['message'], 'The address the link-safety check listed gets no new short link and no new dynamic code') && str_contains($lrMails, 'not the address that was listed'), '...and that is what is said');
+$lrStays = $lrSwapped('stays', 0);
+dynamicQrSuspend($lrStays, $lrGoogle, 'Listed.', $lrOptions + ['source' => 'link_safety', 'listedAddress' => 'https://nice-stays.example/']);
+ldCheck($lrBlocked('stays') === [false, true] && $lrCount($lrStays, "`addressKind` = 'current' AND `reportID` IS NULL") === 1, 'with no reports, and the code still leads there: blocked once');
+$lrThird = $lrSwapped('third');
+dynamicQrSuspend($lrThird, $lrGoogle, 'Listed.', $lrOptions + ['source' => 'link_safety', 'listedAddress' => 'https://listed-third.example/']);
+ldCheck(array_merge($lrBlocked('third'), $lrIs('https://listed-third.example/')) === [true, false, true], 'a listed address that is neither the reported nor the current one is blocked too');
+$lrBothWays = $lrSwapped('bothways');
+dynamicQrSuspend($lrBothWays, $lrGoogle, 'Listed.', $lrOptions + ['source' => 'link_safety', 'listedAddress' => 'https://bad-bothways.example/login']);
+abuseReportSetStatus($lrAdmin, $lrNewest($lrBothWays), 'dismissed');
+ldCheck($lrBlocked('bothways') === [true, false], 'dismissing a report does not free an address that Google listed');
+
+// 3️⃣ "Dealt with" on a code that is not suspended and leads elsewhere by now.
+$lrThen = $lrSwapped('then');
+$lrOut  = abuseReportSetStatus($lrAdmin, $lrNewest($lrThen), 'actioned');
+ldCheck($lrOut['ok'] === false && str_contains($lrOut['message'], 'Suspend the code first') && $lrHeld($lrNewest($lrThen)) && ldValue('SELECT `status` FROM `tblAbuseReports` WHERE `reportID` = ?', 'i', [$lrNewest($lrThen)]) === 'new', '3: refused, and the reported address is still kept');
+$lrStill = (int) $lrNew($lrAnn, 'https://still-there.example/')['row']['redirectID'];
+lrReport($lrStill);
+ldCheck(abuseReportSetStatus($lrAdmin, $lrNewest($lrStill), 'actioned')['ok'] === true, '...allowed while the code still leads to the reported address');
+ldCheck(abuseReportSetStatus($lrAdmin, $lrNewest($lrThen), 'dismissed')['ok'] === true, '...and dismissing it is allowed');
+// 👥 Another admin lifts the suspension while this one marks the report.
+$lrPair = $lrSwapped('pair');
+dynamicQrSuspend($lrPair, $lrSystem, 'Reports.', $lrOptions + ['source' => 'reports']);
+ldRun('CREATE PROCEDURE `lrOtherAdmin`(IN `code` BIGINT) BEGIN START TRANSACTION; UPDATE `tblQRRedirects` SET `suspendedAt` = NULL WHERE `redirectID` = `code`; DO SLEEP(1.5); COMMIT; END');
+$lrOther = new mysqli((string) getenv('CUERCODE_IT_DB_HOST'), (string) getenv('CUERCODE_IT_DB_USER'), (string) getenv('CUERCODE_IT_DB_PASS'), $lrName, (int) getenv('CUERCODE_IT_DB_PORT'));
+$lrOther->query('CALL `lrOtherAdmin`(' . $lrPair . ')', MYSQLI_ASYNC);
+usleep(400000);
+$lrStarted = microtime(true);
+$lrOut     = abuseReportSetStatus($lrAdmin, $lrNewest($lrPair), 'actioned');
+$lrWaited  = microtime(true) - $lrStarted;
+$lrOther->reap_async_query();
+$lrOther->close();
+ldRun('DROP PROCEDURE `lrOtherAdmin`');
+ldCheck($lrOut['ok'] === false && $lrWaited > 0.5 && $lrHeld($lrNewest($lrPair)), 'with two admins at once, the second waits for the first and sees that the suspension is gone (' . round($lrWaited, 2) . ' s)');
+
+// 4️⃣ The same-website rule counts where the owner's suspended codes led when they were reported.
+$lrEve  = ldUser('eve');
+$lrSite = (int) $lrNew($lrEve, 'https://shop.badsite.example/a')['row']['redirectID'];
+$lrSiteReport = lrReport($lrSite);
+dynamicQrChangeForOwner($lrEve, (string) lrRow($lrSite)['redirectUUID'], ['destination_url' => 'https://cover.example/'], $lrOptions);
+$lrTwin = (int) $lrNew($lrEve, 'https://badsite.example/twin')['row']['redirectID'];
+lrEmails();
+dynamicQrSuspend($lrSite, $lrSystem, 'Reports.', $lrOptions + ['source' => 'reports']);
+$lrMails = implode(PHP_EOL, lrEmails());
+ldCheck(($lrNew($lrEve, 'https://badsite.example/other')['errorCode'] ?? '') === 'DESTINATION_ON_SUSPENDED_CODE' && $lrNew($lrBen, 'https://badsite.example/other')['ok'] === true, '4: the owner may not use another page of the reported website; somebody else may');
+ldCheck(str_contains($lrMails, 'same website, not suspended by this: ' . lrRow($lrTwin)['shortCode']), '...and the abuse mailbox hears of the owner\'s other code there');
+ldCheck(dynamicQrOwnerSameWebsiteCodes($lrEve, abuseReportedWebsites($lrShown($lrSite)['list']), $lrSite) === [(string) lrRow($lrTwin)['shortCode']], '...and so does the admin screen');
+abuseReportSetStatus($lrAdmin, $lrSiteReport, 'dismissed');
+ldCheck($lrNew($lrEve, 'https://badsite.example/other')['ok'] === true && abuseReportedWebsites($lrShown($lrSite)['list']) === [], 'the address of a dismissed report does not count');
+
+// 5️⃣ An admin blocks one more address of a suspended code.
+$lrMore = $lrSwapped('more');
+dynamicQrSuspend($lrMore, $lrSystem, 'Reports.', $lrOptions + ['source' => 'reports']);
+$lrBefore = $lrListedCode($lrMore);
+ldCheck($lrBefore['currentBlocked'] === false && $lrBefore['reportedAddresses']['list'][0]['blocked'] === true, '5: the screen knows which addresses are blocked');
+$lrNow = 'now:' . $lrBefore['currentHash'];
+ldCheck(dynamicQrBlockAddress($lrMore, $lrAdmin, '', $lrNow)['ok'] === false && dynamicQrBlockAddress($lrMore, $lrAdmin, 'Harmful.', 'now:' . webLinkAddressFingerprint('https://else.example/'))['ok'] === false && dynamicQrBlockAddress($lrMore, ['userID' => $lrBen, 'email' => 'x', 'roleID' => 1], 'Harmful.', $lrNow)['ok'] === false && $lrBlocked('more') === [true, false], 'refused without a reason, for an address the page did not show, and for somebody who is no admin');
+$lrOut = dynamicQrBlockAddress($lrMore, $lrAdmin, 'Harmful as well.', $lrNow);
+ldCheck($lrOut['ok'] === true && $lrBlocked('more') === [true, true] && $lrListedCode($lrMore)['currentBlocked'] === true && str_contains($lrLastChange(), 'addressBlocked') && ldWhere('nice-more') === [], 'the address it leads to now is blocked, and recorded without the address');
+ldCheck(str_contains(dynamicQrBlockAddress($lrMore, $lrAdmin, 'Again.', $lrNow)['message'], 'blocked already'), '...once');
+$lrTrickRow = $lrListedCode($lrTrick)['reportedAddresses']['list'];
+ldCheck(array_column($lrTrickRow, 'blocked', 'address') === ['https://victim-one.example/' => false, 'https://evil-one.example/' => true], 'an address the automatic suspension left out is shown as not blocked');
+ldCheck(dynamicQrBlockAddress($lrTrick, $lrAdmin, 'Harmful after all.', 'report:' . $lrTwoA)['ok'] === false && dynamicQrBlockAddress($lrTrick, $lrAdmin, 'Harmful after all.', 'report:' . $lrUnchecked)['ok'] === true && $lrIs('https://victim-one.example/') === [true], '...and can be blocked, by a report about this code only');
+dynamicQrRestore($lrMore, $lrAdmin, 'Looked at it.', $lrOptions);
+ldCheck($lrBlocked('more') === [false, false] && dynamicQrBlockAddress($lrMore, $lrAdmin, 'Late.', $lrNow)['ok'] === false, 'lifting unblocks it; a code that is not suspended has nothing to block');
+// 🕰️ A code suspended before upgrade 0071 has no records: its current address stays blocked.
+$lrOldOne = $lrSwapped('before');
+dynamicQrSuspend($lrOldOne, $lrActor, 'Phishing.', $lrOptions + ['blockCurrent' => true]);
+ldRun('DELETE FROM `tblSuspendedAddresses` WHERE `redirectID` = ?', 'i', [$lrOldOne]);
+dynamicQrBlockAddress($lrOldOne, $lrAdmin, 'The reported one too.', 'report:' . $lrNewest($lrOldOne));
+ldRun('UPDATE `tblQRRedirects` SET `suspendedAddressHash` = NULL WHERE `redirectID` = ?', 'i', [$lrOldOne]);
+ldCheck($lrBlocked('before') === [true, true], 'blocking the reported address of an older suspension does not free the current one');
+
+// 7️⃣ The address it leads to now cannot be opened.
+$lrBroken = $lrSwapped('broken');
+ldRun("UPDATE `tblLinkAddresses` SET `addressText` = CONCAT(LEFT(`addressText`, CHAR_LENGTH(`addressText`) - 8), 'AAAAAAAA') WHERE `addressRef` = ?", 's', [substr((string) lrRow($lrBroken)['destinationURL'], 4)]);
+linkAddressRemembered(null, true);
+ldCheck(str_contains(abuseReportSetStatus($lrAdmin, $lrNewest($lrBroken), 'actioned')['message'], 'could not be compared'), '3 and 7: marking its report as dealt with is refused too, because nothing can be compared');
+lrEmails();
+$lrOut   = dynamicQrSuspend($lrBroken, $lrActor, 'Phishing.', $lrOptions);
+$lrMails = implode(PHP_EOL, lrEmails());
+ldCheck(str_contains($lrOut['message'], 'could not be compared') && !str_contains($lrOut['message'], 'different address') && str_contains($lrMails, 'could not be compared') && !str_contains($lrMails, 'has changed it since'), '7: "could not be compared", not "a different address"');
+// 🔓 Ann gets no new code while an address of her suspended code cannot be compared.
+ldRun('UPDATE `tblQRRedirects` SET `suspendedAt` = NULL WHERE `redirectID` = ?', 'i', [$lrBroken]);
+$lrOther2 = $lrSwapped('brokentwo');
+ldRun("UPDATE `tblLinkAddresses` SET `addressText` = CONCAT(LEFT(`addressText`, CHAR_LENGTH(`addressText`) - 8), 'AAAAAAAA') WHERE `addressRef` = ?", 's', [substr((string) lrRow($lrOther2)['destinationURL'], 4)]);
+linkAddressRemembered(null, true);
+ldCheck(str_contains(dynamicQrSuspend($lrOther2, $lrActor, 'Phishing.', $lrOptions + ['blockCurrent' => true])['message'], 'blocked as soon as it can be'), '...and with the box ticked, that it is blocked later');
+ldRun('UPDATE `tblQRRedirects` SET `suspendedAt` = NULL WHERE `redirectID` = ?', 'i', [$lrOther2]);
+
+// 8️⃣ The first 250 and the last 250 reports.
+$lrFlood = $lrSwapped('flood');
+$lrRef   = (string) ldValue('SELECT `reportedAddress` FROM `tblAbuseReports` WHERE `reportID` = ?', 'i', [$lrNewest($lrFlood)]);
+foreach (range(1, 6) as $lrTurn) {
+    ldRun("INSERT INTO `tblAbuseReports` (`redirectID`, `shortCode`, `category`, `status`, `reportedAddress`, `createdAt`) VALUES " . implode(', ', array_fill(0, 100, "(?, 'x', 'phishing', 'new', ?, UTC_TIMESTAMP())")), str_repeat('is', 100), array_merge(...array_fill(0, 100, [$lrFlood, $lrRef])));
+}
+lrReport($lrFlood);
+$lrPick = abuseReportedAddressesOf([$lrFlood]);
+ldCheck(array_column($lrPick[$lrFlood]['list'], 'reports', 'address') === ['https://bad-flood.example/login' => 499, 'https://nice-flood.example/' => 1] && $lrPick[$lrFlood]['notLookedAt'] === 102, '8: of 602 reports the first and the last 250 are opened, so the newest address is seen: ' . json_encode(array_column($lrPick[$lrFlood]['list'], 'reports')));
+
+// 9️⃣ Records an earlier suspension left behind do not count for a new one.
+$lrStale = $lrSwapped('stale');
+webLinkStoreBlock($lrStale, 'reported', webLinkAddressFingerprint('https://left-behind.example/'), null);
+dynamicQrSuspend($lrStale, $lrActor, 'Phishing.', $lrOptions);
+ldCheck($lrIs('https://left-behind.example/') === [false] && $lrBlocked('stale') === [true, false] && $lrCount($lrStale, '`liftedAt` IS NOT NULL') === 1, '9: a record left behind by an earlier suspension is ended when the code is suspended again');
+
+// ==============================================================================
 echo PHP_EOL . 'D. M2 and L2: telling Go2My.Link' . PHP_EOL;
 $lrPaced = static function (array $lrLimits) use ($lrOptions): array {
     $lrMore = $lrOptions;
@@ -579,6 +793,8 @@ linkAddressRemembered(null, true);
 $lrLines = static function (): int {
     return (int) ldValue("SELECT COUNT(*) FROM `tblErrorLog` WHERE `errorTitle` LIKE '%could not be opened%'");
 };
+// 📅 Part C4 may have used up today's one line.
+ldRun("UPDATE `tblHumanCheckState` SET `loggedAt` = NULL WHERE `stateKey` = 'log:suspended_address'");
 $lrBefore = $lrLines();
 for ($lrTurn = 0; $lrTurn < 4; $lrTurn++) {
     webLinkFingerprintSuspended();

@@ -306,6 +306,80 @@ function dynamicQrAddressLine(string|array ...$parts): array
 }
 
 /**
+ * 🗣️ #225: which addresses a suspension blocks, in words, when that is not simply
+ *    the address the code leads to now. PURE.
+ *
+ * @param array<string, mixed> $blocked What webLinkNoteBlockedAddresses() answered
+ * @param array<string, mixed> $row     The code, with its address opened (addressUnreadable when it could not be)
+ * @param bool                 $byAdmin Whether an admin suspended it
+ * @return array{said: string, notes: array<int, string>} said: for the admin's screen, '' or starting with a space;
+ *         notes: lines for the abuse mailbox, below the address the code leads to now
+ */
+function dynamicQrBlockedAddressWords(array $blocked, array $row, bool $byAdmin): array
+{
+    $said  = '';
+    $notes = [];
+
+    // 📣 The addresses that were reported or listed.
+    $which = '';
+    if ($blocked['reported'] > 0 && $blocked['listed']) {
+        $which = 'The reported address and the one the link-safety check listed get';
+        $not   = 'the address that was reported or listed';
+    } elseif ($blocked['reported'] > 0) {
+        $which = 'The reported address gets';
+        if ($blocked['reported'] > 1) {
+            $which = 'The ' . $blocked['reported'] . ' reported addresses get';
+        }
+        $not = 'the address that was reported';
+    } elseif ($blocked['listed']) {
+        $which = 'The address the link-safety check listed gets';
+        $not   = 'the address that was listed';
+    }
+    $rule = ' no new short link and no new dynamic code';
+
+    // 🎯 ...and the one it leads to now.
+    if ($blocked['currentLeftOut']) {
+        $why = 'it was reported, but nobody who reported it passed the human check';
+        if ($byAdmin) {
+            $why = 'it was reported, but the admin chose not to block it';
+        }
+        if ($which !== '') {
+            $said    = ' ' . $which . $rule . '.';
+            $notes[] = $which . $rule . ' while this code is suspended.';
+        }
+        $said   .= ' The address it leads to now is not blocked.';
+        $notes[] = 'The address above is not blocked: ' . $why . '.';
+    } elseif ($which !== '' && !$blocked['current']) {
+        if ((string) $row['destinationURL'] !== '') {
+            $said    = ' ' . $which . $rule . '; the one it leads to now is a different address and is not blocked.';
+            $notes[] = 'This is not ' . $not . ': the code\'s owner has changed it since. ' . $which . $rule . ' while this code is suspended. The address above is not blocked.';
+        } elseif (isset($row['addressUnreadable'])) {
+            // 🔑 Never "a different address": nobody can tell.
+            $after = 'could not be compared, because it cannot be opened here at the moment. It is not blocked';
+            if ($blocked['currentPending']) {
+                $after = 'could not be compared, because it cannot be opened here at the moment. It is blocked as soon as it can be';
+            }
+            $said    = ' ' . $which . $rule . '. The address it leads to now ' . $after . '.';
+            $notes[] = $which . $rule . ' while this code is suspended. The address it leads to now ' . $after . '.';
+        } else {
+            $said    = ' ' . $which . $rule . '.';
+            $notes[] = $which . $rule . ' while this code is suspended.';
+        }
+    }
+
+    // ⚖️ Reported addresses that were left out.
+    if ($blocked['unchecked'] > 0) {
+        $notes[] = $blocked['unchecked'] . ' reported address(es) are not blocked, because nobody who reported them passed the human check. An admin can look at them, and block them too, on the abuse screen.';
+    }
+    if ($blocked['leftOut'] > 0) {
+        $said   .= ' ' . $blocked['leftOut'] . ' reported address(es) were left out as asked: they are not blocked, and the reports about them are dismissed.';
+        $notes[] = 'The admin left out ' . $blocked['leftOut'] . ' reported address(es) as harmless: they are not blocked, and the reports about them are dismissed.';
+    }
+
+    return ['said' => $said, 'notes' => $notes];
+}
+
+/**
  * ✉️ The two suspension notices: to the code's owner and to the abuse
  *    mailbox. The owner's never shows who reported it. PURE.
  *
@@ -358,16 +432,19 @@ function dynamicQrSuspensionNotices(array $row, string $shortUrl, string $why, s
     ];
     if ($hasEnded) {
         $endedLine = 'It had already been ended for good. Its web address had been removed by then, so new codes for that address cannot be recognised.';
-        if ($canBlock) {
-            $endedLine = 'It had already been ended for good. We keep its web address until the suspension is lifted, and that address gets no new short link.';
+        if ($canBlock && isset($row['currentBlocked']) && $row['currentBlocked'] === false) {
+            $endedLine = 'It had already been ended for good. We keep its web address until the suspension is lifted.';
+        } elseif ($canBlock) {
+            $endedLine = 'It had already been ended for good. We keep its web address until the suspension is lifted, and that address gets no new short link and no new dynamic code.';
         } elseif ($isHeld) {
             $endedLine = 'It had already been ended for good. We keep its web address until the suspension is lifted, but it cannot be opened here at the moment, so new codes for that address are not recognised yet.';
         }
         $abuseLines[] = $endedLine;
     }
-    // 📣 #225: its owner had changed the address after it was reported.
-    if (isset($row['onlyReportedBlocked']) && $row['onlyReportedBlocked'] === true) {
-        $abuseLines[] = 'This is not the address that was reported: the code\'s owner has changed it since. The reported address gets no new code while this one is suspended. The address above is not blocked.';
+    // 📣 #225: what is blocked, when that is not simply the address above
+    //    (dynamicQrBlockedAddressWords()).
+    if (isset($row['blockedNotes']) && is_array($row['blockedNotes'])) {
+        $abuseLines = array_merge($abuseLines, $row['blockedNotes']);
     }
     // 🗣️ #209 L4: say the owner was told only when they really were.
     if (!$hasOwner) {
@@ -692,9 +769,10 @@ function dynamicQrTakedownDueSql(): array
  *                                      'applyNow' (default true), 'notify' (default true),
  *                                      'blockCurrent' (an admin says the address it leads to now is harmful
  *                                      as well as the reported ones; ignored for the system, #225),
+ *                                      'notBlocked' (numbers of reports whose address an admin leaves out as
+ *                                      harmless; those reports are dismissed; ignored for the system, #225),
  *                                      'listedAddress' (the link-safety check only: the address it has just
- *                                      found listed as harmful; blocked as well when the code leads there now,
- *                                      decision 0137),
+ *                                      found listed as harmful; always blocked, decision 0137),
  *                                      'go2mylink' (tests)
  * @return array{ok: bool, outcome: string, message: string, applied: string}
  *         outcome: suspended | already | not_found | refused | failed; applied: the Go2My.Link step's outcome
@@ -811,20 +889,35 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
         //    0071), noted while the reports about it are still open.
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
         $alsoCurrent = ($actorType === 'admin' && isset($options['blockCurrent']) && $options['blockCurrent'] === true);
-        if ($actorType === 'system' && $source === 'link_safety' && isset($options['listedAddress']) && is_string($options['listedAddress'])) {
-            // 🛡️ Decision 0137: Google has just listed the address it leads to
-            //    now, so that one is harmful, whatever was reported. Compared
-            //    with the row locked above: its owner may have changed it since
-            //    the check, and the new one was not what was listed.
-            $alsoCurrent = webLinkIsSameAddress($options['listedAddress'], (string) $row['destinationURL']);
+        $notBlocked  = [];
+        if ($actorType === 'admin' && isset($options['notBlocked']) && is_array($options['notBlocked'])) {
+            $notBlocked = array_filter($options['notBlocked'], 'is_int');
         }
-        $blocked     = webLinkNoteBlockedAddresses($redirectId, (string) $row['destinationURL'], $alsoCurrent);
+        $listed = '';
+        if ($actorType === 'system' && $source === 'link_safety' && isset($options['listedAddress']) && is_string($options['listedAddress'])) {
+            // 🛡️ Decision 0137: Google has just listed this address, so it is
+            //    blocked, whatever was reported. The code may lead elsewhere
+            //    since the check (the row locked above says where): the new one
+            //    was not listed, and is not blocked for it.
+            $listed = $options['listedAddress'];
+        }
+        $blocked = webLinkNoteBlockedAddresses($redirectId, (string) $row['destinationURL'], $alsoCurrent, $listed, $actorType === 'system', $notBlocked);
 
         // 📣 An admin's suspension deals with the open reports about the code
         //    (decision 0046: their handled date starts the 12 months). The
         //    address kept with each stays until the suspension is lifted, for
         //    when the owner appeals (decision 0137).
         if ($actorType === 'admin' && adminTableExists('tblAbuseReports')) {
+            // ⚖️ #225: those about an address the admin left out are dismissed.
+            foreach (array_chunk($blocked['leftOutReports'], 500) as $group) {
+                $reports = dbQuery(
+                    "UPDATE `tblAbuseReports` SET `status` = 'dismissed', `handledByUserID` = ?, `handledAt` = UTC_TIMESTAMP() "
+                    . "WHERE `redirectID` = ? AND `status` IN ('new', 'reviewing') AND `reportID` IN (" . implode(', ', array_fill(0, count($group), '?')) . ')',
+                    str_repeat('i', count($group) + 2),
+                    array_merge([$adminUserId, $redirectId], $group)
+                );
+                $reports->close();
+            }
             $reports = dbQuery(
                 "UPDATE `tblAbuseReports` SET `status` = 'actioned', `handledByUserID` = ?, `handledAt` = UTC_TIMESTAMP() "
                 . "WHERE `redirectID` = ? AND `status` IN ('new', 'reviewing')",
@@ -846,6 +939,8 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
             'suspended'                => ['old' => false, 'new' => true],
             'source'                   => ['old' => null, 'new' => $source],
             'reportedAddressesBlocked' => ['old' => 0, 'new' => $blocked['reported']],
+            'reportedAddressesLeftOut' => ['old' => 0, 'new' => $blocked['leftOut'] + $blocked['unchecked']],
+            'listedAddressBlocked'     => ['old' => false, 'new' => $blocked['listed']],
             'currentAddressBlocked'    => ['old' => false, 'new' => $blocked['current']],
         ];
         if ($actorType === 'admin') {
@@ -883,6 +978,7 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
 
     // 🔐 #225: the address it leads to now, if that is blocked too (upgrade 0067).
     dynamicQrNoteSuspendedAddress($redirectId);
+    $blockedWords = dynamicQrBlockedAddressWords($blocked, $row, $actorType === 'admin');
 
     // ✉️ The owner and the abuse mailbox are told.
     $notify = true;
@@ -903,9 +999,17 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
         if (isset($row['ownerUserID'])) {
             $noticeOwnerId = (int) $row['ownerUserID'];
         }
-        // 🗣️ #225: the abuse mailbox is told when the address below is not the reported one.
-        $row['onlyReportedBlocked'] = ($blocked['reported'] > 0 && !$blocked['current']);
-        $twins = dynamicQrOwnerSameWebsiteCodes($noticeOwnerId, (string) $row['destinationURL'], $redirectId);
+        // 🗣️ #225: the abuse mailbox is told what is blocked, when that is not the address below.
+        $row['blockedNotes']   = $blockedWords['notes'];
+        $row['currentBlocked'] = $blocked['current'];
+        // 👯 Its other codes to the website it leads to now, or led to when it was reported.
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_abuse_reports.php';
+        $websites = [(string) $row['destinationURL']];
+        $kept     = abuseReportedAddressesOf([$redirectId]);
+        if (isset($kept[$redirectId])) {
+            $websites = array_merge($websites, abuseReportedWebsites($kept[$redirectId]['list']));
+        }
+        $twins = dynamicQrOwnerSameWebsiteCodes($noticeOwnerId, $websites, $redirectId);
         if ($twins === null) {
             $twins = [];
         }
@@ -929,12 +1033,97 @@ function dynamicQrSuspend(int $redirectId, array $actor, string $note, #[\Sensit
         $applied = $step['outcome'];
     }
 
-    $said = 'The code was suspended.';
-    if ($blocked['reported'] > 0 && !$blocked['current']) {
-        $said .= ' The reported address gets no new code; the one it leads to now is a different address and is not blocked.';
+    return $answer(true, 'suspended', 'The code was suspended.' . $blockedWords['said'], $applied);
+}
+
+/**
+ * 🚫 #225: an admin says that one more address of a suspended code is harmful:
+ *    the one it leads to now, or one that was reported. It gets no new short link
+ *    and no new dynamic code until the suspension is lifted. For what an
+ *    automatic suspension, or an admin, did not block at first. Written to the
+ *    admin change log in the same transaction, without the address.
+ *
+ * @param int                  $redirectId
+ * @param array<string, mixed> $admin  From requireGlobalAdminPage() (the page checks the password)
+ * @param string               $reason Written by the admin (one line, up to 500 characters)
+ * @param string               $choice 'now:' and the fingerprint of the address the page showed, or 'report:' and
+ *                                     the number of a report about this code
+ * @return array{ok: bool, message: string}
+ */
+function dynamicQrBlockAddress(int $redirectId, array $admin, string $reason, string $choice): array
+{
+    if (!function_exists('dbQuery') || !adminTableExists('tblAdminAuditLog') || recordColumnReady('tblSuspendedAddresses', 'blockedAddressHash') !== true) {
+        return ['ok' => false, 'message' => 'Database upgrades are waiting, so nothing was changed. Apply them on /admin/upgrades/.'];
+    }
+    $memberRefusal = siteCopyCodeActionRefusal($redirectId);
+    if ($memberRefusal !== '') {
+        return ['ok' => false, 'message' => $memberRefusal];
+    }
+    $adminUserId = 0;
+    if (isset($admin['userID']) && is_int($admin['userID'])) {
+        $adminUserId = $admin['userID'];
+    }
+    if (adminAccessDecision(['userID' => $adminUserId], adminLoadAccessRow($adminUserId)) !== 'admin') {
+        return ['ok' => false, 'message' => 'Only a Global Admin can block an address, so nothing was changed.'];
+    }
+    $reason = trim($reason);
+    if ($reason === '' || mb_strlen($reason, 'UTF-8') > CUERCODE_TAKEDOWN_NOTE_MAX || preg_match('/[\p{Cc}\p{Cf}\x{2028}\x{2029}]/u', $reason) !== 0) {
+        return ['ok' => false, 'message' => 'Write why this address is blocked, on one line (up to ' . CUERCODE_TAKEDOWN_NOTE_MAX . ' characters). It is kept in the admin change log.'];
+    }
+    if (preg_match('/^(?:now:([0-9a-f]{8}:[0-9a-f]{64})|report:([1-9][0-9]{0,18}))$/D', $choice, $parts) !== 1) {
+        return ['ok' => false, 'message' => 'Choose the address to block. Nothing was changed.'];
     }
 
-    return $answer(true, 'suspended', $said, $applied);
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    try {
+        getDB()->begin_transaction();
+        // 🔒 Nobody may lift the suspension while this is being saved.
+        $row = dynamicQrLoadTakedownRow($redirectId, true);
+        if ($row === null || $row['suspendedAt'] === null) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => false, 'message' => 'That code is not suspended (any more), so nothing was changed.'];
+        }
+
+        $current = (string) $row['destinationURL'];
+        $address = $current;
+        $what    = 'the address it leads to now';
+        if (isset($parts[2]) && $parts[2] !== '') {
+            $what    = 'the address of report #' . $parts[2];
+            $address = '';
+            $stmt    = dbQuery('SELECT `reportedAddress` FROM `tblAbuseReports` WHERE `reportID` = ? AND `redirectID` = ? AND `reportedAddress` IS NOT NULL', 'ii', [(int) $parts[2], $redirectId]);
+            foreach (linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['reportedAddress'], true) as $report) {
+                $address = (string) $report['reportedAddress'];
+            }
+            $stmt->close();
+        } elseif ($current !== '' && !hash_equals(webLinkAddressFingerprint($current), $parts[1])) {
+            // 👀 Lifted, changed and suspended again since the page was shown.
+            adminRollbackQuietly(getDB());
+            return ['ok' => false, 'message' => 'The code leads to another address than this page showed, so nothing was blocked. Reload the page and look again.'];
+        }
+        if ($address === '') {
+            adminRollbackQuietly(getDB());
+            return ['ok' => false, 'message' => 'That address is not kept any more, or it cannot be opened here, so nothing was blocked.'];
+        }
+
+        if (!webLinkBlockAlso($redirectId, $address, webLinkIsSameAddress($address, $current))) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => true, 'message' => 'That address was blocked already, so nothing was changed.'];
+        }
+        $changes = ['addressBlocked' => ['old' => null, 'new' => $what]];
+        if (!adminAuditWrite(adminAuditEntryForAdmin($admin, 'dynamic_code.block_address', 'dynamic_code', (string) $row['redirectUUID'], 'success', $changes, $reason))) {
+            adminRollbackQuietly(getDB());
+            return ['ok' => false, 'message' => 'This could not be recorded in the admin change log, so nothing was changed.'];
+        }
+        getDB()->commit();
+    } catch (\Throwable $e) {
+        adminRollbackQuietly(getDB());
+        if (function_exists('logError')) {
+            logError('error', 'An address of a suspended code could not be blocked', 'redirectID: ' . $redirectId . ' | ' . get_class($e));
+        }
+        return ['ok' => false, 'message' => 'Not blocked. Nothing was changed. Please try again.'];
+    }
+
+    return ['ok' => true, 'message' => 'Blocked: ' . $what . ' gets no new short link and no new dynamic code until the suspension is lifted.'];
 }
 
 /**

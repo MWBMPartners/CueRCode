@@ -540,7 +540,8 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             at it again if the owner asks us to reconsider; a suspension has no fixed end. Both are
                             also true when the owner erases their account.<?php if ($privacyBlockedAddresses) { ?>
                             While the code is suspended we also keep a fingerprint of the address, from which the address
-                            cannot be read back, so that the address gets no new code.<?php } ?>
+                            cannot be read back, so that the address gets no new short link
+                            and no new dynamic code.<?php } ?>
 
                         </p>
                         <?php } ?>

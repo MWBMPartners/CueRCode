@@ -113,7 +113,7 @@ $r25Links    = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_link_chec
 $r25Held     = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_held.php');
 $r25Changes  = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_changes.php');
 // 🧪 #210 P8: each now names the member acted on (a test account is allowed, decision 0078).
-assertEquals(2, substr_count($r25Takedown, '$memberRefusal = siteCopyCodeActionRefusal($redirectId);'), 'M2: suspending and lifting refuse on a test site (except a test account\'s code, or one made there: round 28 L2)');
+assertEquals(3, substr_count($r25Takedown, '$memberRefusal = siteCopyCodeActionRefusal($redirectId);'), 'M2: suspending, lifting and blocking one more address (#225) refuse on a test site (except a test account\'s code, or one made there: round 28 L2)');
 // 📣 #210 P8 (decision 0078): filing a report on a test site follows the code rule too (abuseReportCopyRefusal()).
 assertEquals(1, substr_count($r25Abuse, 'siteCopyMemberActionRefusal('), 'M2: dismissing reports refuses on a test site (except a test account\'s)');
 assertEquals(3, substr_count($r25Abuse, 'siteCopyCodeActionRefusal('), 'M2: settling and filing (with its comment) a report follow the code rule (round 28 L2, #210 P8)');

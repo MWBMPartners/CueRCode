@@ -52,7 +52,7 @@ $r28CodeCalls = 0;
 foreach (['fn_dynamic_qr_held.php', 'fn_dynamic_qr_takedown.php', 'fn_dynamic_qr_changes.php', 'fn_abuse_reports.php'] as $r28File) {
     $r28CodeCalls += substr_count((string) file_get_contents(CUERCODE_FUNCTIONS_DIR . $r28File), '$memberRefusal = siteCopyCodeActionRefusal(');
 }
-assertEquals(5, $r28CodeCalls, 'L2: held codes, suspend, lift, cooling-off and report status use the code rule');
+assertEquals(6, $r28CodeCalls, 'L2: held codes, suspend, lift, block one more address (#225), cooling-off and report status use the code rule');
 $r28Held = (string) file_get_contents($r28Site . 'public_html' . DIRECTORY_SEPARATOR . 'admin' . DIRECTORY_SEPARATOR . 'held-codes' . DIRECTORY_SEPARATOR . 'index.php');
 assertTrue(str_contains($r28Held, '$heldForeign  = ($heldMadeOn !== siteCopyValuesCopy());') && str_contains($r28Held, 'It is not stuck: it waits for that site.'), 'L2: the held list says where another copy\'s code is settled, and offers no buttons for it');
 

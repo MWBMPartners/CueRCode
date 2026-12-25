@@ -613,6 +613,8 @@ function adminAuditActionNames(): array
         // ↩️ #169: an admin lifts a suspension (reason and fresh password),
         //    and changes an abuse report's status.
         'dynamic_code.restore', 'abuse.report_update',
+        // 🚫 #225: one more address of a suspended code is blocked for new codes.
+        'dynamic_code.block_address',
         // 🧹 #183 Medium 6: every open report about an unknown code dismissed at once.
         'abuse.report_bulk_dismiss',
         // 🤝 #185, decision 0053: a Global Admin grants or removes a member's

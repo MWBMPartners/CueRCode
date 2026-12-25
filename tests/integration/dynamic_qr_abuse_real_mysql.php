@@ -108,7 +108,11 @@ function daDefineDatabase(string $daDbName): void
     define('DB_USER', daEnv('USER'));
     define('DB_PASS', daEnv('PASS'));
     define('DB_NAME', $daDbName);
-    define('ENCRYPTION_KEY', bin2hex(random_bytes(16)));
+    // 🔑 One key for this run, also for the pages it opens (--render, a process of its own).
+    if (!is_string(getenv('CUERCODE_IT_ABUSE_KEY')) || getenv('CUERCODE_IT_ABUSE_KEY') === '') {
+        putenv('CUERCODE_IT_ABUSE_KEY=' . bin2hex(random_bytes(16)));
+    }
+    define('ENCRYPTION_KEY', (string) getenv('CUERCODE_IT_ABUSE_KEY'));
 }
 
 // ==============================================================================
@@ -1094,6 +1098,19 @@ daExec("INSERT INTO `tblAbuseReports` (`redirectID`, `shortCode`, `category`, `s
 $daSuspendPost = ['csrf_token' => $daCsrf, 'abuse_action' => 'suspend', 'code' => 'QRmy.Link/' . $daCodeJ, 'reason' => 'Admin test: suspended from the screen', 'block_current' => '1'];
 $daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'reauth' => false, 'post' => $daSuspendPost]));
 daCheck(daCode($daCodeG)['suspendedAt'] === null && str_contains($daPage['html'], 'confirm your password'), 'suspending without a fresh password confirmation: nothing happens');
+// ☑️ #225 fourth review: look at the reported addresses first, and leave one out.
+daExec("INSERT INTO `tblAbuseReports` (`redirectID`, `shortCode`, `category`, `status`, `reportedAddress`, `createdAt`) VALUES (?, ?, 'phishing', 'new', 'https://harmless.example/<b>', UTC_TIMESTAMP())", 'is', [$daCodeG, $daCodeJ]);
+$daHarmless = (int) daRows("SELECT `reportID` FROM `tblAbuseReports` WHERE `reportedAddress` = 'https://harmless.example/<b>'")[0]['reportID'];
+$daPage     = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => array_merge($daSuspendPost, ['abuse_look' => '1'])]));
+preg_match('/name="shown_reports" value="([0-9,]+)"/', $daPage['html'], $daShown);
+preg_match_all('/name="block_report\[\]" value="([0-9]+)"[^>]* checked>/', $daPage['html'], $daTicks);
+daCheck($daPage['exit'] === 0 && $daPage['err'] === '' && daCode($daCodeG)['suspendedAt'] === null && str_contains($daPage['html'], 'Nothing was changed yet') && str_contains($daPage['html'], '<code>https://harmless.example/&lt;b&gt;</code>'), '#225: "Show its reported addresses first" only shows them, as text ' . substr($daPage['err'], 0, 300));
+daCheck(isset($daShown[1]) && explode(',', $daShown[1]) === $daTicks[1] && in_array((string) $daHarmless, $daTicks[1], true) && str_contains($daPage['html'], 'value="Admin test: suspended from the screen"') && preg_match('/name="block_current" value="1" aria-describedby="abuse-block-current-help" checked>/', $daPage['html']) === 1, '...all of them ticked, and what was typed is kept: ' . json_encode($daTicks[1]));
+$daSuspendPost = array_merge($daSuspendPost, ['shown_code' => (string) $daCodeG, 'shown_reports' => $daShown[1], 'block_report' => array_values(array_diff($daTicks[1], [(string) $daHarmless]))]);
+$daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => array_merge($daSuspendPost, ['shown_code' => '999999'])]));
+daCheck(daCode($daCodeG)['suspendedAt'] === null && str_contains($daPage['html'], 'was for another code'), '...a list that belongs to another code suspends nothing');
+$daPage = $daRender(array_merge($daAdminReq, ['get' => ['suspend' => $daCodeJ]]));
+daCheck($daPage['exit'] === 0 && str_contains($daPage['html'], 'value="' . $daCodeJ . '" required>') && str_contains($daPage['html'], 'id="abuse-addresses"') && str_contains($daPage['html'], '?suspend=' . $daCodeJ . '#suspend'), '...the link next to a code\'s reports opens the same list');
 $daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => $daSuspendPost]));
 $daAuditJ = daRows("SELECT `actorType`, `actorUserID`, `reason` FROM `tblAdminAuditLog` WHERE `action` = 'dynamic_code.suspend' AND `entityKey` = ? ORDER BY `auditID` DESC LIMIT 1", 's', [(string) daCode($daCodeG)['redirectUUID']]);
 daCheck(daCode($daCodeG)['suspendedAt'] !== null && (int) daCode($daCodeG)['suspendedByUserID'] === $daAdmin && $daAuditJ[0]['actorType'] === 'admin' && str_contains((string) $daAuditJ[0]['reason'], 'from the screen'), 'with it: suspended by the admin, with the reason, in the admin change log');
@@ -1102,6 +1119,22 @@ sort($daKinds);
 daCheck($daKinds === ['current', 'reported'], '#225: with the box ticked, the reported address and the one it leads to now are both blocked: ' . json_encode($daKinds));
 // ⚖️ Decision 0137: its report is dealt with, and the address is still shown for an appeal.
 $daPage = $daRender($daAdminReq);
+// 🖥️ What the page says about one reported address: blocked, not blocked, or nothing (null).
+$daBlockedOn = static function (string $daHtml, string $daAddress): ?bool {
+    if (preg_match('~<code>' . preg_quote($daAddress, '~') . '</code>:\s+[0-9]+ report\(s\), the first on [^<(]*\(((?:<strong>not</strong> )?)blocked for new codes\)~', $daHtml, $daFound) !== 1) {
+        return null;
+    }
+    return ($daFound[1] === '');
+};
+daCheck(daRows('SELECT `status` FROM `tblAbuseReports` WHERE `reportID` = ?', 'i', [$daHarmless])[0]['status'] === 'dismissed' && $daBlockedOn($daPage['html'], 'https://harmless.example/&lt;b&gt;') === false && $daBlockedOn($daPage['html'], 'https://swapped.example/') === true, '#225: the unticked address is not blocked and its report is dismissed; the ticked one is blocked');
+daCheck(str_contains($daPage['html'], 'name="address" value="report:' . $daHarmless . '"') && str_contains($daPage['html'], '(blocked for new codes)') && str_contains($daPage['html'], '<strong>not</strong> blocked for new codes'), '#225: the screen says which addresses are blocked, and offers to block the other one');
+$daBlockPost = ['csrf_token' => $daCsrf, 'abuse_action' => 'block_address', 'redirect' => (string) $daCodeG, 'address' => 'report:' . $daHarmless, 'reason' => ''];
+$daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => $daBlockPost]));
+$daRender(array_merge($daAdminReq, ['method' => 'POST', 'reauth' => false, 'post' => array_merge($daBlockPost, ['reason' => 'Harmful after all'])]));
+daCheck($daBlockedOn($daRender($daAdminReq)['html'], 'https://harmless.example/&lt;b&gt;') === false, '...not without a reason, nor without a fresh password');
+$daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => array_merge($daBlockPost, ['reason' => 'Harmful after all'])]));
+$daPage = $daRender($daAdminReq);
+daCheck($daBlockedOn($daPage['html'], 'https://harmless.example/&lt;b&gt;') === true && count(daRows("SELECT `auditID` FROM `tblAdminAuditLog` WHERE `action` = 'dynamic_code.block_address' AND `actorUserID` = ?", 'i', [$daAdmin])) === 1, '...with both: blocked, and in the admin change log');
 daCheck(preg_match('~Reported addresses \(not links\)</dt>.{0,900}<code>https://swapped\.example/</code>:\s+1 report\(s\), the first on~s', $daPage['html']) === 1 && str_contains($daPage['html'], 'until this suspension is lifted') && !str_contains($daPage['html'], 'href="https://swapped.example'), '#225: the suspended code shows the reported address, as text and not as a link');
 $daPage = $daRender(array_merge($daAdminReq, ['method' => 'POST', 'post' => ['csrf_token' => $daCsrf, 'abuse_action' => 'restore', 'redirect' => (string) $daCodeG, 'seen_report' => '0', 'reason' => '']]));
 daCheck(daCode($daCodeG)['suspendedAt'] !== null && str_contains($daPage['html'], 'Write why the suspension is lifted'), 'lifting with no reason through the screen: refused, still suspended');

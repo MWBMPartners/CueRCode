@@ -267,7 +267,7 @@ assertEquals(
         'setting.test_graph', 'setting.test_email',
         'setting.test_graph.started', 'setting.test_email.started',
         'setting.test_go2mylink', 'setting.test_go2mylink.started',
-        'dynamic_code.suspend', 'dynamic_code.restore', 'abuse.report_update', 'abuse.report_bulk_dismiss',
+        'dynamic_code.suspend', 'dynamic_code.restore', 'abuse.report_update', 'dynamic_code.block_address', 'abuse.report_bulk_dismiss',
         'web_links.account',
         'link_trust.update', 'link_trust.pause', 'link_trust.flag', 'link_trust.flag_review', 'dynamic_code.cooling_off_end',
         'dynamic_code.held_check', 'dynamic_code.held_confirm', 'dynamic_code.held_not_made',
@@ -281,7 +281,7 @@ assertEquals(
         'apikeys.end',
     ],
     adminAuditActionNames(),
-    'audit action names are exactly the plan §6.7 list, plus the two ".started" rows (final review N-2), "schema.migrate.started" (Codex C2-2) and the Go2My.Link "Test connection" pair (#165), the three dynamic-code takedown actions (#168, #169), the bulk dismissal of reports about unknown codes (#183) the two trust actions (#185, decision 0053) flagging a member for a review and reviewing it (decision 0056), ending a cooling-off early (decision 0059), the three held-code actions (#209), and a test site going back to the live value (#210 P3)'
+    'audit action names are exactly the plan §6.7 list, plus the two ".started" rows (final review N-2), "schema.migrate.started" (Codex C2-2) and the Go2My.Link "Test connection" pair (#165), the three dynamic-code takedown actions (#168, #169), the bulk dismissal of reports about unknown codes (#183) the two trust actions (#185, decision 0053) flagging a member for a review and reviewing it (decision 0056), ending a cooling-off early (decision 0059), blocking one more address of a suspended code (#225), the three held-code actions (#209), and a test site going back to the live value (#210 P3)'
 );
 
 $aaSecret = 'S3cr3t-Value-Do-Not-Log-7f2a';

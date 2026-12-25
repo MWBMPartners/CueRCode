@@ -1003,54 +1003,80 @@ function webLinkAddressSuspendedState(#[\SensitiveParameter] string $address): ?
 /**
  * 🚫 #225: note which addresses the suspension of a code blocks (upgrade 0071).
  *    Its owner may have changed the address after it was reported, so what was
- *    REPORTED is blocked: the address kept with every open report. The address
- *    it leads to NOW is blocked too when
- *      - it is one of the reported ones, or
- *      - an admin says that it is harmful as well, or the link-safety check has
- *        just listed it ($alsoCurrent, decision 0137), or
- *      - no report tells us an address (there is none open, or none has one
- *        that can be read).
+ *    REPORTED is blocked: the address kept with every open report. Two
+ *    exceptions, so that nobody can have a harmless address blocked by leading a
+ *    reported code to it:
+ *      - an automatic suspension counts only the reports whose sender passed the
+ *        human check ($checkedOnly);
+ *      - an admin can leave single addresses out ($notBlocked).
+ *    The address the link-safety check has just listed ($listed) is ALWAYS
+ *    blocked, also when the code leads elsewhere by now (decision 0137). The
+ *    address it leads to NOW is blocked too when
+ *      - it is one of the blocked reported ones, or the listed one, or
+ *      - an admin says that it is harmful as well ($alsoCurrent), or
+ *      - nothing tells us an address: none was listed, and no report is open, or
+ *        none has an address that can be read.
  *    Call it in the transaction that suspends the code, BEFORE its open reports
  *    are marked as dealt with. A database problem throws, so that the suspension
  *    is not saved without it. Before the upgrade nothing is noted, and the
  *    current address is blocked, as before.
  *
+ *    🧾 `reportID` says which blocks end when their reports are dismissed
+ *    (webLinkUnblockDismissed()). It is empty for a block that does not hang on a
+ *    report: the listed address, one an admin has blocked, or the current one
+ *    when nothing tells us an address.
+ *
  *    ⚠️ Only the fingerprint of the CURRENT address is made again after a change
  *    of ENCRYPTION_KEY, or of the way addresses are compared. A reported one is
  *    then not recognised any more, although its address is still kept with the
- *    report while the suspension stands (decision 0137).
+ *    report while the suspension stands (decision 0137); an admin can block it
+ *    again on /admin/abuse/ (dynamicQrBlockAddress()).
  *
- * @param int    $linkID
- * @param string $current     Where the code leads now ('' = not known)
- * @param bool   $alsoCurrent
- * @return array{reported: int, current: bool} How many reported addresses are blocked, and whether the current one is
+ * @param int             $linkID
+ * @param string          $current     Where the code leads now ('' = not known)
+ * @param bool            $alsoCurrent
+ * @param string          $listed      What the link-safety check has just listed ('' = nothing)
+ * @param bool            $checkedOnly True for an automatic suspension
+ * @param array<int, int> $notBlocked  Numbers of reports whose address an admin leaves out
+ * @return array{reported: int, listed: bool, current: bool, currentPending: bool, currentLeftOut: bool, unchecked: int, leftOut: int, leftOutReports: array<int, int>}
+ *         How many reported addresses are blocked; whether the listed and the current one are;
+ *         currentPending: it is blocked as soon as it can be opened; currentLeftOut: it was reported,
+ *         but is not blocked because of one of the two exceptions; how many addresses each exception
+ *         left out; and every open report about those an admin left out
  */
-function webLinkNoteBlockedAddresses(int $linkID, #[\SensitiveParameter] string $current, bool $alsoCurrent): array
+function webLinkNoteBlockedAddresses(int $linkID, #[\SensitiveParameter] string $current, bool $alsoCurrent, #[\SensitiveParameter] string $listed = '', bool $checkedOnly = false, array $notBlocked = []): array
 {
+    $result = ['reported' => 0, 'listed' => false, 'current' => false, 'currentPending' => false, 'currentLeftOut' => false, 'unchecked' => 0, 'leftOut' => 0, 'leftOutReports' => []];
     if (recordColumnReady('tblSuspendedAddresses', 'blockedAddressHash') !== true || recordColumnReady('tblAbuseReports', 'reportedAddress') !== true) {
-        return ['reported' => 0, 'current' => ($current !== '')];
+        $result['current'] = ($current !== '');
+        return $result;
     }
 
+    // 🧹 What an earlier suspension may have left behind must not count for this one.
+    webLinkUnblockAddresses($linkID);
+
     // 🔒 Locked: a report that comes in now waits until the code is suspended.
-    $stmt = dbQuery("SELECT `reportID`, `reportedAddress` FROM `tblAbuseReports` WHERE `redirectID` = ? AND `status` IN ('new', 'reviewing') AND `reportedAddress` IS NOT NULL ORDER BY `reportID` FOR UPDATE", 'i', [$linkID]);
+    $stmt = dbQuery("SELECT `reportID`, `reportedAddress`, `countedForSuspension` FROM `tblAbuseReports` WHERE `redirectID` = ? AND `status` IN ('new', 'reviewing') AND `reportedAddress` IS NOT NULL ORDER BY `reportID` FOR UPDATE", 'i', [$linkID]);
     $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $stmt->close();
 
-    $blocked     = [];
+    // 🗂️ The reports of each different address, by its fingerprint.
+    $reported    = [];
     $currentHash = '';
+    $listedHash  = '';
     try {
         foreach (linkAddressOpenRows($rows, ['reportedAddress'], true) as $row) {
             // 🔑 One that cannot be opened here is left out.
             if (isset($row['addressUnreadable']) || (string) $row['reportedAddress'] === '') {
                 continue;
             }
-            $hash = webLinkAddressFingerprint((string) $row['reportedAddress']);
-            if (!isset($blocked[$hash])) {
-                $blocked[$hash] = (int) $row['reportID'];
-            }
+            $reported[webLinkAddressFingerprint((string) $row['reportedAddress'])][(int) $row['reportID']] = ((int) $row['countedForSuspension'] === 1);
         }
         if ($current !== '') {
             $currentHash = webLinkAddressFingerprint($current);
+        }
+        if ($listed !== '') {
+            $listedHash = webLinkAddressFingerprint($listed);
         }
     } catch (\mysqli_sql_exception $e) {
         throw $e;
@@ -1059,14 +1085,45 @@ function webLinkNoteBlockedAddresses(int $linkID, #[\SensitiveParameter] string 
         if (function_exists('logError')) {
             logError('error', 'The addresses a suspension blocks could not be noted', 'redirectID: ' . $linkID . ' | ' . get_class($e));
         }
-        return ['reported' => 0, 'current' => false];
+        return $result;
     }
 
-    $currentToo = ($currentHash !== '' && ($alsoCurrent || $blocked === [] || isset($blocked[$currentHash])));
-    foreach ($blocked as $hash => $reportID) {
-        $stmt = dbQuery("INSERT INTO `tblSuspendedAddresses` (`redirectID`, `reportID`, `addressKind`, `blockedAddressHash`, `createdAt`) VALUES (?, ?, 'reported', ?, UTC_TIMESTAMP())", 'iis', [$linkID, $reportID, $hash]);
-        $stmt->close();
+    // 🛡️ Listed, and the code still leads there: that is the current address.
+    if ($listedHash !== '' && $listedHash === $currentHash) {
+        $alsoCurrent = true;
     }
+
+    // ⚖️ Which of the reported ones are blocked, and for which report.
+    $blocked = [];
+    foreach ($reported as $hash => $reports) {
+        $saidHarmful = ($hash === $listedHash || ($alsoCurrent && $hash === $currentHash));
+        if (!$saidHarmful && array_intersect(array_keys($reports), $notBlocked) !== []) {
+            $result['leftOut']++;
+            $result['leftOutReports'] = array_merge($result['leftOutReports'], array_keys($reports));
+            continue;
+        }
+        if ($checkedOnly) {
+            $reports = array_filter($reports);
+        }
+        if ($reports === []) {
+            if (!$saidHarmful) {
+                $result['unchecked']++;
+            }
+            continue;
+        }
+        $blocked[$hash] = array_key_first($reports);
+    }
+    $nothingKnown = ($reported === [] && $listedHash === '');
+
+    foreach ($blocked as $hash => $reportID) {
+        webLinkStoreBlock($linkID, 'reported', $hash, $reportID);
+    }
+    if ($listedHash !== '' && $listedHash !== $currentHash) {
+        // 🛡️ Its own record, also when it was reported: dismissing that report
+        //    does not make a listed address harmless.
+        webLinkStoreBlock($linkID, 'reported', $listedHash, null);
+    }
+    $currentToo = ($currentHash !== '' && ($alsoCurrent || $nothingKnown || isset($blocked[$currentHash])));
     if ($currentToo || $alsoCurrent) {
         // 🔑 An address that cannot be opened now has no fingerprint yet; the
         //    record still says that it is to be blocked, once it can be read.
@@ -1074,11 +1131,169 @@ function webLinkNoteBlockedAddresses(int $linkID, #[\SensitiveParameter] string 
         if ($currentHash !== '') {
             $storedHash = $currentHash;
         }
-        $stmt = dbQuery("INSERT INTO `tblSuspendedAddresses` (`redirectID`, `addressKind`, `blockedAddressHash`, `createdAt`) VALUES (?, 'current', ?, UTC_TIMESTAMP())", 'is', [$linkID, $storedHash]);
+        $becauseOf = null;
+        if (!$alsoCurrent && isset($blocked[$currentHash])) {
+            $becauseOf = $blocked[$currentHash];
+        }
+        webLinkStoreBlock($linkID, 'current', $storedHash, $becauseOf);
+    } elseif ($blocked === [] && $listedHash === '' && !$nothingKnown) {
+        // 📝 Every reported address was left out, so nothing is blocked. That
+        //    needs a record: a suspension with none counts as one from before
+        //    upgrade 0071 (webLinkCurrentAddressBlocked()).
+        webLinkStoreBlock($linkID, 'reported', null, null);
+    }
+
+    $result['reported']       = count($blocked);
+    $result['listed']         = ($listedHash !== '');
+    $result['current']        = $currentToo;
+    $result['currentPending'] = ($alsoCurrent && $currentHash === '');
+    $result['currentLeftOut'] = (!$currentToo && isset($reported[$currentHash]));
+
+    return $result;
+}
+
+/**
+ * 💾 One record of an address that a suspension blocks. Throws on a database
+ *    problem.
+ *
+ * @param int         $linkID
+ * @param string      $kind     reported | current
+ * @param string|null $hash     Null = blocked as soon as the address can be opened
+ * @param int|null    $reportID The first report that named it, when the block ends with its reports
+ * @return void
+ */
+function webLinkStoreBlock(int $linkID, string $kind, ?string $hash, ?int $reportID): void
+{
+    $stmt = dbQuery('INSERT INTO `tblSuspendedAddresses` (`redirectID`, `reportID`, `addressKind`, `blockedAddressHash`, `createdAt`) VALUES (?, ?, ?, ?, UTC_TIMESTAMP())', 'iiss', [$linkID, $reportID, $kind, $hash]);
+    $stmt->close();
+}
+
+/**
+ * ↩️ #225: an admin has dismissed a report while its code stays suspended. When
+ *    no other report that is not dismissed names the same address, that address
+ *    may have codes again: its fingerprint is emptied, the record stays. A block
+ *    that does not hang on a report (webLinkNoteBlockedAddresses()) stays until
+ *    the suspension is lifted. Call it in the transaction that dismisses the
+ *    report, with the code's row locked. Throws on a database problem.
+ *
+ * @param int $linkID
+ * @param int $reportID The report that has just been dismissed
+ * @return array{ended: bool, unsure: bool} ended: the address is not blocked any more; unsure: another report's address cannot be opened here, so the block stays
+ */
+function webLinkUnblockDismissed(int $linkID, int $reportID): array
+{
+    $result = ['ended' => false, 'unsure' => false];
+    if (recordColumnReady('tblSuspendedAddresses', 'blockedAddressHash') !== true || recordColumnReady('tblAbuseReports', 'reportedAddress') !== true) {
+        return $result;
+    }
+    $stmt   = dbQuery('SELECT `suspendedAddressID`, `reportID`, `addressKind`, `blockedAddressHash` FROM `tblSuspendedAddresses` WHERE `redirectID` = ? AND `liftedAt` IS NULL AND `reportID` IS NOT NULL AND `blockedAddressHash` IS NOT NULL FOR UPDATE', 'i', [$linkID]);
+    $blocks = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+    if ($blocks === []) {
+        return $result;
+    }
+
+    $stmt = dbQuery("SELECT `reportID`, `reportedAddress` FROM `tblAbuseReports` WHERE `redirectID` = ? AND `reportedAddress` IS NOT NULL AND (`status` <> 'dismissed' OR `reportID` = ?)", 'ii', [$linkID, $reportID]);
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+    $own        = '';
+    $others     = [];
+    $unreadable = false;
+    try {
+        foreach (linkAddressOpenRows($rows, ['reportedAddress'], true) as $row) {
+            $isOwn = ((int) $row['reportID'] === $reportID);
+            if (isset($row['addressUnreadable'])) {
+                $unreadable = ($unreadable || !$isOwn);
+                continue;
+            }
+            if ((string) $row['reportedAddress'] === '') {
+                continue;
+            }
+            $hash = webLinkAddressFingerprint((string) $row['reportedAddress']);
+            if ($isOwn) {
+                $own = $hash;
+            } else {
+                $others[$hash] = true;
+            }
+        }
+    } catch (\mysqli_sql_exception $e) {
+        throw $e;
+    } catch (\Throwable $e) {
+        // 🔑 Nothing can be compared without the encryption key: the block stays.
+        return ['ended' => false, 'unsure' => true];
+    }
+
+    $currentEnded = false;
+    foreach ($blocks as $block) {
+        $hash = (string) $block['blockedAddressHash'];
+        // 🔑 By its number too: this report's own address may not open here.
+        if ($hash !== $own && (int) $block['reportID'] !== $reportID) {
+            continue;
+        }
+        if (isset($others[$hash]) || isset($others[$own])) {
+            continue;
+        }
+        if ($unreadable) {
+            $result['unsure'] = true;
+            continue;
+        }
+        $stmt = dbQuery('UPDATE `tblSuspendedAddresses` SET `blockedAddressHash` = NULL, `liftedAt` = UTC_TIMESTAMP() WHERE `suspendedAddressID` = ?', 'i', [(int) $block['suspendedAddressID']]);
+        $stmt->close();
+        if ($block['addressKind'] === 'current') {
+            $currentEnded = true;
+        }
+        $result['ended'] = true;
+    }
+    if ($currentEnded && recordColumnReady('tblQRRedirects', 'suspendedAddressHash') === true) {
+        // 🔐 Decided again by webLinkFingerprintSuspended(): not blocked any more.
+        $stmt = dbQuery('UPDATE `tblQRRedirects` /* any kind of link */ SET `suspendedAddressHash` = NULL, `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'i', [$linkID]);
         $stmt->close();
     }
 
-    return ['reported' => count($blocked), 'current' => $currentToo];
+    return $result;
+}
+
+/**
+ * 🚫 #225: block one more address of a code that is suspended already, because an
+ *    admin says so. It stays blocked until the suspension is lifted. Call it in a
+ *    transaction, with the code's row locked. Throws on a database problem, and
+ *    when the site has no encryption key.
+ *
+ * @param int    $linkID
+ * @param string $address
+ * @param bool   $isCurrent Whether this is where the code leads now
+ * @return bool False when it was blocked already
+ */
+function webLinkBlockAlso(int $linkID, #[\SensitiveParameter] string $address, bool $isCurrent): bool
+{
+    $hash = webLinkAddressFingerprint($address);
+    $stmt = dbQuery('SELECT `addressKind`, `reportID` FROM `tblSuspendedAddresses` WHERE `redirectID` = ? AND `liftedAt` IS NULL AND `blockedAddressHash` = ?', 'is', [$linkID, $hash]);
+    $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+    $stmt->close();
+    $currentStands = webLinkCurrentAddressBlocked($linkID);
+    if ($rows !== [] || ($isCurrent && $currentStands)) {
+        return false;
+    }
+
+    $stmt = dbQuery("SELECT 1 FROM `tblSuspendedAddresses` WHERE `redirectID` = ? AND `liftedAt` IS NULL AND `addressKind` = 'current' LIMIT 1", 'i', [$linkID]);
+    $hasCurrent = ($stmt->get_result()->num_rows > 0);
+    $stmt->close();
+    if ($currentStands && !$hasCurrent) {
+        // 🕰️ Suspended before upgrade 0071: no record at all means that the
+        //    current address is blocked. Say so before there is a record.
+        webLinkStoreBlock($linkID, 'current', null, null);
+    }
+    $kind = 'reported';
+    if ($isCurrent) {
+        $kind = 'current';
+    }
+    webLinkStoreBlock($linkID, $kind, $hash, null);
+    if ($isCurrent && recordColumnReady('tblQRRedirects', 'suspendedAddressHash') === true) {
+        $stmt = dbQuery('UPDATE `tblQRRedirects` /* any kind of link */ SET `suspendedAddressHash` = ?, `updatedAt` = `updatedAt` WHERE `redirectID` = ?', 'si', [$hash, $linkID]);
+        $stmt->close();
+    }
+
+    return true;
 }
 
 /**
@@ -1102,8 +1317,10 @@ function webLinkUnblockAddresses(int $linkID): int
 }
 
 /**
- * 🔎 Does the suspension of a code block the address it leads to now? Only when
- *    webLinkNoteBlockedAddresses() decided otherwise it does not.
+ * 🔎 Does the suspension of a code block the address it leads to now? It does not
+ *    when webLinkNoteBlockedAddresses() decided otherwise, or when that block
+ *    ended with the last report about it (webLinkUnblockDismissed()). A suspension
+ *    from before upgrade 0071 has no record of its own, and does.
  *
  * @param int $linkID
  * @return bool
@@ -1117,11 +1334,22 @@ function webLinkCurrentAddressBlocked(int $linkID): bool
     if (!$ready) {
         return true;
     }
-    $stmt  = dbQuery('SELECT `addressKind` FROM `tblSuspendedAddresses` WHERE `redirectID` = ? AND `liftedAt` IS NULL', 'i', [$linkID]);
-    $kinds = array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'addressKind');
+    // 📅 Records of an EARLIER suspension say nothing about this one.
+    $stmt = dbQuery(
+        'SELECT `addressKind`, `liftedAt` FROM `tblSuspendedAddresses` WHERE `redirectID` = ? AND (`liftedAt` IS NULL '
+        . 'OR `createdAt` >= (SELECT `suspendedAt` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ?))',
+        'ii',
+        [$linkID, $linkID]
+    );
+    $records = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $stmt->close();
+    foreach ($records as $record) {
+        if ($record['liftedAt'] === null && $record['addressKind'] === 'current') {
+            return true;
+        }
+    }
 
-    return ($kinds === [] || in_array('current', $kinds, true));
+    return ($records === []);
 }
 
 /**

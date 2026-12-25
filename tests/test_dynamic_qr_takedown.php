@@ -134,7 +134,9 @@ assertEquals('copy_unknown', dynamicQrCronCopyProblem(['siteCopy' => 'staging'])
 // ✅ Section 4: source checks
 // ==============================================================================
 $tdSource = (string) file_get_contents(CUERCODE_FUNCTIONS_DIR . 'fn_dynamic_qr_takedown.php');
-$tdSuspend = substr($tdSource, (int) strpos($tdSource, 'function dynamicQrSuspend('), 12000);
+// 📏 The whole function body, up to the next function.
+$tdSuspendStart = (int) strpos($tdSource, 'function dynamicQrSuspend(');
+$tdSuspend = substr($tdSource, $tdSuspendStart, (int) strpos($tdSource, "\nfunction ", $tdSuspendStart + 10) - $tdSuspendStart);
 $tdLocalAt  = strpos($tdSuspend, 'UPDATE `tblQRRedirects` /* any kind of link */ SET `suspendedAt` = UTC_TIMESTAMP()');
 $tdAuditAt  = strpos($tdSuspend, 'adminAuditWrite(');
 $tdCommitAt = strpos($tdSuspend, 'getDB()->commit()');

@@ -188,7 +188,7 @@ if (!defined('CUERCODE_ABUSE_STATUSES')) {
     define('CUERCODE_ABUSE_STATUSES', ['new', 'reviewing', 'actioned', 'dismissed']);
 }
 
-/** @var int How many reports of one suspended code the admin screen opens the kept address of, the first ones first (decision 0137). */
+/** @var int How many reports of one code the admin screen opens the kept address of: the first half of this number and the last half (decision 0137). */
 if (!defined('CUERCODE_ABUSE_ADDRESSES_PER_CODE')) {
     define('CUERCODE_ABUSE_ADDRESSES_PER_CODE', 500);
 }
@@ -1291,6 +1291,12 @@ function abuseReportDismissUnknown(array $admin): array
  *    the 12 months start then); "new" and "reviewing" clear it. Written to
  *    the admin change log in the same transaction.
  *
+ *    #225: "actioned" is refused for a code that is NOT suspended and leads
+ *    elsewhere by now: the reported address would be emptied, and nothing would
+ *    ever block it. Suspend the code first, or dismiss the report. And when a
+ *    report is dismissed while the code stays suspended, the block of its address
+ *    ends, unless another report still names it (webLinkUnblockDismissed()).
+ *
  * @param array<string, mixed> $admin    From requireGlobalAdminPage()
  * @param int                  $reportId
  * @param string               $status   new, reviewing, actioned or dismissed
@@ -1326,6 +1332,9 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
     // 🔎 Read before the transaction: what is read inside it must be as new as
     //    the lock below.
     $about = siteCopyRedirectOfReport($reportId);
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    $code      = null;
+    $unblocked = ['ended' => false, 'unsure' => false];
 
     try {
         getDB()->begin_transaction();
@@ -1333,8 +1342,8 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
             // 🔒 Decision 0137: whether the address is kept depends on the code
             //    being suspended, so nobody may suspend it or lift that now. The
             //    code first, then the report: the order those two use as well.
-            $codeStmt = dbQuery('SELECT `redirectID` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? FOR UPDATE', 'i', [$about]);
-            $codeStmt->get_result()->free();
+            $codeStmt = dbQuery('SELECT `redirectID`, `suspendedAt`, `destinationURL` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ? FOR UPDATE', 'i', [$about]);
+            $code     = $codeStmt->get_result()->fetch_assoc();
             $codeStmt->close();
         }
         $oldStmt = dbQuery('SELECT `status` FROM `tblAbuseReports` WHERE `reportID` = ? FOR UPDATE', 'i', [$reportId]);
@@ -1348,6 +1357,15 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
             adminRollbackQuietly(getDB());
             return ['ok' => true, 'message' => 'Nothing was different, so nothing was changed.'];
         }
+        if ($status === 'actioned' && is_array($code) && $code['suspendedAt'] === null) {
+            // 🔒 #225: read under the lock above, so another admin's lift, or a
+            //    change by the owner, is either seen here or waits for us.
+            $refusal = abuseReportActionedRefusal($reportId, $code);
+            if ($refusal !== '') {
+                adminRollbackQuietly(getDB());
+                return ['ok' => false, 'message' => $refusal];
+            }
+        }
 
         if ($status === 'actioned' || $status === 'dismissed') {
             $update = dbQuery('UPDATE `tblAbuseReports` SET `status` = ?, `handledByUserID` = ?, `handledAt` = UTC_TIMESTAMP() WHERE `reportID` = ?', 'sii', [$status, $adminUserId, $reportId]);
@@ -1359,8 +1377,16 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
             // 🧹 Emptied at once, unless the code is suspended (decision 0137).
             abuseReportForgetSettledAddresses($about);
         }
+        $changes = ['status' => ['old' => (string) $old['status'], 'new' => $status]];
+        if ($status === 'dismissed' && is_array($code) && $code['suspendedAt'] !== null) {
+            // ↩️ #225: a harmless address does not stay blocked for this report.
+            $unblocked = webLinkUnblockDismissed((int) $code['redirectID'], $reportId);
+            if ($unblocked['ended']) {
+                $changes['addressBlocked'] = ['old' => true, 'new' => false];
+            }
+        }
 
-        if (!adminAuditWrite(adminAuditEntryForAdmin($admin, 'abuse.report_update', 'abuse_report', (string) $reportId, 'success', ['status' => ['old' => (string) $old['status'], 'new' => $status]]))) {
+        if (!adminAuditWrite(adminAuditEntryForAdmin($admin, 'abuse.report_update', 'abuse_report', (string) $reportId, 'success', $changes))) {
             adminRollbackQuietly(getDB());
             return ['ok' => false, 'message' => 'This could not be recorded in the admin change log, so nothing was changed.'];
         }
@@ -1376,7 +1402,6 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
     // 🧹 #225: the address of an ended link was kept for this report; when it
     //    was the last one open, it is emptied now (or by the every-minute job).
     try {
-        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
         if ($about !== null) {
             webLinkForgetSettledAddress($about);
         }
@@ -1386,7 +1411,48 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
         }
     }
 
-    return ['ok' => true, 'message' => 'Report #' . $reportId . ' is now "' . $status . '".'];
+    $said = 'Report #' . $reportId . ' is now "' . $status . '".';
+    if ($unblocked['ended']) {
+        $said .= ' No other report names its address, so that address is not blocked any more. The code stays suspended.';
+    } elseif ($unblocked['unsure']) {
+        $said .= ' Its address stays blocked: the address of another report cannot be opened here, so it cannot be told whether that names it too.';
+    }
+
+    return ['ok' => true, 'message' => $said];
+}
+
+/**
+ * 🛑 #225: why a report about a code that is not suspended may not be marked as
+ *    dealt with: the code leads elsewhere by now. Call it with the code's row
+ *    locked. Throws on a database problem.
+ *
+ * @param int                  $reportId
+ * @param array<string, mixed> $code     redirectID and destinationURL, as stored
+ * @return string '' = it may
+ */
+function abuseReportActionedRefusal(int $reportId, array $code): string
+{
+    if (recordColumnReady('tblAbuseReports', 'reportedAddress') !== true) {
+        return '';
+    }
+    $stmt = dbQuery('SELECT `reportedAddress` FROM `tblAbuseReports` WHERE `reportID` = ?', 'i', [$reportId]);
+    $kept = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    if (!is_array($kept) || $kept['reportedAddress'] === null || (string) $code['destinationURL'] === '') {
+        // 🧹 Nothing is kept that could be lost, or the code leads nowhere any more.
+        return '';
+    }
+
+    $kept    = linkAddressOpenRow($kept, ['reportedAddress'], true);
+    $current = linkAddressOpenRow($code, ['destinationURL'], true);
+    if (isset($kept['addressUnreadable']) || isset($current['addressUnreadable'])) {
+        return 'Not changed: where the code leads now could not be compared with the reported address, because one of them cannot be opened here. Suspend the code first (that also deals with its reports), or dismiss the report.';
+    }
+    if ((string) $kept['reportedAddress'] === '' || (string) $current['destinationURL'] === '' || webLinkIsSameAddress((string) $kept['reportedAddress'], (string) $current['destinationURL'])) {
+        return '';
+    }
+
+    return 'Not changed: the code leads to another address than the reported one by now, and the reported address would be free to use again. Suspend the code first (that also deals with its reports), or dismiss the report.';
 }
 
 /**
@@ -1394,8 +1460,10 @@ function abuseReportSetStatus(array $admin, int $reportId, string $status): arra
  *    who owns it, when and by whom it was suspended, why, whether
  *    Go2My.Link has confirmed the takedown yet, and the newest report about
  *    it (lastReportID: the lift form sends it, so a lift dismisses only the
- *    reports the admin could see, #183 Medium 2), and the addresses kept with
- *    its reports (reportedAddresses, abuseReportedAddressesOf()).
+ *    reports the admin could see, #183 Medium 2), the addresses kept with its
+ *    reports (reportedAddresses, abuseReportedAddressesOf()), and for each
+ *    address whether the suspension blocks it ('blocked'; for the one it leads
+ *    to now currentBlocked and its fingerprint currentHash; null = cannot be told).
  *
  * @param int $limit
  * @return array<int, array<string, mixed>>|null Null when it cannot be read
@@ -1429,28 +1497,165 @@ function abuseSuspendedList(int $limit): ?array
                 $rows[$index]['reportedAddresses'] = $reported[(int) $row['redirectID']];
             }
         }
+        $rows[$index] = abuseMarkBlocked($rows[$index]);
     }
 
     return $rows;
 }
 
 /**
+ * 🚫 #225: note with each address of a suspended code whether its suspension
+ *    blocks it for new codes. For abuseSuspendedList().
+ *
+ * @param array<string, mixed> $row
+ * @return array<string, mixed>
+ */
+function abuseMarkBlocked(array $row): array
+{
+    $row['currentHash']    = '';
+    $row['currentBlocked'] = null;
+    $hashes                = null;
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    try {
+        if ((string) $row['destinationURL'] !== '') {
+            $row['currentHash'] = webLinkAddressFingerprint((string) $row['destinationURL']);
+        }
+        if (recordColumnReady('tblSuspendedAddresses', 'blockedAddressHash') === true) {
+            $stmt   = dbQuery('SELECT `blockedAddressHash` FROM `tblSuspendedAddresses` WHERE `redirectID` = ? AND `liftedAt` IS NULL AND `blockedAddressHash` IS NOT NULL', 'i', [(int) $row['redirectID']]);
+            $hashes = array_fill_keys(array_column($stmt->get_result()->fetch_all(MYSQLI_ASSOC), 'blockedAddressHash'), true);
+            $stmt->close();
+            if ($row['currentHash'] !== '') {
+                // 🔐 Its own fingerprint is made again after a change of the key.
+                $row['currentBlocked'] = (isset($hashes[$row['currentHash']]) || webLinkCurrentAddressBlocked((int) $row['redirectID']));
+                if ($row['currentBlocked']) {
+                    $hashes[$row['currentHash']] = true;
+                }
+            }
+        }
+    } catch (\Throwable $e) {
+        $hashes                = null;
+        $row['currentBlocked'] = null;
+    }
+
+    if (is_array($row['reportedAddresses'])) {
+        foreach ($row['reportedAddresses']['list'] as $place => $kept) {
+            $row['reportedAddresses']['list'][$place]['blocked'] = null;
+            if ($hashes !== null && $kept['hash'] !== '') {
+                $row['reportedAddresses']['list'][$place]['blocked'] = isset($hashes[$kept['hash']]);
+            }
+        }
+    }
+
+    return $row;
+}
+
+/**
+ * 🌐 Of the addresses kept with a code's reports, those that count for "the same
+ *    website": readable, and named by a report that was not dismissed. PURE.
+ *
+ * @param array<int, array<string, mixed>> $list From abuseReportedAddressesOf()
+ * @return array<int, string>
+ */
+function abuseReportedWebsites(array $list): array
+{
+    $websites = [];
+    foreach ($list as $kept) {
+        if (!$kept['unreadable'] && $kept['notDismissed'] > 0) {
+            $websites[] = (string) $kept['address'];
+        }
+    }
+
+    return $websites;
+}
+
+/**
+ * ☑️ #225: what the suspend form shows about one code before it is suspended:
+ *    where it leads now, and each address its open reports name, so that the
+ *    admin can leave out a harmless one. Two spellings of one address are one
+ *    choice, because they are blocked as one.
+ *
+ * @param int $redirectId
+ * @return array{redirectID: int, shortCode: string, suspended: bool, now: string, nowUnreadable: bool, unreadable: int, notLookedAt: int,
+ *               list: array<int, array{reportID: int, address: string, reports: int, counted: int}>}|null
+ *         reportID: the first report that names it; counted: how many passed the human check. Null when it cannot be read
+ */
+function abuseSuspendChoices(int $redirectId): ?array
+{
+    try {
+        $stmt = dbQuery('SELECT `redirectID`, `shortCode`, `destinationURL`, `suspendedAt` FROM `tblQRRedirects` /* any kind of link */ WHERE `redirectID` = ?', 'i', [$redirectId]);
+        $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['destinationURL'], true);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        return null;
+    }
+    $kept = abuseReportedAddressesOf([$redirectId], true);
+    if ($rows === [] || $kept === null) {
+        return null;
+    }
+
+    $choices = [
+        'redirectID'    => $redirectId,
+        'shortCode'     => (string) $rows[0]['shortCode'],
+        'suspended'     => ($rows[0]['suspendedAt'] !== null),
+        'now'           => (string) $rows[0]['destinationURL'],
+        'nowUnreadable' => isset($rows[0]['addressUnreadable']),
+        'unreadable'    => 0,
+        'notLookedAt'   => 0,
+        'list'          => [],
+    ];
+    if (!isset($kept[$redirectId])) {
+        return $choices;
+    }
+    $choices['notLookedAt'] = $kept[$redirectId]['notLookedAt'];
+    $byHash = [];
+    foreach ($kept[$redirectId]['list'] as $one) {
+        if ($one['unreadable']) {
+            $choices['unreadable'] += $one['reports'];
+            continue;
+        }
+        $same = 'hash:' . $one['hash'];
+        if ($one['hash'] === '') {
+            $same = 'address:' . $one['address'];
+        }
+        if (!isset($byHash[$same])) {
+            $byHash[$same] = ['reportID' => $one['reportID'], 'address' => $one['address'], 'reports' => 0, 'counted' => 0];
+        }
+        $byHash[$same]['reports'] += $one['reports'];
+        $byHash[$same]['counted'] += $one['counted'];
+    }
+    $choices['list'] = array_values($byHash);
+
+    return $choices;
+}
+
+/**
  * ⚖️ The web addresses kept with the reports about these codes, opened for the
  *    admin screen (decision 0137): each different address once, the one
  *    reported first at the top, with how many reports named it. Reports dealt
- *    with count too: their address is kept while the code is suspended.
+ *    with count too: their address is kept while the code is suspended. Of a
+ *    code with very many reports only the first and the last ones are opened, half
+ *    of CUERCODE_ABUSE_ADDRESSES_PER_CODE each: a flood of reports can then hide
+ *    neither what was reported first nor what came last (#225).
  *
  * @param array<int, int> $redirectIds
- * @return array<int, array{list: array<int, array{address: string, unreadable: bool, reports: int, firstAt: string}>, notLookedAt: int}>|null
- *         By the code's number, only codes with any; address is '' when it cannot be opened here;
- *         notLookedAt: later reports beyond the first CUERCODE_ABUSE_ADDRESSES_PER_CODE. Null when it cannot be read
+ * @param bool            $openOnly Only reports nobody has dealt with
+ * @return array<int, array{list: array<int, array{address: string, unreadable: bool, hash: string, reportID: int, reports: int, counted: int, notDismissed: int, firstAt: string}>, notLookedAt: int}>|null
+ *         By the code's number, only codes with any; address is '' when it cannot be opened here; hash: its
+ *         fingerprint ('' = none); reportID: the first report that names it; counted: how many of its reports
+ *         passed the human check; notLookedAt: the reports in between. Null when it cannot be read
  */
-function abuseReportedAddressesOf(array $redirectIds): ?array
+function abuseReportedAddressesOf(array $redirectIds, bool $openOnly = false): ?array
 {
     if ($redirectIds === []) {
         return [];
     }
 
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_web_links.php';
+    $openSql = '';
+    if ($openOnly) {
+        $openSql = " AND `status` IN ('new', 'reviewing')";
+    }
+    $half  = intdiv(CUERCODE_ABUSE_ADDRESSES_PER_CODE, 2);
     $found = [];
     try {
         $ready = recordColumnReady('tblAbuseReports', 'reportedAddress');
@@ -1461,13 +1666,13 @@ function abuseReportedAddressesOf(array $redirectIds): ?array
             return [];
         }
         $stmt = dbQuery(
-            'SELECT `k`.`redirectID`, `k`.`reportedAddress`, `k`.`createdAt`, `k`.`total` FROM ('
-            . 'SELECT `redirectID`, `reportID`, `reportedAddress`, `createdAt`, COUNT(*) OVER (PARTITION BY `redirectID`) AS `total`, '
+            'SELECT `k`.`redirectID`, `k`.`reportID`, `k`.`reportedAddress`, `k`.`status`, `k`.`countedForSuspension`, `k`.`createdAt`, `k`.`total` FROM ('
+            . 'SELECT `redirectID`, `reportID`, `reportedAddress`, `status`, `countedForSuspension`, `createdAt`, COUNT(*) OVER (PARTITION BY `redirectID`) AS `total`, '
             . 'ROW_NUMBER() OVER (PARTITION BY `redirectID` ORDER BY `reportID`) AS `place` FROM `tblAbuseReports` '
-            . 'WHERE `reportedAddress` IS NOT NULL AND `redirectID` IN (' . implode(', ', array_fill(0, count($redirectIds), '?')) . ')'
-            . ') AS `k` WHERE `k`.`place` <= ? ORDER BY `k`.`reportID`',
-            str_repeat('i', count($redirectIds) + 1),
-            array_merge(array_values($redirectIds), [CUERCODE_ABUSE_ADDRESSES_PER_CODE])
+            . 'WHERE `reportedAddress` IS NOT NULL AND `redirectID` IN (' . implode(', ', array_fill(0, count($redirectIds), '?')) . ')' . $openSql
+            . ') AS `k` WHERE `k`.`place` <= ? OR `k`.`place` + ? > `k`.`total` ORDER BY `k`.`reportID`',
+            str_repeat('i', count($redirectIds) + 2),
+            array_merge(array_values($redirectIds), [$half, $half])
         );
         $rows = linkAddressOpenRows($stmt->get_result()->fetch_all(MYSQLI_ASSOC), ['reportedAddress'], true);
         $stmt->close();
@@ -1484,14 +1689,29 @@ function abuseReportedAddressesOf(array $redirectIds): ?array
             continue;
         }
         if (!isset($found[$code])) {
-            $found[$code] = ['list' => [], 'notLookedAt' => max(0, (int) $row['total'] - CUERCODE_ABUSE_ADDRESSES_PER_CODE)];
+            $found[$code] = ['list' => [], 'notLookedAt' => max(0, (int) $row['total'] - 2 * $half)];
         }
         // 🔁 Many reports of one address are one line; so are all that cannot be opened.
         $same = 'address:' . $address;
         if (!isset($found[$code]['list'][$same])) {
-            $found[$code]['list'][$same] = ['address' => $address, 'unreadable' => $unreadable, 'reports' => 0, 'firstAt' => (string) $row['createdAt']];
+            $hash = '';
+            if (!$unreadable) {
+                try {
+                    $hash = webLinkAddressFingerprint($address);
+                } catch (\Throwable $e) {
+                    // 🔑 No encryption key: it is shown, but cannot be compared.
+                    $hash = '';
+                }
+            }
+            $found[$code]['list'][$same] = ['address' => $address, 'unreadable' => $unreadable, 'hash' => $hash, 'reportID' => (int) $row['reportID'], 'reports' => 0, 'counted' => 0, 'notDismissed' => 0, 'firstAt' => (string) $row['createdAt']];
         }
         $found[$code]['list'][$same]['reports']++;
+        if ((int) $row['countedForSuspension'] === 1) {
+            $found[$code]['list'][$same]['counted']++;
+        }
+        if ((string) $row['status'] !== 'dismissed') {
+            $found[$code]['list'][$same]['notDismissed']++;
+        }
     }
     foreach ($found as $code => $facts) {
         $found[$code]['list'] = array_values($facts['list']);
