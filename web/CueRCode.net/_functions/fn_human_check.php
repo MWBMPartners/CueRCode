@@ -35,8 +35,8 @@
  *
  * WHAT HAPPENS WHEN... (recorded in DEV_NOTES.md):
  *   - a token is sent twice (review M1): the first time the provider accepts
- *     it, its SHA-256 hash is recorded (tblHumanCheckTokens, kept 10
- *     minutes); the same token again is refused. If the record cannot be
+ *     it, its SHA-256 hash is recorded (tblHumanCheckTokens, and
+ *     kept, decision 0123); the same token again is refused. If the record cannot be
  *     written, the form is refused.
  *   - the saved keys cannot be read (review M2: a changed ENCRYPTION_KEY or
  *     a damaged row): the check does NOT switch off. The provider counts as
@@ -2096,7 +2096,8 @@ function humanCheckProbeLockName(string $provider): string
 /**
  * ♻️ Record an accepted token's SHA-256 hash (review M1). The table's
  *    primary key makes "already recorded" exact even for requests at the
- *    same moment. Old rows (past their 10 minutes) are tidied first.
+ *    same moment. Every record is kept (decision 0123): it holds nothing
+ *    about a person, and a kept one can only refuse the same token again.
  *
  * @param string $tokenHash 64 hex characters
  * @param string $provider
@@ -2109,9 +2110,6 @@ function humanCheckClaimToken(string $tokenHash, string $provider): string
     }
 
     try {
-        $tidy = dbQuery('DELETE FROM `tblHumanCheckTokens` WHERE `expiresAt` < NOW() LIMIT 100', '', []);
-        $tidy->close();
-
         $stmt = dbQuery(
             'INSERT IGNORE INTO `tblHumanCheckTokens` (`tokenHash`, `provider`, `expiresAt`) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL ? SECOND))',
             'ssi',

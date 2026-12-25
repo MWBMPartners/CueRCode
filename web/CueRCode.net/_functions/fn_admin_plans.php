@@ -9,7 +9,7 @@
  * Everything behind /admin/plans/ (the list), /admin/plans/new/,
  * /admin/plans/edit/ and /admin/plans/prices/: a Global Admin can make a
  * plan, change its name, description, button, sale dates, sales cap and
- * price promise, put it on sale or take it off sale, delete it while nobody
+ * price promise, put it on sale or take it off sale, remove it while nobody
  * has ever used it, make a "new version" of it, and set its prices in every
  * offered currency.
  *
@@ -17,15 +17,15 @@
  *    hiding a box on the page, so a hand-made request cannot get round them:
  *   - P1 A price somebody has bought (a subscription, payment or one-off
  *        purchase points at it) is FROZEN: its amount, currency, billing period,
- *        period count and grants cannot change, and it cannot be deleted. It can
+ *        period count and grants cannot change, and it cannot be removed. It can
  *        still be retired (taken off sale) and its sale dates changed. To change
  *        the price, retire it and add a new one.
- *   - P4 A plan is only ever deleted while NOTHING refers to it (no
+ *   - P4 A plan is only ever removed (the record stays, #237) while NOTHING refers to it (no
  *        subscription, purchase, payment, bought price, discount or setting).
  *   - P5 The two fallback plans the code relies on (CUERCODE_PLAN_KEY_ANONYMOUS
  *        and CUERCODE_PLAN_KEY_FREE, fn_features.php) and any plan a setting
  *        names (the past-due downgrade plan, the trial plan) cannot be taken
- *        off sale or deleted - nor given sale dates (review finding F3), which
+ *        off sale or removed - nor given sale dates (review finding F3), which
  *        would take them off the pricing page just the same.
  *   - P6 A plan's key cannot change after it is made (and neither can its kind).
  *   (P3 - taking features or limits away from paying customers - belongs to the
@@ -504,11 +504,11 @@ function adminPlansDateWords(mixed $utc, string $timezone, string $none): string
 function adminPlansProtectedReason(string $planKey, array $settingPlanKeys): string
 {
     if ($planKey === CUERCODE_PLAN_KEY_ANONYMOUS) {
-        return 'This is the plan for visitors who are not signed in. The site relies on it, so it can never be taken off sale or deleted.';
+        return 'This is the plan for visitors who are not signed in. The site relies on it, so it can never be taken off sale or removed.';
     }
 
     if ($planKey === CUERCODE_PLAN_KEY_FREE) {
-        return 'This is the plan everyone signed in falls back to. The site relies on it, so it can never be taken off sale or deleted.';
+        return 'This is the plan everyone signed in falls back to. The site relies on it, so it can never be taken off sale or removed.';
     }
 
     $settingWords = [
@@ -920,7 +920,7 @@ function adminPlansValidatePlanForm(array $post, ?array $current, array $context
         if (!adminPlansKeyIsValid($key)) {
             $errors['plan_key'] = 'Type a key of 2 to 32 characters: a lower-case letter first, then lower-case letters, digits or underscores (for example team_plus).';
         } elseif (in_array($key, $existing, true)) {
-            $errors['plan_key'] = 'A plan with that key already exists. Choose another key.';
+            $errors['plan_key'] = 'A plan with that key already exists, or existed and was removed. Choose another key.';
         } else {
             $values['planKey'] = $key;
         }
@@ -1546,7 +1546,7 @@ function adminPlansColumnList(): string
     return '`planID`, `planKey`, `planKind`, `ctaMode`, `contactUrl`, `planName`, `description`, '
         . '`priceMonthly`, `priceYearly`, `currency`, `featuresJSON`, `limitsJSON`, `isActive`, `sortOrder`, '
         . '`availableFrom`, `availableUntil`, `maxSales`, `basedOnPlanID`, `pricePromiseMode`, `pricePromiseMonths`, '
-        . '`createdAt`, `updatedAt`';
+        . '`createdAt`, `updatedAt`' . recordRemovedColumnSql('tblSubscriptionPlans');
 }
 
 /**
@@ -1557,7 +1557,7 @@ function adminPlansColumnList(): string
 function adminPlansPriceColumnList(): string
 {
     return '`pricePointID`, `planID`, `priceKey`, `priceGroupKey`, `billingInterval`, `intervalCount`, `amount`, '
-        . '`currency`, `grantsJSON`, `validFrom`, `validUntil`, `isDefault`, `isActive`, `sortOrder`, `createdAt`, `updatedAt`';
+        . '`currency`, `grantsJSON`, `validFrom`, `validUntil`, `isDefault`, `isActive`, `sortOrder`, `createdAt`, `updatedAt`' . recordRemovedColumnSql('tblPlanPricePoints');
 }
 
 /**
@@ -1612,7 +1612,8 @@ function adminPlansLoadPlan(int $planID, bool $lock): array
         return ['ok' => false, 'row' => null];
     }
 
-    if (!is_array($row)) {
+    // 🗑️ #237: a removed plan is kept, but no longer exists for any screen.
+    if (!is_array($row) || recordIsRemoved($row)) {
         return ['ok' => true, 'row' => null];
     }
 
@@ -1651,7 +1652,7 @@ function adminPlansLiveRow(int $planID): ?array
         return null;
     }
 
-    if (!is_array($row)) {
+    if (!is_array($row) || recordIsRemoved($row)) {
         return null;
     }
 
@@ -1675,7 +1676,7 @@ function adminPricesLiveRow(int $pricePointID, int $planID): ?array
         return null;
     }
 
-    if (!is_array($row)) {
+    if (!is_array($row) || recordIsRemoved($row)) {
         return null;
     }
 
@@ -1734,7 +1735,10 @@ function adminPlansLoadAllPlans(): ?array
         $result = $stmt->get_result();
         $plans = [];
         while ($row = $result->fetch_assoc()) {
-            $plans[(int) $row['planID']] = $row;
+            // 🗑️ Removed plans are only in adminPlansRemoved() (#237).
+            if (!recordIsRemoved($row)) {
+                $plans[(int) $row['planID']] = $row;
+            }
         }
         $stmt->close();
     } catch (\Throwable $e) {
@@ -1749,7 +1753,122 @@ function adminPlansLoadAllPlans(): ?array
 }
 
 /**
- * 📥 One plan's prices (every row, retired ones too), optionally LOCKED.
+ * 🗑️ Leave removed prices out of a list (#237). PURE.
+ *
+ * @param array<int, array<string, mixed>> $rows
+ * @return array<int, array<string, mixed>>
+ */
+function adminPricesWithoutRemoved(array $rows): array
+{
+    return array_values(array_filter($rows, static function (array $row): bool {
+        return !recordIsRemoved($row);
+    }));
+}
+
+/**
+ * 🗑️ The plans that were removed, newest first, with the prices they had
+ *    (#237). Only for looking at: nothing else reads them.
+ *
+ * @return array<int, array<string, mixed>>|null Plan rows, each with a list
+ *         'prices'; null when they could not be read
+ */
+function adminPlansRemoved(): ?array
+{
+    if (recordColumnReady('tblSubscriptionPlans', 'removedAt') !== true) {
+        return null;
+    }
+
+    try {
+        $stmt  = dbQuery('SELECT ' . adminPlansColumnList() . ' FROM `tblSubscriptionPlans` WHERE `removedAt` IS NOT NULL ORDER BY `removedAt` DESC, `planID` DESC');
+        $plans = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Admin plans: the removed plans could not be read', get_class($e));
+        }
+        return null;
+    }
+
+    foreach ($plans as $index => $plan) {
+        $prices = adminPricesRemoved((int) $plan['planID']);
+        if ($prices === null) {
+            return null;
+        }
+        $plans[$index]['prices'] = $prices;
+    }
+
+    return $plans;
+}
+
+/**
+ * 🗑️ The removed prices of one plan, newest first (#237).
+ *
+ * @param int $planID
+ * @return array<int, array<string, mixed>>|null Null when they could not be read
+ */
+function adminPricesRemoved(int $planID): ?array
+{
+    if (recordColumnReady('tblPlanPricePoints', 'removedAt') !== true) {
+        return null;
+    }
+
+    try {
+        $stmt = dbQuery('SELECT ' . adminPlansPriceColumnList() . ' FROM `tblPlanPricePoints` WHERE `planID` = ? AND `removedAt` IS NOT NULL ORDER BY `removedAt` DESC, `pricePointID` DESC', 'i', [$planID]);
+        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt->close();
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('error', 'Admin plans: the removed prices could not be read', get_class($e));
+        }
+        return null;
+    }
+
+    return $rows;
+}
+
+/**
+ * 💬 One price of the removed list in words, for example "£5.00, monthly
+ *    (key monthly_gbp), removed 25 December 2026". PURE.
+ *
+ * @param array<string, mixed> $price
+ * @param string               $timezone Admin time zone
+ * @return string
+ */
+function adminPricesRemovedWords(array $price, string $timezone): string
+{
+    $currency = (string) $price['currency'];
+    $amount   = (string) $price['amount'] . ' ' . $currency;
+    if (moneyCurrencyKnown($currency)) {
+        $minor = moneyStoredDecimalToMinor((string) $price['amount'], $currency);
+        if ($minor !== null) {
+            $amount = moneyFormat($minor, $currency);
+        }
+    }
+
+    return $amount . ', ' . str_replace('_', ' ', (string) $price['billingInterval']) . ' (key ' . (string) $price['priceKey'] . '), removed '
+        . adminPlansDateWords($price['removedAt'], $timezone, 'date not known');
+}
+
+/**
+ * 🗑️ The change that removes plans or prices: off sale, dated, hidden (#237).
+ *    The record and its key stay. The caller adds " WHERE ...".
+ *
+ * @param string $table tblSubscriptionPlans or tblPlanPricePoints
+ * @return string
+ * @throws \RuntimeException While upgrade 0070 has not been applied, or that
+ *         cannot be told: the caller's save is then undone
+ */
+function adminPlansRemoveSql(string $table): string
+{
+    if (recordColumnReady($table, 'removedAt') !== true) {
+        throw new \RuntimeException('Removing needs database upgrade 0070.');
+    }
+
+    return 'UPDATE `' . $table . '` SET ' . recordSwitchDateSql($table, false) . '`isActive` = 0, `removedAt` = NOW()';
+}
+
+/**
+ * 📥 One plan's prices (retired ones too, removed ones not), optionally LOCKED.
  *
  * @param int  $planID Plan ID
  * @param bool $lock   True inside a transaction: SELECT ... FOR UPDATE
@@ -1777,7 +1896,7 @@ function adminPlansLoadPrices(int $planID, bool $lock): ?array
             'i',
             [$planID]
         );
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = adminPricesWithoutRemoved($stmt->get_result()->fetch_all(MYSQLI_ASSOC));
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {
@@ -1843,6 +1962,9 @@ function adminPlansLoadAllPrices(): ?array
         $result = $stmt->get_result();
         $byPlan = [];
         while ($row = $result->fetch_assoc()) {
+            if (recordIsRemoved($row)) {
+                continue;
+            }
             $owner = (int) $row['planID'];
             if (!isset($byPlan[$owner])) {
                 $byPlan[$owner] = [];
@@ -2413,7 +2535,7 @@ function adminPlansCreate(array $admin, array $post): array
         $taken = $stmt->get_result()->fetch_assoc();
         $stmt->close();
         if (is_array($taken)) {
-            return adminPlansResult(false, 'There is a problem. Nothing was saved.', ['errors' => ['plan_key' => 'A plan with that key already exists. Choose another key.']]);
+            return adminPlansResult(false, 'There is a problem. Nothing was saved.', ['errors' => ['plan_key' => 'A plan with that key already exists, or existed and was removed. Choose another key.']]);
         }
 
         $features = '{}';
@@ -2502,7 +2624,7 @@ function adminPlansUpdate(array $admin, int $planID, string $fingerprint, array 
             throw new \RuntimeException('The plan could not be read.');
         }
         if ($loaded['row'] === null) {
-            return adminPlansResult(false, 'That plan does not exist (it may have just been deleted).');
+            return adminPlansResult(false, 'That plan does not exist (it may have just been removed).');
         }
         $current = $loaded['row'];
 
@@ -2598,7 +2720,7 @@ function adminPlansSetOnSale(array $admin, int $planID, string $fingerprint, boo
             throw new \RuntimeException('The plan could not be read.');
         }
         if ($loaded['row'] === null) {
-            return adminPlansResult(false, 'That plan does not exist (it may have just been deleted).');
+            return adminPlansResult(false, 'That plan does not exist (it may have just been removed).');
         }
         $plan = $loaded['row'];
 
@@ -2654,9 +2776,10 @@ function adminPlansSetOnSale(array $admin, int $planID, string $fingerprint, boo
 }
 
 /**
- * 🗑️ Delete a plan (plan.delete) - only one nothing has ever used (P4) and
+ * 🗑️ Remove a plan (plan.delete) - only one nothing has ever used (P4) and
  *    that is not protected (P5). Its unused prices go with it. Needs the
- *    server-checked confirmation tick.
+ *    server-checked confirmation tick. The records stay, off sale and hidden,
+ *    and the key stays taken (#237); no screen puts a removed plan back.
  *
  * @param array<string, mixed> $admin       From requireGlobalAdminPage()
  * @param int                  $planID      Plan ID
@@ -2678,7 +2801,7 @@ function adminPlansDelete(array $admin, int $planID, string $fingerprint, bool $
             throw new \RuntimeException('The plan could not be read.');
         }
         if ($loaded['row'] === null) {
-            return adminPlansResult(false, 'That plan does not exist (it may have just been deleted).');
+            return adminPlansResult(false, 'That plan does not exist (it may have just been removed).');
         }
         $plan = $loaded['row'];
 
@@ -2698,18 +2821,20 @@ function adminPlansDelete(array $admin, int $planID, string $fingerprint, bool $
 
         $decision = adminPlansDeleteDecision($usage, adminPlansProtectedReason((string) $plan['planKey'], $settingKeys));
         if (!$decision['allowed']) {
-            return adminPlansResult(false, 'This plan cannot be deleted: ' . implode(' ', $decision['reasons']) . ' You can take it off sale instead.');
+            return adminPlansResult(false, 'This plan cannot be removed: ' . implode(' ', $decision['reasons']) . ' You can take it off sale instead.');
         }
 
         if (!$confirmed) {
-            return adminPlansResult(false, 'Tick the box to confirm, then press the button again. Nothing was deleted.', ['errors' => ['confirm_delete' => 'Tick this box to confirm.']]);
+            return adminPlansResult(false, 'Tick the box to confirm, then press the button again. Nothing was removed.', ['errors' => ['confirm_delete' => 'Tick this box to confirm.']]);
         }
 
-        $stmt = dbQuery('DELETE FROM `tblSubscriptionPlans` WHERE `planID` = ?', 'i', [$planID]);
-        $deleted = $stmt->affected_rows;
+        $stmt = dbQuery(adminPlansRemoveSql('tblPlanPricePoints') . ' WHERE `planID` = ? AND `removedAt` IS NULL', 'i', [$planID]);
         $stmt->close();
-        if ($deleted !== 1) {
-            throw new \RuntimeException('The plan was not deleted.');
+        $stmt = dbQuery(adminPlansRemoveSql('tblSubscriptionPlans') . ' WHERE `planID` = ? AND `removedAt` IS NULL', 'i', [$planID]);
+        $removed = $stmt->affected_rows;
+        $stmt->close();
+        if ($removed !== 1) {
+            throw new \RuntimeException('The plan was not removed.');
         }
 
         adminPlansAudit($admin, 'plan.delete', 'plan', (string) $plan['planKey'], adminAuditChanges(
@@ -2718,7 +2843,7 @@ function adminPlansDelete(array $admin, int $planID, string $fingerprint, bool $
             []
         ));
 
-        return adminPlansResult(true, 'The plan "' . (string) $plan['planName'] . '" was deleted.', ['changed' => true]);
+        return adminPlansResult(true, 'The plan "' . (string) $plan['planName'] . '" was removed. Its record is kept under "Show removed plans", and its key cannot be used again.', ['changed' => true]);
     });
 }
 
@@ -2754,7 +2879,7 @@ function adminPlansNewVersion(array $admin, int $planID, string $fingerprint, st
             throw new \RuntimeException('The plan could not be read.');
         }
         if ($loaded['row'] === null) {
-            return adminPlansResult(false, 'That plan does not exist (it may have just been deleted).');
+            return adminPlansResult(false, 'That plan does not exist (it may have just been removed).');
         }
         $plan = $loaded['row'];
 
@@ -2786,7 +2911,7 @@ function adminPlansNewVersion(array $admin, int $planID, string $fingerprint, st
         $taken = $stmt->get_result()->fetch_assoc();
         $stmt->close();
         if (is_array($taken)) {
-            return adminPlansResult(false, 'There is a problem. Nothing was saved.', ['errors' => ['new_key' => 'A plan with that key already exists. Choose another key.']]);
+            return adminPlansResult(false, 'There is a problem. Nothing was saved.', ['errors' => ['new_key' => 'A plan with that key already exists, or existed and was removed. Choose another key.']]);
         }
 
         if (!$confirmed) {
@@ -2887,7 +3012,7 @@ function adminPricesLockAndCheck(int $planID, string $fingerprint): array
         throw new \RuntimeException('The plan could not be read.');
     }
     if ($loaded['row'] === null) {
-        $stop['result'] = adminPlansResult(false, 'That plan does not exist (it may have just been deleted).');
+        $stop['result'] = adminPlansResult(false, 'That plan does not exist (it may have just been removed).');
         return $stop;
     }
 
@@ -2991,10 +3116,10 @@ function adminPricesSaveGroup(array $admin, int $planID, string $groupKey, strin
             $isDefault = 1;
         }
 
-        $existingKeys = [];
-        foreach ($prices as $price) {
-            $existingKeys[] = (string) $price['priceKey'];
-        }
+        // 🔑 Every key this plan has ever had, those of removed prices too (#237).
+        $keysStmt = dbQuery('SELECT `priceKey` FROM `tblPlanPricePoints` WHERE `planID` = ?', 'i', [$planID]);
+        $existingKeys = array_map('strval', array_column($keysStmt->get_result()->fetch_all(MYSQLI_ASSOC), 'priceKey'));
+        $keysStmt->close();
 
         // ➕ / ✏️ The amounts.
         foreach ($processed['operations'] as $operation) {
@@ -3211,8 +3336,8 @@ function adminPricesRetire(array $admin, int $planID, int $pricePointID, string 
 }
 
 /**
- * 🗑️ Delete a price (price.delete) - only one nobody has bought (P1). Needs
- *    the confirmation tick.
+ * 🗑️ Remove a price (price.delete) - only one nobody has bought (P1). Needs
+ *    the confirmation tick. The record stays, hidden (#237).
  *
  * @param array<string, mixed> $admin        From requireGlobalAdminPage()
  * @param int                  $planID       Plan ID (from the address)
@@ -3252,18 +3377,18 @@ function adminPricesDelete(array $admin, int $planID, int $pricePointID, string 
             $references = (int) $locked['references'][$pricePointID];
         }
         if (adminPlansPriceIsFrozen($references)) {
-            return adminPlansResult(false, 'This price has been bought (' . $references . ' record(s) use it), so it cannot be deleted - customers keep what they bought. You can retire it instead.');
+            return adminPlansResult(false, 'This price has been bought (' . $references . ' record(s) use it), so it cannot be removed - customers keep what they bought. You can retire it instead.');
         }
 
         if (!$confirmed) {
-            return adminPlansResult(false, 'Tick the box beside the Delete button to confirm, then press it again. Nothing was deleted.', ['errors' => ['confirm_delete_' . $pricePointID => 'Tick this box to confirm.']]);
+            return adminPlansResult(false, 'Tick the box beside the Remove button to confirm, then press it again. Nothing was removed.', ['errors' => ['confirm_delete_' . $pricePointID => 'Tick this box to confirm.']]);
         }
 
-        $stmt = dbQuery('DELETE FROM `tblPlanPricePoints` WHERE `pricePointID` = ? AND `planID` = ?', 'ii', [$pricePointID, $planID]);
-        $deleted = $stmt->affected_rows;
+        $stmt = dbQuery(adminPlansRemoveSql('tblPlanPricePoints') . ' WHERE `pricePointID` = ? AND `planID` = ? AND `removedAt` IS NULL', 'ii', [$pricePointID, $planID]);
+        $removed = $stmt->affected_rows;
         $stmt->close();
-        if ($deleted !== 1) {
-            throw new \RuntimeException('The price was not deleted.');
+        if ($removed !== 1) {
+            throw new \RuntimeException('The price was not removed.');
         }
 
         adminPlansAudit($admin, 'price.delete', 'price_point', adminPricesEntityKey($locked['plan'], (string) $price['priceKey']), adminAuditChanges(
@@ -3278,7 +3403,7 @@ function adminPricesDelete(array $admin, int $planID, int $pricePointID, string 
         }
         $mirror = adminMirrorLegacyPlanPrices($admin, $planID, $currencies['default'], [$deletedGroup]);
 
-        return adminPlansResult(true, 'The price was deleted.', ['planID' => $planID, 'changed' => true, 'warnings' => $mirror['warnings']]);
+        return adminPlansResult(true, 'The price was removed. Its record is kept.', ['planID' => $planID, 'changed' => true, 'warnings' => $mirror['warnings']]);
     });
 }
 
@@ -3412,13 +3537,17 @@ function adminMirrorLegacyPlanPrices(array $admin, int $planID, string $currency
  */
 function adminMirrorAllLegacyPlanPrices(array $admin, string $currency): array
 {
-    $stmt = dbQuery('SELECT `planID`, `planName` FROM `tblSubscriptionPlans` ORDER BY `planID` FOR UPDATE');
+    $stmt = dbQuery('SELECT `planID`, `planName`' . recordRemovedColumnSql('tblSubscriptionPlans') . ' FROM `tblSubscriptionPlans` ORDER BY `planID` FOR UPDATE');
     $plans = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
     $stmt->close();
 
     $outcome = ['changed' => 0, 'warnings' => []];
 
     foreach ($plans as $plan) {
+        // 🗑️ A removed plan is never shown, so it has nothing to keep right.
+        if (recordIsRemoved($plan)) {
+            continue;
+        }
         $mirror = adminMirrorLegacyPlanPrices($admin, (int) $plan['planID'], $currency);
         if ($mirror['changed']) {
             $outcome['changed']++;
@@ -3994,7 +4123,7 @@ function adminPlansUseLive(array $admin, int $planID, string $fingerprint): arra
             throw new \RuntimeException('The plan could not be read.');
         }
         if ($loaded['row'] === null) {
-            return adminPlansResult(false, 'That plan does not exist (it may have just been deleted).');
+            return adminPlansResult(false, 'That plan does not exist (it may have just been removed).');
         }
         if ($fingerprint === '' || !hash_equals(adminPlansFormFingerprint($loaded['row']), $fingerprint)) {
             return adminPlansResult(false, adminPlansStaleMessage(), ['stale' => true]);
@@ -4053,7 +4182,7 @@ function adminPlansLivePrices(int $planID): ?array
 {
     try {
         $stmt = dbQuery('SELECT ' . adminPlansPriceColumnList() . ' FROM `tblPlanPricePoints` WHERE `planID` = ? ORDER BY `sortOrder`, `pricePointID`', 'i', [$planID]);
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $rows = adminPricesWithoutRemoved($stmt->get_result()->fetch_all(MYSQLI_ASSOC));
         $stmt->close();
     } catch (\Throwable $e) {
         return null;

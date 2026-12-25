@@ -87,6 +87,9 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_site_copy.php';
 // 📌 Constants
 // ==============================================================================
 
+/** @var string What the key of a value that was taken away starts with (#237). No setting, plan or price key does. */
+const CUERCODE_SITE_COPY_ENDED_PREFIX = 'ended:';
+
 /** @var string The kind of row a setting is in tblSiteCopyValues.dataKind. */
 if (!defined('CUERCODE_SITE_COPY_KIND_SETTING')) {
     define('CUERCODE_SITE_COPY_KIND_SETTING', 'setting');
@@ -543,7 +546,9 @@ function siteCopyValuesReadRows(string $copy, array $keys = [], bool $forUpdate 
         return ['state' => 'unreadable', 'rows' => []];
     }
 
-    $sql    = 'SELECT `rowKey`, `valueText`, `valueType`, `isEncrypted`, `updatedAt` FROM `tblSiteCopyValues` WHERE `siteCopy` = ? AND `dataKind` = ?';
+    // 🚫 #237: values that were taken away again are kept under another key.
+    $sql    = 'SELECT `rowKey`, `valueText`, `valueType`, `isEncrypted`, `updatedAt` FROM `tblSiteCopyValues` WHERE `siteCopy` = ? AND `dataKind` = ?'
+        . " AND `rowKey` NOT LIKE '" . CUERCODE_SITE_COPY_ENDED_PREFIX . "%'";
     $types  = 'ss';
     $params = [$copy, $kind];
     if ($keys !== []) {
@@ -913,6 +918,35 @@ function siteCopySettingWrite(string $key, #[\SensitiveParameter] ?string $store
 }
 
 /**
+ * ↩️ Take away one of a test copy's own values. The record stays under another
+ *    key ("ended:<number>:<key>"), which no reader asks for, so the copy
+ *    follows live again (#237); a secret in it is emptied. A missing one is
+ *    fine. A database error throws.
+ *
+ * @param string $copy
+ * @param string $kind   dataKind: a setting, plan or price
+ * @param string $rowKey
+ * @return void
+ */
+function siteCopyValueEnd(string $copy, string $kind, string $rowKey): void
+{
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+    $date = '';
+    if (recordColumnReady('tblSiteCopyValues', 'removedAt') === true) {
+        $date = '`removedAt` = NOW(), ';
+    }
+
+    $stmt = dbQuery(
+        'UPDATE `tblSiteCopyValues` SET ' . $date . '`valueText` = CASE WHEN `isEncrypted` = 1 THEN NULL ELSE `valueText` END, '
+        . "`rowKey` = CONCAT('" . CUERCODE_SITE_COPY_ENDED_PREFIX . "', `siteCopyValueID`, ':', LEFT(`rowKey`, 200)) "
+        . 'WHERE `siteCopy` = ? AND `dataKind` = ? AND `rowKey` = ?',
+        'sss',
+        [$copy, $kind, $rowKey]
+    );
+    $stmt->close();
+}
+
+/**
  * ↩️ Remove a test copy's own value, so it follows live again (or, for an
  *    'own' setting, is unset again). A missing row is fine.
  *
@@ -927,12 +961,7 @@ function siteCopySettingRemove(string $key): bool
     }
 
     try {
-        $stmt = dbQuery(
-            'DELETE FROM `tblSiteCopyValues` WHERE `siteCopy` = ? AND `dataKind` = ? AND `rowKey` = ?',
-            'sss',
-            [$copy, CUERCODE_SITE_COPY_KIND_SETTING, $key]
-        );
-        $stmt->close();
+        siteCopyValueEnd($copy, CUERCODE_SITE_COPY_KIND_SETTING, $key);
     } catch (\Throwable $e) {
         siteCopyValuesErrorState($e);
         return false;

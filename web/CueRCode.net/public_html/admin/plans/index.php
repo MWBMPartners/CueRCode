@@ -10,7 +10,8 @@
  * (ordinary plans, lifetime deals, credit packs): whether each is on sale,
  * how many paying subscribers it has, its current prices in each offered
  * currency, and a warning for any price group missing a currency. Links to
- * the edit and prices screens, and "Add a plan".
+ * the edit and prices screens, and "Add a plan". Removed plans are listed on
+ * request (?removed=1, #237).
  *
  * Read-only: this page changes nothing (no forms that save).
  *
@@ -56,6 +57,13 @@ if ($plansReady) {
     $plansPrices     = adminPlansLoadAllPrices();
     $plansPaying     = adminPlansPayingCounts();
     $plansCurrencies = adminPlansCurrencySettings();
+}
+
+// 🗑️ #237: the removed plans, only when asked for.
+$plansShowRemoved = (isset($_GET['removed']) && $_GET['removed'] === '1');
+$plansRemoved     = null;
+if ($plansShowRemoved && $plansReady) {
+    $plansRemoved = adminPlansRemoved();
 }
 
 // 🧪 #210 package B: on a test site, what it has changed per plan (its own
@@ -253,6 +261,46 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </div>
                     <?php } ?>
                     </div>
+                    <?php } ?>
+
+                    <?php /* 🗑️ #237: removed plans are kept, and shown only when asked for */ ?>
+                    <?php if (!$plansShowRemoved) { ?>
+                    <p class="mt-4 mb-0"><a href="/admin/plans/?removed=1#removed-plans">Show removed plans</a></p>
+                    <?php } else { ?>
+                    <section class="card shadow-sm mt-4" id="removed-plans" aria-labelledby="removed-plans-title">
+                        <div class="card-header bg-transparent"><h2 class="h4 mb-0" id="removed-plans-title">Removed plans</h2></div>
+                        <div class="card-body">
+                            <p class="small text-body-secondary">Nobody ever used these. Their records are kept, and their keys cannot be used again.</p>
+                            <?php if ($plansRemoved === null) { ?>
+                            <p>The removed plans could not be read just now. Please reload the page.</p>
+                            <?php } elseif ($plansRemoved === []) { ?>
+                            <p>No plan has been removed.</p>
+                            <?php } else { ?>
+                            <ul class="list-group mb-3">
+                                <?php foreach ($plansRemoved as $plansRemovedRow) { ?>
+                                <li class="list-group-item">
+                                    <h3 class="h6 mb-1 text-break"><?php echo adminEscape($plansRemovedRow['planName']); ?></h3>
+                                    <p class="small text-body-secondary mb-1 text-break">
+                                        Key: <code><?php echo adminEscape($plansRemovedRow['planKey']); ?></code>.
+                                        Made <?php echo adminEscape(adminPlansDateWords($plansRemovedRow['createdAt'], $plansTimezone, 'date not known')); ?>,
+                                        removed <?php echo adminEscape(adminPlansDateWords($plansRemovedRow['removedAt'], $plansTimezone, 'date not known')); ?>.
+                                    </p>
+                                    <?php if ($plansRemovedRow['prices'] === []) { ?>
+                                    <p class="small mb-0">It had no prices.</p>
+                                    <?php } else { ?>
+                                    <ul class="small mb-0">
+                                        <?php foreach ($plansRemovedRow['prices'] as $plansRemovedPrice) { ?>
+                                        <li class="text-break"><?php echo adminEscape(adminPricesRemovedWords($plansRemovedPrice, $plansTimezone)); ?></li>
+                                        <?php } ?>
+                                    </ul>
+                                    <?php } ?>
+                                </li>
+                                <?php } ?>
+                            </ul>
+                            <?php } ?>
+                            <p class="mb-0"><a href="/admin/plans/">Hide removed plans</a></p>
+                        </div>
+                    </section>
                     <?php } ?>
 
                     <?php } ?>

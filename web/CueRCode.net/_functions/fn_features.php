@@ -251,8 +251,7 @@ function planByKey(string $planKey): ?array
 
     try {
         $stmt = dbQuery(
-            'SELECT `planID`, `planKey`, `planName`, `priceMonthly`, `priceYearly`, `currency`, '
-            . '`featuresJSON`, `limitsJSON`, `isActive` '
+            'SELECT * '
             . 'FROM `tblSubscriptionPlans` '
             . 'WHERE `planKey` = ? '
             . 'LIMIT 1',
@@ -269,7 +268,9 @@ function planByKey(string $planKey): ?array
         return null;
     }
 
-    if ($row === null) {
+    // 🗑️ #237: a removed plan is kept, but no longer exists for anybody (every
+    //    column is read, so this works before upgrade 0070 as well).
+    if ($row === null || isset($row['removedAt'])) {
         // 📌 Cache the miss too, so a repeatedly-requested nonexistent
         // planKey does not re-query the database on every call this request.
         featuresCacheStore('set', $cacheKey, null);

@@ -223,8 +223,11 @@ function adminLimitsKeysFrom(array $limitsJsonList): array
 function adminLimitsKnownKeys(): ?array
 {
     try {
-        $stmt = dbQuery('SELECT `limitsJSON` FROM `tblSubscriptionPlans`', '', []);
-        $rows = $stmt->get_result()->fetch_all(MYSQLI_ASSOC);
+        $stmt = dbQuery('SELECT * FROM `tblSubscriptionPlans`', '', []);
+        // 🗑️ Not those of a removed plan (#237).
+        $rows = array_filter($stmt->get_result()->fetch_all(MYSQLI_ASSOC), static function (array $plan): bool {
+            return !isset($plan['removedAt']);
+        });
         $stmt->close();
     } catch (\Throwable $e) {
         if (function_exists('logError')) {

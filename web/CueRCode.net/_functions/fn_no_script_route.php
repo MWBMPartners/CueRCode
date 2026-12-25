@@ -640,12 +640,13 @@ function noScriptRouteGate(string $purpose, string $email, string $ip, bool $res
         $requestID = (int) $insertStmt->insert_id;
         $insertStmt->close();
 
-        // 🧹 Rows older than two days count for nothing; tidy a few each time.
-        $tidyStmt = dbQuery('DELETE FROM `tblNoScriptRequests` WHERE `createdAt` < DATE_SUB(NOW(), INTERVAL 2 DAY) LIMIT 100', '', []);
-        $tidyStmt->close();
-
         return ['allowed' => true, 'reason' => $reason, 'requestID' => $requestID, 'emailReserved' => $reserved, 'passwordCheck' => $passwordCheck];
     });
+
+    // 🧽 Marks older than two days count for nothing: now and then the address
+    //    and the email fingerprint in them are emptied; the marks stay (#237).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+    recordMarksTidyNowAndThen('no_script_marks');
 
     if ($locked['state'] === 'busy') {
         return ['allowed' => false, 'reason' => 'busy', 'requestID' => 0, 'emailReserved' => false, 'passwordCheck' => false];

@@ -404,7 +404,7 @@ function siteCopyKindRows(string $kind, bool $forget = false): array
 
 /**
  * 💾 Keep a test copy's changes for one plan or price ([] = none: the row is
- *    removed, so it follows live again). Uses the request's connection, so
+ *    put aside, siteCopyValueEnd(), so it follows live again). Uses the request's connection, so
  *    inside an admin save's transaction it is part of that transaction.
  *    THROWS when it cannot be written (so the save is undone).
  *
@@ -423,11 +423,7 @@ function siteCopyKindSave(string $kind, string $rowKey, array $changes): void
 
     try {
         if ($changes === []) {
-            $stmt = dbQuery(
-                'DELETE FROM `tblSiteCopyValues` WHERE `siteCopy` = ? AND `dataKind` = ? AND `rowKey` = ?',
-                'sss',
-                [$copy, $kind, $rowKey]
-            );
+            siteCopyValueEnd($copy, $kind, $rowKey);
         } else {
             $json = (string) json_encode($changes, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
             $stmt = dbQuery(
@@ -436,8 +432,8 @@ function siteCopyKindSave(string $kind, string $rowKey, array $changes): void
                 'sssssss',
                 [$copy, $kind, $rowKey, $json, 'json', $json, 'json']
             );
+            $stmt->close();
         }
-        $stmt->close();
     } finally {
         siteCopyKindRows($kind, true);
     }

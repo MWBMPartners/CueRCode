@@ -375,11 +375,11 @@ ini_set('display_errors', 'stderr');
 
 $svAdmin = ['userID' => $svAdminID, 'email' => $svAdminEmail, 'displayName' => 'IT copies admin', 'sessionHash' => hash('sha256', $svSessionToken), 'hasPassword' => true];
 
-// 📂 Every upgrade but 0040, in a private folder (removed at the end).
+// 📂 Every upgrade but 0040 (and 0070, which adds a column to its table), in a private folder (removed at the end).
 $svOlderDir = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'cuercode_it_upgrades_' . bin2hex(random_bytes(6));
 mkdir($svOlderDir, 0700);
 foreach (glob(migrationDefaultDirectory() . DIRECTORY_SEPARATOR . '*.php') as $svFile) {
-    if (!str_starts_with(basename($svFile), '0040_')) {
+    if (!str_starts_with(basename($svFile), '0040_') && !str_starts_with(basename($svFile), '0070_')) {
         copy($svFile, $svOlderDir . DIRECTORY_SEPARATOR . basename($svFile));
     }
 }
@@ -426,7 +426,7 @@ foreach ($svFull['migrations'] as $svMigration) {
         $svApplied[] = $svMigration['key'] . ':' . $svMigration['stepsRun'];
     }
 }
-svCheck('B', $svFull['status'] === 'ok' && $svApplied === ['0040_site_copy_values:2'], 'upgrade 0040 applied with its 2 steps (got ' . implode(', ', $svApplied) . ')');
+svCheck('B', $svFull['status'] === 'ok' && $svApplied === ['0040_site_copy_values:2', '0070_removed_records:3'], 'upgrade 0040 applied with its 2 steps, and 0070 (got ' . implode(', ', $svApplied) . ')');
 svCheck('B', svCount($svServer, "SELECT COUNT(*) FROM `INFORMATION_SCHEMA`.`COLUMNS` WHERE `TABLE_SCHEMA` = DATABASE() AND `TABLE_NAME` = 'tblGo2MyLinkCalls' AND `COLUMN_NAME` = 'paceKey' AND `COLUMN_DEFAULT` IN ('', '''''')") === 1, 'tblGo2MyLinkCalls.paceKey exists with the default \'\'');
 svCheck('B', (string) svRow($svServer, 'SELECT `paceKey` FROM `tblGo2MyLinkCalls` LIMIT 1')['paceKey'] === '', 'live\'s earlier row reads as live\'s (paceKey \'\')');
 
@@ -958,11 +958,20 @@ siteCopyValuesPretend('alpha');
 siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN, true);
 siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PRICE, true);
 $svUseLive = adminPlansUseLive($svAdmin, $svProID, adminPlansFormFingerprint(adminPlansLoadPlan($svProID, false)['row']));
-$svLeft = svCount($svServer, "SELECT COUNT(*) AS `c` FROM `tblSiteCopyValues` WHERE `siteCopy` = 'alpha' AND `dataKind` IN ('plan', 'price')");
+$svLeft = svCount($svServer, "SELECT COUNT(*) AS `c` FROM `tblSiteCopyValues` WHERE `siteCopy` = 'alpha' AND `dataKind` IN ('plan', 'price') AND `rowKey` NOT LIKE 'ended:%'");
 $svUseAudit = svRow($svServer, "SELECT `entityKey` FROM `tblAdminAuditLog` WHERE `action` = 'plan.use_live' ORDER BY `auditID` DESC LIMIT 1");
 svCheck('P', $svUseLive['ok'] === true && $svLeft === 0 && $svUseAudit !== null && $svUseAudit['entityKey'] === 'alpha:pro', 'Use live values drops alpha\'s plan and price values, audited as plan.use_live naming alpha (' . $svUseLive['message'] . ')');
 siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN, true);
 svCheck('P', adminPlansLoadPlan($svProID, false)['row']['planName'] === $svPro['planName'], 'alpha shows live\'s plan again');
+// 🗃️ #237: what was dropped is kept, under a key nothing asks for, dated.
+$svEnded = svRow($svServer, "SELECT * FROM `tblSiteCopyValues` WHERE `siteCopy` = 'alpha' AND `dataKind` = 'plan' AND `rowKey` LIKE 'ended:%:pro' ORDER BY `siteCopyValueID` DESC LIMIT 1");
+svCheck('P', $svEnded !== null && $svEnded['rowKey'] === 'ended:' . $svEnded['siteCopyValueID'] . ':pro' && $svEnded['valueText'] !== null && $svEnded['removedAt'] !== null, '#237: alpha\'s dropped plan values are kept, dated');
+siteCopyKindSave(CUERCODE_SITE_COPY_KIND_PLAN, 'pro', ['planName' => 'Alpha once more']);
+svCheck('P', adminPlansLoadPlan($svProID, false)['row']['planName'] === 'Alpha once more', '#237: alpha can have a value of its own again');
+siteCopyKindSave(CUERCODE_SITE_COPY_KIND_PLAN, 'pro', []);
+svCheck('P', adminPlansLoadPlan($svProID, false)['row']['planName'] === $svPro['planName'] && svCount($svServer, "SELECT COUNT(*) FROM `tblSiteCopyValues` WHERE `siteCopy` = 'alpha' AND `dataKind` = 'plan' AND `rowKey` LIKE 'ended:%:pro'") >= 2, '#237: and drop it again; both records are kept');
+siteCopySettingWrite('sso_google_client_secret', encryptValue('a-secret-value'), 'string', true);
+svCheck('P', siteCopySettingRemove('sso_google_client_secret') === true && svCopyRow($svServer, 'alpha', 'sso_google_client_secret') === null && svCount($svServer, "SELECT COUNT(*) FROM `tblSiteCopyValues` WHERE `rowKey` LIKE 'ended:%:sso_google_client_secret' AND `valueText` IS NULL AND `removedAt` IS NOT NULL") === 1, '#237: a secret that is dropped is emptied; its record is kept');
 
 // 🔑 Round 27 M1: a price key is unique only WITHIN a plan. Another plan
 //    with a price of the same key must never get Pro's change, and "Use
@@ -1016,7 +1025,7 @@ if ($svMonthly !== null) {
 // 🟢 Live saves its own plan rows exactly as before.
 siteCopyValuesPretend('live');
 $svLiveSave = adminPlansUpdate($svAdmin, $svProID, adminPlansFormFingerprint(adminPlansLoadPlan($svProID, false)['row']), ['plan_name' => 'Pro live renamed']);
-svCheck('P', $svLiveSave['ok'] === true && svRow($svServer, 'SELECT `planName` FROM `tblSubscriptionPlans` WHERE `planID` = ?', 'i', [$svProID])['planName'] === 'Pro live renamed' && svCount($svServer, "SELECT COUNT(*) AS `c` FROM `tblSiteCopyValues` WHERE `dataKind` = 'plan'") === 0, 'live writes its own plan row, as before, and nothing for a test copy');
+svCheck('P', $svLiveSave['ok'] === true && svRow($svServer, 'SELECT `planName` FROM `tblSubscriptionPlans` WHERE `planID` = ?', 'i', [$svProID])['planName'] === 'Pro live renamed' && svCount($svServer, "SELECT COUNT(*) AS `c` FROM `tblSiteCopyValues` WHERE `dataKind` = 'plan' AND `rowKey` NOT LIKE 'ended:%'") === 0, 'live writes its own plan row, as before, and nothing for a test copy');
 
 // ==============================================================================
 // R. Round 27 L2: API key rate limits on rows every copy shares

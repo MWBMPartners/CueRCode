@@ -1245,6 +1245,9 @@ $hcFirst  = humanCheckVerifyRequest(['cf-turnstile-response' => 'it-same-token']
 $hcSecond = humanCheckVerifyRequest(['cf-turnstile-response' => 'it-same-token'], ['transport' => $hcYes, 'allowedHosts' => ['cuercode.net']]);
 hcCheck('H', $hcFirst['reason'] === 'passed' && $hcSecond['reason'] === 'expired_or_reused', 'the same token twice (provider says yes both times): passed, then refused (' . $hcFirst['reason'] . ', ' . $hcSecond['reason'] . ')');
 hcCheck('H', $hcCount("SELECT COUNT(*) FROM `tblHumanCheckTokens` WHERE `tokenHash` = SHA2('it-same-token', 256) AND `expiresAt` > NOW()") === 1 && $hcCount("SELECT COUNT(*) FROM `tblHumanCheckTokens` WHERE `tokenHash` = 'it-same-token'") === 0, 'one row, holding only the SHA-256 hash, kept for a while');
+$hcServer->query("UPDATE `tblHumanCheckTokens` SET `expiresAt` = DATE_SUB(NOW(), INTERVAL 1 YEAR) WHERE `tokenHash` = SHA2('it-same-token', 256)");
+$hcLater = humanCheckVerifyRequest(['cf-turnstile-response' => 'it-same-token'], ['transport' => $hcYes, 'allowedHosts' => ['cuercode.net']]);
+hcCheck('H', $hcLater['reason'] === 'expired_or_reused' && $hcCount("SELECT COUNT(*) FROM `tblHumanCheckTokens` WHERE `tokenHash` = SHA2('it-same-token', 256)") === 1, '#237: the record is kept, so even a year later the same token is refused');
 $hcRaceHash  = hash('sha256', 'it-race-token-' . bin2hex(random_bytes(4)));
 $hcRaceStart = sprintf('%.6F', microtime(true) + 2.0);
 $hcRacers = [];

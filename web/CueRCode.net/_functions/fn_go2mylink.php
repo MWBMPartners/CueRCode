@@ -1704,13 +1704,8 @@ function go2mylinkPaceTake(string $kind, #[\SensitiveParameter] array $options =
             go2mylinkPaceNoteHour($kind === 'priority');
         }
 
-        // 🧹 Old places and finished pauses are not needed (a few at a time).
-        $purge = dbQuery(
-            'DELETE FROM `tblGo2MyLinkCalls` WHERE `calledAt` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL 10 MINUTE) AND (`pausedUntil` IS NULL OR `pausedUntil` < UTC_TIMESTAMP()) LIMIT 200',
-            '',
-            []
-        );
-        $purge->close();
+        // 🗃️ Old rows are kept (decision 0123): every search here looks only
+        //    at the last minutes, or at a pause still in force.
     } catch (\Throwable $e) {
         return go2mylinkPaceFailOpen($e);
     } finally {
@@ -1779,7 +1774,7 @@ function go2mylinkIsFailing(#[\SensitiveParameter] array $options = []): bool
     try {
         $stmt = dbQuery(
             'SELECT `failed`, TIMESTAMPDIFF(SECOND, `calledAt`, UTC_TIMESTAMP()) AS `age` FROM `tblGo2MyLinkCalls` '
-            . 'WHERE `failed` IS NOT NULL' . $clause['sql'] . ' ORDER BY `callID` DESC LIMIT ' . $most,
+            . 'WHERE `failed` IS NOT NULL AND `calledAt` > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 10 MINUTE)' . $clause['sql'] . ' ORDER BY `callID` DESC LIMIT ' . $most,
             $clause['types'],
             $clause['params']
         );

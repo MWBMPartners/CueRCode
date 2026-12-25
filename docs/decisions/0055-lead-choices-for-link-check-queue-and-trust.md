@@ -17,4 +17,5 @@
 - **Rules out:** letting an unchecked link from an untrusted member go live for any reason.
 - **Not covered here:** what happens when a trusted member's earlier link fails its check after they have changed the destination (put to the owner separately).
 - **Where implemented:** `0585ca5`, `0a89314`, `0e7627f`.
+- **Note (2026-12-25, #237, decision 0120):** item 10 is replaced: the trust record is kept, marked removed and without its reason, and cancelled checks are kept without the address.
 - **Supersedes:** nothing.

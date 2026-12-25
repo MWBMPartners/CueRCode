@@ -64,7 +64,7 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0052](0052-daily-link-check-cap-queues-the-rest.md) | 2026-11-29 | Owner: daily link-check cap (3,000, admin-adjustable); over the cap, queue and check later | Current; built in 0a89314 |
 | [0053](0053-trusted-members-links-go-live-before-the-queued-check.md) | 2026-11-29 | Owner: trusted members' links go live before a queued check; 3 failures pause trust | Current; built in 0a89314 (automatic trust: #187) |
 | [0054](0054-generator-dynamic-codes-use-the-chosen-style.md) | 2026-11-29 | Owner: a dynamic code made on the generator page uses the chosen style | Current; built in d694880 |
-| [0055](0055-lead-choices-for-link-check-queue-and-trust.md) | 2026-11-29 | Lead (owner may overrule): details of the link-check queue, trusted members and round-ten fixes | Current (unapproved); built in 0585ca5, 0a89314, 0e7627f |
+| [0055](0055-lead-choices-for-link-check-queue-and-trust.md) | 2026-11-29 | Lead (owner may overrule): details of the link-check queue, trusted members and round-ten fixes | Current (unapproved), item 10 replaced by 0120; built in 0585ca5, 0a89314, 0e7627f |
 | [0056](0056-trusted-member-earlier-link-fails-after-replacement.md) | 2026-11-29 | Owner: if a replaced earlier link fails, the safe one stays; the member is flagged and warned and admins told | Current; built in 913f678, 7816053 |
 | [0057](0057-daily-link-check-limits-per-person.md) | 2026-11-29 | Owner: daily link checks per person: trusted 100, other members 25, signed-out 10, all admin settings | Current; built in 723d983 |
 | [0058](0058-trusted-links-go-live-when-the-checker-is-down.md) | 2026-11-29 | Owner: trusted links go live and are checked later when the checking service is down | Current; built in 0a89314; kept and tested in 913f678 |
@@ -116,10 +116,10 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0117](0117-key-expiry-reminder-recipients-are-configurable.md) | 2026-12-24 | Owner: aPI key expiry reminders go to the account owner and Global Admins, configurably | Current; built (#236) |
 | [0118](0118-routine-api-call-records-are-kept.md) | 2026-12-24 | Owner: routine API call records are kept for ever | Current; built |
 | [0119](0119-expired-api-keys-are-kept-and-flagged.md) | 2026-12-24 | Owner: expired API keys stay in the database, marked as expired | Current; built (#236) |
-| [0120](0120-keep-records-and-flag-them.md) | 2026-12-24 | Owner: keep database records and flag them; do not delete them | Current; being built in stages |
+| [0120](0120-keep-records-and-flag-them.md) | 2026-12-24 | Owner: keep database records and flag them; do not delete them | Current; built |
 | [0121](0121-ended-sign-ins-are-flagged-in-place.md) | 2026-12-24 | Owner: ended sign-ins and passkeys are flagged where they are | Current; built |
 | [0122](0122-unconfirmed-accounts-emptied-after-90-days.md) | 2026-12-24 | Owner: an account never confirmed loses its email address after 90 days (adjustable) | Current; built |
-| [0123](0123-every-counting-mark-is-kept.md) | 2026-12-24 | Owner: every short-lived counting mark is kept | Current; not built |
+| [0123](0123-every-counting-mark-is-kept.md) | 2026-12-24 | Owner: every short-lived counting mark is kept | Current; built |
 | [0124](0124-erased-account-records-are-kept.md) | 2026-12-24 | Owner: the empty record of an erased account is kept | Current; built |
 | [0125](0125-ihymns-is-integrated-before-webms-intra.md) | 2026-12-24 | Owner: iHymns is integrated before WebMS-Intra | Current; not built |
 | [0126](0126-one-cuercode-account-per-webms-intra-installation.md) | 2026-12-24 | Owner: one CueRCode account for each WebMS-Intra installation | Current; not built |
@@ -132,6 +132,6 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0133](0133-go2mylink-keeps-full-scan-data-wording-to-be-fixed.md) | 2026-12-24 | Owner: Go2My.Link keeps full scan data for QR scans too; its wording is to be fixed | Current; wording fix owed |
 | [0134](0134-members-see-and-stop-their-short-links.md) | 2026-12-25 | Owner: members get a list of their short links and can stop any of them | Current; built (switched off with short links) |
 | [0135](0135-reported-and-suspended-addresses-of-short-links.md) | 2026-12-25 | Lead (owner may overrule): evidence, takedown and blocking for web-link short links | Current (unapproved); built (switched off with short links) |
-| [0136](0136-what-stays-in-a-kept-record.md) | 2026-12-25 | Lead (owner may overrule): what stays, and what goes, when an old record is emptied instead of deleted | Current (unapproved); stage 3 built |
+| [0136](0136-what-stays-in-a-kept-record.md) | 2026-12-25 | Lead (owner may overrule): what stays, and what goes, when an old record is emptied instead of deleted | Current (unapproved); built |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.

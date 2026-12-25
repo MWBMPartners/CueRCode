@@ -690,6 +690,12 @@ function itLaterUpgrades(): array
             'tblLinkCheckQueue' => ['idx_link_queue_address'],
             'tblLinkSafetyHits' => ['idx_safety_hit_address'],
         ]],
+        // 🗑️ #237: plans, prices and test-site values that were removed.
+        '0070_removed_records' => ['steps' => 3, 'redirectPieces' => [], 'tables' => [], 'otherPieces' => [
+            'tblSubscriptionPlans' => ['removedAt'],
+            'tblPlanPricePoints' => ['removedAt'],
+            'tblSiteCopyValues' => ['removedAt'],
+        ]],
     ];
 }
 

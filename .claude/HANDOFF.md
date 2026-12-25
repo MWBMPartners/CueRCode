@@ -5,6 +5,8 @@
 
 ## 0. ⚡ LATEST — 2026-12-25
 
+**Keep-records plan stage 5 built, the last** (#237, decisions 0120, 0123, 0136): removed plans, prices and test-site values are kept (upgrade `0070_removed_records`; next free number `0071`), and so are all counting marks, without addresses. No statement in the program removes rows any more, and `tests/test_record_keeping.php` fails if one is added. Keeping starts only when live runs this version. For the legal review (#38): bare records without a time limit, "Download my data" leaving them out, the new privacy wording (sections 5.2, 7, 7.1). Owed: review, issue update, MySQL 8 / MariaDB 10.6 / PHP 8.4+.
+
 **Keep-records plan stage 4 built** (#237, decision 0121): ended sign-ins and passkeys are kept, with the identity replaced so that no version of the site can sign anybody in with them; no upgrade; choices noted in 0121. Owed as for stage 3.
 
 **Keep-records plan stage 3 built** (#237, decision 0136 = lead's choices for the owner to see, `.claude/plans/keep-records-plan.md`): old emails, email log entries, error log, finished link checks, harmful addresses, change history and emailed sign-in requests are emptied, not deleted; upgrade `0069_kept_record_indexes` (only indexes); privacy page and settings wording changed with it. Owed: review, issue update, legal review (#38), MySQL 8 / MariaDB 10.6 / PHP 8.4+.

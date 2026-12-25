@@ -9,11 +9,11 @@
  * The prices of one plan (task 7n Phase 2, plan §7.1), one form per price
  * group ("Monthly", "Yearly" - or "Pay once" for a lifetime deal) with one
  * amount box per offered currency, the group's sale dates and whether it is
- * the recommended choice; then every price the plan has ever had, with
- * Retire and (for a price nobody bought) Delete.
+ * the recommended choice; then the plan's prices, with Retire and (for a
+ * price nobody bought) Remove. Removed ones are listed on request (#237).
  *
  * 🧊 P1, on the server: a price somebody has bought cannot be changed or
- *    deleted - it is retired and a new one added. The check runs INSIDE the
+ *    removed - it is retired and a new one added. The check runs INSIDE the
  *    save's locked transaction, so a purchase recorded while the form was
  *    open is still noticed. Amounts are whole pence (fn_money.php), never
  *    floats.
@@ -71,7 +71,7 @@ $pricesPosted      = [];     // what was typed in that form
 $pricesPostedFp    = '';
 
 // ==============================================================================
-// 📤 POST: save a group, retire a price, or delete a price
+// 📤 POST: save a group, retire a price, or remove a price
 // ==============================================================================
 if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') {
     // 🛡️ CSRF → same site → fresh password (plan §6.3, §6.4).
@@ -209,6 +209,13 @@ $pricesCurrencyWords = static function (string $code) use ($pricesCurrencyFacts)
     return $words;
 };
 
+// 🗑️ #237: the removed prices, only when asked for (?removed=1).
+$pricesShowRemoved = (isset($_GET['removed']) && $_GET['removed'] === '1');
+$pricesRemoved     = null;
+if ($pricesShowRemoved && $pricesReady && $pricesPlanID > 0) {
+    $pricesRemoved = adminPricesRemoved($pricesPlanID);
+}
+
 // 💬 An amount from the database for people ("£6.99"), never via a float.
 $pricesAmountWords = static function (string $stored, string $currency): string {
     if (!moneyCurrencyKnown($currency)) {
@@ -263,7 +270,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <?php } elseif ($pricesPlan === null) { ?>
                     <h1 class="h2 fw-bold mb-3">Plan not found</h1>
                     <?php echo adminRenderMessages($pricesMessages); ?>
-                    <p>That plan does not exist (it may have been deleted). <a href="/admin/plans/">Go back to the list of plans</a>.</p>
+                    <p>That plan does not exist (it may have been removed). <a href="/admin/plans/">Go back to the list of plans</a>.</p>
                     <?php } else { ?>
                     <?php
                     $pricesFp = adminPlansPricesFingerprint($pricesRows);
@@ -336,7 +343,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         <i class="fa-solid fa-circle-info me-1" aria-hidden="true"></i>
                         <?php echo adminEscape(adminPlansFreePlanPriceReason()); ?>
                         <?php if ($pricesRows !== []) { ?>
-                        The prices listed below come from older data. The pricing page ignores them; you can retire or delete them.
+                        The prices listed below come from older data. The pricing page ignores them; you can retire or remove them.
                         <?php } ?>
                     </div>
                     <?php } elseif ($pricesGroups === []) { ?>
@@ -562,10 +569,10 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                                 <input type="hidden" name="fp" value="<?php echo adminEscape($pricesFp); ?>">
                                                 <div class="form-check small">
                                                     <input class="form-check-input" type="checkbox" id="f-confirm_delete_<?php echo $pricesRowID; ?>" name="confirm" value="1" <?php if (!$pricesCanEdit) { ?>disabled<?php } ?>>
-                                                    <label class="form-check-label" for="f-confirm_delete_<?php echo $pricesRowID; ?>">Delete it for good</label>
+                                                    <label class="form-check-label" for="f-confirm_delete_<?php echo $pricesRowID; ?>">Remove it (cannot be put back)</label>
                                                 </div>
                                                 <button type="submit" class="btn btn-sm btn-outline-danger" <?php if (!$pricesCanEdit) { ?>disabled<?php } ?>>
-                                                    Delete<span class="visually-hidden"> <?php echo adminEscape($pricesRowName); ?></span>
+                                                    Remove<span class="visually-hidden"> <?php echo adminEscape($pricesRowName); ?></span>
                                                 </button>
                                             </form>
                                             <?php } ?>
@@ -577,6 +584,30 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <?php } ?>
                         </div>
                     </div>
+
+                    <?php /* 🗑️ #237: removed prices are kept, and shown only when asked for */ ?>
+                    <?php if (!$pricesShowRemoved) { ?>
+                    <p class="mb-4"><a href="<?php echo adminEscape($pricesSelfPath); ?>&amp;removed=1#removed-prices">Show removed prices</a></p>
+                    <?php } else { ?>
+                    <section class="card shadow-sm mb-4" id="removed-prices" aria-labelledby="removed-prices-title">
+                        <div class="card-header bg-transparent"><h2 class="h5 mb-0" id="removed-prices-title">Removed prices</h2></div>
+                        <div class="card-body">
+                            <p class="small text-body-secondary">Nobody ever bought these. Their records are kept, and their keys are not used again.</p>
+                            <?php if ($pricesRemoved === null) { ?>
+                            <p>The removed prices could not be read just now. Please reload the page.</p>
+                            <?php } elseif ($pricesRemoved === []) { ?>
+                            <p>No price of this plan has been removed.</p>
+                            <?php } else { ?>
+                            <ul class="mb-3">
+                                <?php foreach ($pricesRemoved as $pricesRemovedRow) { ?>
+                                <li class="text-break"><?php echo adminEscape(adminPricesRemovedWords($pricesRemovedRow, $pricesTimezone)); ?></li>
+                                <?php } ?>
+                            </ul>
+                            <?php } ?>
+                            <p class="mb-0"><a href="<?php echo adminEscape($pricesSelfPath); ?>">Hide removed prices</a></p>
+                        </div>
+                    </section>
+                    <?php } ?>
                     <?php } ?>
                 </div>
             </div>

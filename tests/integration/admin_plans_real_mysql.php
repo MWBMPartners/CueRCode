@@ -332,7 +332,7 @@ function ipCount(\mysqli $ipDb, string $ipSql, string $ipTypes = '', array $ipPa
  */
 function ipPlan(\mysqli $ipDb, string $ipKey): ?array
 {
-    return ipRow($ipDb, 'SELECT * FROM `tblSubscriptionPlans` WHERE `planKey` = ?', 's', [$ipKey]);
+    return ipRow($ipDb, 'SELECT * FROM `tblSubscriptionPlans` WHERE `planKey` = ? AND `removedAt` IS NULL', 's', [$ipKey]);
 }
 
 /**
@@ -342,7 +342,7 @@ function ipPrice(\mysqli $ipDb, string $ipPlanKey, string $ipPriceKey): ?array
 {
     return ipRow(
         $ipDb,
-        'SELECT `pp`.* FROM `tblPlanPricePoints` AS `pp` JOIN `tblSubscriptionPlans` AS `p` ON `p`.`planID` = `pp`.`planID` WHERE `p`.`planKey` = ? AND `pp`.`priceKey` = ?',
+        'SELECT `pp`.* FROM `tblPlanPricePoints` AS `pp` JOIN `tblSubscriptionPlans` AS `p` ON `p`.`planID` = `pp`.`planID` WHERE `p`.`planKey` = ? AND `pp`.`priceKey` = ? AND `pp`.`removedAt` IS NULL',
         'ss',
         [$ipPlanKey, $ipPriceKey]
     );
@@ -638,7 +638,28 @@ $ipDelNoTick = adminPlansDelete($ipAdmin, $ipSpareID, ipPlanFp($ipSpareID), fals
 ipCheck('F', $ipDelNoTick['ok'] === false && ipPlan($ipServer, 'spare_plan') !== null, 'P4: deleting needs the tick');
 $ipDel = adminPlansDelete($ipAdmin, $ipSpareID, ipPlanFp($ipSpareID), true);
 ipCheck('F', $ipDel['ok'] === true && ipPlan($ipServer, 'spare_plan') === null, 'P4: an unused plan is deleted');
-ipCheck('F', ipCount($ipServer, 'SELECT COUNT(*) FROM `tblPlanPricePoints` WHERE `planID` = ?', 'i', [$ipSpareID]) === 0, 'P4: ...with its unused prices');
+ipCheck('F', ipCount($ipServer, 'SELECT COUNT(*) FROM `tblPlanPricePoints` WHERE `planID` = ? AND `removedAt` IS NULL', 'i', [$ipSpareID]) === 0, 'P4: ...with its unused prices');
+// 🗑️ #237: the records stay, off sale, dated and hidden.
+$ipGone = (array) ipRow($ipServer, 'SELECT * FROM `tblSubscriptionPlans` WHERE `planID` = ?', 'i', [$ipSpareID]);
+ipCheck('F', $ipGone !== [] && (int) $ipGone['isActive'] === 0 && $ipGone['removedAt'] !== null && $ipGone['planName'] === 'Spare' && ipCount($ipServer, 'SELECT COUNT(*) FROM `tblPlanPricePoints` WHERE `planID` = ? AND `removedAt` IS NOT NULL AND `deactivatedAt` IS NOT NULL AND `isActive` = 0', 'i', [$ipSpareID]) === 1, '#237: the records of the plan and its price stay, off sale and dated');
+$ipRemovedList = (array) adminPlansRemoved();
+ipCheck('F', array_column($ipRemovedList, 'planKey') === ['spare_plan'] && str_starts_with(adminPricesRemovedWords($ipRemovedList[0]['prices'][0], 'Europe/London'), '£1.50, monthly (key monthly_gbp), removed '), '#237: "Show removed plans" lists it, with its price');
+ipCheck('F', adminPlansLoadPlan($ipSpareID, false)['row'] === null && !isset(((array) adminPlansLoadAllPlans())[$ipSpareID]) && !isset(((array) adminPlansLoadAllPrices())[$ipSpareID]) && planByKey('spare_plan') === null, '#237: no other list or lookup has it');
+foreach (['on sale' => adminPlansSetOnSale($ipAdmin, $ipSpareID, adminPlansFormFingerprint($ipGone), true, true), 'removed again' => adminPlansDelete($ipAdmin, $ipSpareID, adminPlansFormFingerprint($ipGone), true), 'a new price' => adminPricesSaveGroup($ipAdmin, $ipSpareID, 'yearly', adminPlansPricesFingerprint([]), ipFullPost(['amount' => ['GBP' => '9.00']]))] as $ipWhat => $ipTry) {
+    ipCheck('F', $ipTry['ok'] === false && ipRow($ipServer, 'SELECT * FROM `tblSubscriptionPlans` WHERE `planID` = ?', 'i', [$ipSpareID]) === $ipGone, '#237: it cannot be changed: ' . $ipWhat);
+}
+$ipAgain = adminPlansCreate($ipAdmin, ['plan_key' => 'spare_plan', 'plan_kind' => 'standard', 'plan_name' => 'Spare again', 'sort_order' => '0', 'cta_mode' => 'checkout', 'promise_mode' => '']);
+ipCheck('F', $ipAgain['ok'] === false && str_contains((string) ($ipAgain['errors']['plan_key'] ?? ''), 'was removed'), '#237: its key stays taken, and the message says so');
+// 🧪 A test site that had put the plan on sale for itself does not bring it back.
+$ipServer->query("INSERT INTO `tblSiteCopyValues` (`siteCopy`, `dataKind`, `rowKey`, `valueText`, `valueType`, `isEncrypted`) VALUES ('alpha', 'plan', 'spare_plan', '{\"isActive\":\"1\",\"sortOrder\":\"9\"}', 'json', 0)");
+$ipServer->query('UPDATE `tblSubscriptionPlans` SET `sortOrder` = 9 WHERE `planID` = ' . $ipSpareID);
+siteCopyValuesPretend('alpha');
+siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN, true);
+$ipAlphaPlans = array_column(listPublicPlansForDisplay(), 'planKey');
+ipCheck('F', in_array('pro', $ipAlphaPlans, true) && !in_array('spare_plan', $ipAlphaPlans, true) && adminPlansLoadPlan($ipSpareID, false)['row'] === null, '#237: a test site that had it on sale does not show it any more');
+siteCopyValuesPretend(null);
+siteCopyKindRows(CUERCODE_SITE_COPY_KIND_PLAN, true);
+$ipServer->query("DELETE FROM `tblSiteCopyValues` WHERE `rowKey` = 'spare_plan'");
 ipCheck('F', ipAudits($ipServer, 'plan.delete', 'spare_plan') === 1, 'P4: one plan.delete audit row');
 foreach (['anonymous', 'free', 'pro'] as $ipProtectedKey) {
     $ipProtectedID = (int) ipPlan($ipServer, $ipProtectedKey)['planID'];
@@ -830,9 +851,12 @@ ipCheck('L', $ipSoloMade['ok'] && $ipSoloSaved['ok'] && $ipSoloOnSale['ok'] && i
 $ipSoloPrice = ipPrice($ipServer, 'solo_it', 'monthly_gbp');
 $ipSoloDeleted = adminPricesDelete($ipAdmin, $ipSoloID, (int) $ipSoloPrice['pricePointID'], ipPricesFp($ipSoloID), true);
 $ipCards = ipPublicCards();
+ipCheck('L', array_column((array) adminPricesRemoved($ipSoloID), 'priceKey') === ['monthly_gbp'] && adminPlansLoadPrices($ipSoloID, false) === [], '#237: the removed price is kept, in its own list only');
 ipCheck('L', $ipSoloDeleted['ok'] === true && $ipCards['solo_it']['text'] === 'Price coming soon | ' && $ipCards['solo_it']['free'] === false, 'F6: after its only price is deleted the card says "Price coming soon", not the deleted £5.00 (and not Free): ' . json_encode($ipCards['solo_it']));
 $ipSoloOff = adminPlansSetOnSale($ipAdmin, $ipSoloID, ipPlanFp($ipSoloID), false, true);
 ipCheck('L', $ipSoloOff['ok'] === true, 'tidy up: the test plan is taken off sale');
+$ipSoloAgain = adminPricesSaveGroup($ipAdmin, $ipSoloID, 'monthly', ipPricesFp($ipSoloID), ipFullPost(['amount' => ['GBP' => '6.00']]));
+ipCheck('L', $ipSoloAgain['ok'] === true && ipPrice($ipServer, 'solo_it', 'monthly_gbp_2') !== null && ipPrice($ipServer, 'solo_it', 'monthly_gbp') === null, '#237: a new price does not take the key of the removed one');
 
 // ==============================================================================
 // M. Two races the 7n Phase 2 review found by reading the code

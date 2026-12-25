@@ -55,17 +55,10 @@ foreach (["// DELETE FROM `tblX`", "/* TRUNCATE `tblX` */", "\$a = 'ON DELETE CA
     assertEquals(0, rkRemovalsIn("<?php\n" . $rkCode), 'the guard does not mind: ' . $rkCode);
 }
 
-// 🛡️ THE GUARD. Never add a line here to make the test pass: flag the record
-//    instead (decision 0120). A line may only go.
-$rkAllowed = [
-    '_functions/fn_admin_plans.php'        => 2, // a plan or price nobody used (stage 5)
-    '_functions/fn_api_auth.php'           => 1, // API rate marks (stage 5)
-    '_functions/fn_go2mylink.php'          => 1, // call marks (stage 5)
-    '_functions/fn_human_check.php'        => 1, // human-check marks (stage 5)
-    '_functions/fn_no_script_route.php'    => 1, // form marks (stage 5)
-    '_functions/fn_site_copy_plans.php'    => 1, // a test site's own plan (stage 5)
-    '_functions/fn_site_copy_values.php'   => 1, // a test site's own setting (stage 5)
-];
+// 🛡️ THE GUARD. No statement removes rows any more (since stage 5). Never
+//    add one here to make the test pass: flag the record instead
+//    (decision 0120).
+$rkAllowed = [];
 $rkSite  = dirname(__DIR__) . DIRECTORY_SEPARATOR . 'web' . DIRECTORY_SEPARATOR . 'CueRCode.net' . DIRECTORY_SEPARATOR;
 $rkFound = [];
 $rkRead  = 0;
@@ -109,7 +102,7 @@ assertTrue(in_array('unconfirmed_account_keep_days', siteCopySettingSharedKeys()
 // 🧱 The two upgrades only add things, and no new date has a value of its own:
 //    that would put a false date on every record made before.
 requireFn('fn_migrations.php');
-foreach (['0062_record_dates', '0063_ended_sign_ins'] as $rkKey) {
+foreach (['0062_record_dates', '0063_ended_sign_ins', '0070_removed_records'] as $rkKey) {
     $rkUpgrade = require $rkSite . '_includes' . DIRECTORY_SEPARATOR . 'sql' . DIRECTORY_SEPARATOR . 'migrations' . DIRECTORY_SEPARATOR . $rkKey . '.php';
     foreach ($rkUpgrade['steps'] as $rkAt => $rkStep) {
         assertEquals([], migrationValidateStep($rkStep, $rkAt + 1), $rkKey . ': step ' . ($rkAt + 1) . ' is allowed');
@@ -133,7 +126,6 @@ foreach (glob(CUERCODE_FUNCTIONS_DIR . '*.php') as $rkFile) {
 assertEquals(['fn_oauth.php: SELECT `o`.*', 'fn_oauth.php: SELECT * FRO'], $rkReaders, 'only two statements read linked sign-ins, both whole rows and both checked by oauthLinkHasEnded(); a new one must do the same');
 
 // 🗣️ "Not known" is said, never guessed.
-requireFn('fn_admin_plans.php');
 assertEquals('', adminPlansOffWords(null, 4, 'Europe/London'), 'off sale: nothing to say');
 assertEquals('', adminPlansOffWords([5 => null], 4, 'Europe/London'), 'nor about one that is on sale');
 assertEquals('Taken off sale: date not known.', adminPlansOffWords([4 => null], 4, 'Europe/London'), 'an old one says its date is not known');

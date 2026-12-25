@@ -312,10 +312,11 @@ function codeKeepPlanLongest(?int $userID): array
         $plan = planByKey($planKey);
         if ($plan === null) {
             // 🔎 No such plan (then it sets no limit), or not readable?
-            $stmt = dbQuery('SELECT COUNT(*) AS `found` FROM `tblSubscriptionPlans` WHERE `planKey` = ?', 's', [$planKey]);
+            $stmt = dbQuery('SELECT * FROM `tblSubscriptionPlans` WHERE `planKey` = ?', 's', [$planKey]);
             $row  = $stmt->get_result()->fetch_assoc();
             $stmt->close();
-            if (!is_array($row) || (int) $row['found'] > 0) {
+            // 🗑️ A removed plan (#237) is no plan.
+            if (is_array($row) && !isset($row['removedAt'])) {
                 return $unknown;
             }
             return ['known' => true, 'days' => null];

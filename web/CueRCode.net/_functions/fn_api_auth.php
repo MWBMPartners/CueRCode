@@ -1001,8 +1001,8 @@ function apiEnforceRateLimit(?int $apiKeyId, array $limits, string $endpoint): v
  * this log exists only for the per-address limits. Records that say where
  * something came from keep the real address.
  *
- * Also triggers periodic cleanup of old rate log entries (approximately
- * once every 100 requests, based on random chance).
+ * Now and then it also empties the addresses in old marks
+ * (recordMarksTidyNowAndThen()); the marks themselves are kept.
  *
  * @param int|null $apiKeyId    The tblAPIKeys.apiKeyID (null for anonymous/CSRF)
  * @param string   $ipAddress   The client IP address
@@ -1042,63 +1042,10 @@ function recordAPIRequest(?int $apiKeyId, string $ipAddress, string $requestPath
         }
     }
 
-    // ==================================================================
-    // 🧹 Periodic cleanup: ~1% chance per request
-    // Rather than running a cron job, we piggyback cleanup on normal
-    // API traffic. This keeps the rate log table from growing unbounded.
-    // @see https://www.php.net/manual/en/function.random-int.php
-    // ==================================================================
-    try {
-        if (random_int(1, 100) === 1) {
-            cleanupRateLog();
-        }
-    } catch (\Throwable $e) {
-        // ⚠️ Cleanup failure is non-critical
-    }
-}
-
-// ==============================================================================
-// 🧹 cleanupRateLog() - Delete old rate log entries
-// ==============================================================================
-
-/**
- * 🧹 Delete rate log entries older than 24 hours
- *
- * Removes expired entries from tblAPIRateLog to prevent the table from
- * growing unbounded. Since rate limits only check the last 24 hours,
- * older entries serve no purpose.
- *
- * This function is called periodically (via random chance in
- * recordAPIRequest()) rather than on every request to minimise
- * database overhead.
- *
- * @return void
- *
- * @see https://www.php.net/manual/en/mysqli.quickstart.prepared-statements.php
- * @see https://dev.mysql.com/doc/refman/8.0/en/date-and-time-functions.html#function_date-sub
- *
- * @example
- *   cleanupRateLog(); // Deletes all entries older than 24 hours
- */
-function cleanupRateLog(): void
-{
-    if (!function_exists('dbQuery')) {
-        return;
-    }
-
-    try {
-        $stmt = dbQuery(
-            "DELETE FROM `tblAPIRateLog` "
-            . "WHERE `requestedAt` < DATE_SUB(NOW(), INTERVAL 24 HOUR)",
-            '',
-            []
-        );
-        $stmt->close();
-    } catch (\Throwable $e) {
-        if (function_exists('logError')) {
-            logError('warning', 'Rate log cleanup failed', $e->getMessage());
-        }
-    }
+    // 🧽 About once in 100 requests, the addresses in marks older than 24 hours
+    //    are emptied; the marks stay (decision 0123, #237).
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_record_keeping.php';
+    recordMarksTidyNowAndThen('api_rate_marks');
 }
 
 // ==============================================================================

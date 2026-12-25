@@ -9,7 +9,7 @@
  * One plan (task 7n Phase 2, plan §7.1): its details form (name,
  * description, display order, button, sale dates, cap, price promise), and
  * the actions: put on sale / take off sale, make a new version for new
- * customers, and delete (only while nothing has ever used it).
+ * customers, and remove (only while nothing has ever used it; its record stays, #237).
  *
  * 🧊 The freezing rules are enforced by fn_admin_plans.php on the server, not
  *    by what this page shows: P4 delete only when unused, P5 the fallback and
@@ -233,7 +233,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <?php } elseif ($editPlan === null) { ?>
                     <h1 class="h2 fw-bold mb-3">Plan not found</h1>
                     <?php echo adminRenderMessages($editMessages); ?>
-                    <p>That plan does not exist (it may have been deleted). <a href="/admin/plans/">Go back to the list of plans</a>.</p>
+                    <p>That plan does not exist (it may have been removed). <a href="/admin/plans/">Go back to the list of plans</a>.</p>
                     <?php } else { ?>
                     <?php
                     $editFp = adminPlansFormFingerprint($editPlan);
@@ -262,7 +262,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     </p>
 
                     <?php echo adminRenderMessages($editMessages); ?>
-                    <?php echo adminPlansErrorSummaryHtml($editErrors, adminPlansFormLabels() + ['confirm_retire' => 'Confirm taking it off sale', 'confirm_delete' => 'Confirm deleting', 'confirm_version' => 'Confirm the new version', 'new_key' => 'Key for the new version'], 'f-'); ?>
+                    <?php echo adminPlansErrorSummaryHtml($editErrors, adminPlansFormLabels() + ['confirm_retire' => 'Confirm taking it off sale', 'confirm_delete' => 'Confirm removing', 'confirm_version' => 'Confirm the new version', 'new_key' => 'Key for the new version'], 'f-'); ?>
                     <?php echo adminPlansEditStateHtml($editReady, $editSecondsLeft, time(), $editTimezone, $editSelfPath); ?>
 
                     <?php /* ✏️ The details */ ?>
@@ -368,12 +368,12 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                         </div>
                     </div>
 
-                    <?php /* 🗑️ Delete */ ?>
+                    <?php /* 🗑️ Remove: the record stays, hidden (#237) */ ?>
                     <div class="card shadow-sm mb-4">
-                        <div class="card-header bg-transparent"><h2 class="h5 mb-0">Delete</h2></div>
+                        <div class="card-header bg-transparent"><h2 class="h5 mb-0">Remove</h2></div>
                         <div class="card-body">
                             <?php if (!$editDelete['allowed']) { ?>
-                            <p class="mb-1">This plan cannot be deleted, because:</p>
+                            <p class="mb-1">This plan cannot be removed, because:</p>
                             <ul class="mb-1">
                                 <?php foreach ($editDelete['reasons'] as $editReason) { ?>
                                 <li><?php echo adminEscape($editReason); ?></li>
@@ -383,17 +383,17 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             <p class="small text-body-secondary mb-0">You can take it off sale instead.</p>
                             <?php } ?>
                             <?php } else { ?>
-                            <p>Nothing has ever used this plan, so it can be deleted, together with its prices. This cannot be undone.</p>
+                            <p>Nothing has ever used this plan, so it can be removed, together with its prices. It is then in no list and nobody can choose it. This cannot be undone, and its key cannot be used again. Its record is kept under &ldquo;Show removed plans&rdquo; on the list of plans.</p>
                             <form method="POST" action="<?php echo adminEscape($editSelfPath); ?>">
                                 <?php echo csrfField(); ?>
                                 <input type="hidden" name="plan_action" value="delete">
                                 <input type="hidden" name="fp" value="<?php echo adminEscape($editFp); ?>">
                                 <div class="form-check mb-3">
                                     <input class="form-check-input" type="checkbox" id="f-confirm_delete" name="confirm" value="1" <?php if (!$editCanEdit) { ?>disabled<?php } ?>>
-                                    <label class="form-check-label" for="f-confirm_delete">I understand that <?php echo adminEscape($editPlan['planName']); ?> and its prices will be deleted for good.</label>
+                                    <label class="form-check-label" for="f-confirm_delete">I understand that <?php echo adminEscape($editPlan['planName']); ?> and its prices will be removed, and cannot be put back.</label>
                                 </div>
                                 <button type="submit" class="btn btn-danger" <?php if (!$editCanEdit) { ?>disabled<?php } ?>>
-                                    <i class="fa-solid fa-trash me-1" aria-hidden="true"></i> Delete <?php echo adminEscape($editPlan['planName']); ?>
+                                    <i class="fa-solid fa-trash me-1" aria-hidden="true"></i> Remove <?php echo adminEscape($editPlan['planName']); ?>
                                 </button>
                             </form>
                             <?php } ?>

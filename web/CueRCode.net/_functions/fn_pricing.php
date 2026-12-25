@@ -163,7 +163,11 @@ function listPublicPlansForDisplay(): array
 
         $fetchedRows = [];
         while (($fetchedRow = $result->fetch_assoc()) !== null) {
-            $fetchedRows[] = $fetchedRow;
+            // 🗑️ #237: a removed plan is kept but never shown, also when a
+            //    test site had put it on sale for itself.
+            if (!isset($fetchedRow['removedAt'])) {
+                $fetchedRows[] = $fetchedRow;
+            }
         }
         if ($pricingIsTestCopy) {
             $fetchedRows = siteCopyOverlayList($fetchedRows, CUERCODE_SITE_COPY_KIND_PLAN);
@@ -251,7 +255,10 @@ function listPublicPlansForDisplay(): array
             $pricedResult = $pricedStmt->get_result();
             $pricesByPlan = [];
             while (($pricedRow = $pricedResult->fetch_assoc()) !== null) {
-                $pricesByPlan[(int) $pricedRow['planID']][] = $pricedRow;
+                // 🗑️ #237: nor a removed price.
+                if (!isset($pricedRow['removedAt'])) {
+                    $pricesByPlan[(int) $pricedRow['planID']][] = $pricedRow;
+                }
             }
             $pricedStmt->close();
 

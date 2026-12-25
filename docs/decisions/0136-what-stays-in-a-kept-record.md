@@ -16,8 +16,13 @@
 | Changes of a dynamic code | When no limit looks back that far | The fingerprint of the address it left | That it was changed, how, and when |
 | Emailed sign-in requests | A day after they ran out | Internet address, browser name | The account, how it ended, dates |
 
+- **Rules in (stage 5, upgrade `0070_removed_records`):**
+  - A plan or price that an admin removes (only one nobody ever used) keeps its whole record, off sale, with the date. It is hidden everywhere except under "Show removed plans" and "Show removed prices". Its key stays taken and no screen puts it back.
+  - A value a test site drops keeps its record under another key; a secret in it is emptied.
+  - "Download my data" does not list the bare records (emptied emails, marks, ended links, ended sign-ins).
+- **Notes:**
   - **The title of an uncaught fault is cut to its first words**, because the program's own message can quote something a person typed.
   - The number of the account stays in most of them. It is a link to a person only while the account exists; erasing the account leaves that number pointing to nobody.
-- **For the legal review (#38):** whether the bare records may be kept without a time limit, and the new wording on the privacy page (sections 5.2 and 7).
-- **Where implemented:** `_functions/fn_email.php` (`emptyOldEmailQueueRows()`, `emptyOldEmailActivityRows()`, `emptyOldErrorLogRows()`), `linkCheckEmptyClosedEntries()`, `urlReputationEmptyOldHits()`, `dynamicQrEmptyOldChangeHistory()`, `recordKeepingTasks()`; upgrade `0069_kept_record_indexes` (only quicker searches); `tests/integration/record_keeping_real_mysql.php`.
+- **For the legal review (#38):** whether the bare records may be kept without a time limit, and the new wording on the privacy page (sections 5.2 and 7), and whether "Download my data" should list them.
+- **Where implemented:** `_functions/fn_email.php` (`emptyOldEmailQueueRows()`, `emptyOldEmailActivityRows()`, `emptyOldErrorLogRows()`), `linkCheckEmptyClosedEntries()`, `urlReputationEmptyOldHits()`, `dynamicQrEmptyOldChangeHistory()`, `recordKeepingTasks()`; upgrade `0069_kept_record_indexes` (only quicker searches); stage 5: `adminPlansRemoveSql()`, `siteCopyValueEnd()`; `tests/integration/record_keeping_real_mysql.php`.
 - **Supersedes:** 0043 item 2 and 0060 item 3, only where they say "deleted".

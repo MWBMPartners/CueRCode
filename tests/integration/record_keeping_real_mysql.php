@@ -428,7 +428,7 @@ rkCheck($rkClock['skipped'] === 'clock' && rkHasDetails($rkOldRevoked), 'nor doe
 $rkLive = rkRow("SELECT * FROM `tblUserSessions` WHERE `sessionID` = '" . $rkStay['session'] . "'");
 $rkRows = rkCount('SELECT COUNT(*) FROM `tblUserSessions`');
 $rkRun  = recordKeepingRun('live', 1);
-rkCheck($rkRun['ok'] && !$rkRun['more'] && $rkRun['done'] === ['erased_sessions' => 1, 'erased_key_names' => 1, 'ended_sessions' => 2, 'ended_reset_links' => 1, 'ended_sign_in_requests' => 0, 'unconfirmed_accounts' => 0, 'retry_labels' => 0, 'app_references' => 0], 'it empties what is due, one at a time: ' . json_encode($rkRun));
+rkCheck($rkRun['ok'] && !$rkRun['more'] && $rkRun['done'] === ['erased_sessions' => 1, 'erased_key_names' => 1, 'ended_sessions' => 2, 'ended_reset_links' => 1, 'ended_sign_in_requests' => 0, 'api_rate_marks' => 0, 'no_script_marks' => 0, 'unconfirmed_accounts' => 0, 'retry_labels' => 0, 'app_references' => 0], 'it empties what is due, one at a time: ' . json_encode($rkRun));
 rkCheck(!rkHasDetails($rkOldRevoked) && !rkHasDetails($rkOldRunOut), 'a session that ended 91 days ago, either way, has no address or browser name');
 rkCheck(rkHasDetails($rkNewRevoked), 'one that ended 89 days ago keeps them');
 rkCheck(rkRow("SELECT * FROM `tblUserSessions` WHERE `sessionID` = '" . $rkStay['session'] . "'") === $rkLive, 'a live one is untouched');
@@ -818,6 +818,25 @@ rkCheck(recordKeepingRun('live')['done']['unconfirmed_accounts'] === 1 && $rkUse
 // 🏁 Confirmed between being found and being emptied: left alone.
 $rkLate = rkSignedUp('late', 91, "`status` = 'active', `emailVerifiedAt` = NOW()");
 rkCheck(recordUnconfirmedExpire($rkLate, 30) === false && $rkUserRow($rkLate)['email'] === 'late@waiting.example.test', 'somebody who confirms at the last moment keeps their account');
+
+
+// ------------------------------------------------------------------------
+echo 'H. Marks that only count (decision 0123)' . PHP_EOL;
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_api_auth.php';
+$rkDb->query("INSERT INTO `tblAPIRateLog` (`apiKeyID`, `requestIP`, `endpoint`, `requestedAt`) VALUES (NULL, '203.0.113.171', 'types', DATE_SUB(NOW(), INTERVAL 25 HOUR)), (NULL, '203.0.113.172', 'types', DATE_SUB(NOW(), INTERVAL 23 HOUR))");
+$rkDb->query("INSERT INTO `tblNoScriptRequests` (`purpose`, `emailHash`, `requestIP`, `emailSent`, `createdAt`) VALUES ('login', SHA2('mark-one', 256), '203.0.113.173', 1, DATE_SUB(NOW(), INTERVAL 49 HOUR)), ('login', SHA2('mark-two', 256), '203.0.113.174', 1, DATE_SUB(NOW(), INTERVAL 47 HOUR))");
+$rkMarks = static function (): array {
+    return [rkCount('SELECT COUNT(*) FROM `tblAPIRateLog`'), rkCount('SELECT COUNT(*) FROM `tblNoScriptRequests`')];
+};
+$rkBefore = $rkMarks();
+rkCheck(recordMarksTidy('api_rate_marks') === 1 && recordMarksTidy('no_script_marks') === 1, 'one of each is past its time');
+rkCheck(rkFind('203.0.113.171') === [] && rkFind('203.0.113.173') === [] && rkFind(hash('sha256', 'mark-one')) === [], 'its address and email fingerprint are gone');
+rkCheck(rkFind('203.0.113.172') !== [] && rkFind('203.0.113.174') !== [] && rkFind(hash('sha256', 'mark-two')) !== [], 'a younger one keeps them, so the limits still count it');
+rkCheck($rkMarks() === $rkBefore, 'every mark is still there');
+rkCheck(recordMarksTidy('api_rate_marks') === 0 && recordMarksTidy('no_script_marks') === 0, 'a second round changes nothing');
+$rkDb->query("INSERT INTO `tblAPIRateLog` (`apiKeyID`, `requestIP`, `endpoint`, `requestedAt`) VALUES (NULL, '203.0.113.175', 'types', DATE_SUB(NOW(), INTERVAL 30 HOUR))");
+$rkRun = recordKeepingRun('live');
+rkCheck($rkRun['ok'] && $rkRun['done']['api_rate_marks'] === 1 && $rkRun['done']['no_script_marks'] === 0, 'the daily clean-up does it too ' . json_encode($rkRun['done']));
 
 $rkDb->query('DROP DATABASE `' . $rkDbName . '`');
 session_destroy();

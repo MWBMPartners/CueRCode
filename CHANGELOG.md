@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed - Nothing in the database is deleted any more: stage 5, the last (#237, decisions 0120, 0123 and 0136, 2026-12-25)
+
+- **Removing a plan or a price** (only one nobody ever used) keeps its record, off sale and hidden. "Show removed plans" and "Show removed prices" list them. The key cannot be used again, and a test site cannot put a removed plan back on sale. **Database upgrade `0070_removed_records`** (adds one empty column to three tables).
+- **A test site that goes back to live's value** keeps the record of its own one, without any secret.
+- **Marks that only count or stop repeats** (API calls, forms without JavaScript, human checks, calls to Go2My.Link) are kept. The internet address goes after a day or two, as before; the privacy page (section 7) now says so.
+
 ### Changed - Ended sign-ins and passkeys are kept: stage 4 (#237, decisions 0120 and 0121, 2026-12-25)
 
 - **Unlinking Google or Microsoft, resetting a password, the first-admin command and erasing an account** no longer delete linked sign-ins and passkeys. They stop working at once and the record stays, with when, why and by whom (where upgrade `0063` is applied). The provider's identity and the access tokens are taken out at once, so nothing can sign in with a kept record.

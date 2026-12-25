@@ -767,6 +767,10 @@ fxCheck($fxMember === ['not_found', 'not_found', 'paced'] && count(fxFakeSeen())
 $fxHeldBack = go2mylinkLookupLink('NoSuch9', fxPaced('member', $fxSmall));
 fxCheck($fxHeldBack['retryAfter'] >= 1 && $fxHeldBack['retryAfter'] <= 61 && $fxHeldBack['outcomeUnknown'] === false, 'D2: a held-back call says how long to wait, and that nothing was done');
 fxCheck((int) fxRows('SELECT COUNT(*) AS `c` FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` IS NULL')[0]['c'] === 5, 'D2: the count is shared in the database (5 calls noted)');
+// 🗃️ #237, decision 0123: an old call counts for nothing, and stays.
+fxExec('UPDATE `tblGo2MyLinkCalls` SET `calledAt` = DATE_SUB(`calledAt`, INTERVAL 1 DAY)');
+go2mylinkLookupLink('NoSuch10', fxPaced('background', $fxSmall));
+fxCheck((int) fxRows('SELECT COUNT(*) AS `c` FROM `tblGo2MyLinkCalls` WHERE `pausedUntil` IS NULL')[0]['c'] === 6, 'D2: calls of yesterday hold nobody back, and are kept');
 
 // ⏸️ D3. Go2My.Link's Retry-After stops every process.
 fxPaceReset();

@@ -192,8 +192,36 @@ function recordDetailsRemovedSql(string $table): string
     return '`detailsRemovedAt` = COALESCE(`detailsRemovedAt`, NOW()), ';
 }
 
+/**
+ * 🗑️ Was this plan or price removed (upgrade 0070)? Read it with every column
+ *    (SELECT *), or with recordRemovedColumnSql(). A removed one is treated
+ *    everywhere as if it did not exist, except that its key stays taken. PURE.
+ *
+ * @param array<string, mixed> $row
+ * @return bool
+ */
+function recordIsRemoved(array $row): bool
+{
+    return isset($row['removedAt']);
+}
+
+/**
+ * 🗑️ The piece that adds removedAt to a list of columns.
+ *
+ * @param string $table
+ * @return string '' (upgrade 0070 not applied) or ", `removedAt`"
+ */
+function recordRemovedColumnSql(string $table): string
+{
+    if (recordColumnReady($table, 'removedAt') !== true) {
+        return '';
+    }
+
+    return ', `removedAt`';
+}
+
 // ==============================================================================
-// 🚫 Linked sign-ins and passkeys that have ended (decisions 0121 and 0137)
+// 🚫 Linked sign-ins and passkeys that have ended (decision 0121)
 // ==============================================================================
 
 /** @var string What the identity of an ended sign-in starts with. No provider makes one like it. */
@@ -403,7 +431,70 @@ function recordKeepingTasks(): array
             'empty'  => "`requestIP` = '', `userAgent` = '' WHERE `requestID` IN ",
             'idType' => 'i',
         ],
+        // 🔢 Marks that only count (decision 0123: every one is kept). No limit
+        //    looks back further than these times, so an emptied mark counts
+        //    for nothing. The search is by "still has an address", which uses
+        //    the index on the address, however many marks are kept.
+        'api_rate_marks' => [
+            'find'   => "SELECT `rateID` AS `id` FROM `tblAPIRateLog` WHERE `requestIP` > '' AND `requestedAt` < DATE_SUB(NOW(), INTERVAL 24 HOUR) LIMIT ?",
+            'days'   => false,
+            'table'  => 'tblAPIRateLog',
+            'empty'  => "`requestIP` = '' WHERE `rateID` IN ",
+            'idType' => 'i',
+        ],
+        'no_script_marks' => [
+            'find'   => "SELECT `requestID` AS `id` FROM `tblNoScriptRequests` WHERE `requestIP` > '' AND `createdAt` < DATE_SUB(NOW(), INTERVAL 2 DAY) LIMIT ?",
+            'days'   => false,
+            'table'  => 'tblNoScriptRequests',
+            'empty'  => "`requestIP` = '', `emailHash` = '' WHERE `requestID` IN ",
+            'idType' => 'i',
+        ],
     ];
+}
+
+/** @var float How long a page may spend on it: at least one round of 500 marks. */
+const CUERCODE_MARKS_TIDY_SECONDS = 0.2;
+
+/**
+ * 🎲 Now and then (about once in 100 calls), empty marks of one kind whose time
+ *    is up. The busy pages that make the marks call this, so the
+ *    addresses go soon and also where no scheduled job runs; the daily
+ *    clean-up does the rest. A problem is logged and never stops the page.
+ *
+ * @param string $task 'api_rate_marks' or 'no_script_marks'
+ * @return void
+ */
+function recordMarksTidyNowAndThen(string $task): void
+{
+    try {
+        if (random_int(1, 100) === 1) {
+            recordMarksTidy($task);
+        }
+    } catch (\Throwable $e) {
+        // 🎲 No random number: the daily clean-up does it.
+        return;
+    }
+}
+
+/**
+ * 🧹 Empty marks of one kind whose time is up, for a fraction of a second.
+ *
+ * @param string $task A key of recordKeepingTasks()
+ * @return int How many were emptied
+ */
+function recordMarksTidy(string $task): int
+{
+    if (!function_exists('dbQuery')) {
+        return 0;
+    }
+    try {
+        return recordKeepingTaskRun(recordKeepingTasks()[$task], 0, microtime(true) + CUERCODE_MARKS_TIDY_SECONDS, 500)['done'];
+    } catch (\Throwable $e) {
+        if (function_exists('logError')) {
+            logError('warning', 'Old counting marks could not be emptied', $task . ': ' . get_class($e));
+        }
+        return 0;
+    }
 }
 
 /**
