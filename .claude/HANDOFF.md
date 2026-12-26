@@ -3,6 +3,24 @@
 > **Read this first when resuming from a cold start.** Current state only, overwritten as the work moves (owner's rule, 2026-11-04/17). History is in `.claude/plans/history/HANDOFF_archive_2026-11-25.md`; what shipped is in `CHANGELOG.md`; decisions are in `docs/decisions/` (one file each, README index); what is and is not done is in the GitHub issues. Cite issue numbers and commit hashes, not line numbers.
 > Companion docs: `PROJECT_ROADMAP.md` (master plan), `.claude/plans/first-launch-plan.md` (the live plan to first launch, once written), `.claude/plans/new-install-readiness-queue.md` (install queue), `.claude/plans/7n-admin-commerce-plan.md` (admin and commerce plan), `docs/INSTALL.md` (fresh-install runbook), `LAUNCH_DECISIONS.md`.
 
+## ▶️ START HERE — 2026-12-26 10:00 UTC (weekly limit close; resets 15:00, owner's time)
+
+**State:** `work-in-progress` is clean and pushed up to `bb53809` plus this note. No agent or command is running.
+
+**Owner said "Yes" (2026-12-26) to building the second sign-in step for admins** (plan `.claude/plans/first-party-integration-plan.md` item 3.1, S8, #218). **Not started.**
+- Acceptance: no admin page (and no admin action) opens without the second step; one-time recovery codes work.
+- Must also: file-based admin recovery (`fn_admin_recovery.php`, decision 0116) resets the step; a password reset must NOT silently remove it; records are flagged, never deleted (0120); secrets encrypted; add-only upgrade, next free number **0072**; works as today until applied; test copies share the live database (0071-0090); draw any set-up QR locally, never by an outside service.
+- Design choices still to ask the owner: method (authenticator app + recovery codes, recommended; passkeys later); required before launch for Global Admins (plan question 9, recommended: before public launch, not before alpha); whether members may also turn it on.
+- Commit and push after each stage. Opus plans and builds (security-critical); separate Opus check after.
+
+**Then:** file-based first Global Admin; client-organisation admin recovery; dynamic codes taking the repeat label (`Idempotency-Key`).
+
+**Done and pushed since 2026-12-23:** content encryption (kept, switch OFF, decision 0138); admin recovery; API limits, rolling key expiry, reminders, safe retries (#236); keep-records stages 1-5 (#237); external_ref, GET /me, PHP client, guide (#225); Go2My.Link short links with account list (switch OFF); upgrades up to 0071.
+**Not independently checked:** `bb53809`. **Owed:** Codex review of everything; MySQL 8 / MariaDB 10.6 / PHP 8.4+ runs; real Go2My.Link trial; legal review #38.
+**Waiting on owner:** `@dependabot recreate` on PR #199; review WebMS-Intra branch `fix/totp-qr-local`; Cloudflare "Full" + "Always Use HTTPS"; DreamHost backup period; send one real reminder email.
+**Never:** create `SFTP_ENABLED`; turn on `CUERCODE_DEPLOY_ENABLED` before `docs/INSTALL.md` 1a; open a PR unasked.
+**Tests:** `php tests/run.php` (5 known failures on PHP 8.3.6). Database tests need a throwaway MariaDB in a NEW `mktemp -d` folder and `CUERCODE_DEV_SITE_COPY=live`; `dynamic_qr` needs PHP 8.4.
+
 ## 0. ⚡ LATEST — 2026-12-25
 
 **Nine review findings on `f26a7c9` and `5dba9d5` fixed** (#225; decision 0135 "fourth review" and 0137 extended; no upgrade): automatic suspensions block only addresses from human-checked reports; dismissing the last report about an address ends its block; the suspend form shows the reported addresses and lets the admin untick one; "Block this address too" on a suspended code; what Google listed is always blocked; "dealt with" is refused while the code is not suspended and leads elsewhere; the same-website rule also counts where a suspended code led when it was reported; first and last 250 reports. **For the lead to see:** unticking an address dismisses the reports about it; an owner whose kept reported address cannot be opened gets no new dynamic code until it can (as was so already for the current address); an admin's own suspension that was made without looking at the list still blocks every reported address, and then only lifting it undoes that. Unit suite 16,627/16,632 (the 5 known on PHP 8.3.6); every database script passes on MariaDB 10.11 (`dynamic_qr` with its PHP 8.4 call swapped in a temporary copy); the abuse screen laid out at 320 to 1920 px, light and dark (icons not seen; the privacy page not opened in a browser). Not run: MySQL 8.0/8.4, MariaDB 10.6, PHP 8.4+. Committed, not pushed. **Owed:** update of #225; Codex; on #38: the privacy wording in 5.3 ("no new short link and no new dynamic code").
