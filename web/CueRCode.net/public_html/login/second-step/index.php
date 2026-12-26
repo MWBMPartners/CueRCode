@@ -105,12 +105,16 @@ if ($stepWaiting !== null) {
         }
     }
 }
+// 🛟 The box for a recovery code is open when it is the only way, and stays open
+//    after a wrong one.
+$stepRecoveryOpen = ($stepMethods !== null && $stepMethods['apps'] === [] && $stepPasskeyOptions === null)
+    || ($stepProblem !== '' && secondStepMethodPosted($_POST) === 'recovery');
 $stepContact = pricingContactLink(null, getConfig('site_email', ''));
 
 // ==============================================================================
 // ⚙️ Page Variables
 // ==============================================================================
-$pageTitle       = 'Second Sign-in Step';
+$pageTitle       = 'Finish Signing In: One More Step';
 $pageDescription = 'Finish signing in to CueRCode with a code or a passkey.';
 $pageNoIndex     = true;
 $bodyClass       = 'page-account page-login-second-step';
@@ -175,7 +179,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                             </form>
                             <?php } ?>
 
-                            <details class="mb-4"<?php if ($stepMethods['apps'] === [] && $stepPasskeyOptions === null) { ?> open<?php } ?>>
+                            <details class="mb-4"<?php if ($stepRecoveryOpen) { ?> open<?php } ?>>
                                 <summary>Use a recovery code instead</summary>
                                 <form method="POST" action="/login/second-step/" class="mt-3" novalidate>
                                     <?php echo csrfField(); ?>

@@ -11,8 +11,8 @@
 <!-- second-step-status -->
 - **Stage 1 done** (engine and gate): upgrade `0072_second_sign_in_step`; `_functions/fn_totp.php`, `fn_passkeys.php` (pure), `fn_second_step.php` (rules and records); `issueUserSession()` is the one gate, `currentUser()` the second lock. A password reset on a working account now KEEPS the step and passkeys; the recovery file and the command line end both. Tests: `tests/test_second_step.php`, `tests/integration/second_step_real_mysql.php`.
 - **Stage 2 done** (the step itself): `/login/second-step/`, `assets/js/cuercode-passkeys.js`; password, Google/Microsoft (`auth/callback`), emailed link and `POST /api/v1/auth/login` all lead there (`secondStepNextPage()`); OpenAPI updated. Test: `second_step_http_real_mysql.php`.
-- **Next: stage 3**, `/account/second-step/` (turn on and off, passkeys, recovery codes), data download, privacy page, browser check with a virtual authenticator; then 4 (admin gate, setting, ways back), 5 (documents, checks, issue #218).
-- Until stage 3 is in, nobody can turn the step on (there is no page for it), so everything works as before.
+- **Stage 3 done** (members can turn it on once upgrade 0072 is applied): `/account/second-step/`, link on the account page, `second_sign_in_step` in the data download, privacy page (`#retention-second-step`), erasure and expiry. Checked in Chrome with a virtual authenticator, light and dark, 320 to 1920 px, and the set-up picture read back.
+- **Next: stage 4**, the admin gate (`requireGlobalAdminPage()`), setting `admin_second_step_required` (off), command line `_includes/cli/second_step.php`, `/admin/second-step/`; then 5 (documents, checks, issue #218).
 <!-- /second-step-status -->
 
 **Then:** file-based first Global Admin; client-organisation admin recovery; dynamic codes taking the repeat label (`Idempotency-Key`).

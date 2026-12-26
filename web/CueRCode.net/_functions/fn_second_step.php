@@ -1610,6 +1610,55 @@ function secondStepReplaceRecoveryCodes(int $userID): array
 }
 
 // ==============================================================================
+// 📤 "Download my data"
+// ==============================================================================
+
+/**
+ * 📤 The second step of an account, for its owner's data download. Never a
+ *    secret, a key or a code.
+ *
+ * @param int $userID
+ * @return array<string, mixed>|null Null when it could not be read (the download
+ *                                   then says it is not complete)
+ */
+function secondStepExport(int $userID): ?array
+{
+    $methods = secondStepMethods($userID);
+    if ($methods === null) {
+        return null;
+    }
+    $since = null;
+    if (secondStepReady()) {
+        try {
+            $stmt  = dbQuery('SELECT `secondStepOnAt` FROM `tblUsers` WHERE `userID` = ? LIMIT 1', 'i', [$userID]);
+            $row   = $stmt->get_result()->fetch_assoc();
+            $stmt->close();
+            if (is_array($row)) {
+                $since = $row['secondStepOnAt'];
+            }
+        } catch (\Throwable $e) {
+            readFailureNote($e);
+            return null;
+        }
+    }
+
+    $export = ['on' => ($since !== null), 'on_since' => apiDateTime($since), 'authenticator_apps' => [], 'passkeys' => [], 'recovery_codes_left' => $methods['codesLeft']];
+    foreach ($methods['apps'] as $app) {
+        $export['authenticator_apps'][] = ['name' => $app['nickname'], 'added_at' => apiDateTime($app['createdAt']), 'last_used_at' => apiDateTime($app['lastUsedAt'])];
+    }
+    foreach ($methods['passkeys'] as $passkey) {
+        $export['passkeys'][] = [
+            'name'         => $passkey['nickname'],
+            'website'      => $passkey['relyingPartyID'],
+            'added_at'     => apiDateTime($passkey['createdAt']),
+            'last_used_at' => apiDateTime($passkey['lastUsedAt']),
+        ];
+    }
+
+    return $export;
+}
+
+// ==============================================================================
 // 📧 Telling the owner of the account
 // ==============================================================================
 

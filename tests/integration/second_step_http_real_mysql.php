@@ -11,7 +11,9 @@
  *   A. signing in on the page and through the website's API: no page of the
  *      account or admin area opens before the second step, then the page that
  *      was asked for does;
- *   B. "Start again", a page without the security token, wrong codes.
+ *   B. "Start again", a page without the security token, wrong codes;
+ *   C. the account page: turning it on with an app, codes shown once, the data
+ *      download, removing the last app.
  * The rules themselves are tested by second_step_real_mysql.php. Google and
  * Microsoft cannot be reached from here; their page calls the same gate.
  *
@@ -204,6 +206,49 @@ $shJar = [];
 shPassword('member', $shJar);
 $shPage = shAsk('/login/second-step/', $shJar);
 ldCheck(shAsk('/login/second-step/', $shJar, ['csrf_token' => shToken($shPage['body']), 'start_again' => '1'])['to'] === '/login/' && shAsk('/login/', $shJar)['status'] === 200, '"Start again" does');
+
+// ==============================================================================
+echo 'C. The account page' . PHP_EOL;
+$shOther = ldUser('other');
+$shJar   = [];
+ldCheck(str_contains(shAsk('/account/second-step/', $shJar)['to'], '/login/?next='), 'only for somebody who is signed in');
+shPassword('other', $shJar);
+ldCheck(str_contains(shAsk('/account/', $shJar)['body'], 'href="/account/second-step/">Turn it on'), 'the account page leads to it');
+$shPage = shAsk('/account/second-step/', $shJar);
+ldCheck($shPage['status'] === 200 && str_contains($shPage['body'], 'The second step is off') && !str_contains($shPage['body'], 'value="app_start"') && stripos($shPage['headers'], 'Cache-Control: no-store') !== false, 'it says the step is off, and asks who you are first');
+$shSend = static function (array $shFields) use (&$shJar, &$shPage): array {
+    $shPage = shAsk('/account/second-step/', $shJar, ['csrf_token' => shToken($shPage['body'])] + $shFields);
+    return $shPage;
+};
+foreach (['app_start', 'app_finish', 'passkey_add', 'codes_replace', 'turn_off'] as $shAction) {
+    $shSend(['action' => $shAction, 'second_step_code' => '123456']);
+    ldCheck(str_contains($shPage['body'], 'alert-danger') && !str_contains($shPage['body'], 'second-step-key'), $shAction . ' does nothing before that');
+}
+ldCheck(str_contains($shSend(['action' => 'confirm', 'current_password' => 'x'])['body'], 'password is not right'), 'a wrong password is refused');
+ldCheck(str_contains($shSend(['action' => 'confirm', 'current_password' => 'Ld-pass-other'])['body'], 'value="app_start"'), 'the right one shows the choices');
+$shSend(['action' => 'app_start']);
+preg_match('/id="second-step-key">([A-Z2-7 ]+)</', $shPage['body'], $shKeyShown);
+$shSecret = (string) totpBase32Decode($shKeyShown[1] ?? '');
+ldCheck(strlen($shSecret) === CUERCODE_TOTP_SECRET_BYTES && str_contains($shPage['body'], 'src="data:image/svg+xml;base64,') && !str_contains($shPage['body'], 'api.qrserver') && !str_contains($shPage['body'], 'chart.googleapis'), 'the picture is drawn in the page itself, with the key beside it');
+ldCheck(str_contains($shSend(['action' => 'app_finish', 'second_step_code' => '000000'])['body'], 'does not fit') && str_contains($shPage['body'], $shKeyShown[1]), 'a wrong code keeps the same key');
+$shSend(['action' => 'app_finish', 'second_step_code' => totpCodeForCounter($shSecret, intdiv(time(), CUERCODE_TOTP_PERIOD)), 'nickname' => '<b>Phone</b>']);
+preg_match_all('/<li>([0-9A-Z]{4}(?:-[0-9A-Z]{4}){3})<\/li>/', $shPage['body'], $shCodes);
+ldCheck(count($shCodes[1]) === 10 && str_contains($shPage['body'], 'The second step is on') && str_contains($shPage['body'], '&lt;b&gt;Phone&lt;/b&gt;') && !str_contains($shPage['body'], $shKeyShown[1]), 'the right one turns it on and shows ten recovery codes');
+$shPage = shAsk('/account/second-step/', $shJar);
+ldCheck(!str_contains($shPage['body'], $shCodes[1][0]) && str_contains($shPage['body'], 'Recovery codes left: <strong>10'), '...only once');
+$shExport = shAsk('/account/export/', $shJar, ['csrf_token' => shToken($shPage['body']), 'export_account_submit' => '1'])['body'];
+$shStep   = json_decode($shExport, true)['data']['second_sign_in_step'] ?? json_decode($shExport, true)['second_sign_in_step'] ?? null;
+ldCheck(($shStep['on'] ?? null) === true && $shStep['authenticator_apps'][0]['name'] === '<b>Phone</b>' && $shStep['recovery_codes_left'] === 10 && !str_contains($shExport, 'secretEncrypted'), 'the data download names it, without secrets');
+
+$shJar = [];
+shPassword('other', $shJar);
+$shPage   = shAsk('/login/second-step/', $shJar);
+$shAnswer = shAsk('/login/second-step/', $shJar, ['csrf_token' => shToken($shPage['body']), 'second_step_method' => 'recovery', 'second_step_code' => $shCodes[1][3]]);
+ldCheck($shAnswer['to'] === '/account/' && shAsk('/account/', $shJar)['status'] === 200, 'a recovery code from the page signs in');
+$shPage = shAsk('/account/second-step/', $shJar);
+$shSend(['action' => 'confirm', 'current_password' => 'Ld-pass-other']);
+preg_match('/value="app_remove">\s*<input type="hidden" name="number" value="(\d+)"/', $shPage['body'], $shNumber);
+ldCheck(str_contains($shSend(['action' => 'app_remove', 'number' => $shNumber[1] ?? ''])['body'], 'The second step is off') && secondStepIsOn($shOther) === false, 'removing the only app turns it off');
 
 ldCheck(preg_match('/PHP (Warning|Notice|Deprecated|Fatal)/', (string) file_get_contents($shOutput)) !== 1, 'no PHP warning anywhere');
 ldFinish($shName);

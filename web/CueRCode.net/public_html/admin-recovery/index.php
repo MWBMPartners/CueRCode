@@ -140,7 +140,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                                 </div>
                                 <p>
                                     Removed from your account: <?php echo adminEscape(adminCliRemovedSummary($recoveryResult['removed'])); ?>
-                                    Your account page lets you make new API keys and link Google or Microsoft again.
+                                    Your account page lets you make new API keys, link Google or Microsoft again and turn the second sign-in step on again.
                                 </p>
                                 <p>A notice is sent to every Global Admin once email is working.</p>
                                 <?php if ($recoverySignedIn) { ?>
@@ -187,7 +187,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
 
                                     <p class="small text-body-secondary mb-3">
                                         This signs the account out everywhere, switches off its API keys and removes its linked
-                                        Google and Microsoft sign-ins and passkeys. Every Global Admin is told by email.
+                                        Google and Microsoft sign-ins and passkeys. The second sign-in step is turned off too. Every Global Admin is told by email.
                                     </p>
 
                                     <div class="d-grid">

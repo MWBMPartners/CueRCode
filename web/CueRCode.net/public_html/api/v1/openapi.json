@@ -1989,7 +1989,7 @@
                     "Accounts"
                 ],
                 "summary": "Reset a password using an emailed token",
-                "description": "Consume a single-use, expiring password-reset token (from the link emailed by POST /auth/request-password-reset) and set a new password. Requires a valid CSRF token (website) or API key.\n\n**What a successful reset also does**, all in one database transaction: if the account was still waiting for email verification, it is activated (the reset link proves the email address); every signed-in session is ended; every API key on the account is switched off; linked Microsoft/Google sign-ins and passkeys are removed; and every other unused reset or verification link is cancelled. The success message says so in plain words. A suspended or deleted account cannot be reset (400 RESET_TOKEN_INVALID, nothing changed). A link that runs out while the request is being handled is refused the same way. While the site is waiting for a database upgrade, resets are refused with `503 DATABASE_UPGRADE_NEEDED` and the link is not used up, so it works once the upgrade is applied.",
+                "description": "Consume a single-use, expiring password-reset token (from the link emailed by POST /auth/request-password-reset) and set a new password. Requires a valid CSRF token (website) or API key.\n\n**What a successful reset also does**, all in one database transaction: if the account was still waiting for email verification, it is activated (the reset link proves the email address); every signed-in session is ended; every API key on the account is switched off; linked Microsoft/Google sign-ins are removed; and every other unused reset or verification link is cancelled. The second sign-in step, with its passkeys, stays on: a reset never lets anybody past it (on an account that was still waiting for email verification, passkeys are removed). The success message says so in plain words. A suspended or deleted account cannot be reset (400 RESET_TOKEN_INVALID, nothing changed). A link that runs out while the request is being handled is refused the same way. While the site is waiting for a database upgrade, resets are refused with `503 DATABASE_UPGRADE_NEEDED` and the link is not used up, so it works once the upgrade is applied.",
                 "operationId": "authResetPassword",
                 "security": [
                     {
@@ -2011,7 +2011,7 @@
                 },
                 "responses": {
                     "200": {
-                        "description": "Password reset - the account is signed out everywhere, its API keys are switched off, linked Microsoft/Google sign-ins and passkeys are removed, and a waiting account is activated",
+                        "description": "Password reset - the account is signed out everywhere, its API keys are switched off, linked Microsoft/Google sign-ins are removed (the second sign-in step stays), and a waiting account is activated",
                         "headers": {
                             "X-RateLimit-Limit": {
                                 "$ref": "#/components/headers/X-RateLimit-Limit"
@@ -7381,6 +7381,71 @@
                                 "type": "array",
                                 "items": {
                                     "$ref": "#/components/schemas/AccountExportLinkedSsoProvider"
+                                }
+                            },
+                            "second_sign_in_step": {
+                                "type": "object",
+                                "nullable": true,
+                                "description": "The second sign-in step of the account: whether it is on, and its authenticator apps and passkeys. Never a secret, a key or a code. null = it could not be read.",
+                                "properties": {
+                                    "on": {
+                                        "type": "boolean"
+                                    },
+                                    "on_since": {
+                                        "type": "string",
+                                        "format": "date-time",
+                                        "nullable": true
+                                    },
+                                    "authenticator_apps": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "name": {
+                                                    "type": "string",
+                                                    "nullable": true
+                                                },
+                                                "added_at": {
+                                                    "type": "string",
+                                                    "format": "date-time"
+                                                },
+                                                "last_used_at": {
+                                                    "type": "string",
+                                                    "format": "date-time",
+                                                    "nullable": true
+                                                }
+                                            }
+                                        }
+                                    },
+                                    "passkeys": {
+                                        "type": "array",
+                                        "items": {
+                                            "type": "object",
+                                            "properties": {
+                                                "name": {
+                                                    "type": "string",
+                                                    "nullable": true
+                                                },
+                                                "website": {
+                                                    "type": "string",
+                                                    "description": "The website name the passkey belongs to"
+                                                },
+                                                "added_at": {
+                                                    "type": "string",
+                                                    "format": "date-time"
+                                                },
+                                                "last_used_at": {
+                                                    "type": "string",
+                                                    "format": "date-time",
+                                                    "nullable": true
+                                                }
+                                            }
+                                        }
+                                    },
+                                    "recovery_codes_left": {
+                                        "type": "integer",
+                                        "description": "How many one-time recovery codes have not been used"
+                                    }
                                 }
                             },
                             "api_keys": {

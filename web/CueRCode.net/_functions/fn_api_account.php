@@ -1633,6 +1633,7 @@ function accountExportParts(int $userID, bool $streamed): array
         'sessions'             => [],
         'subscriptions'        => [],
         'linked_sso_providers' => [],
+        'second_sign_in_step'  => null,
         'api_keys'             => [],
         'dynamic_qr_codes'     => [],
         'web_link_codes'       => [],
@@ -1888,6 +1889,15 @@ function accountExportParts(int $userID, bool $streamed): array
                 'linked_at'      => apiDateTime($linkedProvider['linked_at']),
             ];
         }
+    }
+
+    // ------------------------------------------------------------------
+    // 🔐 #218: the second sign-in step: whether it is on, and the names and
+    // dates of its apps and passkeys. Never a secret, a key or a code.
+    // ------------------------------------------------------------------
+    require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_second_step.php';
+    if (function_exists('dbQuery')) {
+        $export['second_sign_in_step'] = secondStepExport($userID);
     }
 
     // ------------------------------------------------------------------

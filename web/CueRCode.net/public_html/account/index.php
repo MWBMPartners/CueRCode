@@ -1463,6 +1463,20 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <?php } ?>
                     <div id="session-ajax-alert" class="alert d-none" role="alert" aria-live="assertive"></div>
 
+                    <?php /* 🔐 #218: the second sign-in step has a page of its own. */ ?>
+                    <?php if (recordColumnReady('tblUsers', 'secondStepOnAt') === true) { ?>
+                    <h3 class="h6 fw-bold">Second sign-in step</h3>
+                    <p class="mb-4" id="second-step-link">
+                        <?php if ($currentUserData['secondStepOn']) { ?>
+                        It is <strong>on</strong>: signing in also needs your app, a passkey or a recovery code.
+                        <a href="/account/second-step/">Change it or make new recovery codes</a>
+                        <?php } else { ?>
+                        It is off. With it on, somebody who learns your password still cannot sign in.
+                        <a href="/account/second-step/">Turn it on</a>
+                        <?php } ?>
+                    </p>
+                    <?php } ?>
+
                     <h3 class="h6 fw-bold d-flex justify-content-between align-items-center flex-wrap gap-2">
                         <span>Active sessions</span>
                         <form method="POST" action="/account/#security-section" id="sign-out-everywhere-form">
