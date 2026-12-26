@@ -3017,8 +3017,7 @@ function authMoveSessionsValidFrom(int $userID): ?string
  *     link being used right now was already used up by the caller);
  *   - tblUserOAuth: linked Microsoft/Google sign-ins -> ended (the owner can
  *     link their own again afterwards);
- *   - tblWebAuthnCredentials: passkeys -> ended (not in use yet, but ended so
- *     nothing works when they are). The records of both stay, but can never
+ *   - tblWebAuthnCredentials: passkeys -> ended (but see #218 below). The records of both stay, but can never
  *     be found by a sign-in again: recordEndSignInsSql() says why (#237);
  *   - tblEmailVerifications (only when $alsoCancelVerificationLinks): unused
  *     email-check links -> cancelled. The command-line grant leaves them:
@@ -3038,7 +3037,6 @@ function authMoveSessionsValidFrom(int $userID): ?string
  *    It is not one of the counts: decision 0010's record stays five counts.
  *    The caller must already hold the account row (SELECT ... FOR UPDATE).
  *
- * @param int  $userID                      The account
  * 🔐 #218 (decision 0139): a password reset on a working account KEEPS the
  *    second sign-in step and the passkeys ($keepSecondStep). A passkey is only
  *    ever a second step, so keeping it lets nobody in, while removing it would
@@ -3046,6 +3044,7 @@ function authMoveSessionsValidFrom(int $userID): ?string
  *    and the command line end both, which is what they are for;
  *    'second_step_turned_off' is then in the answer when the step was on.
  *
+ * @param int  $userID                      The account
  * @param bool $alsoCancelVerificationLinks Also cancel unused email-check links
  * @param bool $keepSecondStep              Leave the second step and the passkeys alone
  * @return array<string, int> How many of each were removed (no secrets)

@@ -5,17 +5,18 @@
 
 ## ▶️ START HERE — 2026-12-26 10:00 UTC (weekly limit close; resets 15:00, owner's time)
 
-**State:** `work-in-progress` is clean and pushed up to `bb53809` plus this note. No agent or command is running.
+**State:** `work-in-progress` is clean and pushed up to `bb53809` plus the stages listed next.
 
-**Owner said "Yes" (2026-12-26) to building the second sign-in step for admins** (plan `.claude/plans/first-party-integration-plan.md` item 3.1, S8, #218). **Not started.**
-- Acceptance: no admin page (and no admin action) opens without the second step; one-time recovery codes work.
-- Must also: file-based admin recovery (`fn_admin_recovery.php`, decision 0116) resets the step; a password reset must NOT silently remove it; records are flagged, never deleted (0120); secrets encrypted; add-only upgrade, next free number **0072**; works as today until applied; test copies share the live database (0071-0090); draw any set-up QR locally, never by an outside service.
-- Owner's choices (decision 0139): authenticator app AND passkeys, with recovery codes; Global Admins must have it before public launch (not forced in alpha); members may turn it on; start after the limit reset (check-in scheduled for 15:07 UK time, 2026-12-26). `tblPasskeys` already exists with no reader yet; password reset today removes passkeys (decision 0013).
-- Commit and push after each stage. Opus plans and builds (security-critical); separate Opus check after.
+**Second sign-in step (#218, decision 0139): being built.** Plan with stages and acceptance: `.claude/plans/second-sign-in-step-plan.md`. Commit and push after each stage; a separate Opus check afterwards.
+<!-- second-step-status -->
+- **Stage 1 done** (engine and gate): upgrade `0072_second_sign_in_step`; `_functions/fn_totp.php`, `fn_passkeys.php` (pure), `fn_second_step.php` (rules and records); `issueUserSession()` is the one gate, `currentUser()` the second lock. A password reset on a working account now KEEPS the step and passkeys; the recovery file and the command line end both. Tests: `tests/test_second_step.php`, `tests/integration/second_step_real_mysql.php`.
+- **Next: stage 2**, the page `/login/second-step/` and every way of signing in sent there; then 3 (account page, export, privacy), 4 (admin gate, setting, ways back), 5 (documents, checks, issue #218).
+- Until stage 2 and 3 are in, nobody can turn the step on (there is no page for it), so everything works as before.
+<!-- /second-step-status -->
 
 **Then:** file-based first Global Admin; client-organisation admin recovery; dynamic codes taking the repeat label (`Idempotency-Key`).
 
-**Done and pushed since 2026-12-23:** content encryption (kept, switch OFF, decision 0138); admin recovery; API limits, rolling key expiry, reminders, safe retries (#236); keep-records stages 1-5 (#237); external_ref, GET /me, PHP client, guide (#225); Go2My.Link short links with account list (switch OFF); upgrades up to 0071.
+**Done and pushed since 2026-12-23:** content encryption (kept, switch OFF, decision 0138); admin recovery; API limits, rolling key expiry, reminders, safe retries (#236); keep-records stages 1-5 (#237); external_ref, GET /me, PHP client, guide (#225); Go2My.Link short links with account list (switch OFF); upgrades up to 0072 (next free number 0073).
 **Not independently checked:** `bb53809`. **Owed:** Codex review of everything; MySQL 8 / MariaDB 10.6 / PHP 8.4+ runs; real Go2My.Link trial; legal review #38.
 **Waiting on owner:** `@dependabot recreate` on PR #199; review WebMS-Intra branch `fix/totp-qr-local`; Cloudflare "Full" + "Always Use HTTPS"; DreamHost backup period; send one real reminder email.
 **Never:** create `SFTP_ENABLED`; turn on `CUERCODE_DEPLOY_ENABLED` before `docs/INSTALL.md` 1a; open a PR unasked.

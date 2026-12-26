@@ -543,7 +543,8 @@ $arR = resetPasswordWithToken($arELink, $arOwnerPassword);
 $arSnap = arSnapshot($arE);
 arCheck($arR['success'] === true && str_starts_with($arR['message'], 'Your password has been reset.'), 'reset succeeds (not described as an activation)');
 arCheck($arSnap['user']['emailVerifiedAt'] === '2026-01-02 03:04:05', 'the email-checked date is kept as it was');
-arCheck($arSnap['liveSessions'] === 0 && $arSnap['activeKeys'] === 0 && $arSnap['oauth'] === 0 && $arSnap['passkeys'] === 0 && $arSnap['unusedResets'] === 0 && $arSnap['unusedVerifs'] === 0, 'every other way in is removed for an active account too');
+arCheck($arSnap['liveSessions'] === 0 && $arSnap['activeKeys'] === 0 && $arSnap['oauth'] === 0 && $arSnap['unusedResets'] === 0 && $arSnap['unusedVerifs'] === 0, 'every other way in is removed for an active account too');
+arCheck($arSnap['passkeys'] > 0, '...but its passkeys stay: they are only a second step, never a way in (#218, decision 0139)');
 $arLogData = json_decode((string) arOne("SELECT `additionalData` FROM `tblActivityLog` WHERE `activityType` = 'password_reset_completed' AND `entityID` = ?", 'i', [$arE])['additionalData'], true);
 arCheck(is_array($arLogData) && $arLogData['account_activated'] === false, 'the activity row says it was NOT an activation');
 
