@@ -223,7 +223,8 @@ if (!$providerIsValid) {
 // ==============================================================================
 
 if ($successResult !== null) {
-    header('Location: ' . $successResult['nextUrl']);
+    // 🔐 #218: to the second step first, when the account has it on.
+    header('Location: ' . secondStepNextPage($successResult['nextUrl']));
     exit;
 }
 

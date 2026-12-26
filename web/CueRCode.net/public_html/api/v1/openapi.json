@@ -1605,7 +1605,7 @@
                     "Accounts"
                 ],
                 "summary": "Log in and establish a session",
-                "description": "Authenticate by email + password and, on success, start a session. Every failure (wrong password, no such account, locked account, unverified/pending account, suspended account) returns the identical 401 response - none of these states are distinguishable from the outside. Failed attempts count towards an account lockout (by default 5 failed attempts, locking the account for 15 minutes - both are configurable server settings). Requires a valid CSRF token (website) or API key. **Human check:** while the site's human check is switched on, the body must also carry `human_check_token` (see the `HumanCheckToken` schema) - API-key callers included; otherwise 400 `HUMAN_CHECK_REQUIRED`, 403 `HUMAN_CHECK_FAILED` or 503 `HUMAN_CHECK_UNAVAILABLE`, and no password is tried. Only while EVERY human-check provider the site has set up cannot be reached (judged by a test call the server makes itself, never by anything in the request), a sign-in without a token goes ahead - the password and the lock-out still apply - and the site records it in its activity log. Note: the session itself is established purely via a `Set-Cookie` response header - it is not returned as a field in the JSON body; subsequent same-origin requests rely on the browser resending that cookie automatically.",
+                "description": "Authenticate by email + password and, on success, start a session. Every failure (wrong password, no such account, locked account, unverified/pending account, suspended account) returns the identical 401 response - none of these states are distinguishable from the outside. Failed attempts count towards an account lockout (by default 5 failed attempts, locking the account for 15 minutes - both are configurable server settings). Requires a valid CSRF token (website) or API key. **Human check:** while the site's human check is switched on, the body must also carry `human_check_token` (see the `HumanCheckToken` schema) - API-key callers included; otherwise 400 `HUMAN_CHECK_REQUIRED`, 403 `HUMAN_CHECK_FAILED` or 503 `HUMAN_CHECK_UNAVAILABLE`, and no password is tried. Only while EVERY human-check provider the site has set up cannot be reached (judged by a test call the server makes itself, never by anything in the request), a sign-in without a token goes ahead - the password and the lock-out still apply - and the site records it in its activity log. Note: the session itself is established purely via a `Set-Cookie` response header - it is not returned as a field in the JSON body; subsequent same-origin requests rely on the browser resending that cookie automatically. **Second sign-in step:** when the account has it on, a right password is answered with 200 and `data.second_step_required: true` instead of `data.user`, and **no session is established**: the person finishes signing in on the page `data.second_step_url`, in the same browser, within 10 minutes. API keys are not affected by the second step.",
                 "operationId": "authLogin",
                 "security": [
                     {
@@ -1627,7 +1627,7 @@
                 },
                 "responses": {
                     "200": {
-                        "description": "Login successful - a session has been established",
+                        "description": "Login successful - a session has been established; or, with `data.second_step_required: true`, the password was right and the second sign-in step is still to come (no session yet)",
                         "headers": {
                             "X-RateLimit-Limit": {
                                 "$ref": "#/components/headers/X-RateLimit-Limit"
@@ -1655,6 +1655,18 @@
                                                     "email": "jane@example.com",
                                                     "display_name": "Jane Doe"
                                                 }
+                                            },
+                                            "timestamp": "2026-02-27T12:00:00+00:00"
+                                        }
+                                    },
+                                    "secondStep": {
+                                        "summary": "The second sign-in step is still to come",
+                                        "value": {
+                                            "success": true,
+                                            "message": "One more step is needed to finish signing in.",
+                                            "data": {
+                                                "second_step_required": true,
+                                                "second_step_url": "/login/second-step/"
                                             },
                                             "timestamp": "2026-02-27T12:00:00+00:00"
                                         }
@@ -6316,6 +6328,15 @@
                                         "nullable": true
                                     }
                                 }
+                            },
+                            "second_step_required": {
+                                "type": "boolean",
+                                "description": "Only present, and true, when the password was right and the account has the second sign-in step on. `user` is then absent and nobody is signed in yet"
+                            },
+                            "second_step_url": {
+                                "type": "string",
+                                "description": "The page of this website where the person finishes signing in",
+                                "example": "/login/second-step/"
                             }
                         }
                     },

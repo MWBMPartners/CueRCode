@@ -79,8 +79,8 @@ const CUERCODE_SECOND_STEP_CONFIRM_KEY = 'cuercode_second_step_confirm';
 /** @var int Seconds somebody has for the second step, and that a confirmation or a set-up lasts. */
 const CUERCODE_SECOND_STEP_SECONDS = 600;
 
-/** @var int Seconds a passkey question lasts. */
-const CUERCODE_SECOND_STEP_CHALLENGE_SECONDS = 300;
+/** @var int Seconds a passkey question lasts (as long as the page it is on). */
+const CUERCODE_SECOND_STEP_CHALLENGE_SECONDS = 600;
 
 /** @var int Wrong tries for one password entry; then the password is asked for again. */
 const CUERCODE_SECOND_STEP_TRIES = 10;
@@ -528,6 +528,69 @@ function secondStepChallengeTake(string $purpose, int $userID): string
     }
 
     return (string) hex2bin($stored['challenge']);
+}
+
+/**
+ * 🔑 The form for a passkey: its question, empty fields for the answer, and a
+ *    button that cuercode-passkeys.js shows when the browser can do it. PURE,
+ *    but for the security token.
+ *
+ * @param string               $action    The page the form is sent to
+ * @param string               $kind      'use' or 'new'
+ * @param array<string, mixed> $options   passkeyOptionsUse() or passkeyOptionsNew()
+ * @param string               $button    Words on the button
+ * @param string               $innerHtml More fields, already HTML
+ * @return string HTML
+ */
+function secondStepPasskeyFormHtml(string $action, string $kind, array $options, string $button, string $innerHtml = ''): string
+{
+    $escape = static function (string $text): string {
+        return htmlspecialchars($text, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+    };
+    $fields = ['passkey_id', 'passkey_client_data', 'passkey_authenticator_data', 'passkey_signature'];
+    if ($kind === 'new') {
+        $fields = ['passkey_id', 'passkey_client_data', 'passkey_attestation', 'passkey_transports'];
+    }
+
+    $html = '<form method="POST" action="' . $escape($action) . '" class="mb-4" data-passkey="' . $escape($kind) . '" data-passkey-options="'
+        . $escape((string) json_encode($options, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE)) . '">' . csrfField();
+    foreach ($fields as $field) {
+        $html .= '<input type="hidden" name="' . $field . '" value="">';
+    }
+
+    return $html . $innerHtml
+        . '<div class="d-grid"><button type="button" class="btn btn-primary btn-lg js-passkey-button" hidden>'
+        . '<i class="fa-solid fa-key me-1" aria-hidden="true"></i> ' . $escape($button) . '</button></div>'
+        . '<p class="small text-body-secondary mb-0 js-passkey-unavailable">Passkeys need JavaScript and a browser that supports them.</p>'
+        . '<p class="small mt-2 mb-0 js-passkey-status" role="status"></p></form>';
+}
+
+/**
+ * 📬 Which kind of answer did a form send? PURE.
+ *
+ * @param array<string, mixed> $post
+ * @return string 'app', 'recovery', 'passkey' or ''
+ */
+function secondStepMethodPosted(array $post): string
+{
+    if (isset($post['passkey_id']) && is_string($post['passkey_id']) && $post['passkey_id'] !== '') {
+        return 'passkey';
+    }
+    if (!isset($post['second_step_method']) || !is_string($post['second_step_method'])) {
+        return '';
+    }
+    if ($post['second_step_method'] === 'code' && isset($post['second_step_code']) && is_string($post['second_step_code'])) {
+        // 🔎 One box for either: only an app's code is 6 digits.
+        if (totpCleanCode($post['second_step_code']) !== '') {
+            return 'app';
+        }
+        return 'recovery';
+    }
+    if (in_array($post['second_step_method'], ['app', 'recovery'], true)) {
+        return $post['second_step_method'];
+    }
+
+    return '';
 }
 
 /**
@@ -1068,11 +1131,7 @@ function secondStepConfirm(int $userID, #[\SensitiveParameter] array $post): arr
     }
 
     if ($needs['step']) {
-        $method = '';
-        if (isset($post['second_step_method']) && is_string($post['second_step_method'])) {
-            $method = $post['second_step_method'];
-        }
-        $answer = secondStepCheck($userID, $method, $post, 'confirm');
+        $answer = secondStepCheck($userID, secondStepMethodPosted($post), $post, 'confirm');
         if (!$answer['ok']) {
             return $answer;
         }

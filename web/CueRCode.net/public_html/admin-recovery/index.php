@@ -95,7 +95,9 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
                 getClientIP(),
                 (string) adminAuditRequestContext()['userAgent']
             );
-            $recoverySignedIn = ($recoverySignIn['success'] === true);
+            // 🔐 #218: the recovery turned a second step off; should one be
+            //    asked for all the same, the page must not say "signed in".
+            $recoverySignedIn = ($recoverySignIn['success'] === true && !isset($recoverySignIn['data']['second_step_required']));
         } else {
             $recoveryStatusCodes = ['wrong' => 403, 'closed' => 403, 'limited' => 429, 'password' => 422, 'busy' => 503, 'failed' => 503];
             http_response_code($recoveryStatusCodes[$recoveryResult['outcome']]);

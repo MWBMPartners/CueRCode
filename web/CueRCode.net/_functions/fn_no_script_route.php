@@ -1259,7 +1259,7 @@ function noScriptSignInApprove(string $rawToken, string $ip, string $userAgent):
     }
     noScriptSignInForget();
 
-    return ['outcome' => 'signed_in', 'next' => $next];
+    return ['outcome' => 'signed_in', 'next' => secondStepNextPage($next)];
 }
 
 /**
@@ -1314,7 +1314,7 @@ function noScriptSignInContinue(string $ip, string $userAgent): array
 
     noScriptSignInForget();
 
-    return ['outcome' => 'signed_in', 'next' => $pending['next']];
+    return ['outcome' => 'signed_in', 'next' => secondStepNextPage((string) $pending['next'])];
 }
 
 /**
@@ -1346,6 +1346,11 @@ function noScriptSignInFinish(array $row, string $ip, string $userAgent): bool
     $issuedSession = issueUserSession((int) $row['userID'], $ip, $userAgent, $seen);
     if ($issuedSession === '') {
         return false;
+    }
+    if ($issuedSession === CUERCODE_SECOND_STEP_WAITING) {
+        // 🔐 #218: the emailed link was the first half; the callers send the
+        //    browser on to the second step, and only then is it a sign-in.
+        return true;
     }
 
     $lastStmt = dbQuery('UPDATE `tblUsers` SET `lastLoginAt` = NOW() WHERE `userID` = ?', 'i', [(int) $row['userID']]);

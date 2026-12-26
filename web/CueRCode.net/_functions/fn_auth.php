@@ -2391,6 +2391,8 @@ function issueUserSession(int $userID, string $ipAddress, string $userAgent, ?st
         secondStepWaitingStart($userID, $sessionsValidFromSeen);
         return CUERCODE_SECOND_STEP_WAITING;
     }
+    // 🧹 Another account may have been waiting for its second step here.
+    secondStepWaitingForget();
 
     return authWriteUserSession($userID, $ipAddress, $userAgent, $sessionsValidFromSeen, '');
 }
