@@ -13,7 +13,10 @@
  *      was asked for does;
  *   B. "Start again", a page without the security token, wrong codes;
  *   C. the account page: turning it on with an app, codes shown once, the data
- *      download, removing the last app.
+ *      download, removing the last app;
+ *   D. the admin area: every admin page and form waits until a Global Admin has
+ *      the step, once it is required; the setting's guard; helping a member;
+ *      the command line.
  * The rules themselves are tested by second_step_real_mysql.php. Google and
  * Microsoft cannot be reached from here; their page calls the same gate.
  *
@@ -38,7 +41,16 @@ require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATO
 require_once dirname(__DIR__) . DIRECTORY_SEPARATOR . 'lib' . DIRECTORY_SEPARATOR . 'web_server.php';
 
 $shName = ldName('second_step_http');
-$shKey  = bin2hex(random_bytes(16));
+
+// 👶 Child mode: the real command-line script against the test database.
+if (isset($argv[1]) && $argv[1] === '--run-cli') {
+    ldStartSite($shName, (string) getenv('CUERCODE_IT_ENCRYPTION_KEY'), []);
+    $_SERVER['argv'] = array_merge(['second_step.php'], array_slice($argv, 2));
+    require dirname(__DIR__, 2) . DIRECTORY_SEPARATOR . 'web' . DIRECTORY_SEPARATOR . 'CueRCode.net' . DIRECTORY_SEPARATOR . '_includes' . DIRECTORY_SEPARATOR . 'cli' . DIRECTORY_SEPARATOR . 'second_step.php';
+    exit(0);
+}
+
+$shKey = bin2hex(random_bytes(16));
 ldCreate($shName);
 ldStartSite($shName, $shKey, []);
 require_once CUERCODE_FUNCTIONS_DIR . 'fn_admin.php';
@@ -249,6 +261,101 @@ $shPage = shAsk('/account/second-step/', $shJar);
 $shSend(['action' => 'confirm', 'current_password' => 'Ld-pass-other']);
 preg_match('/value="app_remove">\s*<input type="hidden" name="number" value="(\d+)"/', $shPage['body'], $shNumber);
 ldCheck(str_contains($shSend(['action' => 'app_remove', 'number' => $shNumber[1] ?? ''])['body'], 'The second step is off') && secondStepIsOn($shOther) === false, 'removing the only app turns it off');
+
+// ==============================================================================
+echo 'D. The admin area' . PHP_EOL;
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_admin_settings.php';
+require_once CUERCODE_FUNCTIONS_DIR . 'fn_admin_second_step.php';
+$shBoss      = ldUser('boss', 1);
+$shAdminRow  = ['userID' => $shAdmin, 'email' => 'ld-admin@ld.cuercode.invalid', 'displayName' => '', 'sessionHash' => '', 'hasPassword' => true];
+$shBossRow   = ['userID' => $shBoss, 'email' => 'ld-boss@ld.cuercode.invalid'] + $shAdminRow;
+$shAdminJar  = [];
+shPassword('admin', $shAdminJar);
+$shPage = shAsk('/login/second-step/', $shAdminJar);
+shAsk('/login/second-step/', $shAdminJar, ['csrf_token' => shToken($shPage['body']), 'second_step_method' => 'app', 'second_step_code' => shCode($shAdminSecret)]);
+$shBossJar = [];
+shPassword('boss', $shBossJar);
+$shAdminPages = [];
+$shFolder     = $shRoot . DIRECTORY_SEPARATOR . 'admin';
+foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($shFolder, FilesystemIterator::SKIP_DOTS)) as $shFile) {
+    if ($shFile->getFilename() === 'index.php') {
+        $shAdminPages[] = str_replace(DIRECTORY_SEPARATOR, '/', substr($shFile->getPath(), strlen($shRoot))) . '/';
+    }
+}
+sort($shAdminPages);
+$shOpen = 0;
+foreach ($shAdminPages as $shPath) {
+    $shAnswer = shAsk($shPath, $shBossJar);
+    if (in_array($shAnswer['status'], [200, 302, 404], true) && !str_contains($shAnswer['to'], 'second-step/?next') && !str_contains($shAnswer['to'], '/login/')) {
+        $shOpen++;
+    } else {
+        echo '    not open: ' . $shPath . ' ' . $shAnswer['status'] . ' ' . $shAnswer['to'] . PHP_EOL;
+    }
+}
+ldCheck(count($shAdminPages) >= 17 && $shOpen === count($shAdminPages) && shAsk('/admin/', $shBossJar)['status'] === 200, 'not required: the ' . count($shAdminPages) . ' admin pages open for a Global Admin without the step, as before');
+ldCheck(str_contains(adminSaveSetting(['key' => 'admin_second_step_required'], '1', $shBossRow, null)['message'], 'for your own account first'), 'an admin without the step cannot require it');
+ldCheck(str_contains(adminSaveSetting(['key' => 'admin_second_step_required'], '1', $shAdminRow, null)['message'], 'no recovery codes left'), 'nor one without recovery codes');
+ldRun('INSERT INTO `tblSecondStepRecoveryCodes` (`userID`, `codeHash`, `createdAt`) VALUES (?, ?, NOW())', 'is', [$shAdmin, recoveryCodeHash($shAdmin, 'ABCDEFGHJKMNPQRS')]);
+ldCheck(adminSaveSetting(['key' => 'admin_second_step_required'], '1', $shAdminRow, null)['ok'], 'one who has both can');
+clearConfigCache();
+$shStopped = 0;
+$shForms   = 0;
+$shToken   = shToken(shAsk('/account/', $shBossJar)['body']);
+foreach ($shAdminPages as $shPath) {
+    $shAnswer = shAsk($shPath, $shBossJar);
+    if ($shAnswer['status'] === 303 && str_starts_with($shAnswer['to'], '/account/second-step/?next=') && $shAnswer['body'] === '') {
+        $shStopped++;
+    }
+    if (shAsk($shPath, $shBossJar, ['csrf_token' => $shToken])['status'] === 303) {
+        $shForms++;
+    }
+}
+ldCheck($shStopped === count($shAdminPages) && $shForms === count($shAdminPages), 'required: every one of them, and every form sent to one, leads to setting the step up instead');
+ldCheck(shAsk('/admin/', $shAdminJar)['status'] === 200, '...but the admin who has it goes on');
+ldCheck(shAsk('/account/', $shBossJar)['status'] === 200, '...and the other one can still use the account page');
+$shPage = shAsk('/account/second-step/?next=%2Fadmin%2Fplans%2F', $shBossJar);
+ldCheck(str_contains($shPage['body'], 'id="second-step-required"'), 'which says why');
+$shJar = $shBossJar;
+$shSend(['action' => 'confirm', 'current_password' => 'Ld-pass-boss']);
+$shSend(['action' => 'app_start']);
+preg_match('/id="second-step-key">([A-Z2-7 ]+)</', $shPage['body'], $shKeyShown);
+$shPage = shAsk('/account/second-step/?next=%2Fadmin%2Fplans%2F', $shJar, ['csrf_token' => shToken($shPage['body']), 'action' => 'app_finish', 'second_step_code' => totpCodeForCounter((string) totpBase32Decode($shKeyShown[1]), intdiv(time(), CUERCODE_TOTP_PERIOD))]);
+ldCheck(str_contains($shPage['body'], 'href="/admin/plans/">Go on') && str_contains($shPage['body'], 'cannot be turned off') && shAsk('/admin/plans/', $shJar)['status'] === 200, 'once set up, the page leads on, and the admin area opens');
+ldCheck(str_contains($shSend(['action' => 'turn_off'])['body'], 'must have the second sign-in step') && secondStepIsOn($shBoss) === true, 'and it cannot be turned off again');
+
+$shBefore = ldRows('SELECT `secondStepOnAt` FROM `tblUsers` WHERE `userID` = ?', 'i', [$shMember]);
+ldCheck(!adminSecondStepHelpMember($shAdminRow, $shMember, 'Called back', false)['ok'] && !adminSecondStepHelpMember($shAdminRow, $shMember, '', true)['ok'] && !adminSecondStepHelpMember(['userID' => $shOther] + $shAdminRow, $shMember, 'x', true)['ok'] && ldRows('SELECT `secondStepOnAt` FROM `tblUsers` WHERE `userID` = ?', 'i', [$shMember]) === $shBefore, 'helping a member needs the tick, a reason, and a Global Admin');
+ldCheck(!adminSecondStepHelpMember($shAdminRow, $shBoss, 'Called back', true)['ok'] && secondStepIsOn($shBoss) === true, 'another Global Admin cannot be "helped" here');
+$shPage   = shAsk('/admin/second-step/', $shAdminJar);
+$shAnswer = shAsk('/admin/second-step/', $shAdminJar, ['csrf_token' => shToken($shPage['body']), 'email' => 'ld-member@ld.cuercode.invalid', 'reason' => 'x', 'checked' => '1']);
+ldCheck($shPage['status'] === 200 && str_contains($shPage['body'], 'ld-boss@') && !str_contains($shPage['body'], 'id="step-email"') && secondStepIsOn($shMember) === true, 'the page lists the admins, and does nothing without a fresh password');
+$shReauth = shAsk('/admin/reauth/', $shAdminJar);
+preg_match('/<input[^>]*type="password"[^>]*name="([a-z_]+)"/', $shReauth['body'], $shField);
+preg_match_all('/<input type="hidden" name="([a-z_]+)" value="([^"]*)"/', $shReauth['body'], $shHidden);
+shAsk('/admin/reauth/', $shAdminJar, [($shField[1] ?? 'password') => 'Ld-pass-admin'] + array_combine($shHidden[1], $shHidden[2]));
+$shPage   = shAsk('/admin/second-step/', $shAdminJar);
+$shAnswer = shAsk('/admin/second-step/', $shAdminJar, ['csrf_token' => shToken($shPage['body']), 'email' => 'ld-member@ld.cuercode.invalid', 'reason' => 'Called back', 'checked' => '1']);
+ldCheck($shAnswer['to'] === '/admin/second-step/' && secondStepIsOn($shMember) === false && (int) ldValue('SELECT COUNT(*) FROM `tblUserSessions` WHERE `userID` = ? AND `revokedAt` IS NULL', 'i', [$shMember]) === 0, 'with one, a member\'s step is turned off and they are signed out');
+ldCheck(ldValue("SELECT `reason` FROM `tblAdminAuditLog` WHERE `action` = 'account.second_step_off'") === 'Called back' && (int) ldValue("SELECT COUNT(*) FROM `tblEmailQueue` WHERE `toAddress` = 'ld-member@ld.cuercode.invalid' AND `subject` LIKE '%turned off%'") === 1, 'it is in the change log, and they are told');
+
+ldCheck(adminSecondStepCliParse(['reset', 'a@b.example'])['action'] === 'reset' && adminSecondStepCliParse(['reset'])['error'] !== '' && adminSecondStepCliParse(['x'])['error'] !== '' && adminSecondStepCliParse([])['action'] === 'status', 'the command line: what is asked');
+ldCheck(adminSecondStepCliReset('nobody@ld.cuercode.invalid', 'cli:test')['ok'] === false && adminSecondStepCliReset('ld-boss@ld.cuercode.invalid', 'cli:test')['ok'] && secondStepIsOn($shBoss) === false, 'the command line turns a Global Admin\'s step off');
+ldCheck(siteCopySettingSaveRefusal('admin_second_step_required', '0', 'alpha') !== '' && siteCopySettingSaveRefusal('admin_second_step_required', '0', 'live') === '', 'a test site cannot loosen the setting');
+$shCli = static function (array $shWords) use ($shKey): array {
+    $shPipes = [];
+    $shRun   = proc_open(array_merge([PHP_BINARY, __FILE__, '--run-cli'], $shWords), [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $shPipes, null, ['CUERCODE_IT_ENCRYPTION_KEY' => $shKey] + getenv());
+    fclose($shPipes[0]);
+    $shSaid  = (string) stream_get_contents($shPipes[1]) . (string) stream_get_contents($shPipes[2]);
+    return ['said' => $shSaid, 'exit' => proc_close($shRun)];
+};
+$shSaid = $shCli([]);
+ldCheck($shSaid['exit'] === 0 && str_contains($shSaid['said'], 'second sign-in step: yes') && str_contains($shSaid['said'], 'ld-admin@ld.cuercode.invalid (active): on') && str_contains($shSaid['said'], 'ld-boss@ld.cuercode.invalid (active): off'), 'the real script says who has it');
+ldCheck($shCli(['nonsense'])['exit'] === 2 && $shCli(['reset', 'nobody@ld.cuercode.invalid'])['exit'] === 1, '...refuses what it does not know');
+$shSaid = $shCli(['reset', 'ld-admin@ld.cuercode.invalid']);
+ldCheck($shSaid['exit'] === 0 && secondStepIsOn($shAdmin) === false && shAsk('/admin/', $shAdminJar)['status'] === 302, '...turns one off, and that account is signed out');
+$shSaid = $shCli(['not-required']);
+clearConfigCache();
+ldCheck($shSaid['exit'] === 0 && secondStepRequiredForAdmins() === false, '...and ends the requirement');
 
 ldCheck(preg_match('/PHP (Warning|Notice|Deprecated|Fatal)/', (string) file_get_contents($shOutput)) !== 1, 'no PHP warning anywhere');
 ldFinish($shName);

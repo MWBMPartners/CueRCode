@@ -366,6 +366,8 @@ assertEquals(
         // ⏱️ #210 P6 (decision 0087 item 6): the test sites' job time limits.
         'test_site_job_minute_minutes', 'test_site_job_daily_hours', 'test_site_recheck_takeover_hours',
         'abuse_report_ip_per_hour', 'abuse_report_emails_per_hour', 'abuse_report_network_per_hour', 'abuse_report_uncounted_per_hour',
+        // 🔐 #218 (decision 0139): must Global Admins have the second step?
+        'admin_second_step_required',
         'trusted_proxy_ips',
         'verification_resend_min_gap_seconds', 'verification_resend_daily_cap', 'verification_resend_ip_per_hour',
         'password_reset_request_min_gap_seconds', 'password_reset_request_daily_cap', 'password_reset_request_ip_per_hour',

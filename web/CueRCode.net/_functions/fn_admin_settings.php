@@ -1426,6 +1426,14 @@ function adminSettingsRegistry(): array
 
     // ------------------------------------------------------- 8. Admin security
     $fields[] = adminSettingsField([
+        'key' => CUERCODE_SETTING_ADMIN_SECOND_STEP, 'section' => 'admin-security', 'kind' => 'bool', 'group' => 'security', 'type' => 'boolean',
+        'label' => 'Global Admins must have the second sign-in step',
+        'help' => 'On: no admin page opens for a Global Admin until they have turned on an app or a passkey for their account. It must be on before the public launch. You can switch it on once your own account has the step and unused recovery codes. Who has it is under "Second sign-in step" in the admin menu. Set on the live site only.',
+        'default' => '0', 'rowOptional' => true,
+        'confirmText' => 'I have checked that every copy of the site runs the current program (an older one would sign people in without the step).',
+        'description' => 'Global Admins must have the second sign-in step',
+    ]);
+    $fields[] = adminSettingsField([
         'key' => 'admin_reauth_idle_minutes', 'section' => 'admin-security', 'kind' => 'int', 'group' => 'admin', 'type' => 'integer',
         'label' => 'Ask for the password again after (minutes without a change)',
         'help' => '5 to 60. The default is 15.',
@@ -3518,6 +3526,15 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
         $webLinksProblem = adminSettingsWebLinksSwitchOnProblem();
         if ($webLinksProblem !== '') {
             return $refuse($webLinksProblem);
+        }
+    }
+
+    // 🔐 #218: required only by an admin who has it, so nobody is locked out.
+    if ($key === CUERCODE_SETTING_ADMIN_SECOND_STEP && $value === '1') {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin_second_step.php';
+        $stepSwitchProblem = adminSecondStepSwitchOnProblem((int) $admin['userID']);
+        if ($stepSwitchProblem !== '') {
+            return $refuse($stepSwitchProblem);
         }
     }
 

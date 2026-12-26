@@ -599,6 +599,8 @@ function adminAuditActionNames(): array
         'schema.migrate',
         // 🧾 Independent review (Codex C2 finding 2): written BEFORE an upgrade runs.
         'schema.migrate.started',
+        // 🔐 #218: somebody's second sign-in step was turned off for them.
+        'account.second_step_off',
         'setting.update', 'setting.secret_set', 'setting.secret_replace', 'setting.secret_clear',
         // 🧪 #210 P3: a test site drops its own value and follows live again.
         'setting.use_live',
@@ -2156,6 +2158,8 @@ function adminDenialAlreadyLogged(array $session, int $userID): bool
  *   - signed in, not a Global Admin (any other role, pending, suspended,
  *     unverified, or the account could not be read) → the normal 404 page,
  *     plus one activity-log row "admin_denied" naming the user;
+ *   - a Global Admin without the second sign-in step, while it is required
+ *     (#218) → 303 to the page that turns it on;
  *   - Global Admin       → returns who they are (and sends the §7.4 headers).
  *
  * Nothing is read from the request (no form fields, no query values) before
@@ -2218,6 +2222,17 @@ function requireGlobalAdminPage(string $selfPath): array
             }
         }
         adminRenderNotFoundAndExit();
+    }
+
+    // 🔐 #218 (decision 0139): a Global Admin whose account has the second step
+    //    on has passed it, or currentUser() above would not know them. One who
+    //    does not have it, although it is required, sets it up first: nothing
+    //    of the admin area is shown, and no form sent to it does anything.
+    $accessStepOn = (isset($currentUserRow['secondStepOn']) && $currentUserRow['secondStepOn'] === true);
+    if (!$accessStepOn && secondStepRequiredForAdmins()) {
+        header('Cache-Control: no-store');
+        header('Location: ' . CUERCODE_SECOND_STEP_ACCOUNT_PAGE . '?next=' . rawurlencode($safeSelfPath), true, 303);
+        exit;
     }
 
     // 🧱 Admin branch only: now the §7.4 headers may be sent.
