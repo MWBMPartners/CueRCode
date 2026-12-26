@@ -129,7 +129,7 @@ foreach (glob(CUERCODE_FUNCTIONS_DIR . '*.php') as $rkFile) {
         $rkReaders[] = basename($rkFile) . ': ' . substr($rkOne, 0, 12);
     }
 }
-assertEquals(['fn_oauth.php: SELECT `o`.*', 'fn_oauth.php: SELECT * FRO'], $rkReaders, 'only two statements read linked sign-ins, both whole rows and both checked by oauthLinkHasEnded(); a new one must do the same');
+assertEquals(['fn_oauth.php: SELECT `o`.*', 'fn_oauth.php: SELECT * FRO', 'fn_second_step.php: SELECT * FRO', 'fn_second_step.php: SELECT * FRO'], $rkReaders, 'the statements that read linked sign-ins (checked by oauthLinkHasEnded()) and passkeys (secondStepPasskeyWorks(), and one that only asks whether an identity is taken) read whole rows; a new one must do the same');
 
 // 🗣️ "Not known" is said, never guessed.
 assertEquals('', adminPlansOffWords(null, 4, 'Europe/London'), 'off sale: nothing to say');

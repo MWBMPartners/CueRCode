@@ -698,6 +698,12 @@ function itLaterUpgrades(): array
         ]],
         // 🚫 #225: every address a suspension blocks.
         '0071_blocked_addresses' => ['steps' => 1, 'redirectPieces' => [], 'tables' => ['tblSuspendedAddresses']],
+        // 🔐 #218: the second sign-in step.
+        '0072_second_sign_in_step' => ['steps' => 8, 'redirectPieces' => [], 'tables' => ['tblSecondStepApps', 'tblSecondStepRecoveryCodes'], 'otherPieces' => [
+            'tblWebAuthnCredentials' => ['relyingPartyID'],
+            'tblUserSessions' => ['secondStepAt', 'secondStepMethod'],
+            'tblUsers' => ['secondStepFailedCount', 'secondStepLockedUntil', 'secondStepOnAt'],
+        ]],
     ];
 }
 

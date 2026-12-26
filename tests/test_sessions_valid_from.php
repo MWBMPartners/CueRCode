@@ -78,7 +78,7 @@ assertFalse(str_contains($svInstall, 'sessionsValidFrom'), 'install.sql (the fro
 assertFalse(function_exists('dbQuery'), 'sanity: no database in this test process');
 assertFalse(authSessionsValidFromReady(), 'with no database, the mark columns are not "ready" (the old behaviour)');
 
-$svIssue = svBody($svAuth, 'issueUserSession');
+$svIssue = svBody($svAuth, 'authWriteUserSession');
 assertContains('function issueUserSession(int $userID, string $ipAddress, string $userAgent, ?string $sessionsValidFromSeen): string', $svAuth, 'issueUserSession() REQUIRES the mark the caller read (no default)');
 assertContains('`u`.`sessionsValidFrom` <=> ?', $svIssue, 'issueUserSession() writes the session only while the account mark is still the one the caller saw');
 assertContains('INSERT INTO `tblUserSessions` (`sessionID`, `userID`, `ipAddress`, `userAgent`, `expiresAt`, `sessionsValidFromSeen`)', $svIssue, '...and stores the mark on the session');

@@ -228,7 +228,7 @@ function recordRemovedColumnSql(string $table): string
 const CUERCODE_ENDED_SIGN_IN_PREFIX = 'ended:';
 
 /** @var array<int, string> Why a linked sign-in or passkey ended (upgrade 0063, endedReason). */
-const CUERCODE_SIGN_IN_END_REASONS = ['unlinked', 'access_reset', 'account_erased', 'account_expired'];
+const CUERCODE_SIGN_IN_END_REASONS = ['unlinked', 'access_reset', 'account_erased', 'account_expired', 'turned_off', 'admin_help'];
 
 /**
  * 🚫 The statement that ends linked sign-ins or passkeys of one account. The
@@ -299,6 +299,15 @@ function recordForgetSignIns(int $userID, string $reason): void
         'UPDATE `tblWebAuthnCredentials` SET ' . recordDetailsRemovedSql('tblWebAuthnCredentials')
             . "`credentialID` = CONCAT('" . CUERCODE_ENDED_SIGN_IN_PREFIX . "', `webauthnID`, ':'), `transports` = NULL, `nickname` = NULL WHERE `userID` = ?",
     ];
+    // 🔐 #218: the second sign-in step goes with them: off, its secrets emptied,
+    //    and the names somebody gave their apps too. Asked only when upgrade 0072
+    //    is applied, or when that cannot be told: then nothing is erased.
+    if (recordColumnReady('tblUsers', 'secondStepOnAt') !== false) {
+        require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_second_step.php';
+        secondStepEndEverything($userID, $reason);
+        $statements[] = 'UPDATE `tblSecondStepApps` SET `detailsRemovedAt` = COALESCE(`detailsRemovedAt`, NOW()), `nickname` = NULL WHERE `userID` = ?';
+    }
+
     foreach ($statements as $sql) {
         $stmt = dbQuery($sql, 'i', [$userID]);
         $stmt->close();

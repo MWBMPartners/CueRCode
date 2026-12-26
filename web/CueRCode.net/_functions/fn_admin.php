@@ -1790,6 +1790,7 @@ function adminCliRemovedSummary(array $removed): string
         'password_reset_links_cancelled' => 'unused password-reset link(s) cancelled',
         'linked_sign_ins_removed'        => 'linked Microsoft/Google sign-in(s) removed',
         'passkeys_removed'               => 'passkey(s) removed',
+        'second_step_turned_off'         => 'second sign-in step turned off',
     ];
 
     $parts = [];
@@ -1797,6 +1798,9 @@ function adminCliRemovedSummary(array $removed): string
         $count = 0;
         if (isset($removed[$key])) {
             $count = (int) $removed[$key];
+        } elseif ($key === 'second_step_turned_off') {
+            // 🔐 #218: only named when there was one.
+            continue;
         }
         $parts[] = $count . ' ' . $label;
     }
@@ -3326,6 +3330,8 @@ function adminRunUpgrades(array $admin): array
     // 🔄 ...or the "sessions valid from" columns (migration 0003, fn_auth.php).
     if (function_exists('authSessionsValidFromReady')) {
         authSessionsValidFromReady(true);
+        // 🔐 #218: and which columns there are.
+        recordColumnReady('', '', true);
     }
 
     $auditOutcome = 'failed';

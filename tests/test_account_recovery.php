@@ -184,7 +184,7 @@ $arOrder = [
     "authLinkEndSql('tblPasswordResets', 'used') . '`usedAt` = NOW() WHERE `resetID` = ? AND `usedAt` IS NULL AND `expiresAt` > NOW()'",
     'adminUserHoldsGlobalAdminRole($userID)',
     '`passwordHash` = ?',
-    'accountRemoveOtherWaysIn($userID, true)',
+    "accountRemoveOtherWaysIn(\$userID, true, \$status === 'active')",
     '$db->commit()',
     "'password_reset_completed'",
 ];

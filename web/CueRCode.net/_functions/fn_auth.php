@@ -78,6 +78,9 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_client_ip.php';
 //    accent- and width-blind comparison alone. require_once does nothing twice.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_email_match.php';
 
+// 🔐 #218: the second sign-in step (constants and functions only).
+require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_second_step.php';
+
 // ==============================================================================
 // 🔧 Constants
 // ==============================================================================
@@ -2106,8 +2109,9 @@ function loginUser(string $email, #[\SensitiveParameter] string $plainPassword, 
     $row    = $check['row'];
     $userID = (int) $row['userID'];
 
-    // ✅ Success - reset the failure counter and record the login.
-    loginUserAfterPassword($row, $plainPassword, true);
+    // ✅ Success - reset the failure counter and record the login. (#218: with
+    //    the second step on, nobody is signed in yet, so the date waits.)
+    loginUserAfterPassword($row, $plainPassword, secondStepIsOn($userID) === false);
 
     // 🎫 Refused (empty) when the password was reset while this sign-in was
     //    being checked: the person sees the usual "invalid" answer.
@@ -2115,6 +2119,19 @@ function loginUser(string $email, #[\SensitiveParameter] string $plainPassword, 
 
     if ($issuedSession === '') {
         return loginUserGenericFailure();
+    }
+
+    // 🔐 #218: the password was right, and that is all that is said: the name
+    //    of the account's owner waits until the second step is done too.
+    if ($issuedSession === CUERCODE_SECOND_STEP_WAITING) {
+        return [
+            'success'   => true,
+            'httpCode'  => 200,
+            'errorCode' => null,
+            'message'   => 'One more step is needed to finish signing in.',
+            'data'      => ['second_step_required' => true, 'second_step_url' => CUERCODE_SECOND_STEP_PAGE],
+            'userID'    => $userID,
+        ];
     }
 
     return [
@@ -2344,13 +2361,55 @@ function authUpgradeNeededResult(string $what): array
  * @param string      $userAgent             Client user agent string (audit trail)
  * @param string|null $sessionsValidFromSeen The account's sessionsValidFrom read with the credential (NULL = never moved)
  *
- * @return string The new session token (also stored in $_SESSION), or '' when
- *                no session was made (the account changed meanwhile, or the
- *                database refused) - the caller must then report a failure
+ * 🔐 #218 (decision 0139): THE GATE for the second sign-in step. When the
+ *    account has it on, no session is made here: only the note that the first
+ *    half was right, and the answer CUERCODE_SECOND_STEP_WAITING. The caller
+ *    then sends the person to secondStepNextPage(). When it cannot be told
+ *    whether the step is on, nobody is signed in.
+ *
+ * @return string The new session token (also stored in $_SESSION);
+ *                CUERCODE_SECOND_STEP_WAITING when the second step is still to
+ *                come (nobody is signed in); or '' when no session was made
+ *                (the account changed meanwhile, or the database refused) -
+ *                the caller must then report a failure
  *
  * @see https://www.php.net/manual/en/function.session-regenerate-id.php
  */
 function issueUserSession(int $userID, string $ipAddress, string $userAgent, ?string $sessionsValidFromSeen): string
+{
+    $stepIsOn = false;
+    if (function_exists('dbQuery')) {
+        $stepIsOn = secondStepIsOn($userID);
+    }
+    if ($stepIsOn === null) {
+        if (function_exists('logError')) {
+            logError('error', 'Sign-in refused: it could not be read whether the account has a second step', 'userID ' . $userID);
+        }
+        return '';
+    }
+    if ($stepIsOn) {
+        secondStepWaitingStart($userID, $sessionsValidFromSeen);
+        return CUERCODE_SECOND_STEP_WAITING;
+    }
+
+    return authWriteUserSession($userID, $ipAddress, $userAgent, $sessionsValidFromSeen, '');
+}
+
+/**
+ * 🎫 Write the session itself. Called by issueUserSession() for an account
+ *    without a second step, and by secondStepSignIn() once the step was passed.
+ *    NOBODY ELSE may call it: it asks nothing about the second step. (A session
+ *    written without the step for an account that has it is refused by
+ *    currentUser() all the same.)
+ *
+ * @param int         $userID
+ * @param string      $ipAddress
+ * @param string      $userAgent
+ * @param string|null $sessionsValidFromSeen As in issueUserSession()
+ * @param string      $secondStepMethod      'app', 'passkey' or 'recovery'; '' = no step was asked for
+ * @return string As issueUserSession()
+ */
+function authWriteUserSession(int $userID, string $ipAddress, string $userAgent, ?string $sessionsValidFromSeen, string $secondStepMethod): string
 {
     $sessionID = generateRandomToken();
 
@@ -2394,6 +2453,20 @@ function issueUserSession(int $userID, string $ipAddress, string $userAgent, ?st
                 logError('error', 'Session issuance failed', $e->getMessage());
             }
             return '';
+        }
+
+        // 🔐 #218: when and how the second step was passed. If this cannot be
+        //    written, the session is refused by currentUser(), so it is not used.
+        if ($inserted === 1 && $secondStepMethod !== '') {
+            try {
+                $stepStmt = dbQuery('UPDATE `tblUserSessions` SET `secondStepAt` = NOW(), `secondStepMethod` = ? WHERE `sessionID` = ?', 'ss', [$secondStepMethod, $sessionID]);
+                $stepStmt->close();
+            } catch (\Throwable $e) {
+                if (function_exists('logError')) {
+                    logError('error', 'Session issuance failed at the second step', $e->getMessage());
+                }
+                return '';
+            }
         }
 
         if ($inserted !== 1) {
@@ -2487,7 +2560,7 @@ function logoutCurrentUser(): array
  * @param bool $touch False to only ask who is signed in, without moving
  *        "last seen" (#228: the activity log and the maker of a code)
  *
- * @return array{userID: int, email: string, displayName: string|null, avatarPath: string|null, roleID: int|null, sessionsValidFrom: string|null}|null
+ * @return array{userID: int, email: string, displayName: string|null, avatarPath: string|null, roleID: int|null, sessionsValidFrom: string|null, secondStepOn: bool}|null
  *         The current user, or null if there is no valid authenticated session
  *         (sessionsValidFrom: the account's mark - review finding 1; NULL when
  *         never moved or before database upgrade 0003)
@@ -2531,9 +2604,18 @@ function currentUser(bool $touch = true): ?array
         $validFromSql = ', (`s`.`sessionsValidFromSeen` <=> `u`.`sessionsValidFrom`) AS `validFromMatches`, `u`.`sessionsValidFrom` ';
     }
 
+    // 🔐 #218: the second lock behind issueUserSession(). A session counts for
+    //    an account with the second step on only when the step was passed in it,
+    //    after the step was turned on. So a sign-in from before that, or from a
+    //    copy of the site that does not know the step, is refused.
+    $stepSql = '1 AS `stepPassed`, NULL AS `secondStepOnAt`, ';
+    if (secondStepReady()) {
+        $stepSql = '(`u`.`secondStepOnAt` IS NULL OR (`s`.`secondStepAt` IS NOT NULL AND `s`.`secondStepAt` >= `u`.`secondStepOnAt`)) AS `stepPassed`, `u`.`secondStepOnAt`, ';
+    }
+
     try {
         $stmt = dbQuery(
-            'SELECT `s`.`userID`, (`s`.`expiresAt` > NOW()) AS `isLive`, `s`.`revokedAt`, `u`.`email`, `u`.`displayName`, `u`.`avatarPath`, `u`.`status`, `u`.`roleID`'
+            'SELECT ' . $stepSql . '`s`.`userID`, (`s`.`expiresAt` > NOW()) AS `isLive`, `s`.`revokedAt`, `u`.`email`, `u`.`displayName`, `u`.`avatarPath`, `u`.`status`, `u`.`roleID`'
             . $validFromSql
             . 'FROM `tblUserSessions` AS `s` '
             . 'INNER JOIN `tblUsers` AS `u` ON `u`.`userID` = `s`.`userID` '
@@ -2556,6 +2638,10 @@ function currentUser(bool $touch = true): ?array
     }
 
     if ((int) $row['validFromMatches'] !== 1) {
+        return null;
+    }
+
+    if ((int) $row['stepPassed'] !== 1) {
         return null;
     }
 
@@ -2599,6 +2685,8 @@ function currentUser(bool $touch = true): ?array
         'avatarPath'        => $row['avatarPath'],
         'roleID'            => $roleID,
         'sessionsValidFrom' => $sessionsValidFrom,
+        // 🔐 #218: true = the step is on, and was passed in this session.
+        'secondStepOn'      => ($row['secondStepOnAt'] !== null),
     ];
 }
 
@@ -2656,10 +2744,15 @@ function authLockLiveSessionForUser(int $userID, ?string $sessionID = null): boo
     $markReady = authSessionsValidFromReady();
 
     // 🔐 1. The account row FIRST (the same order as a password reset).
-    $accountSql = 'SELECT `status`, NULL AS `sessionsValidFrom` FROM `tblUsers` WHERE `userID` = ? LIMIT 1 FOR UPDATE';
+    $stepReady  = secondStepReady();
+    $accountSql = 'SELECT `status`, NULL AS `sessionsValidFrom`';
     if ($markReady) {
-        $accountSql = 'SELECT `status`, `sessionsValidFrom` FROM `tblUsers` WHERE `userID` = ? LIMIT 1 FOR UPDATE';
+        $accountSql = 'SELECT `status`, `sessionsValidFrom`';
     }
+    if ($stepReady) {
+        $accountSql .= ', `secondStepOnAt`';
+    }
+    $accountSql .= ' FROM `tblUsers` WHERE `userID` = ? LIMIT 1 FOR UPDATE';
     $accountStmt = dbQuery($accountSql, 'i', [$userID]);
     $account     = $accountStmt->get_result()->fetch_assoc();
     $accountStmt->close();
@@ -2669,10 +2762,14 @@ function authLockLiveSessionForUser(int $userID, ?string $sessionID = null): boo
     }
 
     // 🎫 2. Then this browser's session row.
-    $sessionSql = 'SELECT `userID`, (`expiresAt` > NOW()) AS `isLive`, `revokedAt`, NULL AS `sessionsValidFromSeen` FROM `tblUserSessions` WHERE `sessionID` = ? LIMIT 1 FOR UPDATE';
+    $sessionSql = 'SELECT `userID`, (`expiresAt` > NOW()) AS `isLive`, `revokedAt`, NULL AS `sessionsValidFromSeen`';
     if ($markReady) {
-        $sessionSql = 'SELECT `userID`, (`expiresAt` > NOW()) AS `isLive`, `revokedAt`, `sessionsValidFromSeen` FROM `tblUserSessions` WHERE `sessionID` = ? LIMIT 1 FOR UPDATE';
+        $sessionSql = 'SELECT `userID`, (`expiresAt` > NOW()) AS `isLive`, `revokedAt`, `sessionsValidFromSeen`';
     }
+    if ($stepReady) {
+        $sessionSql .= ', `secondStepAt`';
+    }
+    $sessionSql .= ' FROM `tblUserSessions` WHERE `sessionID` = ? LIMIT 1 FOR UPDATE';
     $sessionStmt = dbQuery($sessionSql, 's', [$sessionID]);
     $session     = $sessionStmt->get_result()->fetch_assoc();
     $sessionStmt->close();
@@ -2683,6 +2780,13 @@ function authLockLiveSessionForUser(int $userID, ?string $sessionID = null): boo
 
     // ⏱️ #158 / #130: judged by the database's clock, in UTC.
     if (!isset($session['isLive']) || (int) $session['isLive'] !== 1) {
+        return false;
+    }
+
+    // 🔐 #218: the same rule as currentUser(). Dates in this form sort as text.
+    if ($stepReady && $account['secondStepOnAt'] !== null
+        && ($session['secondStepAt'] === null || strcmp((string) $session['secondStepAt'], (string) $account['secondStepOnAt']) < 0)
+    ) {
         return false;
     }
 
@@ -2935,11 +3039,19 @@ function authMoveSessionsValidFrom(int $userID): ?string
  *    The caller must already hold the account row (SELECT ... FOR UPDATE).
  *
  * @param int  $userID                      The account
+ * 🔐 #218 (decision 0139): a password reset on a working account KEEPS the
+ *    second sign-in step and the passkeys ($keepSecondStep). A passkey is only
+ *    ever a second step, so keeping it lets nobody in, while removing it would
+ *    let whoever reads the mailbox past the step. The emergency recovery file
+ *    and the command line end both, which is what they are for;
+ *    'second_step_turned_off' is then in the answer when the step was on.
+ *
  * @param bool $alsoCancelVerificationLinks Also cancel unused email-check links
+ * @param bool $keepSecondStep              Leave the second step and the passkeys alone
  * @return array<string, int> How many of each were removed (no secrets)
  * @throws \RuntimeException On any database error
  */
-function accountRemoveOtherWaysIn(int $userID, bool $alsoCancelVerificationLinks): array
+function accountRemoveOtherWaysIn(int $userID, bool $alsoCancelVerificationLinks, bool $keepSecondStep = false): array
 {
     // 🕐 FIRST: move the "sessions valid from" mark (shared with the
     //    voluntary password change and "Sign out everywhere").
@@ -2954,6 +3066,14 @@ function accountRemoveOtherWaysIn(int $userID, bool $alsoCancelVerificationLinks
         'linked_sign_ins_removed'        => recordEndSignInsSql('tblUserOAuth', 'access_reset'),
         'passkeys_removed'               => recordEndSignInsSql('tblWebAuthnCredentials', 'access_reset'),
     ];
+
+    // 🔐 #218: before upgrade 0072 a passkey is nothing yet, and ends as before.
+    if ($keepSecondStep && secondStepReady()) {
+        unset($statements['passkeys_removed']);
+        // 🔓 The person proved the mailbox is theirs: codes may be tried again,
+        //    but the count stays, so one more wrong one closes them again.
+        $statements['second_step_wait_ended'] = 'UPDATE `tblUsers` SET `secondStepLockedUntil` = NULL WHERE `userID` = ? AND `secondStepLockedUntil` > NOW()';
+    }
 
     if ($alsoCancelVerificationLinks) {
         $statements['verification_links_cancelled'] = 'UPDATE `tblEmailVerifications` SET ' . authLinkEndSql('tblEmailVerifications', 'cancelled') . '`usedAt` = NOW() WHERE `userID` = ? AND `usedAt` IS NULL AND `expiresAt` > NOW()';
@@ -2971,6 +3091,11 @@ function accountRemoveOtherWaysIn(int $userID, bool $alsoCancelVerificationLinks
         }
 
         $removed[$key] = $count;
+    }
+    unset($removed['second_step_wait_ended']);
+
+    if (!$keepSecondStep && secondStepEndEverything($userID, 'access_reset')) {
+        $removed['second_step_turned_off'] = 1;
     }
 
     return $removed;
@@ -3512,7 +3637,9 @@ function resetPasswordWithToken(string $rawToken, #[\SensitiveParameter] string 
         }
 
         // 🚪 4. The sign-in mark and every other way in, in THIS transaction.
-        $removed = accountRemoveOtherWaysIn($userID, true);
+        //    #218: a working account keeps its second sign-in step. One that was
+        //    still waiting cannot have one; anything there goes (0013).
+        $removed = accountRemoveOtherWaysIn($userID, true, $status === 'active');
 
         $db->commit();
     } catch (\Throwable $e) {
@@ -3542,6 +3669,9 @@ function resetPasswordWithToken(string $rawToken, #[\SensitiveParameter] string 
     $message = 'Your password has been reset.';
     if ($activated) {
         $message = 'Your password has been set and your account is now active.';
+    }
+    if (!$activated && secondStepReady() && secondStepIsOn($userID) === true) {
+        $message .= ' Your second sign-in step is still on: you will be asked for it as before.';
     }
     $message .= ' For your safety you have been signed out everywhere, any API keys on the account have been switched off,'
         . ' and any linked Google or Microsoft sign-in has been removed. Sign in with your new password,'
