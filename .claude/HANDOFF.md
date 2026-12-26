@@ -7,13 +7,17 @@
 
 **State:** `work-in-progress` is clean and pushed up to `bb53809` plus the stages listed next.
 
-**Second sign-in step (#238, decision 0139): being built.** Plan with stages and acceptance: `.claude/plans/second-sign-in-step-plan.md`. Commit and push after each stage; a separate Opus check afterwards.
+**Second sign-in step (#238, decision 0139): BUILT, all five stages; review owed.** Plan with stages and acceptance: `.claude/plans/second-sign-in-step-plan.md`. Commit and push after each stage; a separate Opus check afterwards.
 <!-- second-step-status -->
 - **Stage 1 done** (engine and gate): upgrade `0072_second_sign_in_step`; `_functions/fn_totp.php`, `fn_passkeys.php` (pure), `fn_second_step.php` (rules and records); `issueUserSession()` is the one gate, `currentUser()` the second lock. A password reset on a working account now KEEPS the step and passkeys; the recovery file and the command line end both. Tests: `tests/test_second_step.php`, `tests/integration/second_step_real_mysql.php`.
 - **Stage 2 done** (the step itself): `/login/second-step/`, `assets/js/cuercode-passkeys.js`; password, Google/Microsoft (`auth/callback`), emailed link and `POST /api/v1/auth/login` all lead there (`secondStepNextPage()`); OpenAPI updated. Test: `second_step_http_real_mysql.php`.
 - **Stage 3 done** (members can turn it on once upgrade 0072 is applied): `/account/second-step/`, link on the account page, `second_sign_in_step` in the data download, privacy page (`#retention-second-step`), erasure and expiry. Checked in Chrome with a virtual authenticator, light and dark, 320 to 1920 px, and the set-up picture read back.
 - **Stage 4 done** (admins): `requireGlobalAdminPage()` sends an admin without the step to set it up once `admin_second_step_required` is on (Settings, Admin security; OFF; live only; can be switched on only by an admin who has the step and unused recovery codes); `/admin/second-step/` (who has it, help a member); `_includes/cli/second_step.php`; `fn_admin_second_step.php`.
-- **Next: stage 5**, documents, all checks once more, issue #238. Then a separate Opus check of the whole step.
+- **Stage 5 done** (documents, all checks): unit suite 16,808 with only the 5 known failures; 42 of 43 real-database scripts pass on MariaDB 10.11 / PHP 8.3; `dynamic_qr` stops at its section N because the script itself uses a PHP 8.4 function (since November, not this work): run it on PHP 8.4.
+- **Next: a separate Opus check of the whole step** (`git diff 7883caa..HEAD`), then Codex. Not run: MySQL 8.x, MariaDB 10.6, PHP 8.4+, W3C's own passkey test values (page not reachable here), a real phone or security key, real Google/Microsoft sign-in.
+- **Owner, before launch:** `docs/INSTALL.md` 5d (update EVERY copy, then apply `0072`, set up your own step, print the codes, switch the requirement on). Choices made while building are listed in decision 0139.
+- The commit messages of this work say #218 by mistake (that is the updater); the right issue is #238.
+- For CI's database script on a new throwaway MariaDB: drop its empty default `test` database first, or the guard refuses.
 <!-- /second-step-status -->
 
 **Then:** file-based first Global Admin; client-organisation admin recovery; dynamic codes taking the repeat label (`Idempotency-Key`).

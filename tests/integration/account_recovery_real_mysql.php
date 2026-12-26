@@ -544,7 +544,14 @@ $arSnap = arSnapshot($arE);
 arCheck($arR['success'] === true && str_starts_with($arR['message'], 'Your password has been reset.'), 'reset succeeds (not described as an activation)');
 arCheck($arSnap['user']['emailVerifiedAt'] === '2026-01-02 03:04:05', 'the email-checked date is kept as it was');
 arCheck($arSnap['liveSessions'] === 0 && $arSnap['activeKeys'] === 0 && $arSnap['oauth'] === 0 && $arSnap['unusedResets'] === 0 && $arSnap['unusedVerifs'] === 0, 'every other way in is removed for an active account too');
-arCheck($arSnap['passkeys'] > 0, '...but its passkeys stay: they are only a second step, never a way in (#238, decision 0139)');
+// 🔐 #238 (decision 0139): from upgrade 0072 a passkey is only a second step,
+//    never a way in, so a reset keeps it. Before the upgrade it goes, as ever.
+//    (This script's own fresh database does not have the upgrade.)
+if (recordColumnReady('tblUsers', 'secondStepOnAt') === true) {
+    arCheck($arSnap['passkeys'] > 0, '...but its passkeys stay: with upgrade 0072 they are only a second step');
+} else {
+    arCheck($arSnap['passkeys'] === 0, '...its passkeys too, as upgrade 0072 is not applied here');
+}
 $arLogData = json_decode((string) arOne("SELECT `additionalData` FROM `tblActivityLog` WHERE `activityType` = 'password_reset_completed' AND `entityID` = ?", 'i', [$arE])['additionalData'], true);
 arCheck(is_array($arLogData) && $arLogData['account_activated'] === false, 'the activity row says it was NOT an activation');
 
