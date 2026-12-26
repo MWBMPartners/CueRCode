@@ -195,7 +195,7 @@ For item 2 in the spec, standard dates are strictly a format change; do it now, 
 ### Phase 3: live, and the other apps
 | # | Item | Size / risk | Done when | Issue | Who |
 |---|---|---|---|---|---|
-| 3.1 | Second sign-in step for administrators (S8) | L / High | No admin page opens without it; recovery codes work | New | Opus |
+| 3.1 | **Built 2026-12-26 (decision 0139; review owed).** Second sign-in step for administrators (S8) | L / High | No admin page opens without it; recovery codes work | New | Opus |
 | 3.2 | HTTPS redirect, legal text, promotion to `main` | M / High | Placeholders gone; owner approves | #38 | Owner + lead |
 | 3.3 | Connect the remaining apps, one at a time | M each / Low | As 2.3 | New for each | Sonnet |
 

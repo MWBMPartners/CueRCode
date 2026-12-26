@@ -1636,7 +1636,8 @@ Points that are easy to undo by accident:
    - ends every signed-in session of that account;
    - switches off its API keys;
    - cancels any unused password-reset links;
-   - ends any linked Microsoft/Google sign-ins and passkeys.
+   - ends any linked Microsoft/Google sign-ins, passkeys and the second
+     sign-in step (#218).
 
    The change-log row says `password_reset: true` and how many of each
    were removed. It never holds the password. This needs a **real terminal**
@@ -1809,6 +1810,34 @@ command-line decisions - read its file header first),
 only; every page works with JavaScript off). Tests: `tests/test_admin_access.php`
 (no database) and `tests/integration/admin_access_real_mysql.php` (real
 database; see `tests/README.md`).
+
+---
+
+## 🔐 Second sign-in step (2026-12-26, #218, decision 0139)
+
+Plan: `.claude/plans/second-sign-in-step-plan.md`. Upgrade `0072`.
+
+- **One gate:** every way of signing in calls `issueUserSession()`. When the
+  account has the step on it signs nobody in, keeps a short-lived "waiting
+  sign-in" and answers `CUERCODE_SECOND_STEP_WAITING`; the caller sends the
+  browser to `secondStepNextPage()`. Only `authWriteUserSession()` writes a
+  session, and only the gate and `secondStepConfirm...()` may call it.
+- **Second lock:** `currentUser()` does not know a session that was made
+  without the step while the account has it on.
+- **Could not tell = refused.** `recordColumnReady('tblUsers', 'secondStepOnAt')`
+  says true, false (upgrade not applied: works as before) or null (refuse).
+- **Admins:** `requireGlobalAdminPage()` sends an admin without the step to
+  `/account/second-step/` while `admin_second_step_required` is on. Every
+  admin page must call it first (`tests/test_admin_access.php` checks).
+- **Own code, no library:** `fn_totp.php` (tested with the RFC 6238 and 4648
+  published values) and `fn_passkeys.php` (ES256 and RS256, no attestation;
+  tested with answers recorded from Chrome's virtual device).
+- **Secrets:** the app key is encrypted with the account's number bound in;
+  recovery codes are stored as hashes that do not need `ENCRYPTION_KEY`.
+- **Nothing is deleted:** removed methods and used codes stay, flagged and
+  dated, with the secret emptied (decision 0120).
+- **Older program copies do not know the step.** They share the database, so
+  update every copy before applying `0072`.
 
 ---
 

@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added - A second sign-in step: authenticator app, passkeys and recovery codes (#218, decision 0139, 2026-12-26)
+
+- **Anybody can turn on a second step for signing in** ("Second sign-in step" on the account page): a 6-digit code from an authenticator app, a passkey, or both, with ten one-time recovery codes. The picture that sets up the app is drawn on our own server.
+- **It is asked for however somebody signs in**: with the password (on the page or through the website's API), Google, Microsoft or the emailed link. Until it is done nobody is signed in.
+- **A password reset keeps it on**, and now also keeps passkeys. The emergency recovery file and the command line turn it off.
+- **Global Admins:** a new setting, "Global Admins must have the second sign-in step" (Settings, Admin security; **off** for now, must be on before the public launch). While it is on, no admin page opens and no admin form works for an admin without the step. `/admin/second-step/` shows who has it and helps a member who lost their app and codes; `_includes/cli/second_step.php` does the same from the server.
+- Each code works once, wrong ones are counted and slowed down, and the owner is emailed about changes, used recovery codes and repeated wrong codes.
+- "Download my data", the privacy page and the API description (`POST /auth/login`: `second_step_required`) say so.
+- **Database upgrade `0072_second_sign_in_step`** (only adds). Put this version on every copy of the site **before** applying it. Until then everything works as before.
+
 ### Fixed - A harmless address does not stay blocked, and a harmful one does not slip through (#225, decisions 0135 and 0137, 2026-12-25)
 
 - **An automatic suspension blocks only addresses that were reported by somebody who passed the human check.** Before, one report without it could have a harmless address blocked.

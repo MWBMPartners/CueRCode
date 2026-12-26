@@ -278,7 +278,7 @@ For every Global Admin after the first, and for a site whose owner registered be
    Use the command-line `php`, not `./admin_access.php` (the deploy does not keep execute permissions).
 3. It shows the account's email, display name and **when it was registered**. Check that is you and that time. **If you did not register this account at that time, stop.** A stranger may have signed up with your address first (decision 0010).
 4. Type your email address again to confirm.
-5. It asks for a **new password**, twice. Your typing is hidden. This needs a real terminal (an SSH session you are typing in); from a script it refuses. The new password replaces the one the account was registered with, and every earlier way into the account is removed: signed-in sessions, API keys, unused password-reset links, linked Microsoft or Google sign-ins, and passkeys.
+5. It asks for a **new password**, twice. Your typing is hidden. This needs a real terminal (an SSH session you are typing in); from a script it refuses. The new password replaces the one the account was registered with, and every earlier way into the account is removed: signed-in sessions, API keys, unused password-reset links, linked Microsoft or Google sign-ins, passkeys, and the second sign-in step.
 6. **The waiting emails for that account are cancelled for you.** In the same step, `grant --activate` marks any verification or password-reset email still waiting in the queue for that address as skipped (it would only arrive later, when you turn email on, pointing at an account that is already verified). The command prints how many it cancelled (for example "Waiting emails cancelled: 1 verification, 0 password-reset."). An email that was already being sent at that moment, or already sent, is not affected: if one such email does arrive, ignore it.
 7. Check with `php .../admin_access.php list` (addresses are partly hidden).
 
@@ -295,7 +295,7 @@ You prove you control the hosting by putting a small file in a folder that has n
 1. Open that copy in your browser, type your Global Admin email address and press **Make the code and the file**. Keep the code to yourself: do not email it or upload it.
 2. Save `admin-recovery.txt`, and with your host's file manager or an SFTP program put it in the **live** copy's `CueRCode.net/_auth_keys/` folder, beside `auth_creds.php`. Never put it in `public_html`, or in a test copy (it does nothing there).
 3. Within 45 minutes open `https://your-domain/admin-recovery/`, paste the code and choose a new password.
-4. The site deletes the file, removes every other way into the account (signed-in sessions, API keys, unused reset links, linked Microsoft and Google sign-ins, passkeys), clears a sign-in lock, writes it in the change log and signs you in. **Put the broken setting right in `/admin/settings/` before you sign out.** Every Global Admin is emailed (once email works).
+4. The site deletes the file, removes every other way into the account (signed-in sessions, API keys, unused reset links, linked Microsoft and Google sign-ins, passkeys, the second sign-in step), clears a sign-in lock, writes it in the change log and signs you in. **Put the broken setting right in `/admin/settings/` before you sign out.** Every Global Admin is emailed (once email works).
 5. **Changed your mind? Delete the file yourself.** If a Global Admin email arrives about a recovery nobody asked for, someone can write to your hosting: change the hosting and SFTP passwords first, then your own.
 
 **Limits.** The file lasts an hour at most, counted from when it was uploaded as well as from now. It works once; the same file uploaded again is refused. After three wrong codes from one internet address the page answers "too many wrong codes" to more wrong ones for up to 15 minutes, but the right code works at any time. Wrong codes never cancel the file, so a stranger who finds the page cannot stop you, not even one on your own network. A right code for an account that may not be recovered does cancel it: then make a new file. Upgrades must be applied, because the change log has to be writable.
@@ -326,6 +326,18 @@ $ends = [DateTime]::UtcNow.AddMinutes(45).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [
 ```
 
 The file holds exactly those four lines and nothing else.
+
+### 5d. The second sign-in step for Global Admins (before the public launch)
+
+1. Put this version of the site on **every** copy (live and all test sites), then apply upgrade `0072` on `/admin/upgrades/`. An older version does not know the step and would sign people in without it.
+2. On the live site open **Your account, Second sign-in step** and set up an authenticator app, a passkey, or better both. **Print the recovery codes.**
+3. Sign out and in again to see that it works.
+4. Ask every other Global Admin to do the same. `/admin/second-step/` shows who has it.
+5. Turn on **Settings, Admin security, "Global Admins must have the second sign-in step"**. This is needed before the public launch (decision 0139).
+
+**Lost the phone, the passkey and the codes?** With the command line: `php ~/cuercode/live/CueRCode.net/_includes/cli/second_step.php reset you@example.com` turns the step off for that account and keeps its password. Without: the recovery file in section 5c. **A changed `ENCRYPTION_KEY`** makes every authenticator app stop working; passkeys and recovery codes still work.
+
+A passkey made on the live site does not work on a test site (it belongs to the website name). Use the app or a recovery code there, and add a passkey for that site if you like.
 
 ---
 
