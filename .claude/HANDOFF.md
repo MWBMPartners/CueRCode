@@ -10,7 +10,7 @@
 **Owner said "Yes" (2026-12-26) to building the second sign-in step for admins** (plan `.claude/plans/first-party-integration-plan.md` item 3.1, S8, #218). **Not started.**
 - Acceptance: no admin page (and no admin action) opens without the second step; one-time recovery codes work.
 - Must also: file-based admin recovery (`fn_admin_recovery.php`, decision 0116) resets the step; a password reset must NOT silently remove it; records are flagged, never deleted (0120); secrets encrypted; add-only upgrade, next free number **0072**; works as today until applied; test copies share the live database (0071-0090); draw any set-up QR locally, never by an outside service.
-- Design choices still to ask the owner: method (authenticator app + recovery codes, recommended; passkeys later); required before launch for Global Admins (plan question 9, recommended: before public launch, not before alpha); whether members may also turn it on.
+- Owner's choices (decision 0139): authenticator app AND passkeys, with recovery codes; Global Admins must have it before public launch (not forced in alpha); members may turn it on; start after the limit reset (check-in scheduled for 15:07 UK time, 2026-12-26). `tblPasskeys` already exists with no reader yet; password reset today removes passkeys (decision 0013).
 - Commit and push after each stage. Opus plans and builds (security-critical); separate Opus check after.
 
 **Then:** file-based first Global Admin; client-organisation admin recovery; dynamic codes taking the repeat label (`Idempotency-Key`).
