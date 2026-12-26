@@ -1348,7 +1348,7 @@ function noScriptSignInFinish(array $row, string $ip, string $userAgent): bool
         return false;
     }
     if ($issuedSession === CUERCODE_SECOND_STEP_WAITING) {
-        // 🔐 #218: the emailed link was the first half; the callers send the
+        // 🔐 #238: the emailed link was the first half; the callers send the
         //    browser on to the second step, and only then is it a sign-in.
         return true;
     }

@@ -599,7 +599,7 @@ function adminAuditActionNames(): array
         'schema.migrate',
         // 🧾 Independent review (Codex C2 finding 2): written BEFORE an upgrade runs.
         'schema.migrate.started',
-        // 🔐 #218: somebody's second sign-in step was turned off for them.
+        // 🔐 #238: somebody's second sign-in step was turned off for them.
         'account.second_step_off',
         'setting.update', 'setting.secret_set', 'setting.secret_replace', 'setting.secret_clear',
         // 🧪 #210 P3: a test site drops its own value and follows live again.
@@ -1801,7 +1801,7 @@ function adminCliRemovedSummary(array $removed): string
         if (isset($removed[$key])) {
             $count = (int) $removed[$key];
         } elseif ($key === 'second_step_turned_off') {
-            // 🔐 #218: only named when there was one.
+            // 🔐 #238: only named when there was one.
             continue;
         }
         $parts[] = $count . ' ' . $label;
@@ -2159,7 +2159,7 @@ function adminDenialAlreadyLogged(array $session, int $userID): bool
  *     unverified, or the account could not be read) → the normal 404 page,
  *     plus one activity-log row "admin_denied" naming the user;
  *   - a Global Admin without the second sign-in step, while it is required
- *     (#218) → 303 to the page that turns it on;
+ *     (#238) → 303 to the page that turns it on;
  *   - Global Admin       → returns who they are (and sends the §7.4 headers).
  *
  * Nothing is read from the request (no form fields, no query values) before
@@ -2224,7 +2224,7 @@ function requireGlobalAdminPage(string $selfPath): array
         adminRenderNotFoundAndExit();
     }
 
-    // 🔐 #218 (decision 0139): a Global Admin whose account has the second step
+    // 🔐 #238 (decision 0139): a Global Admin whose account has the second step
     //    on has passed it, or currentUser() above would not know them. One who
     //    does not have it, although it is required, sets it up first: nothing
     //    of the admin area is shown, and no form sent to it does anything.
@@ -3345,7 +3345,7 @@ function adminRunUpgrades(array $admin): array
     // 🔄 ...or the "sessions valid from" columns (migration 0003, fn_auth.php).
     if (function_exists('authSessionsValidFromReady')) {
         authSessionsValidFromReady(true);
-        // 🔐 #218: and which columns there are.
+        // 🔐 #238: and which columns there are.
         recordColumnReady('', '', true);
     }
 

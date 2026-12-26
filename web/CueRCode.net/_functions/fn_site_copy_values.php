@@ -145,7 +145,7 @@ function siteCopySettingSharedKeys(): array
     return [
         // 🔐 #225: says every copy can read encrypted records; only live says so.
         'content_encryption_every_copy_ready',
-        // 🔐 #218: must Global Admins have the second sign-in step? The accounts
+        // 🔐 #238: must Global Admins have the second sign-in step? The accounts
         //    are shared, so a test site may not loosen it.
         'admin_second_step_required',
         // 🔢 The daily link-safety checks (decisions 0052, 0057)

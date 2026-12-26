@@ -1,7 +1,7 @@
 <?php
 /**
  * ==============================================================================
- * 🔐 CueRCode - The second sign-in step, for Global Admins (#218, 0139)
+ * 🔐 CueRCode - The second sign-in step, for Global Admins (#238, 0139)
  * ==============================================================================
  *
  * Path: _functions/fn_admin_second_step.php
@@ -20,7 +20,7 @@
  * @subpackage  Admin
  * @copyright   2025–2026 MWBM Partners Ltd
  * @version     1.0.0
- * @since       2026-12-26 (#218)
+ * @since       2026-12-26 (#238)
  * @see         fn_second_step.php
  * @see         ../public_html/admin/second-step/index.php
  * @see         ../_includes/cli/second_step.php

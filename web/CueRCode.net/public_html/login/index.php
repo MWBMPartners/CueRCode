@@ -124,7 +124,7 @@ if (function_exists('currentUser') && currentUser() !== null) {
     exit;
 }
 
-// 🔐 #218: the password was right a moment ago and the second step is awaited.
+// 🔐 #238: the password was right a moment ago and the second step is awaited.
 //    "Start again" on that page leads back here.
 if ($_SERVER['REQUEST_METHOD'] !== 'POST' && secondStepWaiting() !== null) {
     header('Location: ' . CUERCODE_SECOND_STEP_PAGE);
@@ -210,7 +210,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['login_submit'])) {
         if ($result['success']) {
             // 📝 Decision 0037: a sign-in let through during an outage is noted.
             humanCheckNoteOutageSignIn($humanCheck, $result);
-            // 🔐 #218: to the second step first, when the account has it on.
+            // 🔐 #238: to the second step first, when the account has it on.
             header('Location: ' . secondStepNextPage($nextUrl));
             exit;
         }

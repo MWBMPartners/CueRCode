@@ -262,7 +262,7 @@ assertEquals(
         // 🆘 #234: the emergency recovery file.
         'admin.recovery', 'admin.recovery_failed', 'admin.recovery_cancelled', 'schema.migrate',
         'schema.migrate.started',
-        // 🔐 #218: a second sign-in step turned off for somebody.
+        // 🔐 #238: a second sign-in step turned off for somebody.
         'account.second_step_off',
         'setting.update', 'setting.secret_set', 'setting.secret_replace', 'setting.secret_clear',
         'setting.use_live',

@@ -21,7 +21,7 @@
  * 🔐 Decision 0013: a successful reset also activates a waiting account and,
  * for every account, signs it out everywhere, switches off its API keys,
  * removes linked Google/Microsoft sign-ins, and cancels other unused links -
- * all in one transaction. The second sign-in step stays on (#218, 0139). The form says so BEFORE the button
+ * all in one transaction. The second sign-in step stays on (#238, 0139). The form says so BEFORE the button
  * is pressed, and the success message (from resetPasswordWithToken(), shown
  * on this page with or without JavaScript) says it again in plain words.
  *

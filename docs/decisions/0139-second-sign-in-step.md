@@ -1,7 +1,7 @@
 # 0139 — Second sign-in step: authenticator app and passkeys
 
 - **Date:** 2026-12-26
-- **Issue:** #218
+- **Issue:** #238 (first filed under #218, the updater, by mistake)
 - **Questions and answers (owner, question tool):**
   - Method: **authenticator app and passkeys**, both in the first version, with one-time recovery codes (chosen over the recommended "app first, passkeys later").
   - When Global Admins must have it: **before public launch**; not forced during the alpha test.

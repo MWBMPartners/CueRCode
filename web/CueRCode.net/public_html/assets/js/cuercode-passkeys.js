@@ -1,6 +1,6 @@
 /**
  * ==============================================================================
- * 🔑 CueRCode - Passkeys (#218, decision 0139)
+ * 🔑 CueRCode - Passkeys (#238, decision 0139)
  * ==============================================================================
  *
  * Path: public_html/assets/js/cuercode-passkeys.js
@@ -19,7 +19,7 @@
  * @subpackage  Assets / JS
  * @copyright   2025-2026 MWBM Partners Ltd
  * @version     1.0.0
- * @since       2026-12-26 (#218)
+ * @since       2026-12-26 (#238)
  */
 (function () {
     'use strict';

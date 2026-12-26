@@ -95,7 +95,7 @@ if (isset($_SERVER['REQUEST_METHOD']) && $_SERVER['REQUEST_METHOD'] === 'POST') 
                 getClientIP(),
                 (string) adminAuditRequestContext()['userAgent']
             );
-            // 🔐 #218: the recovery turned a second step off; should one be
+            // 🔐 #238: the recovery turned a second step off; should one be
             //    asked for all the same, the page must not say "signed in".
             $recoverySignedIn = ($recoverySignIn['success'] === true && !isset($recoverySignIn['data']['second_step_required']));
         } else {

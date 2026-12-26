@@ -1,7 +1,7 @@
 <?php
 /**
  * ==============================================================================
- * 🔐 CueRCode - The second step of signing in (#218, decision 0139)
+ * 🔐 CueRCode - The second step of signing in (#238, decision 0139)
  * ==============================================================================
  *
  * Path: public_html/login/second-step/index.php
@@ -19,7 +19,7 @@
  * @subpackage  Pages / Account
  * @copyright   2025–2026 MWBM Partners Ltd
  * @version     1.0.0
- * @since       2026-12-26 (#218)
+ * @since       2026-12-26 (#238)
  * @see         _functions/fn_second_step.php
  * @see         public_html/assets/js/cuercode-passkeys.js
  */

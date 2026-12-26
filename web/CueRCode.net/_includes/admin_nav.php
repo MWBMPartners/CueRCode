@@ -69,7 +69,7 @@ $adminNavLinks = [
     'testers'  => ['Testers and test accounts', '/admin/testers/', 'fa-solid fa-flask'],
     // 🔐 #232: are stored codes encrypted, and does every copy hold the same keys?
     'encryption' => ['Code encryption', '/admin/code-encryption/', 'fa-solid fa-lock'],
-    // 🔐 #218: who has the second sign-in step, and helping a member who lost it.
+    // 🔐 #238: who has the second sign-in step, and helping a member who lost it.
     'second-step' => ['Second sign-in step', '/admin/second-step/', 'fa-solid fa-user-shield'],
     'upgrades' => ['Database upgrades', '/admin/upgrades/', 'fa-solid fa-database'],
     'reauth'   => ['Confirm password',  '/admin/reauth/',   'fa-solid fa-key'],

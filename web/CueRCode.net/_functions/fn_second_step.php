@@ -1,7 +1,7 @@
 <?php
 /**
  * ==============================================================================
- * 🔐 CueRCode - The second sign-in step (#218, decision 0139)
+ * 🔐 CueRCode - The second sign-in step (#238, decision 0139)
  * ==============================================================================
  *
  * Path: _functions/fn_second_step.php
@@ -28,7 +28,7 @@
  * @subpackage  Security
  * @copyright   2025–2026 MWBM Partners Ltd
  * @version     1.0.0
- * @since       2026-12-26 (#218)
+ * @since       2026-12-26 (#238)
  * @see         ../public_html/login/second-step/index.php   - the step itself
  * @see         ../public_html/account/second-step/index.php - turning it on and off
  * @see         docs/decisions/0139-second-sign-in-step.md

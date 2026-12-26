@@ -1892,7 +1892,7 @@ function accountExportParts(int $userID, bool $streamed): array
     }
 
     // ------------------------------------------------------------------
-    // 🔐 #218: the second sign-in step: whether it is on, and the names and
+    // 🔐 #238: the second sign-in step: whether it is on, and the names and
     // dates of its apps and passkeys. Never a secret, a key or a code.
     // ------------------------------------------------------------------
     require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_second_step.php';

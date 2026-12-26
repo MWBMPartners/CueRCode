@@ -1,6 +1,6 @@
 # Second sign-in step: build plan
 
-- **Date:** 2026-12-26. **Issue:** #218. **Decision:** 0139 (authenticator app AND passkeys, one-time recovery codes; Global Admins must have it before public launch, not forced in alpha; members may turn it on). Plan item 3.1 / S8 of `first-party-integration-plan.md`.
+- **Date:** 2026-12-26. **Issue:** #238. **Decision:** 0139 (authenticator app AND passkeys, one-time recovery codes; Global Admins must have it before public launch, not forced in alpha; members may turn it on). Plan item 3.1 / S8 of `first-party-integration-plan.md`.
 - **Upgrade:** `0072_second_sign_in_step` (only adds). Until it is applied everything works as today and nobody can turn the step on.
 
 ## How it works (the choices)

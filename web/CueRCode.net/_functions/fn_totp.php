@@ -1,7 +1,7 @@
 <?php
 /**
  * ==============================================================================
- * 🔢 CueRCode - Authenticator app codes (#218, decision 0139)
+ * 🔢 CueRCode - Authenticator app codes (#238, decision 0139)
  * ==============================================================================
  *
  * Path: _functions/fn_totp.php
@@ -18,7 +18,7 @@
  * @subpackage  Security
  * @copyright   2025–2026 MWBM Partners Ltd
  * @version     1.0.0
- * @since       2026-12-26 (#218)
+ * @since       2026-12-26 (#238)
  * @see         https://www.rfc-editor.org/rfc/rfc4226 - HOTP (the digits)
  * @see         https://www.rfc-editor.org/rfc/rfc6238 - TOTP (the time)
  * @see         https://www.rfc-editor.org/rfc/rfc4648 - Base32 (the secret as text)

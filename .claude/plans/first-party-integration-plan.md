@@ -115,7 +115,7 @@ Statuses raised by helper functions were not compared, so a contract test is in 
 | S5 | **Wrong-key attempts are never slowed down.** The refusal comes before the limit check, and each one writes an error-log row. Guessing a key is not realistic; flooding the database is. | Medium | Read: `api/v1/index.php` |
 | S6 | Limits allow everything through if the database check fails, and simultaneous calls can slip past. | Low | Read |
 | S7 | The API does not refuse keys sent over plain HTTP. | Medium until HTTPS is forced | Read |
-| S8 | Administrators have no second sign-in step (no authenticator code or passkey). | High before public launch | Read; #218 says the same |
+| S8 | Administrators have no second sign-in step (no authenticator code or passkey). | High before public launch | Built (#238) |
 | S9 | The public site allows inline scripts; the admin area does not. | Low | Read: `.htaccess` |
 | S10 | `/health` tells anyone the PHP version. | Low | Read |
 

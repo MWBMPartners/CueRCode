@@ -1,7 +1,7 @@
 <?php
 /**
  * ==============================================================================
- * 🧪 CueRCode - The second sign-in step over real HTTP (#218, 0139)
+ * 🧪 CueRCode - The second sign-in step over real HTTP (#238, 0139)
  * ==============================================================================
  *
  * Path: tests/integration/second_step_http_real_mysql.php
@@ -30,7 +30,7 @@
  * @subpackage  Tests
  * @copyright   2025–2026 MWBM Partners Ltd
  * @version     1.0.0
- * @since       2026-12-26 (#218)
+ * @since       2026-12-26 (#238)
  */
 
 if (PHP_SAPI !== 'cli') {

@@ -37,13 +37,13 @@
  * @subpackage  Database
  * @copyright   2025–2026 MWBM Partners Ltd
  * @version     1.0.0
- * @since       2026-12-26 (#218, decision 0139)
+ * @since       2026-12-26 (#238, decision 0139)
  * @see         ../../../_functions/fn_second_step.php
  */
 
 return [
     'key'         => '0072_second_sign_in_step',
-    'description' => 'Room for a second sign-in step: authenticator apps, passkeys and recovery codes (#218)',
+    'description' => 'Room for a second sign-in step: authenticator apps, passkeys and recovery codes (#238)',
     'steps'       => [
         [
             'type'  => 'create_table',
@@ -64,7 +64,7 @@ return [
                 . ' PRIMARY KEY (`secondStepAppID`),'
                 . ' KEY `idx_second_step_app_user` (`userID`, `endedAt`)'
                 . ' ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
-                . ' COMMENT=\'🔐 #218 decision 0139: authenticator apps for the second sign-in step\'',
+                . ' COMMENT=\'🔐 #238 decision 0139: authenticator apps for the second sign-in step\'',
         ],
         [
             'type'  => 'create_table',
@@ -81,7 +81,7 @@ return [
                 . ' PRIMARY KEY (`recoveryCodeID`),'
                 . ' UNIQUE KEY `idx_second_step_code` (`userID`, `codeHash`)'
                 . ' ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci'
-                . ' COMMENT=\'🛟 #218 decision 0139: one-time recovery codes, only as fingerprints\'',
+                . ' COMMENT=\'🛟 #238 decision 0139: one-time recovery codes, only as fingerprints\'',
         ],
         [
             'type'  => 'add_column',

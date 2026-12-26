@@ -1,7 +1,7 @@
 <?php
 /**
  * ==============================================================================
- * 🧪 CueRCode - Real-database check: the second sign-in step (#218, 0139)
+ * 🧪 CueRCode - Real-database check: the second sign-in step (#238, 0139)
  * ==============================================================================
  *
  * Path: tests/integration/second_step_real_mysql.php
@@ -37,7 +37,7 @@
  * @subpackage  Tests
  * @copyright   2025–2026 MWBM Partners Ltd
  * @version     1.0.0
- * @since       2026-12-26 (#218)
+ * @since       2026-12-26 (#238)
  */
 
 if (PHP_SAPI !== 'cli') {

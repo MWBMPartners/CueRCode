@@ -1463,7 +1463,7 @@ require_once CUERCODE_INCLUDES_DIR . 'header.php';
                     <?php } ?>
                     <div id="session-ajax-alert" class="alert d-none" role="alert" aria-live="assertive"></div>
 
-                    <?php /* 🔐 #218: the second sign-in step has a page of its own. */ ?>
+                    <?php /* 🔐 #238: the second sign-in step has a page of its own. */ ?>
                     <?php if (recordColumnReady('tblUsers', 'secondStepOnAt') === true) { ?>
                     <h3 class="h6 fw-bold">Second sign-in step</h3>
                     <p class="mb-4" id="second-step-link">

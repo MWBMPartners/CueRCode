@@ -135,6 +135,6 @@ Older decisions live in `LAUNCH_DECISIONS.md` and `.claude/HANDOFF.md` §0 and h
 | [0136](0136-what-stays-in-a-kept-record.md) | 2026-12-25 | Lead (owner may overrule): what stays, and what goes, when an old record is emptied instead of deleted | Current (unapproved); built |
 | [0137](0137-reported-addresses-kept-while-a-suspension-stands.md) | 2026-12-25 | Owner: while a code is suspended, the address that was reported is kept (encrypted) for an appeal; emptied when the suspension is lifted | Current; built (supersedes parts of 0135) |
 | [0138](0138-encryption-of-code-contents-stays.md) | 2026-12-25 | Owner: keep the encryption of stored code contents | Current |
-| [0139](0139-second-sign-in-step.md) | 2026-12-26 | Owner: second sign-in step with authenticator app and passkeys; admins must have it before public launch; optional for members | Current; built (#218), requiring it is switched off |
+| [0139](0139-second-sign-in-step.md) | 2026-12-26 | Owner: second sign-in step with authenticator app and passkeys; admins must have it before public launch; optional for members | Current; built (#238), requiring it is switched off |
 
 Numbers 0092 to 0104 are used by records made on the owner's computer on 2026-12-01 that are not on GitHub yet.

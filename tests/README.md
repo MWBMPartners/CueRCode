@@ -74,7 +74,7 @@ each script and how to run one on its own.
 
 `tests/test_admin_recovery.php` (no database) covers how the recovery file, the code and the account are judged, that the file is never committed or uploaded, and that the offline file maker makes a file the site accepts (needs Node.js). `tests/integration/admin_recovery_real_mysql.php` (real database, over HTTP, 62 checks) covers the 404s, wrong codes, a full recovery with the human check and email queue broken, nothing kept after a failure, and tries at the same moment. It puts a file in this checkout's `_auth_keys/` and removes it; it refuses to start if one is there.
 
-## Second sign-in step (#218, decision 0139)
+## Second sign-in step (#238, decision 0139)
 
 `tests/test_second_step.php` (no database) uses the published values of RFC 4226, 6238, 4648 and 8949, answers of Chrome's own pretend passkey device (`tests/fixtures/second_step_chrome_passkeys.json`) and a small device of ours (`tests/lib/pretend_passkey.php`), each part of an answer spoiled in turn. `tests/integration/second_step_real_mysql.php` proves the rules on a real server: before upgrade 0072 all is as it was, no way of signing in makes a session without the step, a code works once also when six arrive together, wrong ones are all counted, a password reset keeps the step, the ways back end it. `tests/integration/second_step_http_real_mysql.php` asks the real pages.
 

@@ -1637,7 +1637,7 @@ Points that are easy to undo by accident:
    - switches off its API keys;
    - cancels any unused password-reset links;
    - ends any linked Microsoft/Google sign-ins, passkeys and the second
-     sign-in step (#218).
+     sign-in step (#238).
 
    The change-log row says `password_reset: true` and how many of each
    were removed. It never holds the password. This needs a **real terminal**
@@ -1813,7 +1813,7 @@ database; see `tests/README.md`).
 
 ---
 
-## 🔐 Second sign-in step (2026-12-26, #218, decision 0139)
+## 🔐 Second sign-in step (2026-12-26, #238, decision 0139)
 
 Plan: `.claude/plans/second-sign-in-step-plan.md`. Upgrade `0072`.
 
@@ -1821,7 +1821,7 @@ Plan: `.claude/plans/second-sign-in-step-plan.md`. Upgrade `0072`.
   account has the step on it signs nobody in, keeps a short-lived "waiting
   sign-in" and answers `CUERCODE_SECOND_STEP_WAITING`; the caller sends the
   browser to `secondStepNextPage()`. Only `authWriteUserSession()` writes a
-  session, and only the gate and `secondStepConfirm...()` may call it.
+  session, and only the gate and `secondStepSignIn()` may call it.
 - **Second lock:** `currentUser()` does not know a session that was made
   without the step while the account has it on.
 - **Could not tell = refused.** `recordColumnReady('tblUsers', 'secondStepOnAt')`

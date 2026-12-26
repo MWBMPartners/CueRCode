@@ -1,7 +1,7 @@
 <?php
 /**
  * ==============================================================================
- * 🔐 CueRCode - Second sign-in step (command line only, #218, decision 0139)
+ * 🔐 CueRCode - Second sign-in step (command line only, #238, decision 0139)
  * ==============================================================================
  *
  * Path: _includes/cli/second_step.php
@@ -29,7 +29,7 @@
  * @subpackage  Security
  * @copyright   2025–2026 MWBM Partners Ltd
  * @version     1.0.0
- * @since       2026-12-26 (#218)
+ * @since       2026-12-26 (#238)
  * @see         ../../_functions/fn_admin_second_step.php
  */
 

@@ -3529,7 +3529,7 @@ function adminSaveSetting(array $spec, #[\SensitiveParameter] mixed $newValue, a
         }
     }
 
-    // 🔐 #218: required only by an admin who has it, so nobody is locked out.
+    // 🔐 #238: required only by an admin who has it, so nobody is locked out.
     if ($key === CUERCODE_SETTING_ADMIN_SECOND_STEP && $value === '1') {
         require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_admin_second_step.php';
         $stepSwitchProblem = adminSecondStepSwitchOnProblem((int) $admin['userID']);

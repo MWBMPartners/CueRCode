@@ -20,7 +20,7 @@
  * @subpackage  Admin
  * @copyright   2025–2026 MWBM Partners Ltd
  * @version     1.0.0
- * @since       2026-12-26 (#218, decision 0139)
+ * @since       2026-12-26 (#238, decision 0139)
  * @see         _functions/fn_admin_second_step.php
  */
 

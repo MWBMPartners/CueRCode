@@ -1,7 +1,7 @@
 <?php
 /**
  * ==============================================================================
- * 🧪 CueRCode - A pretend passkey device for the tests (#218)
+ * 🧪 CueRCode - A pretend passkey device for the tests (#238)
  * ==============================================================================
  *
  * Path: tests/lib/pretend_passkey.php
@@ -16,7 +16,7 @@
  * @subpackage  Tests
  * @copyright   2025–2026 MWBM Partners Ltd
  * @version     1.0.0
- * @since       2026-12-26 (#218)
+ * @since       2026-12-26 (#238)
  */
 
 /**

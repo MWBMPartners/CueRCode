@@ -299,7 +299,7 @@ function recordForgetSignIns(int $userID, string $reason): void
         'UPDATE `tblWebAuthnCredentials` SET ' . recordDetailsRemovedSql('tblWebAuthnCredentials')
             . "`credentialID` = CONCAT('" . CUERCODE_ENDED_SIGN_IN_PREFIX . "', `webauthnID`, ':'), `transports` = NULL, `nickname` = NULL WHERE `userID` = ?",
     ];
-    // 🔐 #218: the second sign-in step goes with them: off, its secrets emptied,
+    // 🔐 #238: the second sign-in step goes with them: off, its secrets emptied,
     //    and the names somebody gave their apps too. Asked only when upgrade 0072
     //    is applied, or when that cannot be told: then nothing is erased.
     if (recordColumnReady('tblUsers', 'secondStepOnAt') !== false) {

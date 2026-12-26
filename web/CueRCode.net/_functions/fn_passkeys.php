@@ -1,7 +1,7 @@
 <?php
 /**
  * ==============================================================================
- * 🔑 CueRCode - Passkey checks (WebAuthn; #218, decision 0139)
+ * 🔑 CueRCode - Passkey checks (WebAuthn; #238, decision 0139)
  * ==============================================================================
  *
  * Path: _functions/fn_passkeys.php
@@ -23,7 +23,7 @@
  * @subpackage  Security
  * @copyright   2025–2026 MWBM Partners Ltd
  * @version     1.0.0
- * @since       2026-12-26 (#218)
+ * @since       2026-12-26 (#238)
  * @see         https://www.w3.org/TR/webauthn-3/#sctn-registering-a-new-credential
  * @see         https://www.w3.org/TR/webauthn-3/#sctn-verifying-assertion
  * @see         https://www.rfc-editor.org/rfc/rfc8949 - CBOR (how the device packs its answer)

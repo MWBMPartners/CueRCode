@@ -356,7 +356,7 @@
                 contentType: 'application/json',
                 data: JSON.stringify({ email: email, password: password, human_check_token: humanCheckToken($form), human_check_provider: humanCheckProvider($form) }),
                 success: function (answer) {
-                    /* 🔐 #218: this account has a second step: do that first. */
+                    /* 🔐 #238: this account has a second step: do that first. */
                     if (answer && answer.data && answer.data.second_step_required === true) {
                         window.location.href = '/login/second-step/?next=' + encodeURIComponent(nextUrl);
                         return;

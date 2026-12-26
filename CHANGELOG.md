@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added - A second sign-in step: authenticator app, passkeys and recovery codes (#218, decision 0139, 2026-12-26)
+### Added - A second sign-in step: authenticator app, passkeys and recovery codes (#238, decision 0139, 2026-12-26)
 
 - **Anybody can turn on a second step for signing in** ("Second sign-in step" on the account page): a 6-digit code from an authenticator app, a passkey, or both, with ten one-time recovery codes. The picture that sets up the app is drawn on our own server.
 - **It is asked for however somebody signs in**: with the password (on the page or through the website's API), Google, Microsoft or the emailed link. Until it is done nobody is signed in.

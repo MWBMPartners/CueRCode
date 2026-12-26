@@ -78,7 +78,7 @@ require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_client_ip.php';
 //    accent- and width-blind comparison alone. require_once does nothing twice.
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_email_match.php';
 
-// 🔐 #218: the second sign-in step (constants and functions only).
+// 🔐 #238: the second sign-in step (constants and functions only).
 require_once __DIR__ . DIRECTORY_SEPARATOR . 'fn_second_step.php';
 
 // ==============================================================================
@@ -2109,7 +2109,7 @@ function loginUser(string $email, #[\SensitiveParameter] string $plainPassword, 
     $row    = $check['row'];
     $userID = (int) $row['userID'];
 
-    // ✅ Success - reset the failure counter and record the login. (#218: with
+    // ✅ Success - reset the failure counter and record the login. (#238: with
     //    the second step on, nobody is signed in yet, so the date waits.)
     loginUserAfterPassword($row, $plainPassword, secondStepIsOn($userID) === false);
 
@@ -2121,7 +2121,7 @@ function loginUser(string $email, #[\SensitiveParameter] string $plainPassword, 
         return loginUserGenericFailure();
     }
 
-    // 🔐 #218: the password was right, and that is all that is said: the name
+    // 🔐 #238: the password was right, and that is all that is said: the name
     //    of the account's owner waits until the second step is done too.
     if ($issuedSession === CUERCODE_SECOND_STEP_WAITING) {
         return [
@@ -2361,7 +2361,7 @@ function authUpgradeNeededResult(string $what): array
  * @param string      $userAgent             Client user agent string (audit trail)
  * @param string|null $sessionsValidFromSeen The account's sessionsValidFrom read with the credential (NULL = never moved)
  *
- * 🔐 #218 (decision 0139): THE GATE for the second sign-in step. When the
+ * 🔐 #238 (decision 0139): THE GATE for the second sign-in step. When the
  *    account has it on, no session is made here: only the note that the first
  *    half was right, and the answer CUERCODE_SECOND_STEP_WAITING. The caller
  *    then sends the person to secondStepNextPage(). When it cannot be told
@@ -2457,7 +2457,7 @@ function authWriteUserSession(int $userID, string $ipAddress, string $userAgent,
             return '';
         }
 
-        // 🔐 #218: when and how the second step was passed. If this cannot be
+        // 🔐 #238: when and how the second step was passed. If this cannot be
         //    written, the session is refused by currentUser(), so it is not used.
         if ($inserted === 1 && $secondStepMethod !== '') {
             try {
@@ -2606,7 +2606,7 @@ function currentUser(bool $touch = true): ?array
         $validFromSql = ', (`s`.`sessionsValidFromSeen` <=> `u`.`sessionsValidFrom`) AS `validFromMatches`, `u`.`sessionsValidFrom` ';
     }
 
-    // 🔐 #218: the second lock behind issueUserSession(). A session counts for
+    // 🔐 #238: the second lock behind issueUserSession(). A session counts for
     //    an account with the second step on only when the step was passed in it,
     //    after the step was turned on. So a sign-in from before that, or from a
     //    copy of the site that does not know the step, is refused.
@@ -2687,7 +2687,7 @@ function currentUser(bool $touch = true): ?array
         'avatarPath'        => $row['avatarPath'],
         'roleID'            => $roleID,
         'sessionsValidFrom' => $sessionsValidFrom,
-        // 🔐 #218: true = the step is on, and was passed in this session.
+        // 🔐 #238: true = the step is on, and was passed in this session.
         'secondStepOn'      => ($row['secondStepOnAt'] !== null),
     ];
 }
@@ -2785,7 +2785,7 @@ function authLockLiveSessionForUser(int $userID, ?string $sessionID = null): boo
         return false;
     }
 
-    // 🔐 #218: the same rule as currentUser(). Dates in this form sort as text.
+    // 🔐 #238: the same rule as currentUser(). Dates in this form sort as text.
     if ($stepReady && $account['secondStepOnAt'] !== null
         && ($session['secondStepAt'] === null || strcmp((string) $session['secondStepAt'], (string) $account['secondStepOnAt']) < 0)
     ) {
@@ -3019,7 +3019,7 @@ function authMoveSessionsValidFrom(int $userID): ?string
  *     link being used right now was already used up by the caller);
  *   - tblUserOAuth: linked Microsoft/Google sign-ins -> ended (the owner can
  *     link their own again afterwards);
- *   - tblWebAuthnCredentials: passkeys -> ended (but see #218 below). The records of both stay, but can never
+ *   - tblWebAuthnCredentials: passkeys -> ended (but see #238 below). The records of both stay, but can never
  *     be found by a sign-in again: recordEndSignInsSql() says why (#237);
  *   - tblEmailVerifications (only when $alsoCancelVerificationLinks): unused
  *     email-check links -> cancelled. The command-line grant leaves them:
@@ -3039,7 +3039,7 @@ function authMoveSessionsValidFrom(int $userID): ?string
  *    It is not one of the counts: decision 0010's record stays five counts.
  *    The caller must already hold the account row (SELECT ... FOR UPDATE).
  *
- * 🔐 #218 (decision 0139): a password reset on a working account KEEPS the
+ * 🔐 #238 (decision 0139): a password reset on a working account KEEPS the
  *    second sign-in step and the passkeys ($keepSecondStep). A passkey is only
  *    ever a second step, so keeping it lets nobody in, while removing it would
  *    let whoever reads the mailbox past the step. The emergency recovery file
@@ -3068,7 +3068,7 @@ function accountRemoveOtherWaysIn(int $userID, bool $alsoCancelVerificationLinks
         'passkeys_removed'               => recordEndSignInsSql('tblWebAuthnCredentials', 'access_reset'),
     ];
 
-    // 🔐 #218: before upgrade 0072 a passkey is nothing yet, and ends as before.
+    // 🔐 #238: before upgrade 0072 a passkey is nothing yet, and ends as before.
     if ($keepSecondStep && secondStepReady()) {
         unset($statements['passkeys_removed']);
         // 🔓 The person proved the mailbox is theirs: codes may be tried again,
@@ -3638,7 +3638,7 @@ function resetPasswordWithToken(string $rawToken, #[\SensitiveParameter] string 
         }
 
         // 🚪 4. The sign-in mark and every other way in, in THIS transaction.
-        //    #218: a working account keeps its second sign-in step. One that was
+        //    #238: a working account keeps its second sign-in step. One that was
         //    still waiting cannot have one; anything there goes (0013).
         $removed = accountRemoveOtherWaysIn($userID, true, $status === 'active');
 
